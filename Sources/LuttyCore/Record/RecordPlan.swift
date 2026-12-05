@@ -70,6 +70,7 @@ public enum RecordPlanError: LocalizedError, Equatable, Sendable {
     case invalidScreenFrameRate(Int)
     case invalidScreenTarget(String)
     case invalidDimensions(String)
+    case unknownLayout(String)
 
     public var errorDescription: String? {
         switch self {
@@ -81,6 +82,9 @@ public enum RecordPlanError: LocalizedError, Equatable, Sendable {
             return "Invalid screen target: \(detail)"
         case let .invalidDimensions(detail):
             return "Invalid capture dimensions: \(detail)"
+        case let .unknownLayout(layoutID):
+            let known = CompositeLayout.builtIn.map(\.id).joined(separator: ", ")
+            return "Unknown layout '\(layoutID)': built-in layouts are \(known)."
         }
     }
 }
@@ -386,7 +390,10 @@ public struct RecordPlan: Codable, Equatable, Sendable {
             screen: screenConfig,
             screenOptions: screenOptions,
             permissionPolicy: permissionPolicy,
-            operationTimeout: operationTimeout
+            operationTimeout: operationTimeout,
+            layoutID: layoutID,
+            attachments: attachments,
+            copyAttachments: settings.copyAttachments
         )
     }
 }
@@ -493,6 +500,11 @@ public enum RecordPlanner {
             }
         }
 
+        // Validate layout against the built-in Composite layouts.
+        guard CompositeLayout.builtIn(id: settings.layoutID) != nil else {
+            throw RecordPlanError.unknownLayout(settings.layoutID)
+        }
+
         var warnings: [String] = []
         var files: [RecordPlannedFile] = []
 
@@ -509,14 +521,49 @@ public enum RecordPlanner {
 
         // Camera stream (carries embedded microphone AAC when a microphone is also selected).
         if cameraID != nil {
-            let width = defaultCameraWidth
-            let height = defaultCameraHeight
-            let fps = defaultCameraFrameRate
+            let width: Int
+            let height: Int
+            let fps: Double
+            let hasNativeSize: Bool
+            if let camera,
+               let activeW = camera.activeWidth, activeW > 0,
+               let activeH = camera.activeHeight, activeH > 0 {
+                width = activeW
+                height = activeH
+                hasNativeSize = true
+            } else {
+                width = defaultCameraWidth
+                height = defaultCameraHeight
+                hasNativeSize = false
+            }
+
+            let hasNativeRate: Bool
+            if let camera, let activeRate = camera.activeFrameRate, activeRate.isFinite, activeRate > 0 {
+                fps = activeRate
+                hasNativeRate = true
+            } else {
+                fps = defaultCameraFrameRate
+                hasNativeRate = false
+            }
+
             if camera == nil {
                 warnings.append(
-                    "Camera device metadata unavailable; using default \(width)×\(height) at \(Int(fps)) fps for estimates."
+                    "Camera device metadata unavailable; using default \(width)×\(height) at \(Int(fps.rounded())) fps for estimates."
                 )
-            } else if let camera, !camera.isConnected {
+            } else if !hasNativeSize && !hasNativeRate {
+                warnings.append(
+                    "Camera '\(camera!.name)' active format unavailable; using default \(width)×\(height) at \(Int(fps.rounded())) fps for estimates."
+                )
+            } else if !hasNativeSize {
+                warnings.append(
+                    "Camera '\(camera!.name)' active resolution unavailable; using default \(width)×\(height) for estimates."
+                )
+            } else if !hasNativeRate {
+                warnings.append(
+                    "Camera '\(camera!.name)' active frame rate unavailable; using default \(Int(fps.rounded())) fps for estimates."
+                )
+            }
+            if let camera, !camera.isConnected {
                 warnings.append("Camera '\(camera.name)' is currently disconnected.")
             }
 
@@ -634,12 +681,6 @@ public enum RecordPlanner {
             }
         } else if settings.separateVoiceFile {
             warnings.append("Separate voice.wav requested without a microphone; no voice file will be written.")
-        }
-
-        // Validate layout against the built-in Composite layouts.
-        if CompositeLayout.builtIn(id: settings.layoutID) == nil {
-            let known = CompositeLayout.builtIn.map(\.id).joined(separator: ", ")
-            warnings.append("Unknown layout '\(settings.layoutID)'; built-in layouts are: \(known).")
         }
 
         // Check attachments (pure via injected predicate, defaulting to FileManager).

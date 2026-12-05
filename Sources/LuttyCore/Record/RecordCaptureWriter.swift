@@ -147,6 +147,9 @@ public struct RecordCaptureConfiguration: Equatable, Sendable {
     public let screen: RecordCaptureVideoConfig?
     public let microphone: RecordCaptureAudioConfig?
     public let operationTimeout: Duration
+    public let layoutID: String?
+    public let attachments: [RecordSessionAttachment]
+    public let cues: [RecordCue]
 
     public init(
         sessionDirectory: URL,
@@ -159,7 +162,10 @@ public struct RecordCaptureConfiguration: Equatable, Sendable {
         camera: RecordCaptureVideoConfig? = nil,
         screen: RecordCaptureVideoConfig? = nil,
         microphone: RecordCaptureAudioConfig? = nil,
-        operationTimeout: Duration = .seconds(15)
+        operationTimeout: Duration = .seconds(15),
+        layoutID: String? = nil,
+        attachments: [RecordSessionAttachment] = [],
+        cues: [RecordCue] = []
     ) {
         self.sessionDirectory = sessionDirectory
         self.name = name
@@ -172,6 +178,9 @@ public struct RecordCaptureConfiguration: Equatable, Sendable {
         self.screen = screen
         self.microphone = microphone
         self.operationTimeout = operationTimeout
+        self.layoutID = layoutID
+        self.attachments = attachments
+        self.cues = cues
     }
 }
 
@@ -262,6 +271,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
 
     private let name: String
     private let createdAt: Date?
+    private let layoutID: String?
     private let operationTimeout: Duration
     private let owner: RecordTakeOwner
     private let gate = AsyncSerialGate()
@@ -270,6 +280,8 @@ public final class RecordCaptureWriter: @unchecked Sendable {
     private var cameraState: VideoStreamState?
     private var screenState: VideoStreamState?
     private var microphoneState: AudioStreamState?
+    private var attachments: [RecordSessionAttachment]
+    private var cues: [RecordCue]
     private var latestSession: RecordSession
 
     private init(
@@ -278,6 +290,9 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         sessionID: UUID,
         name: String,
         createdAt: Date?,
+        layoutID: String?,
+        attachments: [RecordSessionAttachment],
+        cues: [RecordCue],
         clock: RecordClock,
         operationTimeout: Duration,
         cameraState: VideoStreamState?,
@@ -291,6 +306,9 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         self.sessionID = sessionID
         self.name = name
         self.createdAt = createdAt
+        self.layoutID = layoutID
+        self.attachments = attachments
+        self.cues = cues
         self.clock = clock
         self.operationTimeout = operationTimeout
         self.cameraState = cameraState
@@ -335,7 +353,10 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 createdAt: configuration.createdAt,
                 status: .inProgress,
                 clock: validated.clock,
-                streams: initialStreams
+                streams: initialStreams,
+                layoutID: configuration.layoutID,
+                attachments: configuration.attachments,
+                cues: configuration.cues
             )
             try owner.publishInitial(initialSession)
             return RecordCaptureWriter(
@@ -344,6 +365,9 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 sessionID: configuration.id,
                 name: configuration.name,
                 createdAt: configuration.createdAt,
+                layoutID: configuration.layoutID,
+                attachments: configuration.attachments,
+                cues: configuration.cues,
                 clock: validated.clock,
                 operationTimeout: configuration.operationTimeout,
                 cameraState: cameraState,
@@ -927,6 +951,70 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         }
     }
 
+    /// Enables the standalone linear-PCM `.microphone` (`voice.wav`) stream mid-take when it was not
+    /// initially configured (for example, as a fallback when `camera.mov` carrying embedded mic audio faults).
+    public func enableStandaloneMicrophone(_ config: RecordCaptureAudioConfig) async throws {
+        try await gate.withLock {
+            try self.requireActiveTake()
+            guard self.microphoneState == nil else {
+                throw RecordCaptureWriterError.invalidConfiguration(
+                    "Standalone microphone stream is already configured in this capture take."
+                )
+            }
+            var usedFileNames: Set<String> = []
+            if let cameraName = self.cameraState?.targetFileName {
+                usedFileNames.insert(cameraName.lowercased())
+            }
+            if let screenName = self.screenState?.targetFileName {
+                usedFileNames.insert(screenName.lowercased())
+            }
+            let validated = try Self.validateAudioConfig(config, usedFileNames: &usedFileNames)
+            self.microphoneState = AudioStreamState(config: validated.config, targetFileName: validated.fileName)
+            try self.checkpointInProgressIfPossible()
+        }
+    }
+
+    /// Records a monotonic live cue on the active take and persists it in the checkpoint and final manifest.
+    public func appendCue(_ cue: RecordCue) async throws {
+        try await gate.withLock {
+            try self.requireActiveTake()
+            guard cue.clockNanoseconds >= 0, cue.clockNanoseconds >= self.clock.originNanoseconds else {
+                throw RecordSessionError.validationFailed(
+                    "Cue clockNanoseconds (\(cue.clockNanoseconds)) precedes clock.originNanoseconds (\(self.clock.originNanoseconds))."
+                )
+            }
+            _ = try RecordClock.offsetNanoseconds(from: self.clock.originNanoseconds, to: cue.clockNanoseconds)
+            if let last = self.cues.last, cue.clockNanoseconds < last.clockNanoseconds {
+                throw RecordSessionError.validationFailed(
+                    "Cue clockNanoseconds (\(cue.clockNanoseconds)) precedes previous cue (\(last.clockNanoseconds))."
+                )
+            }
+            switch cue.kind {
+            case .mark, .focusNext, .redoFromHere:
+                break
+            case let .layout(number):
+                guard number >= 1 else {
+                    throw RecordSessionError.validationFailed("Layout cue number must be at least 1, got \(number).")
+                }
+            case let .contentStart(index):
+                guard index >= 0 else {
+                    throw RecordSessionError.validationFailed("Content start cue index must be non-negative, got \(index).")
+                }
+            }
+            self.cues.append(cue)
+            try self.checkpointInProgressIfPossible()
+        }
+    }
+
+    /// Updates the take's manifest attachments (for example after copying attachments during finalisation).
+    public func updateAttachments(_ attachments: [RecordSessionAttachment]) async throws {
+        try await gate.withLock {
+            try self.requireActiveTake()
+            self.attachments = attachments
+            try self.checkpointInProgressIfPossible()
+        }
+    }
+
     /// Marks one configured stream as interrupted mid-take without discarding surviving streams or media.
     /// If the stream already accepted samples, attempts to finalize its surviving file cleanly.
     public func interruptStream(
@@ -1079,7 +1167,10 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 status: finalStatus,
                 clock: finishedClock,
                 streams: streams,
-                interruption: finalInterruption
+                interruption: finalInterruption,
+                layoutID: self.layoutID,
+                attachments: self.attachments,
+                cues: self.cues
             )
 
             defer {
@@ -1199,7 +1290,10 @@ public final class RecordCaptureWriter: @unchecked Sendable {
             status: recoveredStatus,
             clock: initial.session.clock,
             streams: recoveredStreams,
-            interruption: recoveredInterruption
+            interruption: recoveredInterruption,
+            layoutID: initial.session.layoutID,
+            attachments: initial.session.attachments,
+            cues: initial.session.cues
         )
         try owner.replaceCheckpoint(recoveredSession)
 
@@ -1237,6 +1331,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
             cameraState?.lastSampleNanoseconds ?? cameraState?.firstSampleNanoseconds,
             screenState?.lastSampleNanoseconds ?? screenState?.firstSampleNanoseconds,
             microphoneState?.lastSampleNanoseconds ?? microphoneState?.firstSampleNanoseconds,
+            cues.last?.clockNanoseconds,
         ].compactMap { $0 }
         return candidates.max()
     }
@@ -1456,7 +1551,10 @@ public final class RecordCaptureWriter: @unchecked Sendable {
             createdAt: createdAt,
             status: .inProgress,
             clock: clock,
-            streams: try buildRecordStreams()
+            streams: try buildRecordStreams(),
+            layoutID: layoutID,
+            attachments: attachments,
+            cues: cues
         )
         try owner.replaceCheckpoint(session)
         latestSession = session

@@ -14,6 +14,8 @@ final class RecordCameraPreview: ObservableObject {
 
     let box = Box()
     @Published private(set) var deviceID: String?
+    /// Why the preview could not start, shown in the camera slot instead of a black box.
+    @Published private(set) var failure: String?
     private let queue = DispatchQueue(label: "lutty.record.camera-preview")
 
     var session: AVCaptureSession { box.session }
@@ -21,33 +23,57 @@ final class RecordCameraPreview: ObservableObject {
     func start(deviceID: String) {
         guard self.deviceID != deviceID else { return }
         self.deviceID = deviceID
+        failure = nil
         let box = box
         queue.async {
             let session = box.session
             session.beginConfiguration()
             for input in session.inputs { session.removeInput(input) }
             if session.canSetSessionPreset(.medium) { session.sessionPreset = .medium }
-            if let device = AVCaptureDevice(uniqueID: deviceID),
-               let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) {
-                session.addInput(input)
+            var problem: String?
+            if let device = AVCaptureDevice(uniqueID: deviceID) {
+                do {
+                    let input = try AVCaptureDeviceInput(device: device)
+                    if session.canAddInput(input) {
+                        session.addInput(input)
+                    } else {
+                        problem = "The camera is in use by another app."
+                    }
+                } catch {
+                    problem = "The camera preview couldn’t start: \(error.localizedDescription)"
+                }
+            } else {
+                problem = "The camera isn’t connected."
             }
             session.commitConfiguration()
-            if !session.isRunning { session.startRunning() }
+            if problem == nil, !session.isRunning { session.startRunning() }
+            if problem == nil, !session.isRunning { problem = "The camera preview couldn’t start." }
+            let failure = problem
+            Task { @MainActor in
+                // A later start or stop has replaced this one.
+                guard self.deviceID == deviceID else { return }
+                self.failure = failure
+            }
         }
     }
 
-    /// Stops the preview and releases the camera; returns once it is released.
+    /// Stops the preview and releases the camera; returns once it is released, including after a stop that was
+    /// already under way.
     func stop() async {
-        guard deviceID != nil else { return }
+        let wasRunning = deviceID != nil
         deviceID = nil
+        failure = nil
         let box = box
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async {
-                let session = box.session
-                if session.isRunning { session.stopRunning() }
-                session.beginConfiguration()
-                for input in session.inputs { session.removeInput(input) }
-                session.commitConfiguration()
+                if wasRunning {
+                    let session = box.session
+                    if session.isRunning { session.stopRunning() }
+                    session.beginConfiguration()
+                    for input in session.inputs { session.removeInput(input) }
+                    session.commitConfiguration()
+                }
+                // Otherwise this only waits for the queue, so earlier starts and stops have finished.
                 continuation.resume()
             }
         }

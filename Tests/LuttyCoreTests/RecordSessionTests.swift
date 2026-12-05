@@ -1228,11 +1228,12 @@ struct RecordSessionTests {
         }
         #expect(legacyError == .unsupportedVersion(found: 0, supported: RecordSession.supportedVersions))
 
-        // Newer unsupported version (2) with unfamiliar schema yields unsupportedVersion in a single pass.
+        // Newer unsupported version (currentVersion + 1) with unfamiliar schema yields unsupportedVersion in a single pass.
+        let futureVersion = RecordSession.currentVersion + 1
         let futureError = try #require(throws: RecordSessionError.self) {
-            _ = try RecordSession.decode(from: Data(#"{"version": 2, "futureSchema": {"enabled": true}}"#.utf8))
+            _ = try RecordSession.decode(from: Data(#"{"version": \#(futureVersion), "futureSchema": {"enabled": true}}"#.utf8))
         }
-        #expect(futureError == .unsupportedVersion(found: 2, supported: RecordSession.supportedVersions))
+        #expect(futureError == .unsupportedVersion(found: futureVersion, supported: RecordSession.supportedVersions))
 
         // Empty and corrupt manifests yield malformedManifest.
         for badPayload in [Data(), Data("{not json".utf8), Data(#"{"id":"not-a-uuid"}"#.utf8)] {
@@ -1264,5 +1265,208 @@ struct RecordSessionTests {
             _ = try RecordSession.load(fromTakeDirectory: takeDir, maxBytes: customLimit)
         }
         #expect(diskLimitError == .payloadTooLarge(byteCount: customLimit + 1, limit: customLimit))
+    }
+
+    @Test func layoutAttachmentsAndCuesRoundTripAndValidate() throws {
+        let origin: Int64 = 50_000_000_000
+        let end: Int64 = 60_000_000_000
+        let clock = try RecordClock(kind: .hostMonotonic, originNanoseconds: origin, endNanoseconds: end)
+        let mic = try makeCompletedMicrophone(
+            originNanoseconds: origin,
+            firstSampleNanoseconds: origin + 1_000_000,
+            lastSampleNanoseconds: end - 1_000_000,
+            durationNanoseconds: end - origin
+        )
+
+        let attachments = [
+            RecordSessionAttachment(
+                role: .background,
+                index: 0,
+                originalPath: "/Users/test/Movies/beach.mp4",
+                copiedFileName: "attachments/beach.mp4",
+                copyError: nil
+            ),
+            RecordSessionAttachment(
+                role: .content,
+                index: 0,
+                originalPath: "/Users/test/Slides/deck.mp4",
+                copiedFileName: "attachments/deck.mp4",
+                copyError: nil
+            ),
+            RecordSessionAttachment(
+                role: .content,
+                index: 1,
+                originalPath: "/Users/test/Missing/demo.mov",
+                copiedFileName: nil,
+                copyError: "Attachment file not found"
+            ),
+        ]
+        let cues = [
+            RecordCue(kind: .mark, clockNanoseconds: origin),
+            RecordCue(kind: .layout(number: 3), clockNanoseconds: origin + 2_000_000_000),
+            RecordCue(kind: .focusNext, clockNanoseconds: origin + 2_000_000_000),
+            RecordCue(kind: .contentStart(index: 0), clockNanoseconds: origin + 5_000_000_000),
+            RecordCue(kind: .redoFromHere, clockNanoseconds: end),
+        ]
+
+        let session = try RecordSession(
+            name: "V2 Manifest",
+            takeNumber: 1,
+            createdAt: Date(timeIntervalSince1970: 1_796_398_200),
+            status: .completed,
+            clock: clock,
+            streams: RecordStreams(microphone: mic),
+            layoutID: "presenter",
+            attachments: attachments,
+            cues: cues
+        )
+        #expect(session.version == RecordSession.currentVersion)
+        #expect(RecordSession.currentVersion == 2)
+
+        let encoded = try session.encode()
+        let decoded = try RecordSession.decode(from: encoded)
+        #expect(decoded == session)
+        #expect(decoded.layoutID == "presenter")
+        #expect(decoded.attachments == attachments)
+        #expect(decoded.cues == cues)
+
+        // Reject unsorted cues.
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "UnsortedCues",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                cues: [
+                    RecordCue(kind: .mark, clockNanoseconds: origin + 3_000_000_000),
+                    RecordCue(kind: .focusNext, clockNanoseconds: origin + 1_000_000_000),
+                ]
+            )
+        }
+        // Reject cue before clock origin.
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "EarlyCue",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                cues: [RecordCue(kind: .mark, clockNanoseconds: origin - 1)]
+            )
+        }
+        // Reject cue after clock end.
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "LateCue",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                cues: [RecordCue(kind: .mark, clockNanoseconds: end + 1)]
+            )
+        }
+        // Reject invalid layout cue number and contentStart index.
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "BadLayoutCue",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                cues: [RecordCue(kind: .layout(number: 0), clockNanoseconds: origin)]
+            )
+        }
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "BadContentCue",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                cues: [RecordCue(kind: .contentStart(index: -1), clockNanoseconds: origin)]
+            )
+        }
+        // Reject unsafe or duplicate copiedFileName on attachments.
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "BadAttachmentPath",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                attachments: [
+                    RecordSessionAttachment(
+                        role: .background,
+                        index: 0,
+                        originalPath: "/tmp/a.mp4",
+                        copiedFileName: "../escape.mp4"
+                    ),
+                ]
+            )
+        }
+        #expect(throws: RecordSessionError.self) {
+            _ = try RecordSession(
+                name: "DupAttachmentPath",
+                takeNumber: 1,
+                status: .completed,
+                clock: clock,
+                streams: RecordStreams(microphone: mic),
+                attachments: [
+                    RecordSessionAttachment(role: .content, index: 0, originalPath: "/tmp/a.mp4", copiedFileName: "attachments/same.mp4"),
+                    RecordSessionAttachment(role: .content, index: 1, originalPath: "/tmp/b.mp4", copiedFileName: "attachments/SAME.mp4"),
+                ]
+            )
+        }
+    }
+
+    @Test func decodesOlderVersion1ManifestWithoutNewFields() throws {
+        let v1JSON = """
+        {
+          "version": 1,
+          "id": "11111111-2222-3333-4444-555555555555",
+          "name": "Legacy Take",
+          "takeNumber": 2,
+          "createdAt": "2026-12-04T15:30:00Z",
+          "status": "completed",
+          "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+            "endNanoseconds": 4000000000
+          },
+          "streams": {
+            "microphone": {
+              "kind": "microphone",
+              "status": "completed",
+              "writerOutcome": "finalized",
+              "fileName": "voice.wav",
+              "container": "wav",
+              "isFragmented": false,
+              "timing": {
+                "firstSampleNanoseconds": 1005000000,
+                "lastSampleNanoseconds": 3995000000,
+                "startOffsetNanoseconds": 5000000,
+                "durationNanoseconds": 2990000000,
+                "isVariableFrameRate": false
+              },
+              "audio": {
+                "content": "microphone",
+                "codec": "pcm",
+                "sampleRate": 48000,
+                "channels": 1
+              }
+            }
+          }
+        }
+        """
+
+        let decoded = try RecordSession.decode(from: Data(v1JSON.utf8))
+        #expect(decoded.version == 1)
+        #expect(decoded.name == "Legacy Take")
+        #expect(decoded.takeNumber == 2)
+        #expect(decoded.layoutID == nil)
+        #expect(decoded.attachments.isEmpty)
+        #expect(decoded.cues.isEmpty)
+        #expect(decoded.streams.microphone?.fileName == "voice.wav")
     }
 }

@@ -36,7 +36,8 @@ struct RecordPanel: View {
         case .composite:
             LuttyDisclosure("Composite", id: "record.composite", systemImage: "rectangle.3.group") {
                 note("Composite will arrange your camera, screen, background and content with layouts, switch "
-                     + "between them as scenes, and export one video. Takes recorded now open there already in sync.")
+                     + "between them as scenes, and export one video. Takes recorded now are saved with their sync, ready "
+                     + "for it.")
             }
         case .stream:
             LuttyDisclosure("Stream", id: "record.stream", systemImage: "dot.radiowaves.left.and.right") {
@@ -66,6 +67,10 @@ struct RecordPanel: View {
             if let size = record.sizePerMinuteText { LuttyValueRow("Size", value: size) }
             if let left = record.minutesLeftText { LuttyValueRow("Disk", value: left) }
             if let error = record.startError { warning(error, symbol: "exclamationmark.octagon", color: .red) }
+            if record.saveVolumeMissing, record.phase == .idle {
+                warning("The disk for the Save To folder isn’t connected. Connect it or choose another folder in "
+                        + "Save To.", symbol: "externaldrive.badge.xmark", color: .yellow)
+            }
             if let disk = record.diskWarning {
                 warning(disk, symbol: "externaldrive.badge.exclamationmark", color: .yellow)
             } else if record.phase == .idle, record.diskStatus == .warn {
@@ -95,7 +100,12 @@ struct RecordPanel: View {
                             shortcut: .startRecording, prominent: true, showsTitle: true, action: record.startRecording)
                 .disabled(!record.canRecord)
                 .accessibilityIdentifier("lutty.record.start")
-        case .preparing, .countdown:
+        case .preparing:
+            // ⌘Return does nothing while permissions are asked, so no shortcut is shown.
+            LuttyIconButton(title: "Cancel", systemImage: "xmark.circle",
+                            detail: "Stop getting ready without recording.", showsTitle: true,
+                            action: record.cancelCountdown)
+        case .countdown:
             LuttyIconButton(title: "Cancel Countdown", systemImage: "xmark.circle",
                             detail: "Stop the countdown without recording.", shortcut: .startRecording,
                             showsTitle: true, action: record.cancelCountdown)
@@ -124,6 +134,10 @@ struct RecordPanel: View {
             LuttyPicker("Camera", selection: deviceBinding(\.cameraID),
                         choices: deviceChoices(record.cameras))
                 .disabled(record.phase != .idle)
+            if let format = record.cameraFormatText {
+                LuttyValueRow("Format", value: format)
+                    .optionTooltip("Camera Format", detail: "The camera records at its own size and frame rate.")
+            }
             LuttyPicker("Microphone", selection: deviceBinding(\.microphoneID),
                         choices: deviceChoices(record.microphones))
                 .disabled(record.phase != .idle)
@@ -222,8 +236,16 @@ struct RecordPanel: View {
         case .none: return "None"
         case .display(let id): return targets?.display(withID: id)?.name ?? "Display \(id)"
         case .window(let id): return targets?.window(withID: id)?.displayName ?? "Window \(id)"
-        case .application(let bundle): return targets?.application(bundleIdentifier: bundle)?.name ?? bundle
+        case .application(let bundle):
+            return targets?.application(bundleIdentifier: bundle)?.name ?? Self.applicationName(bundle)
         }
+    }
+
+    /// An app's name from its bundle, for a saved app before the screen list loads. Never a bare bundle ID.
+    private static func applicationName(_ bundle: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return "App" }
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 
     // MARK: Background and content
@@ -234,9 +256,11 @@ struct RecordPanel: View {
             fileRow("Content 1", url: $record.content1)
             fileRow("Content 2", url: $record.content2)
             Toggle("Copy into the session folder", isOn: $record.copyAttachments)
-                .optionTooltip("Copy Into Session", detail: "Copy these files next to the takes, so the session "
-                               + "folder works on its own. Otherwise Lutty refers to them where they are.")
-            note("Existing videos or pictures placed in the layout’s background and content slots.")
+                .optionTooltip("Copy Into Session", detail: "When the take finishes, copy these files into the "
+                               + "session folder, so it works on its own. Otherwise the take refers to them where "
+                               + "they are.")
+            note("Existing videos or pictures for the layout’s background and content slots. They are saved with "
+                 + "the take.")
         }
         .disabled(record.phase != .idle)
     }
@@ -276,7 +300,7 @@ struct RecordPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             LuttyPicker("Layout", selection: $record.layoutID,
                         choices: RecordWorkspace.layoutOptions.map { LuttyChoice($0.id, "\($0.number). \($0.name)") })
-            note("The preview shows this layout with your sources in place. The take opens in Composite with it.")
+            note("The preview shows this layout with your sources in place. The layout is saved with the take.")
         }
     }
 

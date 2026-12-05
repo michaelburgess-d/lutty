@@ -118,15 +118,24 @@ public struct CompositeLayout: Codable, Hashable, Sendable {
         self.slots = slots
     }
 
-    /// Resolves each slot's normalized frame into canvas pixel coordinates, sorted by `zOrder`.
+    /// Resolves each slot's normalized frame into canvas pixel coordinates, sorted deterministically by
+    /// `zOrder` with original slot index as tiebreaker when two slots share the same `zOrder`.
     /// Circular slots always resolve to a square `CGRect` centered within the slot's fractional box
     /// so circles remain circular at any canvas aspect ratio (16:9, 9:16, 1:1).
     public func resolvedFrames(canvasWidth: Double, canvasHeight: Double) -> [(CompositeSlot, CGRect)] {
+        let orderedSlots = slots.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.zOrder != rhs.element.zOrder {
+                    return lhs.element.zOrder < rhs.element.zOrder
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+
         guard canvasWidth.isFinite, canvasHeight.isFinite, canvasWidth > 0, canvasHeight > 0 else {
-            return slots.sorted(by: { $0.zOrder < $1.zOrder }).map { ($0, .zero) }
+            return orderedSlots.map { ($0, .zero) }
         }
-        return slots
-            .sorted(by: { $0.zOrder < $1.zOrder })
+        return orderedSlots
             .map { slot in
                 let rawX = slot.frame.x * canvasWidth
                 let rawY = slot.frame.y * canvasHeight

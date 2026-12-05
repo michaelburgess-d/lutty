@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Testing
@@ -14,7 +15,10 @@ struct RecordPlanTests {
         name: "FaceTime HD Camera",
         kind: .camera,
         isDefault: true,
-        isConnected: true
+        isConnected: true,
+        activeWidth: 1920,
+        activeHeight: 1080,
+        activeFrameRate: 30
     )
 
     @Test func cameraAndMicDefaultEmbedsAudioWithoutVoiceWAV() throws {
@@ -297,14 +301,31 @@ struct RecordPlanTests {
         #expect(RecordDiskSafety.status(minutesRemaining: .infinity) == .ok)
     }
 
-    @Test func missingAttachmentsUnknownLayoutAndNilDescriptorsProduceWarnings() throws {
+    @Test func missingAttachmentsAndNilDescriptorsProduceWarningsWhileUnknownLayoutThrows() throws {
+        // Unknown layout must throw RecordPlanError.unknownLayout rather than warn.
+        let badLayoutSettings = RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            layoutID: "nonexistent-layout",
+            sessionsFolder: baseFolder,
+            name: "BadLayout"
+        )
+        #expect(throws: RecordPlanError.unknownLayout("nonexistent-layout")) {
+            try RecordPlanner.plan(
+                badLayoutSettings,
+                camera: connectedCamera,
+                screenPixelSize: nil,
+                date: fixedDate,
+                timeZone: utc
+            )
+        }
+
         let settings = RecordPlanSettings(
             cameraDeviceID: "cam-unknown",
             screen: .window(id: 77),
             backgroundPath: "/nonexistent/bg.mp4",
             contentPaths: ["/existing/slides.mp4", "/nonexistent/demo.mov"],
             copyAttachments: true,
-            layoutID: "nonexistent-layout",
+            layoutID: "presenter",
             sessionsFolder: baseFolder,
             name: "Warnings"
         )
@@ -322,13 +343,117 @@ struct RecordPlanTests {
         #expect(plan.attachments[1] == RecordPlannedAttachment(role: .content, path: "/existing/slides.mp4", exists: true, willCopy: true))
         #expect(plan.attachments[2] == RecordPlannedAttachment(role: .content, path: "/nonexistent/demo.mov", exists: false, willCopy: true))
 
-        // Expect warnings for: nil camera, nil screen, unknown layout, missing background, missing content
+        // Expect warnings for: nil camera, nil screen, missing background, missing content
         #expect(plan.warnings.contains(where: { $0.contains("1920×1080") && $0.contains("Camera") }))
         #expect(plan.warnings.contains(where: { $0.contains("1920×1080") && $0.contains("Screen") }))
-        #expect(plan.warnings.contains(where: { $0.contains("nonexistent-layout") }))
         #expect(plan.warnings.contains(where: { $0.contains("/nonexistent/bg.mp4") }))
         #expect(plan.warnings.contains(where: { $0.contains("/nonexistent/demo.mov") }))
         #expect(!plan.warnings.contains(where: { $0.contains("/existing/slides.mp4") }))
+    }
+
+    @Test func nativeCameraFormatIsUsedWithoutWarningAndMissingFormatFallsBackWithWarning() throws {
+        let native4K60 = RecordCaptureDeviceDescriptor(
+            id: "cam-4k",
+            name: "Sony 4K Cam",
+            kind: .camera,
+            isDefault: true,
+            isConnected: true,
+            activeWidth: 3840,
+            activeHeight: 2160,
+            activeFrameRate: 60
+        )
+        let settings = RecordPlanSettings(
+            cameraDeviceID: "cam-4k",
+            cameraCodec: .hevc,
+            sessionsFolder: baseFolder,
+            name: "Native Camera"
+        )
+        let nativePlan = try RecordPlanner.plan(
+            settings,
+            camera: native4K60,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+        let camFile = try #require(nativePlan.files.first)
+        #expect(camFile.width == 3840)
+        #expect(camFile.height == 2160)
+        #expect(camFile.frameRate == 60)
+        #expect(nativePlan.warnings.isEmpty)
+        #expect(camFile.estimatedBytesPerMinute == RecordPlanner.estimatedVideoBytesPerMinute(
+            width: 3840,
+            height: 2160,
+            frameRate: 60,
+            codec: .hevc
+        ))
+
+        let liveConfig = try nativePlan.liveCaptureConfiguration(createdAt: fixedDate)
+        #expect(liveConfig.camera?.width == 3840)
+        #expect(liveConfig.camera?.height == 2160)
+        #expect(liveConfig.camera?.nominalFrameRate == 60)
+
+        // Missing active format on descriptor falls back to 1920×1080@30 and emits a warning.
+        let missingFormatCamera = RecordCaptureDeviceDescriptor(
+            id: "cam-no-fmt",
+            name: "Legacy Webcam",
+            kind: .camera,
+            isDefault: false,
+            isConnected: true
+        )
+        let fallbackPlan = try RecordPlanner.plan(
+            RecordPlanSettings(cameraDeviceID: "cam-no-fmt", sessionsFolder: baseFolder, name: "Fallback"),
+            camera: missingFormatCamera,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+        let fallbackFile = try #require(fallbackPlan.files.first)
+        #expect(fallbackFile.width == RecordPlanner.defaultCameraWidth)
+        #expect(fallbackFile.height == RecordPlanner.defaultCameraHeight)
+        #expect(fallbackFile.frameRate == RecordPlanner.defaultCameraFrameRate)
+        #expect(fallbackPlan.warnings.contains(where: { $0.contains("Legacy Webcam") && $0.contains("1920×1080") }))
+
+        // Camera videoSettings omits width/height when native format matches planned size (no rescaling/stretching),
+        // and sets aspect-preserving scaling when sizes differ.
+        let nativeSettings = AVFoundationCaptureHelpers.cameraVideoSettings(
+            configWidth: 1280,
+            configHeight: 720,
+            activeFormatWidth: 1280,
+            activeFormatHeight: 720
+        )
+        #expect(nativeSettings[kCVPixelBufferWidthKey as String] == nil)
+        #expect(nativeSettings[kCVPixelBufferHeightKey as String] == nil)
+
+        let scaledSettings = AVFoundationCaptureHelpers.cameraVideoSettings(
+            configWidth: 1920,
+            configHeight: 1080,
+            activeFormatWidth: 1280,
+            activeFormatHeight: 960
+        )
+        #expect(scaledSettings[kCVPixelBufferWidthKey as String] as? Int == 1920)
+        #expect(scaledSettings[kCVPixelBufferHeightKey as String] as? Int == 1080)
+        #expect(scaledSettings[AVVideoScalingModeKey] as? String == AVVideoScalingModeResizeAspectFill)
+    }
+
+    @Test func retinaWindowNativePixelSizeAppliesBackingScale() throws {
+        let retinaDisplay = RecordScreenDisplayDescriptor(
+            displayID: 1,
+            widthPoints: 1728,
+            heightPoints: 1117,
+            pointPixelScale: 2.0,
+            isMain: true
+        )
+        let window = RecordScreenWindowDescriptor(
+            windowID: 42,
+            title: "Slides",
+            frame: CGRect(x: 100, y: 100, width: 801, height: 601)
+        )
+        let pixels = try #require(
+            RecordScreenCaptureSizing.nativePixelSize(for: window, displays: [retinaDisplay])
+        )
+        #expect(pixels.width == 1602)
+        #expect(pixels.height == 1202)
+        #expect(pixels.width % 2 == 0 && pixels.height % 2 == 0)
     }
 
     @Test func liveCaptureConfigurationMappingAndCodableRoundTrip() throws {
@@ -342,6 +467,9 @@ struct RecordPlanTests {
             screenCodec: .hevc,
             screenFrameRate: 60,
             screenFullRetina: false,
+            backgroundPath: "/tmp/bg.mp4",
+            contentPaths: ["/tmp/slides.mp4"],
+            copyAttachments: true,
             layoutID: "side-by-side",
             sessionsFolder: baseFolder,
             name: "Launch Demo"
@@ -352,7 +480,8 @@ struct RecordPlanTests {
             screenPixelSize: RecordScreenPixelSize(width: 5120, height: 2880),
             existingTakeNumbers: [1],
             date: fixedDate,
-            timeZone: utc
+            timeZone: utc,
+            fileExists: { _ in true }
         )
 
         // Codable round-trip
@@ -372,6 +501,9 @@ struct RecordPlanTests {
         #expect(config.operationTimeout == .seconds(10))
         #expect(config.cameraDeviceID == "cam-1")
         #expect(config.microphoneDeviceID == "mic-1")
+        #expect(config.layoutID == "side-by-side")
+        #expect(config.copyAttachments == true)
+        #expect(config.attachments == plan.attachments)
 
         let cam = try #require(config.camera)
         #expect(cam.codec == .proRes)

@@ -75,6 +75,9 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
     public let maxAudioGapDuration: Duration
     public let videoBufferCapacity: Int
     public let audioBufferCapacity: Int
+    public let layoutID: String?
+    public let attachments: [RecordPlannedAttachment]
+    public let copyAttachments: Bool
 
     public init(
         sessionDirectory: URL,
@@ -93,7 +96,10 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
         operationTimeout: Duration = .seconds(15),
         maxAudioGapDuration: Duration = .seconds(5),
         videoBufferCapacity: Int = 128,
-        audioBufferCapacity: Int = 256
+        audioBufferCapacity: Int = 256,
+        layoutID: String? = nil,
+        attachments: [RecordPlannedAttachment] = [],
+        copyAttachments: Bool = false
     ) {
         self.sessionDirectory = sessionDirectory
         self.name = name
@@ -112,6 +118,9 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
         self.maxAudioGapDuration = maxAudioGapDuration
         self.videoBufferCapacity = videoBufferCapacity
         self.audioBufferCapacity = audioBufferCapacity
+        self.layoutID = layoutID
+        self.attachments = attachments
+        self.copyAttachments = copyAttachments
     }
 }
 
@@ -149,6 +158,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         let meterTask: Task<Void, Never>?
         let maxObservedSampleNS: CoordinatorAtomicMaxInt64
         let driftStore: CoordinatorDriftStore
+        let initialAttachments: [RecordSessionAttachment]
+        let copyAttachments: Bool
+        var lastCueNS: Int64?
     }
 
     private let authorizer: any RecordCapturePermissionAuthorizer
@@ -240,6 +252,78 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 return recording.driftStore.snapshot()
             }
             return self.cachedDriftSnapshot
+        }
+    }
+
+    /// Returns the set of configured streams that are still actively capturing (neither faulted nor stopped).
+    /// Empty when the coordinator is not recording or when every configured stream has faulted.
+    public func liveStreams() async -> Set<RecordStreamKind> {
+        await gate.withLock {
+            guard self.lifecycle == .recording, let recording = self.activeRecording else {
+                return []
+            }
+            var live: Set<RecordStreamKind> = []
+            for pipeline in recording.pipelines where !pipeline.gate.isFaultedOrStopInitiated {
+                live.insert(pipeline.kind)
+            }
+            return live
+        }
+    }
+
+    /// Stamps a live cue on the active take's shared monotonic host clock and persists it into the
+    /// manifest checkpoint and final `session.json`. Throws if the coordinator is not currently recording.
+    @discardableResult
+    public func addCue(_ kind: RecordCueKind) async throws -> RecordCue {
+        try await gate.withLock {
+            guard self.lifecycle == .recording, var recording = self.activeRecording else {
+                throw RecordCaptureAdapterError.invalidState(
+                    "Cannot add cue while coordinator is in state '\(self.lifecycle)'."
+                )
+            }
+            switch kind {
+            case .mark, .focusNext, .redoFromHere:
+                break
+            case let .layout(number):
+                guard number >= 1 else {
+                    throw RecordCaptureAdapterError.invalidConfiguration(
+                        "Layout cue number must be at least 1, got \(number)."
+                    )
+                }
+            case let .contentStart(index):
+                guard index >= 0 else {
+                    throw RecordCaptureAdapterError.invalidConfiguration(
+                        "Content start cue index must be non-negative, got \(index)."
+                    )
+                }
+            }
+
+            let nowTime = self.hostClock.now()
+            let nowNS: Int64
+            do {
+                nowNS = try RecordClock.normalizeHostTimestamp(nowTime)
+            } catch {
+                throw RecordCaptureAdapterError.invalidTimestamp(
+                    "Host clock returned an invalid cue timestamp: \(error.localizedDescription)"
+                )
+            }
+            let originNS = recording.sink.clock.originNanoseconds
+            guard nowNS >= originNS else {
+                throw RecordCaptureAdapterError.invalidTimestamp(
+                    "Cue timestamp (\(nowNS) ns) precedes take origin (\(originNS) ns)."
+                )
+            }
+            if let lastCue = recording.lastCueNS, nowNS < lastCue {
+                throw RecordCaptureAdapterError.invalidTimestamp(
+                    "Cue timestamp (\(nowNS) ns) precedes previous cue (\(lastCue) ns)."
+                )
+            }
+
+            let cue = RecordCue(kind: kind, clockNanoseconds: nowNS)
+            try await recording.sink.appendCue(cue)
+            recording.lastCueNS = nowNS
+            recording.maxObservedSampleNS.record(nowNS)
+            self.activeRecording = recording
+            return cue
         }
     }
 
@@ -417,6 +501,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     )
                 }
 
+                let initialAttachments = Self.makeInitialSessionAttachments(from: configuration.attachments)
+
                 let writerConfig = RecordCaptureConfiguration(
                     sessionDirectory: configuration.sessionDirectory,
                     name: configuration.name,
@@ -428,7 +514,10 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     camera: resolvedCameraConfig,
                     screen: resolvedScreenConfig,
                     microphone: resolvedMicConfig,
-                    operationTimeout: configuration.operationTimeout
+                    operationTimeout: configuration.operationTimeout,
+                    layoutID: configuration.layoutID,
+                    attachments: initialAttachments,
+                    cues: []
                 )
 
                 let sink = try self.sinkFactory(writerConfig)
@@ -525,11 +614,23 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     } else {
                         cameraEmbeddedContext = nil
                     }
+                    let fallbackMicConfig: RecordCaptureAudioConfig?
+                    if resolvedMicConfig == nil, let backendMicConfig = validated.microphoneBackendConfig {
+                        fallbackMicConfig = RecordCaptureAudioConfig(
+                            sampleRate: backendMicConfig.sampleRate,
+                            channels: backendMicConfig.channels,
+                            fileName: backendMicConfig.fileName,
+                            sourceDevice: backend.resolvedDeviceMetadata ?? backendMicConfig.sourceDevice
+                        )
+                    } else {
+                        fallbackMicConfig = nil
+                    }
                     let consumer = Self.launchMicrophoneConsumer(
                         stream: stream,
                         eventGate: eventGate,
                         backend: backend,
                         standaloneAudioConfig: resolvedMicConfig,
+                        fallbackAudioConfig: fallbackMicConfig,
                         cameraEmbeddedContext: cameraEmbeddedContext,
                         sink: sink,
                         operationTimeout: configuration.operationTimeout,
@@ -579,7 +680,10 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     meterContinuation: meterContinuation,
                     meterTask: meterTask,
                     maxObservedSampleNS: maxObservedSampleNS,
-                    driftStore: driftStore
+                    driftStore: driftStore,
+                    initialAttachments: initialAttachments,
+                    copyAttachments: configuration.copyAttachments,
+                    lastCueNS: nil
                 )
                 self.lifecycle = .recording
             } catch {
@@ -702,7 +806,17 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 throw timeoutError
             }
 
-            // 6. Guard stopTime so it never precedes origin or the highest observed sample timestamp.
+            // 6. Copy attachments into <take>/attachments/ during finalise when requested,
+            // recording per-file copyError without failing the take.
+            if recording.copyAttachments, !recording.initialAttachments.isEmpty {
+                let copied = Self.copyAttachmentsIntoTake(
+                    recording.initialAttachments,
+                    takeDirectory: recording.sink.takeDirectory
+                )
+                try? await recording.sink.updateAttachments(copied)
+            }
+
+            // 7. Guard stopTime so it never precedes origin or the highest observed sample/cue timestamp.
             let candidateStop = self.hostClock.now()
             let minStopNS = max(
                 recording.sink.clock.originNanoseconds,
@@ -715,7 +829,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 safeStopTime = nil
             }
 
-            // 7. Finalize sink; abandon on error so exclusive take ownership is always released.
+            // 8. Finalize sink; abandon on error so exclusive take ownership is always released.
             do {
                 let session = try await recording.sink.finish(at: safeStopTime, interruption: interruption)
                 self.cachedFinalSession = session
@@ -874,6 +988,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         eventGate: CoordinatorEventGate,
         backend: any RecordCaptureStreamBackend,
         standaloneAudioConfig: RecordCaptureAudioConfig?,
+        fallbackAudioConfig: RecordCaptureAudioConfig?,
         cameraEmbeddedContext: CameraEmbeddedAudioContext?,
         sink: any RecordCaptureSampleSink,
         operationTimeout: Duration,
@@ -887,6 +1002,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
             let maxSilenceChunkFrames: Int64 = 16_384
             var lastIncomingHostNS: Int64?
             var lastIncomingHostTime: CMTime?
+            var activeStandaloneAudioConfig = standaloneAudioConfig
             var wavFirstHostNS: Int64?
             var wavLastHostNS: Int64?
             var wavWrittenFrames: Int64 = 0
@@ -924,7 +1040,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
 
                 driftTracker?.record(sourceTime: presentationTime, hostTime: hostTime)
 
-                if let audioConfig = standaloneAudioConfig {
+                if let audioConfig = activeStandaloneAudioConfig {
                     if let startNS = wavFirstHostNS, let prevNS = wavLastHostNS, let format = wavProcessingFormat {
                         do {
                             let observedSpan = try RecordClock.offsetNanoseconds(from: startNS, to: hostNS)
@@ -1105,12 +1221,17 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         }
                     } catch {
                         cameraEmbeddedActive = false
+                        let takeAlreadyClosed: Bool
                         let cameraAlreadyStopped: Bool
                         switch error {
-                        case RecordCaptureWriterError.streamNotAcceptingSamples(stream: .camera, status: _),
-                             RecordCaptureWriterError.takeAlreadyClosed:
+                        case RecordCaptureWriterError.takeAlreadyClosed:
+                            takeAlreadyClosed = true
+                            cameraAlreadyStopped = true
+                        case RecordCaptureWriterError.streamNotAcceptingSamples(stream: .camera, status: _):
+                            takeAlreadyClosed = false
                             cameraAlreadyStopped = true
                         default:
+                            takeAlreadyClosed = false
                             cameraAlreadyStopped = false
                         }
                         if !cameraAlreadyStopped {
@@ -1126,6 +1247,50 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                                     operationTimeout: operationTimeout,
                                     onStreamFault: onStreamFault
                                 )
+                            }
+                        }
+
+                        // If no standalone voice.wav is active yet and camera.mov can no longer carry
+                        // microphone audio, fall back to a standalone voice.wav started at this buffer's
+                        // host timestamp. If fallback fails, fault and stop the microphone backend so
+                        // audio is never silently discarded.
+                        if activeStandaloneAudioConfig == nil {
+                            if takeAlreadyClosed {
+                                return
+                            }
+                            var fallbackRegistered = false
+                            do {
+                                guard let fallbackConfig = fallbackAudioConfig else {
+                                    throw RecordCaptureWriterError.streamNotConfigured(.microphone)
+                                }
+                                try await sink.enableStandaloneMicrophone(fallbackConfig)
+                                fallbackRegistered = true
+                                try await sink.appendAudio(
+                                    RecordCaptureAudioSample(buffer: buffer, presentationTime: hostTime)
+                                )
+                                activeStandaloneAudioConfig = fallbackConfig
+                                wavFirstHostNS = hostNS
+                                wavLastHostNS = hostNS
+                                wavWrittenFrames = incomingFrames
+                                wavProcessingFormat = buffer.format
+                                maxObservedSampleNS.record(hostNS)
+                            } catch let fallbackError {
+                                eventGate.closeNormally()
+                                if eventGate.tryClaimFaultStop() {
+                                    let detail = "Camera audio sink ended and voice.wav fallback failed: \(fallbackError.localizedDescription)"
+                                    await handleStreamFault(
+                                        kind: .microphone,
+                                        reason: .writerFailed,
+                                        hostTime: hostTime,
+                                        detail: detail,
+                                        backend: backend,
+                                        sink: sink,
+                                        shouldInterruptSink: fallbackRegistered,
+                                        operationTimeout: operationTimeout,
+                                        onStreamFault: onStreamFault
+                                    )
+                                }
+                                return
                             }
                         }
                     }
@@ -1144,7 +1309,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         detail: fault.detail,
                         backend: backend,
                         sink: sink,
-                        shouldInterruptSink: standaloneAudioConfig != nil,
+                        shouldInterruptSink: activeStandaloneAudioConfig != nil,
                         operationTimeout: operationTimeout,
                         onStreamFault: onStreamFault
                     )
@@ -1661,6 +1826,152 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     "\(kind.rawValue) embedded audio cannot mark itself as duplicateOf."
                 )
             }
+        }
+    }
+
+    // MARK: - Attachment Reference & Finalise-Time Copy Helpers
+
+    private static func makeInitialSessionAttachments(
+        from planned: [RecordPlannedAttachment]
+    ) -> [RecordSessionAttachment] {
+        var backgroundIndex = 0
+        var contentIndex = 0
+        var result: [RecordSessionAttachment] = []
+        result.reserveCapacity(planned.count)
+        for item in planned {
+            let trimmed = item.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+                continue
+            }
+            let idx: Int
+            switch item.role {
+            case .background:
+                idx = backgroundIndex
+                backgroundIndex += 1
+            case .content:
+                idx = contentIndex
+                contentIndex += 1
+            }
+            result.append(
+                RecordSessionAttachment(
+                    role: item.role,
+                    index: idx,
+                    originalPath: trimmed,
+                    copiedFileName: nil,
+                    copyError: nil
+                )
+            )
+        }
+        return result
+    }
+
+    private static func copyAttachmentsIntoTake(
+        _ attachments: [RecordSessionAttachment],
+        takeDirectory: URL
+    ) -> [RecordSessionAttachment] {
+        let manager = FileManager.default
+        let attachmentsDir = takeDirectory.appendingPathComponent("attachments", isDirectory: true)
+        do {
+            try manager.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
+        } catch {
+            let message = "Failed to create attachments directory: \(error.localizedDescription)"
+            return attachments.map { item in
+                RecordSessionAttachment(
+                    role: item.role,
+                    index: item.index,
+                    originalPath: item.originalPath,
+                    copiedFileName: nil,
+                    copyError: message
+                )
+            }
+        }
+
+        var usedNames: Set<String> = []
+        return attachments.map { item in
+            let sourceURL = URL(fileURLWithPath: item.originalPath)
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory) else {
+                return RecordSessionAttachment(
+                    role: item.role,
+                    index: item.index,
+                    originalPath: item.originalPath,
+                    copiedFileName: nil,
+                    copyError: "Attachment file not found: \(item.originalPath)"
+                )
+            }
+            guard !isDirectory.boolValue else {
+                return RecordSessionAttachment(
+                    role: item.role,
+                    index: item.index,
+                    originalPath: item.originalPath,
+                    copiedFileName: nil,
+                    copyError: "Attachment path is a directory, not a file: \(item.originalPath)"
+                )
+            }
+
+            let leaf = uniqueAttachmentFileName(
+                for: sourceURL,
+                in: attachmentsDir,
+                usedLowercasedNames: &usedNames
+            )
+            let destURL = attachmentsDir.appendingPathComponent(leaf, isDirectory: false)
+            do {
+                try manager.copyItem(at: sourceURL, to: destURL)
+                return RecordSessionAttachment(
+                    role: item.role,
+                    index: item.index,
+                    originalPath: item.originalPath,
+                    copiedFileName: "attachments/\(leaf)",
+                    copyError: nil
+                )
+            } catch {
+                return RecordSessionAttachment(
+                    role: item.role,
+                    index: item.index,
+                    originalPath: item.originalPath,
+                    copiedFileName: nil,
+                    copyError: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private static func uniqueAttachmentFileName(
+        for sourceURL: URL,
+        in attachmentsDir: URL,
+        usedLowercasedNames: inout Set<String>
+    ) -> String {
+        let rawName = sourceURL.lastPathComponent
+        let sanitized = String(rawName.unicodeScalars.map { scalar -> Character in
+            if scalar.value < 0x20 || scalar.value == 0x7F
+                || scalar == "/" || scalar == "\\" || scalar == ":" {
+                return "_"
+            }
+            return Character(scalar)
+        })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .drop(while: { $0 == "." })
+        let baseSafe = sanitized.isEmpty ? "attachment" : String(sanitized)
+        let safeURL = URL(fileURLWithPath: baseSafe)
+        let rawExt = safeURL.pathExtension
+        let rawStem = rawExt.isEmpty ? baseSafe : safeURL.deletingPathExtension().lastPathComponent
+        let stem = rawStem.isEmpty ? "attachment" : rawStem
+
+        var counter = 1
+        while true {
+            let candidateStem = counter == 1 ? stem : "\(stem)-\(counter)"
+            let candidate = rawExt.isEmpty ? candidateStem : "\(candidateStem).\(rawExt)"
+            let lower = candidate.lowercased()
+            let destPath = attachmentsDir.appendingPathComponent(candidate, isDirectory: false).path
+            let isValidName = (try? RecordSessionPath.validateLocalFileName(candidate)) != nil
+            if isValidName,
+               !usedLowercasedNames.contains(lower),
+               !FileManager.default.fileExists(atPath: destPath) {
+                usedLowercasedNames.insert(lower)
+                return candidate
+            }
+            counter += 1
         }
     }
 

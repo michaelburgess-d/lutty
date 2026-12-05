@@ -14,6 +14,9 @@ public protocol RecordCaptureSampleSink: AnyObject, Sendable {
     func appendVideo(_ sample: RecordCaptureVideoSample, to kind: RecordStreamKind) async throws
     func appendAudio(_ sample: RecordCaptureAudioSample) async throws
     func appendEmbeddedAudio(_ sample: RecordCaptureAudioSample, to kind: RecordStreamKind) async throws
+    func enableStandaloneMicrophone(_ config: RecordCaptureAudioConfig) async throws
+    func appendCue(_ cue: RecordCue) async throws
+    func updateAttachments(_ attachments: [RecordSessionAttachment]) async throws
     func interruptStream(
         _ kind: RecordStreamKind,
         reason: RecordInterruptionReason,
@@ -35,6 +38,14 @@ public extension RecordCaptureSampleSink {
             detail: "Embedded audio is not supported by this capture sample sink."
         )
     }
+
+    func enableStandaloneMicrophone(_ config: RecordCaptureAudioConfig) async throws {
+        throw RecordCaptureWriterError.streamNotConfigured(.microphone)
+    }
+
+    func appendCue(_ cue: RecordCue) async throws {}
+
+    func updateAttachments(_ attachments: [RecordSessionAttachment]) async throws {}
 
     func interruptStream(
         _ kind: RecordStreamKind,
@@ -1607,11 +1618,6 @@ internal final class AVFoundationCameraCaptureBackend: RecordCaptureStreamBacken
 
             let output = AVCaptureVideoDataOutput()
             output.alwaysDiscardsLateVideoFrames = true
-            output.videoSettings = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: self.config.width,
-                kCVPixelBufferHeightKey as String: self.config.height,
-            ]
             guard captureSession.canAddOutput(output) else {
                 captureSession.commitConfiguration()
                 throw RecordCaptureAdapterError.deviceSetupFailed(
@@ -1621,6 +1627,26 @@ internal final class AVFoundationCameraCaptureBackend: RecordCaptureStreamBacken
             }
             captureSession.addOutput(output)
             captureSession.commitConfiguration()
+
+            // Prefer the device's native format matching the planned size without rescaling or stretching.
+            var activeDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            if Int(activeDims.width) != self.config.width || Int(activeDims.height) != self.config.height,
+               let matchingFormat = device.formats.first(where: { format in
+                   let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                   return Int(dims.width) == self.config.width && Int(dims.height) == self.config.height
+               }) {
+                if (try? device.lockForConfiguration()) != nil {
+                    device.activeFormat = matchingFormat
+                    device.unlockForConfiguration()
+                    activeDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+                }
+            }
+            output.videoSettings = AVFoundationCaptureHelpers.cameraVideoSettings(
+                configWidth: self.config.width,
+                configHeight: self.config.height,
+                activeFormatWidth: activeDims.width > 0 ? Int(activeDims.width) : nil,
+                activeFormatHeight: activeDims.height > 0 ? Int(activeDims.height) : nil
+            )
 
             let bridge = VideoSampleDelegateBridge(session: captureSession, onEvent: onEvent)
             output.setSampleBufferDelegate(bridge, queue: self.outputQueue)
@@ -2297,7 +2323,29 @@ private final class AudioSampleDelegateBridge: NSObject, AVCaptureAudioDataOutpu
 
 // MARK: - Internal AVFoundation Helpers
 
-private enum AVFoundationCaptureHelpers {
+internal enum AVFoundationCaptureHelpers {
+    /// Builds `AVCaptureVideoDataOutput.videoSettings` for camera capture.
+    /// When the camera's active format already matches `(configWidth, configHeight)`, omits width and height keys
+    /// so AVFoundation delivers native-size buffers with zero rescaling or aspect-ratio stretching.
+    /// When a different size is requested, uses `AVVideoScalingModeResizeAspectFill` to prevent stretching.
+    static func cameraVideoSettings(
+        configWidth: Int,
+        configHeight: Int,
+        activeFormatWidth: Int?,
+        activeFormatHeight: Int?
+    ) -> [String: Any] {
+        if activeFormatWidth == configWidth && activeFormatHeight == configHeight {
+            return [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ]
+        }
+        return [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: configWidth,
+            kCVPixelBufferHeightKey as String: configHeight,
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
+        ]
+    }
     static func convertToHostTime(_ rawPTS: CMTime, sourceClock: CMClock?) -> CMTime? {
         if let sourceClock {
             return try? RecordCaptureCMClockMapper(sourceClock: sourceClock).convertToHostTime(rawPTS)

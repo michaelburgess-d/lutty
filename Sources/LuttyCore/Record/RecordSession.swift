@@ -696,10 +696,106 @@ public enum RecordTakeNaming {
     }
 }
 
-/// Lean v1 `session.json` manifest contract for Capture take identity, monotonic host-clock nanoseconds,
-/// optional camera/microphone/screen writer metadata, and checkpoint/recovery state.
+/// External media attachment (background or content file) persisted in a Capture take manifest.
+public struct RecordSessionAttachment: Codable, Equatable, Hashable, Sendable {
+    public let role: RecordAttachmentRole
+    public let index: Int
+    public let originalPath: String
+    /// Relative path inside the take directory when copied (e.g. `"attachments/beach.mp4"`), or `nil`.
+    public let copiedFileName: String?
+    /// Per-file error recorded if copying into the take folder failed, without failing the take.
+    public let copyError: String?
+
+    public init(
+        role: RecordAttachmentRole,
+        index: Int,
+        originalPath: String,
+        copiedFileName: String? = nil,
+        copyError: String? = nil
+    ) {
+        self.role = role
+        self.index = index
+        self.originalPath = originalPath
+        self.copiedFileName = copiedFileName
+        self.copyError = copyError
+    }
+}
+
+/// Kind of live cue recorded during a Capture take.
+public enum RecordCueKind: Codable, Hashable, Sendable {
+    case mark
+    case layout(number: Int)
+    case focusNext
+    case contentStart(index: Int)
+    case redoFromHere
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case number
+        case index
+    }
+
+    private enum KindTag: String, Codable {
+        case mark
+        case layout
+        case focusNext = "focus-next"
+        case contentStart = "content-start"
+        case redoFromHere = "redo-from-here"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let tag = try container.decode(KindTag.self, forKey: .kind)
+        switch tag {
+        case .mark:
+            self = .mark
+        case .layout:
+            let number = try container.decode(Int.self, forKey: .number)
+            self = .layout(number: number)
+        case .focusNext:
+            self = .focusNext
+        case .contentStart:
+            let index = try container.decode(Int.self, forKey: .index)
+            self = .contentStart(index: index)
+        case .redoFromHere:
+            self = .redoFromHere
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .mark:
+            try container.encode(KindTag.mark, forKey: .kind)
+        case let .layout(number):
+            try container.encode(KindTag.layout, forKey: .kind)
+            try container.encode(number, forKey: .number)
+        case .focusNext:
+            try container.encode(KindTag.focusNext, forKey: .kind)
+        case let .contentStart(index):
+            try container.encode(KindTag.contentStart, forKey: .kind)
+            try container.encode(index, forKey: .index)
+        case .redoFromHere:
+            try container.encode(KindTag.redoFromHere, forKey: .kind)
+        }
+    }
+}
+
+/// Live cue stamped on the take's shared monotonic host clock.
+public struct RecordCue: Codable, Equatable, Hashable, Sendable {
+    public let kind: RecordCueKind
+    public let clockNanoseconds: Int64
+
+    public init(kind: RecordCueKind, clockNanoseconds: Int64) {
+        self.kind = kind
+        self.clockNanoseconds = clockNanoseconds
+    }
+}
+
+/// Lean `session.json` manifest contract for Capture take identity, monotonic host-clock nanoseconds,
+/// optional camera/microphone/screen writer metadata, layout, attachments, cues, and checkpoint/recovery state.
 public struct RecordSession: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
     public static let supportedVersions = 1...currentVersion
     public static let manifestFileName = "session.json"
     public static let maxManifestBytes = 1024 * 1024
@@ -716,6 +812,12 @@ public struct RecordSession: Codable, Equatable, Sendable {
     public let clock: RecordClock
     public let streams: RecordStreams
     public let interruption: RecordInterruption?
+    /// Chosen starting Composite layout identifier, if specified.
+    public let layoutID: String?
+    /// External background and content media attached to the take.
+    public let attachments: [RecordSessionAttachment]
+    /// Live cues logged on the shared monotonic host clock during recording.
+    public let cues: [RecordCue]
 
     public init(version: Int = RecordSession.currentVersion,
                 id: UUID = UUID(),
@@ -725,7 +827,10 @@ public struct RecordSession: Codable, Equatable, Sendable {
                 status: RecordTakeStatus,
                 clock: RecordClock,
                 streams: RecordStreams,
-                interruption: RecordInterruption? = nil) throws {
+                interruption: RecordInterruption? = nil,
+                layoutID: String? = nil,
+                attachments: [RecordSessionAttachment] = [],
+                cues: [RecordCue] = []) throws {
         self.version = version
         self.id = id
         self.name = name
@@ -735,11 +840,15 @@ public struct RecordSession: Codable, Equatable, Sendable {
         self.clock = clock
         self.streams = streams
         self.interruption = interruption
+        self.layoutID = layoutID
+        self.attachments = attachments
+        self.cues = cues
         try validate()
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, id, name, takeNumber, createdAt, status, clock, streams, interruption
+        case layoutID, attachments, cues
     }
 
     public init(from decoder: Decoder) throws {
@@ -761,6 +870,9 @@ public struct RecordSession: Codable, Equatable, Sendable {
         clock = try container.decode(RecordClock.self, forKey: .clock)
         streams = try container.decode(RecordStreams.self, forKey: .streams)
         interruption = try container.decodeIfPresent(RecordInterruption.self, forKey: .interruption)
+        layoutID = try container.decodeIfPresent(String.self, forKey: .layoutID)
+        attachments = try container.decodeIfPresent([RecordSessionAttachment].self, forKey: .attachments) ?? []
+        cues = try container.decodeIfPresent([RecordCue].self, forKey: .cues) ?? []
         try validate()
     }
 
@@ -778,6 +890,13 @@ public struct RecordSession: Codable, Equatable, Sendable {
         try container.encode(clock, forKey: .clock)
         try container.encode(streams, forKey: .streams)
         try container.encodeIfPresent(interruption, forKey: .interruption)
+        try container.encodeIfPresent(layoutID, forKey: .layoutID)
+        if version >= 2 || !attachments.isEmpty {
+            try container.encode(attachments, forKey: .attachments)
+        }
+        if version >= 2 || !cues.isEmpty {
+            try container.encode(cues, forKey: .cues)
+        }
     }
 
     // MARK: - Validation
@@ -804,6 +923,14 @@ public struct RecordSession: Codable, Equatable, Sendable {
         if let interruption {
             try validateInterruption(interruption, context: "session")
         }
+        if let layoutID {
+            guard !layoutID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !RecordSessionPath.containsControlCharacters(layoutID) else {
+                throw RecordSessionError.validationFailed("Session layoutID must be non-empty without control characters.")
+            }
+        }
+        try validateAttachments()
+        try validateCues()
         guard !streams.isEmpty else {
             throw RecordSessionError.validationFailed(
                 "A capture session must configure at least one stream (camera, microphone, or screen)."
@@ -1198,6 +1325,85 @@ public struct RecordSession: Codable, Equatable, Sendable {
             }
         } else if expectedKind == .microphone, stream.writerOutcome == .finalized {
             throw RecordSessionError.validationFailed("Finalized microphone stream must include audio metadata.")
+        }
+    }
+
+    private func validateAttachments() throws {
+        var copiedFileNames: Set<String> = []
+        for attachment in attachments {
+            guard attachment.index >= 0 else {
+                throw RecordSessionError.validationFailed(
+                    "Attachment index must be non-negative, got \(attachment.index)."
+                )
+            }
+            guard !attachment.originalPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !RecordSessionPath.containsControlCharacters(attachment.originalPath) else {
+                throw RecordSessionError.validationFailed(
+                    "Attachment originalPath must be non-empty without control characters."
+                )
+            }
+            if let copiedFileName = attachment.copiedFileName {
+                let prefix = "attachments/"
+                guard copiedFileName.hasPrefix(prefix) else {
+                    throw RecordSessionError.invalidPath(
+                        "Copied attachment path '\(copiedFileName)' must stay inside 'attachments/'."
+                    )
+                }
+                let leaf = String(copiedFileName.dropFirst(prefix.count))
+                _ = try RecordSessionPath.validateLocalFileName(leaf)
+                let key = copiedFileName.lowercased()
+                guard copiedFileNames.insert(key).inserted else {
+                    throw RecordSessionError.invalidPath(
+                        "Duplicate copied attachment path '\(copiedFileName)' in manifest."
+                    )
+                }
+            }
+        }
+    }
+
+    private func validateCues() throws {
+        var previousClockNS: Int64?
+        for cue in cues {
+            guard cue.clockNanoseconds >= 0 else {
+                throw RecordSessionError.validationFailed(
+                    "Cue clockNanoseconds must be non-negative."
+                )
+            }
+            guard cue.clockNanoseconds >= clock.originNanoseconds else {
+                throw RecordSessionError.validationFailed(
+                    "Cue clockNanoseconds (\(cue.clockNanoseconds)) precedes clock.originNanoseconds (\(clock.originNanoseconds))."
+                )
+            }
+            if let endNanoseconds = clock.endNanoseconds {
+                guard cue.clockNanoseconds <= endNanoseconds else {
+                    throw RecordSessionError.validationFailed(
+                        "Cue clockNanoseconds (\(cue.clockNanoseconds)) exceeds clock.endNanoseconds (\(endNanoseconds))."
+                    )
+                }
+            }
+            _ = try RecordClock.offsetNanoseconds(from: clock.originNanoseconds, to: cue.clockNanoseconds)
+            if let previous = previousClockNS, cue.clockNanoseconds < previous {
+                throw RecordSessionError.validationFailed(
+                    "Cues must be sorted in non-decreasing clockNanoseconds order (\(cue.clockNanoseconds) < \(previous))."
+                )
+            }
+            switch cue.kind {
+            case .mark, .focusNext, .redoFromHere:
+                break
+            case let .layout(number):
+                guard number >= 1 else {
+                    throw RecordSessionError.validationFailed(
+                        "Layout cue number must be at least 1, got \(number)."
+                    )
+                }
+            case let .contentStart(index):
+                guard index >= 0 else {
+                    throw RecordSessionError.validationFailed(
+                        "Content start cue index must be non-negative, got \(index)."
+                    )
+                }
+            }
+            previousClockNS = cue.clockNanoseconds
         }
     }
 

@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreMedia
+import Darwin
 import Foundation
 import LuttyCore
 
@@ -89,6 +90,9 @@ enum RecordCommands {
         ]
         if let modelID = descriptor.modelID { entry["modelID"] = modelID }
         if let manufacturer = descriptor.manufacturer { entry["manufacturer"] = manufacturer }
+        if let activeWidth = descriptor.activeWidth { entry["activeWidth"] = activeWidth }
+        if let activeHeight = descriptor.activeHeight { entry["activeHeight"] = activeHeight }
+        if let activeFrameRate = descriptor.activeFrameRate { entry["activeFrameRate"] = activeFrameRate }
         return entry
     }
 
@@ -136,6 +140,9 @@ enum RecordCommands {
         ]
         if let modelID = descriptor.modelID { entry["modelID"] = modelID }
         if let manufacturer = descriptor.manufacturer { entry["manufacturer"] = manufacturer }
+        if let activeWidth = descriptor.activeWidth { entry["activeWidth"] = activeWidth }
+        if let activeHeight = descriptor.activeHeight { entry["activeHeight"] = activeHeight }
+        if let activeFrameRate = descriptor.activeFrameRate { entry["activeFrameRate"] = activeFrameRate }
         return entry
     }
 
@@ -162,6 +169,10 @@ enum RecordCommands {
                 "width": Int(window.frame.width.rounded()),
                 "height": Int(window.frame.height.rounded()),
             ]
+            if let nativePixels = RecordScreenCaptureSizing.nativePixelSize(for: window, displays: targets.displays) {
+                row["pixelWidth"] = nativePixels.width
+                row["pixelHeight"] = nativePixels.height
+            }
             if let title = window.title { row["title"] = title }
             if let ownerName = window.ownerName { row["ownerName"] = ownerName }
             if let bundleID = window.ownerBundleIdentifier { row["ownerBundleIdentifier"] = bundleID }
@@ -191,12 +202,33 @@ enum RecordCommands {
 
     // MARK: - record run
 
+    private enum RunStopReason: Sendable {
+        case durationCompleted
+        case signal(Int32)
+        case allStreamsFaulted(RecordStreamKind, RecordInterruption)
+        case diskSpaceLow(Double)
+    }
+
     private static func recordRun(_ command: Invocation) async throws -> Any {
         guard let rawDuration = command["duration"] else {
             throw CLIError.usage("--duration SECONDS is required.")
         }
         let duration = try command.number(rawDuration, in: 0.1...86_400, label: "duration")
         let (plan, metadata) = try await buildPlan(command)
+
+        if let initialFreeBytes = freeDiskBytes(near: plan.sessionFolder) {
+            let initialMinutes = plan.recordingMinutesRemaining(freeBytes: initialFreeBytes)
+            if RecordDiskSafety.status(minutesRemaining: initialMinutes) == .stop {
+                throw CLIError.failed(
+                    "E_RECORD",
+                    String(
+                        format: "Not enough free disk space to start recording (%.2f min remaining; minimum is %.1f min).",
+                        initialMinutes,
+                        RecordDiskSafety.stopMinutes
+                    )
+                )
+            }
+        }
 
         let config: RecordLiveCaptureConfiguration
         do {
@@ -211,9 +243,56 @@ enum RecordCommands {
             throw CLIError.usage(error.localizedDescription)
         }
 
+        let sleepActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+            reason: "Lutty CLI is recording"
+        )
+        defer { ProcessInfo.processInfo.endActivity(sleepActivity) }
+
+        let (stopStream, stopContinuation) = AsyncStream<RunStopReason>.makeStream(
+            bufferingPolicy: .bufferingOldest(16)
+        )
+        var interrupts: [(Int32, sigaction, DispatchSourceSignal)] = []
+        defer {
+            stopContinuation.finish()
+            for (number, previous, source) in interrupts.reversed() {
+                source.cancel()
+                var previous = previous
+                sigaction(number, &previous, nil)
+            }
+        }
+        for number in [SIGINT, SIGTERM] {
+            var previous = sigaction()
+            var ignored = sigaction()
+            ignored.__sigaction_u.__sa_handler = SIG_IGN
+            sigemptyset(&ignored.sa_mask)
+            guard sigaction(number, &ignored, &previous) == 0 else {
+                throw CLIError.failed("E_RECORD", "Could not install signal handler for signal \(number) (errno \(errno)).")
+            }
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler {
+                stopContinuation.yield(.signal(number))
+            }
+            interrupts.append((number, previous, source))
+            await withCheckedContinuation { (registered: CheckedContinuation<Void, Never>) in
+                source.setRegistrationHandler { registered.resume() }
+                source.resume()
+            }
+        }
+
         let coordinator = RecordLiveCaptureCoordinator()
         do {
-            try await coordinator.start(configuration: config)
+            try await coordinator.start(
+                configuration: config,
+                onStreamFault: { stream, interruption in
+                    Task {
+                        let remaining = await coordinator.liveStreams()
+                        if remaining.isEmpty {
+                            stopContinuation.yield(.allStreamsFaulted(stream, interruption))
+                        }
+                    }
+                }
+            )
         } catch let error as RecordCaptureAdapterError {
             throw mapCaptureError(error)
         } catch let error as RecordSessionError {
@@ -222,21 +301,107 @@ enum RecordCommands {
             throw CLIError.failed("E_RECORD", error.localizedDescription)
         }
 
-        do {
-            try await Task.sleep(for: .seconds(duration))
-        } catch {
-            await coordinator.cancel()
-            throw CLIError.failed("E_RECORD", "Recording was cancelled before completion.")
+        let monitorURL = await coordinator.activeTakeDirectory() ?? plan.sessionFolder
+        let timerTask = Task<Void, Never> {
+            do {
+                try await Task.sleep(for: .seconds(duration))
+                stopContinuation.yield(.durationCompleted)
+            } catch {
+                // Cancelled when recording stops early.
+            }
+        }
+        let diskMonitorTask = Task<Void, Never> {
+            while !Task.isCancelled {
+                if let freeBytes = freeDiskBytes(near: monitorURL) {
+                    let minutesLeft = plan.recordingMinutesRemaining(freeBytes: freeBytes)
+                    if RecordDiskSafety.status(minutesRemaining: minutesLeft) == .stop {
+                        stopContinuation.yield(.diskSpaceLow(minutesLeft))
+                        return
+                    }
+                }
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
+            }
+        }
+        defer {
+            timerTask.cancel()
+            diskMonitorTask.cancel()
         }
 
-        do {
-            let session = try await coordinator.stop()
-            return try sessionJSON(session)
-        } catch let error as RecordCaptureAdapterError {
-            throw mapCaptureError(error)
-        } catch {
-            throw CLIError.failed("E_RECORD", error.localizedDescription)
+        var iterator = stopStream.makeAsyncIterator()
+        guard let reason = await iterator.next() else {
+            await coordinator.cancel()
+            throw CLIError.failed("E_CANCELLED", "Recording was cancelled before completion.")
         }
+
+        switch reason {
+        case .durationCompleted:
+            do {
+                let session = try await coordinator.stop()
+                return try sessionJSON(session)
+            } catch let error as RecordCaptureAdapterError {
+                throw mapCaptureError(error)
+            } catch {
+                throw CLIError.failed("E_RECORD", error.localizedDescription)
+            }
+
+        case let .signal(number):
+            let signalName = number == SIGINT ? "SIGINT" : "SIGTERM"
+            let interruption = RecordInterruption(
+                reason: number == SIGINT ? .userCancelled : .processTerminated,
+                detail: "Recording stopped cleanly on \(signalName)."
+            )
+            do {
+                let session = try await coordinator.stop(interruption: interruption)
+                return try sessionJSON(session)
+            } catch let error as RecordCaptureAdapterError {
+                throw mapCaptureError(error)
+            } catch {
+                throw CLIError.failed("E_RECORD", error.localizedDescription)
+            }
+
+        case let .diskSpaceLow(minutesRemaining):
+            let interruption = RecordInterruption(
+                reason: .diskSpaceLow,
+                detail: String(
+                    format: "Free disk space dropped to %.2f min remaining (threshold %.1f min).",
+                    minutesRemaining,
+                    RecordDiskSafety.stopMinutes
+                )
+            )
+            do {
+                let session = try await coordinator.stop(interruption: interruption)
+                return try sessionJSON(session)
+            } catch let error as RecordCaptureAdapterError {
+                throw mapCaptureError(error)
+            } catch {
+                throw CLIError.failed("E_RECORD", error.localizedDescription)
+            }
+
+        case let .allStreamsFaulted(lastStream, lastInterruption):
+            let detail = "All capture streams faulted (last: \(lastStream.rawValue)): \(lastInterruption.detail ?? lastInterruption.reason.rawValue)"
+            let interruption = RecordInterruption(reason: lastInterruption.reason, detail: detail)
+            _ = try? await coordinator.stop(interruption: interruption)
+            throw CLIError.failed("E_RECORD", detail)
+        }
+    }
+
+    private static func freeDiskBytes(near folder: URL) -> Int64? {
+        var url = folder
+        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 {
+            url = url.deletingLastPathComponent()
+        }
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let standard = values?.volumeAvailableCapacity {
+            return Int64(standard)
+        }
+        return nil
     }
 
     // MARK: - record session show
@@ -249,7 +414,12 @@ enum RecordCommands {
         do {
             inspection = try RecordSession.inspect(takeDirectory: folderURL)
         } catch let error as RecordSessionError {
-            throw CLIError.failed("E_INVALID", error.localizedDescription)
+            switch error {
+            case .ioFailed:
+                throw CLIError.failed("E_IO", error.localizedDescription)
+            default:
+                throw CLIError.failed("E_INVALID", error.localizedDescription)
+            }
         } catch {
             throw CLIError.failed("E_INVALID", error.localizedDescription)
         }
@@ -275,17 +445,24 @@ enum RecordCommands {
             item.stream.fileName == nil || item.hasReadableRegularFile
         }
 
+        var validation: [String: Any] = [
+            "valid": true,
+            "version": inspection.session.version,
+            "status": inspection.session.status.rawValue,
+            "streamCount": inspection.streams.count,
+            "attachmentCount": inspection.session.attachments.count,
+            "cueCount": inspection.session.cues.count,
+            "allDeclaredFilesReadable": allDeclaredFilesReadable,
+            "streams": streamSummaries,
+        ]
+        if let layoutID = inspection.session.layoutID {
+            validation["layoutID"] = layoutID
+        }
+
         return [
             "folder": folderURL.path,
             "manifest": try sessionJSON(inspection.session),
-            "validation": [
-                "valid": true,
-                "version": inspection.session.version,
-                "status": inspection.session.status.rawValue,
-                "streamCount": inspection.streams.count,
-                "allDeclaredFilesReadable": allDeclaredFilesReadable,
-                "streams": streamSummaries,
-            ],
+            "validation": validation,
         ]
     }
 
@@ -340,11 +517,10 @@ enum RecordCommands {
                     case let .display(id):
                         screenPixelSize = targets.display(withID: CGDirectDisplayID(id))?.nativePixelSize
                     case let .window(id):
-                        if let window = targets.window(withID: CGWindowID(id)),
-                           window.frame.width > 0, window.frame.height > 0 {
-                            screenPixelSize = RecordScreenPixelSize(
-                                width: max(2, Int(window.frame.width.rounded())),
-                                height: max(2, Int(window.frame.height.rounded()))
+                        if let window = targets.window(withID: CGWindowID(id)) {
+                            screenPixelSize = RecordScreenCaptureSizing.nativePixelSize(
+                                for: window,
+                                displays: targets.displays
                             )
                         }
                     case .application:

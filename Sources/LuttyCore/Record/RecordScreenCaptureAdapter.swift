@@ -357,6 +357,27 @@ public enum RecordScreenCaptureSizing {
             height: roundEven(scaledHeight)
         )
     }
+
+    /// Resolves the native (uncapped) even pixel dimensions for a discovered window using the backing scale
+    /// of the display whose CoreGraphics bounds intersect `window.frame` (falling back to the main display's
+    /// scale, the first display's scale, or `defaultScale`).
+    public static func nativePixelSize(
+        for window: RecordScreenWindowDescriptor,
+        displays: [RecordScreenDisplayDescriptor],
+        defaultScale: Double = 2.0
+    ) -> RecordScreenPixelSize? {
+        guard window.frame.width > 0, window.frame.height > 0 else { return nil }
+        let matchingDisplay = displays.first { display in
+            CGDisplayBounds(display.displayID).intersects(window.frame)
+        } ?? displays.first(where: \.isMain) ?? displays.first
+        let scale = matchingDisplay?.pointPixelScale ?? defaultScale
+        return try? resolvedPixelSize(
+            sourceWidthPoints: Double(window.frame.width),
+            sourceHeightPoints: Double(window.frame.height),
+            pointPixelScale: scale,
+            maxLongEdgePixels: nil
+        )
+    }
 }
 
 // MARK: - Screen Target Discovery Seam

@@ -96,6 +96,8 @@ struct RecordReviewSection: View {
                 LuttyValueRow("Marks", value: review.marks.map { RecordWorkspace.timeText($0.elapsed) }
                     .joined(separator: ", "))
             }
+            if let layout = review.layoutName { LuttyValueRow("Layout", value: layout) }
+            ForEach(review.attachments) { attachment in attachmentRow(attachment) }
             if let error = record.reviewError {
                 Text(error).font(LuttyTheme.secondaryFont).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
@@ -121,6 +123,27 @@ struct RecordReviewSection: View {
                 Text(detail(file))
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(file.problem == nil ? LuttyTheme.secondary : .yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A background or content file saved with the take: copied into the session folder, or referred to where it is.
+    private func attachmentRow(_ attachment: RecordTakeAttachment) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: attachment.title == "Background" ? "photo" : "film")
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(attachment.title): \(attachment.fileName)")
+                    .font(LuttyTheme.bodyFont.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(attachment.copyError.map { "Not copied: \($0). The take refers to the original." }
+                     ?? (attachment.copied ? "Copied into the session folder" : "Referred to where it is"))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(attachment.copyError == nil ? LuttyTheme.secondary : .yellow)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

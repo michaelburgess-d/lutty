@@ -168,7 +168,8 @@ struct RecordLayoutPreview: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Layout preview")
         .accessibilityValue("\(record.layoutName): " + record.layoutSlots(in: CGSize(width: 16, height: 9))
-            .map { $0.filled ? $0.title : "\($0.title), empty" }.joined(separator: ", "))
+            .map { $0.filled ? $0.title : "\($0.title), empty" }.joined(separator: ", ")
+            + (preview.failure.map { ". \($0)" } ?? ""))
     }
 
     private static func fit(_ size: CGSize) -> CGSize {
@@ -179,7 +180,16 @@ struct RecordLayoutPreview: View {
     @ViewBuilder private func slotView(_ slot: RecordLayoutSlot) -> some View {
         let showsCamera = slot.isCamera && preview.deviceID != nil
         ZStack {
-            if showsCamera {
+            if showsCamera, let failure = preview.failure {
+                Rectangle().fill(LuttyTheme.inspector)
+                VStack(spacing: 4) {
+                    Image(systemName: "video.slash").font(.system(size: 18))
+                    Text(failure).font(LuttyTheme.secondaryFont).multilineTextAlignment(.center).lineLimit(3)
+                }
+                .foregroundStyle(.yellow)
+                .padding(6)
+                .accessibilityElement(children: .combine)
+            } else if showsCamera {
                 RecordCameraPreviewView(session: preview.session)
             } else {
                 Rectangle().fill(slot.filled ? LuttyTheme.raised : LuttyTheme.inspector)

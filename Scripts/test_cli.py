@@ -2657,7 +2657,17 @@ def record_cli(cli, root):
     # record plan with no sources fails with E_USAGE
     cli.call("record", "plan", "--folder", sessions_root, expected=("E_USAGE", 2), without_workspace=True)
 
-    # 4. record session show validates a synthetic take folder and rejects bad/missing folders
+    # record plan with unknown layout fails with E_USAGE
+    cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--layout", "not-a-real-layout",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    # 4. record session show validates a v1 synthetic take folder (backward compatibility)
     take_dir = root / "Synthetic 2026-12-04" / "Take 1"
     take_dir.mkdir(parents=True)
     voice_file = take_dir / "voice.wav"
@@ -2711,8 +2721,60 @@ def record_cli(cli, root):
     assert shown["manifest"]["name"] == "Synthetic", shown
     assert shown["manifest"]["takeNumber"] == 1, shown
 
-    # Missing or invalid folder fails with E_INVALID
-    cli.call("record", "session", "show", root / "does-not-exist", expected=("E_INVALID", 1), without_workspace=True)
+    # 5. v2 synthetic session.json with layoutID, attachments, and cues round-trips through record session show
+    v2_take_dir = root / "SyntheticV2 2026-12-05" / "Take 1"
+    v2_take_dir.mkdir(parents=True)
+    (v2_take_dir / "voice.wav").write_bytes(b"RIFF\x24\x00\x00\x00WAVE")
+    v2_manifest = {
+        "version": 2,
+        "id": str(uuid4()),
+        "name": "Synthetic V2",
+        "takeNumber": 1,
+        "createdAt": "2026-12-05T07:00:00Z",
+        "status": "completed",
+        "layoutID": "side-by-side",
+        "attachments": [
+            {
+                "role": "background",
+                "index": 0,
+                "originalPath": "/tmp/beach.mp4",
+                "copiedFileName": "attachments/beach.mp4",
+            },
+            {
+                "role": "content",
+                "index": 0,
+                "originalPath": "/tmp/missing.mov",
+                "copyError": "Attachment file not found",
+            },
+        ],
+        "cues": [
+            {"kind": {"kind": "mark"}, "clockNanoseconds": 1000000000},
+            {"kind": {"kind": "layout", "number": 3}, "clockNanoseconds": 1500000000},
+            {"kind": {"kind": "focus-next"}, "clockNanoseconds": 2000000000},
+            {"kind": {"kind": "content-start", "index": 0}, "clockNanoseconds": 2500000000},
+            {"kind": {"kind": "redo-from-here"}, "clockNanoseconds": 3000000000},
+        ],
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+            "endNanoseconds": 3000000000,
+        },
+        "streams": manifest["streams"],
+    }
+    (v2_take_dir / "session.json").write_text(json.dumps(v2_manifest))
+
+    shown_v2 = cli.call("record", "session", "show", v2_take_dir, without_workspace=True)
+    assert shown_v2["validation"]["valid"] is True, shown_v2
+    assert shown_v2["validation"]["version"] == 2, shown_v2
+    assert shown_v2["validation"]["layoutID"] == "side-by-side", shown_v2
+    assert shown_v2["validation"]["attachmentCount"] == 2, shown_v2
+    assert shown_v2["validation"]["cueCount"] == 5, shown_v2
+    assert shown_v2["manifest"]["layoutID"] == "side-by-side", shown_v2
+    assert shown_v2["manifest"]["attachments"] == v2_manifest["attachments"], shown_v2
+    assert shown_v2["manifest"]["cues"] == v2_manifest["cues"], shown_v2
+
+    # Missing folder fails with E_IO; invalid manifest fails with E_INVALID
+    cli.call("record", "session", "show", root / "does-not-exist", expected=("E_IO", 1), without_workspace=True)
     bad_dir = root / "bad-take"
     bad_dir.mkdir()
     (bad_dir / "session.json").write_text("{not valid json")

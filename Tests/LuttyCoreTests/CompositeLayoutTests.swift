@@ -90,4 +90,26 @@ struct CompositeLayoutTests {
         let decoded = try JSONDecoder().decode([CompositeLayout].self, from: encoded)
         #expect(decoded == CompositeLayout.builtIn)
     }
+
+    @Test func resolvedFramesUsesDeterministicTiebreakOnEqualZOrder() {
+        let layout = CompositeLayout(
+            id: "tie-test",
+            name: "Tie Test",
+            number: 10,
+            slots: [
+                CompositeSlot(role: .camera, frame: CompositeRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2), zOrder: 1),
+                CompositeSlot(role: .background, frame: .full, zOrder: 0),
+                CompositeSlot(role: .focus, frame: CompositeRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5), zOrder: 1),
+                CompositeSlot(role: .secondary, frame: CompositeRect(x: 0.7, y: 0.2, width: 0.2, height: 0.2), zOrder: 1),
+                CompositeSlot(role: .card, frame: .full, zOrder: 0),
+            ]
+        )
+
+        let resolved = layout.resolvedFrames(canvasWidth: 1000, canvasHeight: 500)
+        // zOrder 0 slots preserve declaration order (background, card), then zOrder 1 slots (camera, focus, secondary).
+        #expect(resolved.map { $0.0.role } == [.background, .card, .camera, .focus, .secondary])
+
+        let zeroResolved = layout.resolvedFrames(canvasWidth: 0, canvasHeight: 500)
+        #expect(zeroResolved.map { $0.0.role } == [.background, .card, .camera, .focus, .secondary])
+    }
 }

@@ -2704,6 +2704,252 @@ struct RecordLiveCaptureSyncMediaTests {
             #expect(decoded.videoFrameCount == 8)
             #expect(decoded.audioPeak > 0.1)
         }
+
+        // Subcase C: Camera+mic WITHOUT voice.wav; camera disconnects mid-take -> mic falls back to
+        // standalone voice.wav started at the first post-fault buffer's exact host clock offset.
+        do {
+            let plan = try tinyMediaPlan(from: RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                cameraCodec: .h264,
+                sessionsFolder: scratch.appendingPathComponent("CameraFaultFallbackWAV", isDirectory: true),
+                name: "CamFault FallbackWAV"
+            ))
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 550, timescale: 1))
+            let faults = LiveSyncTestSupport.ThreadSafeRecorder<(RecordStreamKind, RecordInterruption)>()
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+                hostClock: hostClock
+            )
+            try await coordinator.start(
+                configuration: try plan.liveCaptureConfiguration(clockKind: .syntheticMonotonic),
+                onStreamFault: { kind, interruption in faults.append((kind, interruption)) }
+            )
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+            #expect(await coordinator.liveStreams() == [.camera, .microphone])
+
+            for i in 0..<4 {
+                avFactory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(),
+                    presentationTime: CMTime(value: 550_050 + Int64(i * 33), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30)
+                ))
+            }
+            avFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800, startSampleIndex: 0),
+                presentationTime: CMTime(value: 550_050, timescale: 1000)
+            ))
+            // Wait until camera has recorded frames and mic has ingested the first embedded buffer.
+            let preFaultReady = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+                let drift = await coordinator.clockDriftSnapshot()
+                return (drift.camera?.sampleCount ?? 0) >= 4 && (drift.microphone?.sampleCount ?? 0) >= 1
+            }
+            #expect(preFaultReady)
+
+            // Camera disconnects at +200 ms.
+            avFactory.cameraBackend.emit(.fault(
+                reason: .deviceDisconnected,
+                hostTime: CMTime(value: 550_200, timescale: 1000),
+                detail: "Camera unplugged"
+            ))
+            let camFaulted = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+                faults.values.contains { $0.0 == .camera }
+            }
+            #expect(camFaulted)
+            #expect(await coordinator.liveStreams() == [.microphone])
+
+            // Emit post-fault mic audio at +250 ms and +350 ms; must fall back to voice.wav with exact +250 ms offset.
+            for (idx, offsetMs) in [Int64(250), 350].enumerated() {
+                avFactory.micBackend.emit(.audioBuffer(
+                    buffer: try LiveSyncTestSupport.makeToneBuffer(
+                        channels: 1,
+                        frameCount: 4800,
+                        startSampleIndex: (idx + 1) * 4800,
+                        frequencyHz: 440,
+                        amplitude: 0.35
+                    ),
+                    presentationTime: CMTime(value: 550_000 + offsetMs, timescale: 1000)
+                ))
+            }
+
+            hostClock.set(CMTime(value: 550_500, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(await coordinator.liveStreams().isEmpty)
+            #expect(finished.status == .interrupted)
+            #expect(finished.streams.camera?.status == .interrupted)
+            #expect(finished.streams.camera?.writerOutcome == .finalized)
+            let micStream = try #require(finished.streams.microphone)
+            #expect(micStream.status == .completed)
+            #expect(micStream.writerOutcome == .finalized)
+            #expect(micStream.fileName == "voice.wav")
+            #expect(micStream.timing.startOffsetNanoseconds == 250_000_000)
+            #expect(!faults.values.contains { $0.0 == .microphone })
+
+            let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+            #expect(verified[.camera]?.isVerifiedPlayable == true)
+            #expect(verified[.microphone]?.isVerifiedPlayable == true)
+
+            let wavFile = try AVAudioFile(forReading: takeDir.appendingPathComponent("voice.wav"))
+            #expect(wavFile.length == 9_600)
+            let readBuf = try #require(AVAudioPCMBuffer(
+                pcmFormat: wavFile.processingFormat,
+                frameCapacity: AVAudioFrameCount(wavFile.length)
+            ))
+            try wavFile.read(into: readBuf)
+            #expect(RecordAudioLevelMeter.measure(readBuf, at: 0).peakLinear > 0.25)
+        }
+    }
+
+    @Test func cuesAttachmentsCopyCollisionAndLiveStreamsLifecycle() async throws {
+        let scratch = try LiveSyncTestSupport.makeTempDirectory(prefix: "LiveSyncCuesAttachments")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // Create two distinct source files with the SAME basename ("slides.mp4") and one missing file.
+        let dirA = scratch.appendingPathComponent("srcA", isDirectory: true)
+        let dirB = scratch.appendingPathComponent("srcB", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let bgFile = dirA.appendingPathComponent("slides.mp4")
+        let contentFile = dirB.appendingPathComponent("slides.mp4")
+        let missingFile = scratch.appendingPathComponent("does-not-exist.mov")
+        try Data("background-bytes".utf8).write(to: bgFile)
+        try Data("content-bytes".utf8).write(to: contentFile)
+
+        let plan = try tinyMediaPlan(from: RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            microphoneDeviceID: "mic-1",
+            separateVoiceFile: true,
+            cameraCodec: .h264,
+            backgroundPath: bgFile.path,
+            contentPaths: [contentFile.path, missingFile.path],
+            copyAttachments: true,
+            layoutID: "side-by-side",
+            sessionsFolder: scratch.appendingPathComponent("Sessions", isDirectory: true),
+            name: "Cues And Attachments"
+        ))
+        let config = try plan.liveCaptureConfiguration(clockKind: .syntheticMonotonic)
+
+        let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+        let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 800, timescale: 1))
+        let faults = LiveSyncTestSupport.ThreadSafeRecorder<(RecordStreamKind, RecordInterruption)>()
+        let coordinator = RecordLiveCaptureCoordinator(
+            authorizer: LiveSyncTestSupport.StubAuthorizer(),
+            avBackendFactory: avFactory,
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: hostClock
+        )
+
+        // addCue must fail before recording starts, and liveStreams must be empty when idle.
+        #expect(await coordinator.liveStreams().isEmpty)
+        await #expect(throws: RecordCaptureAdapterError.self) {
+            _ = try await coordinator.addCue(.mark)
+        }
+
+        try await coordinator.start(
+            configuration: config,
+            onStreamFault: { kind, interruption in faults.append((kind, interruption)) }
+        )
+        let takeDir = try #require(await coordinator.activeTakeDirectory())
+        #expect(await coordinator.liveStreams() == [.camera, .microphone])
+
+        // At start, attachments are referenced in session.json but NOT copied yet.
+        let initialSession = try RecordSession.load(fromTakeDirectory: takeDir)
+        #expect(initialSession.layoutID == "side-by-side")
+        #expect(initialSession.attachments.count == 3)
+        #expect(initialSession.attachments.allSatisfy { $0.copiedFileName == nil && $0.copyError == nil })
+        #expect(!FileManager.default.fileExists(atPath: takeDir.appendingPathComponent("attachments").path))
+
+        // Emit minimal media samples.
+        for i in 0..<3 {
+            avFactory.cameraBackend.emit(.videoFrame(
+                pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(),
+                presentationTime: CMTime(value: 800_050 + Int64(i * 33), timescale: 1000),
+                duration: CMTime(value: 1, timescale: 30)
+            ))
+        }
+        avFactory.micBackend.emit(.audioBuffer(
+            buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800),
+            presentationTime: CMTime(value: 800_050, timescale: 1000)
+        ))
+
+        // Stamp cues at distinct host clock timestamps.
+        hostClock.set(CMTime(value: 800_120, timescale: 1000))
+        let cue1 = try await coordinator.addCue(.mark)
+        #expect(cue1 == RecordCue(kind: .mark, clockNanoseconds: 800_120_000_000))
+
+        hostClock.set(CMTime(value: 800_240, timescale: 1000))
+        let cue2 = try await coordinator.addCue(.layout(number: 4))
+        #expect(cue2 == RecordCue(kind: .layout(number: 4), clockNanoseconds: 800_240_000_000))
+
+        hostClock.set(CMTime(value: 800_300, timescale: 1000))
+        let cue3 = try await coordinator.addCue(.contentStart(index: 0))
+        #expect(cue3 == RecordCue(kind: .contentStart(index: 0), clockNanoseconds: 800_300_000_000))
+
+        // Verify checkpoint already persisted cues on disk before stop().
+        let checkpoint = try RecordSession.load(fromTakeDirectory: takeDir)
+        #expect(checkpoint.cues == [cue1, cue2, cue3])
+
+        // Fault camera, verify liveStreams shrinks to [.microphone], then fault microphone -> empty.
+        avFactory.cameraBackend.emit(.fault(
+            reason: .deviceDisconnected,
+            hostTime: CMTime(value: 800_310, timescale: 1000),
+            detail: "Camera lost"
+        ))
+        let camFaulted = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+            await coordinator.liveStreams() == [.microphone]
+        }
+        #expect(camFaulted)
+
+        avFactory.micBackend.emit(.fault(
+            reason: .deviceDisconnected,
+            hostTime: CMTime(value: 800_320, timescale: 1000),
+            detail: "Mic lost"
+        ))
+        let allFaulted = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+            await coordinator.liveStreams().isEmpty
+        }
+        #expect(allFaulted)
+
+        hostClock.set(CMTime(value: 800_400, timescale: 1000))
+        let finished = try await coordinator.stop()
+
+        // addCue must throw after stop().
+        await #expect(throws: RecordCaptureAdapterError.self) {
+            _ = try await coordinator.addCue(.redoFromHere)
+        }
+
+        let reloaded = try RecordSession.load(fromTakeDirectory: takeDir)
+        #expect(reloaded == finished)
+        #expect(finished.layoutID == "side-by-side")
+        #expect(finished.cues == [cue1, cue2, cue3])
+        #expect(finished.attachments.count == 3)
+
+        // Background and content1 collided on "slides.mp4" -> distinct collision-safe names!
+        let att0 = finished.attachments[0]
+        let att1 = finished.attachments[1]
+        let att2 = finished.attachments[2]
+        #expect(att0.role == .background && att0.index == 0)
+        #expect(att0.copiedFileName == "attachments/slides.mp4")
+        #expect(att0.copyError == nil)
+
+        #expect(att1.role == .content && att1.index == 0)
+        #expect(att1.copiedFileName == "attachments/slides-2.mp4")
+        #expect(att1.copyError == nil)
+
+        // Missing file records copyError without failing the take.
+        #expect(att2.role == .content && att2.index == 1)
+        #expect(att2.copiedFileName == nil)
+        #expect(att2.copyError != nil)
+
+        // Verify copied file contents on disk match original files.
+        let copied0 = try Data(contentsOf: takeDir.appendingPathComponent("attachments/slides.mp4"))
+        let copied1 = try Data(contentsOf: takeDir.appendingPathComponent("attachments/slides-2.mp4"))
+        #expect(copied0 == Data("background-bytes".utf8))
+        #expect(copied1 == Data("content-bytes".utf8))
     }
 
     @Test func micOnlyAndScreenPlusMicWriteVoiceWAVFromRecordPlan() async throws {

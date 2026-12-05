@@ -93,18 +93,30 @@ enum RecordScreenSelection: Hashable {
     }
 }
 
-/// A stream problem during a take, such as an unplugged camera. The other streams keep recording.
+/// A stream problem during a take, such as an unplugged camera. The streams still live keep recording; when none
+/// remain, the take stops by itself.
 struct RecordFault: Identifiable, Equatable {
     let id = UUID()
     let stream: RecordStreamKind?
-    let message: String
+    var message: String
     let elapsed: TimeInterval
 }
 
-/// A Mark pressed during a take. Kept here until the manifest has a cue list (plan 82 stage 4).
+/// A Mark in a take, in seconds from its start. Saved in the manifest as a `.mark` cue; this is only for display.
 struct RecordMark: Identifiable, Equatable {
     let id = UUID()
     let elapsed: TimeInterval
+}
+
+/// A background or content file saved with a take, for the review.
+struct RecordTakeAttachment: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let fileName: String
+    /// True when the file was copied into the session folder.
+    let copied: Bool
+    /// Why the copy failed, when it did. The take then refers to the file where it is.
+    let copyError: String?
 }
 
 /// One file of a finished take, for the review.
@@ -129,6 +141,9 @@ struct RecordTakeSummary: Equatable {
     let files: [RecordTakeFile]
     let duration: TimeInterval
     let marks: [RecordMark]
+    /// The layout saved with the take, by name.
+    let layoutName: String?
+    let attachments: [RecordTakeAttachment]
     let faults: [RecordFault]
     let status: String
     /// Why the take did not finish cleanly, when it did not.
@@ -207,6 +222,8 @@ final class RecordWorkspace: ObservableObject {
     @Published private(set) var plan: RecordPlan?
     @Published private(set) var planError: String?
     @Published private(set) var freeBytes: Int64?
+    /// The Save To folder is on a volume that is not mounted, such as an unplugged drive.
+    @Published private(set) var saveVolumeMissing = false
 
     // MARK: Live meter and preview
 
@@ -214,7 +231,13 @@ final class RecordWorkspace: ObservableObject {
     @Published private(set) var monitorError: String?
     let cameraPreview = RecordCameraPreview()
     private var stageVisible = false
+    /// Lutty is the active app. The preview and meter pause while it is not.
+    private var appActive = NSApp?.isActive ?? true
+    /// Some Lutty window is at least partly visible. The preview and meter pause while every window is covered.
+    private var windowVisible = true
     private var monitor: RecordAVCaptureController?
+    /// Meter starts and stops still under way, so the recording can wait for the microphone to be closed.
+    private var micTasks: [UUID: Task<Void, Never>] = [:]
     private var lastLevelUpdate = Date.distantPast
 
     // MARK: Recording
@@ -236,6 +259,8 @@ final class RecordWorkspace: ObservableObject {
     private let discovery = SystemRecordCaptureDeviceDiscovery()
     private var coordinator: RecordLiveCaptureCoordinator?
     private var activePlan: RecordPlan?
+    /// The take number the coordinator gave the recording, once it started.
+    private var activeTakeNumber: Int?
     private var takeDirectory: URL?
     private var recordingStart: Date?
     private var flowTask: Task<Void, Never>?
@@ -328,8 +353,25 @@ final class RecordWorkspace: ObservableObject {
             return "Allow \(Self.streamName(blocked).lowercased()) access in Permissions"
         }
         if plan == nil { return planError ?? "Check the setup" }
+        if saveVolumeMissing { return "The Save To folder’s disk isn’t connected" }
         if diskStatus == .stop { return "Not enough free disk space" }
         return nil
+    }
+
+    /// The camera's native size and frame rate, which it records at: from the plan, or from the device before
+    /// there is a plan.
+    var cameraFormatText: String? {
+        let file = plan?.files.first { $0.kind == .camera }
+        let width = file?.width ?? selectedCamera?.activeWidth
+        let height = file?.height ?? selectedCamera?.activeHeight
+        let rate = file?.frameRate ?? selectedCamera?.activeFrameRate
+        guard cameraID != nil else { return nil }
+        var parts: [String] = []
+        if let width, let height { parts.append("\(width) × \(height)") }
+        if let rate, rate > 0 {
+            parts.append(rate.rounded() == rate ? "\(Int(rate)) fps" : String(format: "%.2f fps", rate))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     /// ⌘Return starts from setup, cancels a countdown and stops a recording.
@@ -485,7 +527,9 @@ final class RecordWorkspace: ObservableObject {
     }
 
     private func refreshDisk() {
-        freeBytes = Self.freeBytes(near: sessionsFolder)
+        let missing = Self.volumeMissing(for: sessionsFolder)
+        if missing != saveVolumeMissing { saveVolumeMissing = missing }
+        freeBytes = missing ? nil : Self.freeBytes(near: sessionsFolder)
         lastDiskCheck = Date()
     }
 
@@ -498,15 +542,32 @@ final class RecordWorkspace: ObservableObject {
             return screenTargets?.display(withID: id)?.nativePixelSize
         case .window(let id):
             guard let window = screenTargets?.window(withID: id) else { return nil }
-            let scale = NSScreen.screens.first { $0.frame.intersects(window.frame) }?.backingScaleFactor
-                ?? NSScreen.main?.backingScaleFactor ?? 2
+            // The window's scale is that of the display it is mostly on. Window frames and display bounds share
+            // the global display space (top-left origin), unlike NSScreen frames.
+            let display = Self.display(containing: window.frame, in: screenTargets?.displays ?? [])
+            let scale: Double = display?.pointPixelScale ?? Double(NSScreen.main?.backingScaleFactor ?? 2)
             return try? RecordScreenCaptureSizing.resolvedPixelSize(
                 sourceWidthPoints: Double(window.frame.width), sourceHeightPoints: Double(window.frame.height),
-                pointPixelScale: Double(scale), maxLongEdgePixels: nil)
+                pointPixelScale: scale, maxLongEdgePixels: nil)
         case .application:
-            return screenTargets?.displays.first(where: \.isMain)?.nativePixelSize
+            // App capture records on the main display (CGMainDisplayID) until the screen choice can name the display
+            // the app is on, so it is sized from the main display too.
+            let mainID = CGMainDisplayID()
+            return screenTargets?.displays.first(where: { $0.displayID == mainID })?.nativePixelSize
+                ?? screenTargets?.displays.first(where: \.isMain)?.nativePixelSize
                 ?? screenTargets?.displays.first?.nativePixelSize
         }
+    }
+
+    /// The display that holds most of `frame`, given in global display coordinates.
+    private static func display(containing frame: CGRect,
+                                in displays: [RecordScreenDisplayDescriptor]) -> RecordScreenDisplayDescriptor? {
+        let scored = displays.map { display -> (RecordScreenDisplayDescriptor, CGFloat) in
+            let overlap = CGDisplayBounds(display.displayID).intersection(frame)
+            return (display, overlap.isNull ? 0 : overlap.width * overlap.height)
+        }
+        guard let best = scored.max(by: { $0.1 < $1.1 }), best.1 > 0 else { return nil }
+        return best.0
     }
 
     // MARK: Devices and permissions
@@ -555,7 +616,39 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
-    private func receiveScreenTargets(_ found: RecordScreenShareableTargets) {
+    /// Lists the screen targets again before a take, so it is sized from the window or display as it is now.
+    /// Returns a message when the chosen target has gone, or the list could not be read.
+    private func rediscoverChosenScreenTarget() async -> String? {
+        guard screen != .none else { return nil }
+        do {
+            let found = try await SystemRecordScreenTargetDiscovery().discoverTargets()
+            let chosen = screen
+            receiveScreenTargets(found, resetMissing: false)
+            guard Self.contains(chosen, in: screenTargets) else {
+                let what = switch chosen {
+                case .display: "display"
+                case .window: "window"
+                case .application: "app"
+                case .none: "screen"
+                }
+                return "The \(what) you chose to record is no longer available. Choose another screen in Sources."
+            }
+            return nil
+        } catch {
+            return "Lutty couldn’t check the screen to record: \(Self.describe(error))"
+        }
+    }
+
+    private static func contains(_ selection: RecordScreenSelection, in targets: RecordScreenShareableTargets?) -> Bool {
+        switch selection {
+        case .none: true
+        case .display(let id): targets?.display(withID: id) != nil
+        case .window(let id): targets?.window(withID: id) != nil
+        case .application(let bundle): targets?.application(bundleIdentifier: bundle) != nil
+        }
+    }
+
+    private func receiveScreenTargets(_ found: RecordScreenShareableTargets, resetMissing: Bool = true) {
         let pid = ProcessInfo.processInfo.processIdentifier
         let bundle = Bundle.main.bundleIdentifier
         let windows = found.windows.filter { window in
@@ -567,11 +660,12 @@ final class RecordWorkspace: ObservableObject {
         screenTargets = RecordScreenShareableTargets(displays: found.displays, windows: windows, applications: apps)
         screenTargetsError = nil
         loadingScreenTargets = false
-        // A saved window from an earlier launch is gone; a display or app that is not running reads as None.
-        switch screen {
-        case .display(let id) where found.display(withID: id) == nil: screen = .none
-        case .window(let id) where screenTargets?.window(withID: id) == nil: screen = .none
-        default: if phase == .idle { refreshPlan() }
+        // A saved window from an earlier launch is gone; a display that is not connected or an app that is not
+        // running reads as None.
+        if resetMissing, phase == .idle || phase == .review, !Self.contains(screen, in: screenTargets) {
+            screen = .none
+        } else if phase == .idle {
+            refreshPlan()
         }
     }
 
@@ -619,13 +713,34 @@ final class RecordWorkspace: ObservableObject {
                                             queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.appActive = true
                 let before = self.permissions
                 self.refreshPermissions()
                 if before != self.permissions {
                     self.refreshDevices()
                     self.refreshScreenTargets()
-                    self.refreshMonitors()
                 }
+                self.refreshMonitors()
+            }
+        })
+        // The preview and meter pause while Lutty is in the background or covered, and resume on return.
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
+                                            queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.appActive = false
+                self?.refreshMonitors()
+            }
+        })
+        observers.append(center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil,
+                                            queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let visible = NSApp.windows.contains { window in
+                    window.canBecomeMain && window.isVisible && window.occlusionState.contains(.visible)
+                }
+                guard visible != self.windowVisible else { return }
+                self.windowVisible = visible
+                self.refreshMonitors()
             }
         })
     }
@@ -645,22 +760,35 @@ final class RecordWorkspace: ObservableObject {
         refreshMonitors()
     }
 
-    /// Runs the camera preview and the microphone meter only while setting up with the Capture stage on screen.
+    /// Runs the camera preview and the microphone meter only while setting up with the Capture stage on screen and
+    /// Lutty in front. While preparing and starting a take, `releaseMonitors()` closes both and waits for them, so
+    /// they are left alone here.
     private func refreshMonitors() {
-        let active = stageVisible && section == .capture && phase == .idle
+        let active = stageVisible && section == .capture && phase == .idle && appActive && windowVisible
+        let releasing = phase == .preparing || phase == .starting
         if active, let cameraID, permission(.camera) == .authorized {
             cameraPreview.start(deviceID: cameraID)
-        } else if !(phase == .preparing || phase == .starting) {
+        } else if !releasing {
             Task { await cameraPreview.stop() }
         }
         if active, let microphoneID, permission(.microphone) == .authorized {
             startMicMonitor(deviceID: microphoneID)
-        } else if !isRecording {
+        } else if !releasing && !isRecording {
             stopMicMonitor()
         }
     }
 
     private var monitoredMicrophone: String?
+
+    /// Runs meter work on the main actor and keeps it until it ends, so `releaseMonitors()` can wait for it.
+    private func trackMicTask(_ work: @escaping @MainActor @Sendable () async -> Void) {
+        let id = UUID()
+        // The task runs on the main actor, so it cannot finish before it is stored.
+        micTasks[id] = Task { @MainActor [weak self] in
+            await work()
+            self?.micTasks[id] = nil
+        }
+    }
 
     private func startMicMonitor(deviceID: String) {
         if monitor != nil, monitoredMicrophone == deviceID { return }
@@ -671,7 +799,7 @@ final class RecordWorkspace: ObservableObject {
         monitorError = nil
         let configuration = RecordAVMonitorConfiguration(microphone: RecordCaptureAudioConfig(),
                                                          microphoneDeviceID: deviceID)
-        Task { [weak self] in
+        trackMicTask { [weak self] in
             do {
                 try await controller.startMonitoring(configuration: configuration, onAudioLevel: { [weak self] reading in
                     Task { @MainActor [weak self] in self?.receiveLevel(reading) }
@@ -693,15 +821,16 @@ final class RecordWorkspace: ObservableObject {
         monitor = nil
         monitoredMicrophone = nil
         micLevel = nil
-        Task { await controller.cancel() }
+        trackMicTask { await controller.cancel() }
     }
 
-    /// Closes the preview camera and the meter's microphone before the recording opens them.
+    /// Closes the preview camera and the meter's microphone before the recording opens them, and waits until both
+    /// are closed, including any start or stop still under way.
     private func releaseMonitors() async {
-        if let controller = monitor {
-            monitor = nil
-            monitoredMicrophone = nil
-            await controller.cancel()
+        stopMicMonitor()
+        while let pending = micTasks.first {
+            await pending.value.value
+            micTasks[pending.key] = nil
         }
         await cameraPreview.stop()
     }
@@ -733,11 +862,29 @@ final class RecordWorkspace: ObservableObject {
         phase = .preparing
         flowTask = Task { [weak self] in
             guard let self else { return }
-            guard await ensurePermissions() else {
+            let allowed = await ensurePermissions()
+            // Cancelled during a permission prompt: cancelCountdown() has already returned to setup and restarted
+            // the preview and meter, so leave them running.
+            guard !Task.isCancelled else { return }
+            guard allowed else {
                 phase = .idle
                 return
             }
+            // Size the screen from the window or display as it is now, and fail clearly if it has gone.
+            if let problem = await rediscoverChosenScreenTarget() {
+                guard !Task.isCancelled else { return }
+                startError = problem
+                phase = .idle
+                refreshPlan()
+                return
+            }
+            guard !Task.isCancelled else { return }
             await releaseMonitors()
+            // Cancelled while the monitors were closing: they may have closed the ones setup just restarted.
+            guard !Task.isCancelled else {
+                refreshMonitors()
+                return
+            }
             for count in [3, 2, 1] {
                 guard !Task.isCancelled else { return }
                 phase = .countdown(count)
@@ -775,6 +922,8 @@ final class RecordWorkspace: ObservableObject {
 
     private func beginCapture() async {
         phase = .starting
+        faults = []
+        marks = []
         do {
             let plan = try makePlan()
             let screenMetadata = screen.choice.flatMap { screenTargets?.deviceMetadata(for: $0.captureTarget) }
@@ -794,24 +943,28 @@ final class RecordWorkspace: ObservableObject {
                     Task { @MainActor [weak self] in self?.receiveFault(stream, interruption) }
                 })
             takeDirectory = await coordinator.activeTakeDirectory()
+            activeTakeNumber = await coordinator.currentSession()?.takeNumber ?? plan.nextTakeNumber
             activePlan = plan
             recordingStart = Date()
             elapsed = 0
-            faults = []
             marks = []
             phase = .recording
             beginSleepGuard()
-            let job = jobs.start("Recording \(plan.name)", kind: .recording, detail: "Take \(plan.nextTakeNumber) · 0:00")
+            let job = jobs.start("Recording \(plan.name)", kind: .recording, detail: "\(activeTakeTitle) · 0:00")
             jobs.setCancellation(job, label: "Stop") { [weak self] in
                 Task { @MainActor [weak self] in await self?.stopRecording() }
             }
             jobID = job
             controls.show()
             runTicker()
+            // A stream that failed while the take was starting may have left nothing recording.
+            if !faults.isEmpty { await checkLiveStreams() }
         } catch {
             coordinator = nil
             activePlan = nil
+            activeTakeNumber = nil
             takeDirectory = nil
+            faults = []
             startError = Self.describe(error)
             phase = .idle
             refreshPlan()
@@ -819,8 +972,9 @@ final class RecordWorkspace: ObservableObject {
     }
 
     /// Stops every stream, finishes the files and shows the take's review. `interruption` records why, when the
-    /// recording did not stop at the person's request, such as low disk space.
-    func stopRecording(interruption: RecordInterruption? = nil) async {
+    /// recording did not stop at the person's request, such as low disk space. `message` is what the review says
+    /// about it, when Lutty stopped the take by itself.
+    func stopRecording(interruption: RecordInterruption? = nil, message: String? = nil) async {
         guard phase == .recording, let coordinator else { return }
         phase = .finalising
         ticker?.cancel()
@@ -840,7 +994,9 @@ final class RecordWorkspace: ObservableObject {
         self.coordinator = nil
         endSleepGuard()
         controls.hide()
-        let summary = makeSummary(session: session, problem: problem ?? interruption.map(Self.interruptionText))
+        let reason = [message, problem].compactMap { $0 }.joined(separator: " ")
+        let summary = makeSummary(session: session,
+                                  problem: reason.isEmpty ? interruption.map(Self.interruptionText) : reason)
         review = summary
         if let jobID {
             let failed = session == nil
@@ -850,7 +1006,9 @@ final class RecordWorkspace: ObservableObject {
         }
         jobID = nil
         activePlan = nil
+        activeTakeNumber = nil
         recordingStart = nil
+        lastFaultInterruption = nil
         selectReviewFile(summary.files.first { $0.kind == .camera && $0.hasVideo } ?? summary.files.first(where: \.hasVideo))
         phase = .review
     }
@@ -868,18 +1026,67 @@ final class RecordWorkspace: ObservableObject {
         reviewPlayer?.pause()
     }
 
-    func addMark() {
-        guard isRecording else { return }
-        marks.append(RecordMark(elapsed: elapsed))
-        AccessibilityNotification.Announcement("Mark \(marks.count)").post()
+    /// The take's title while it records: the take number the coordinator gave it.
+    private var activeTakeTitle: String {
+        (activeTakeNumber ?? activePlan?.nextTakeNumber).map { "Take \($0)" } ?? "Take"
     }
 
+    /// Saves a Mark cue in the take's manifest. The count shown comes from the cues the coordinator saved.
+    func addMark() {
+        guard isRecording, let coordinator else { return }
+        Task { [weak self] in
+            do {
+                _ = try await coordinator.addCue(.mark)
+                guard let self, self.coordinator === coordinator else { return }
+                marks.append(RecordMark(elapsed: elapsed))
+                AccessibilityNotification.Announcement("Mark \(marks.count)").post()
+                controls.refresh()
+            } catch {
+                // A Mark pressed as the take stops has nothing to be saved in.
+                guard let self, self.coordinator === coordinator, phase == .recording else { return }
+                faults.append(RecordFault(stream: nil, message: "Lutty couldn’t save the mark: \(Self.describe(error))",
+                                          elapsed: elapsed))
+                controls.refresh()
+            }
+        }
+    }
+
+    /// Why the latest stream stopped, for the take's interruption when none remain.
+    private var lastFaultInterruption: RecordInterruption?
+
     private func receiveFault(_ stream: RecordStreamKind, _ interruption: RecordInterruption) {
-        guard phase == .recording || phase == .finalising else { return }
-        let message = "\(Self.streamName(stream)) stopped: \(Self.interruptionText(interruption)). "
-            + "The other sources keep recording."
+        guard [.starting, .recording, .finalising].contains(phase) else { return }
+        // Which streams remain is added once the coordinator says (checkLiveStreams).
+        let message = "\(Self.streamName(stream)) stopped: \(Self.interruptionText(interruption))."
         faults.append(RecordFault(stream: stream, message: message, elapsed: elapsed))
+        lastFaultInterruption = interruption
         controls.refresh()
+        // While starting, beginCapture checks once the take is recording; while finishing, nothing is left to stop.
+        if phase == .recording { Task { await checkLiveStreams() } }
+    }
+
+    /// Asks the coordinator which streams are still recording and says so on the latest fault. When none remain,
+    /// stops the take, so nothing is left looking as if it records.
+    private func checkLiveStreams() async {
+        guard phase == .recording, let coordinator, let faultID = faults.last?.id else { return }
+        let remaining = await coordinator.liveStreams()
+        guard phase == .recording, self.coordinator === coordinator else { return }
+        let live = RecordStreamKind.allCases.filter { remaining.contains($0) }
+        let suffix = live.isEmpty
+            ? " Nothing else was recording, so Lutty ended the take."
+            : " \(Self.listText(live.map(Self.streamName))) \(live.count == 1 ? "keeps" : "keep") recording."
+        if let index = faults.firstIndex(where: { $0.id == faultID }), !faults[index].message.hasSuffix(suffix) {
+            faults[index].message += suffix
+        }
+        controls.refresh()
+        guard live.isEmpty else { return }
+        AccessibilityNotification.Announcement("Every source stopped. Lutty ended the take.").post()
+        let cause = lastFaultInterruption
+        await stopRecording(
+            interruption: RecordInterruption(reason: cause?.reason ?? .unknown,
+                                             detail: "Every source stopped."),
+            message: "Every source stopped recording, so Lutty ended the take"
+                + (cause.map { ": \(Self.interruptionText($0))." } ?? "."))
     }
 
     private func runTicker() {
@@ -894,9 +1101,7 @@ final class RecordWorkspace: ObservableObject {
                 if second != lastSecond {
                     lastSecond = second
                     controls.refresh()
-                    if let jobID, let activePlan {
-                        jobs.run(jobID, detail: "Take \(activePlan.nextTakeNumber) · \(elapsedText)")
-                    }
+                    if let jobID { jobs.run(jobID, detail: "\(activeTakeTitle) · \(elapsedText)") }
                 }
                 if Date().timeIntervalSince(lastDiskCheck) >= 2 { checkDisk() }
             }
@@ -953,10 +1158,33 @@ final class RecordWorkspace: ObservableObject {
                 hasVideo: stream.video != nil)
         }
         let status = session.map { Self.takeStatusText($0.status) } ?? "Not saved"
+        // The saved cues are the record of the take's marks; the live list is only used when nothing was saved.
+        let savedMarks: [RecordMark]? = session.map { session in
+            session.cues.compactMap { cue in
+                guard case .mark = cue.kind else { return nil }
+                return RecordMark(elapsed: Self.takeSeconds(cue.clockNanoseconds, clock: session.clock))
+            }
+        }
+        let layoutName = session?.layoutID.map { id in Self.layoutOptions.first { $0.id == id }?.name ?? id }
+        let attachments = (session?.attachments ?? []).map { attachment in
+            let original = URL(fileURLWithPath: attachment.originalPath)
+            return RecordTakeAttachment(
+                id: "\(attachment.role.rawValue)-\(attachment.index)",
+                title: attachment.role == .background ? "Background" : "Content",
+                fileName: attachment.copiedFileName ?? original.lastPathComponent,
+                copied: attachment.copiedFileName != nil,
+                copyError: attachment.copyError)
+        }
         return RecordTakeSummary(
-            name: session?.name ?? activePlan?.name ?? name, takeNumber: session?.takeNumber,
-            takeDirectory: directory, sessionFolder: folder, files: files, duration: elapsed, marks: marks,
+            name: session?.name ?? activePlan?.name ?? name, takeNumber: session?.takeNumber ?? activeTakeNumber,
+            takeDirectory: directory, sessionFolder: folder, files: files, duration: elapsed,
+            marks: savedMarks ?? marks, layoutName: layoutName, attachments: attachments,
             faults: faults, status: status, problem: problem ?? session?.interruption.map(Self.interruptionText))
+    }
+
+    /// Seconds from the take's start for a cue, which is stamped on the take's host clock.
+    private static func takeSeconds(_ nanoseconds: Int64, clock: RecordClock) -> TimeInterval {
+        Double(max(0, nanoseconds - clock.originNanoseconds)) / Double(RecordClock.nanosecondsPerSecond)
     }
 
     func selectReviewFile(_ file: RecordTakeFile?) {
@@ -983,12 +1211,16 @@ final class RecordWorkspace: ObservableObject {
     /// Moves the take's folder to the Bin. The view asks first.
     func discardTake() {
         guard phase == .review, let directory = review?.takeDirectory else { return }
+        // Let go of the open file before moving its folder.
+        let file = reviewFile
         reviewPlayer?.pause()
         reviewPlayer = nil
         do {
             try FileManager.default.trashItem(at: directory, resultingItemURL: nil)
             closeReview()
         } catch {
+            // The take is still there, so it plays again.
+            selectReviewFile(file)
             reviewError = "Lutty couldn’t move the take to the Bin: \(error.localizedDescription)"
         }
     }
@@ -1091,13 +1323,34 @@ final class RecordWorkspace: ObservableObject {
         return names.compactMap(RecordTakeNaming.takeNumber(from:))
     }
 
-    /// Free space on the volume that holds `folder`, or its nearest existing parent.
+    /// True when `folder` is under /Volumes on a volume that is not mounted, such as an unplugged drive.
+    private static func volumeMissing(for folder: URL) -> Bool {
+        let components = folder.standardizedFileURL.pathComponents
+        guard components.count >= 3, components[0] == "/", components[1] == "Volumes" else { return false }
+        let volume = URL(fileURLWithPath: "/Volumes/\(components[2])", isDirectory: true)
+        return !FileManager.default.fileExists(atPath: volume.path)
+    }
+
+    /// Free space on the volume that holds `folder`, or its nearest existing parent on the same volume. Nil when
+    /// the folder's volume is not mounted, rather than the boot disk's space.
     private static func freeBytes(near folder: URL) -> Int64? {
-        var url = folder
+        guard !volumeMissing(for: folder) else { return nil }
+        var url = folder.standardizedFileURL
         while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 {
             url = url.deletingLastPathComponent()
+            // Reaching /Volumes itself means the volume went away while walking up.
+            if url.path == "/Volumes" { return nil }
         }
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         return values?.volumeAvailableCapacityForImportantUsage
+    }
+
+    /// "Camera", "Camera and Screen", "Camera, Microphone and Screen".
+    static func listText(_ items: [String]) -> String {
+        switch items.count {
+        case 0: ""
+        case 1: items[0]
+        default: items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
+        }
     }
 }

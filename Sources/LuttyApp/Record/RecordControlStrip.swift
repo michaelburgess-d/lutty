@@ -8,7 +8,8 @@ import SwiftUI
 @MainActor
 final class RecordControlStrip: NSObject {
     private weak var record: RecordWorkspace?
-    private var panel: NSPanel?
+    private var panel: RecordControlPanel?
+    private var hosting: NSHostingView<RecordControlStripView>?
     private var statusItem: NSStatusItem?
     private var headerItem: NSMenuItem?
 
@@ -21,8 +22,9 @@ final class RecordControlStrip: NSObject {
         if panel == nil {
             let hosting = NSHostingView(rootView: RecordControlStripView(record: record))
             let size = hosting.fittingSize
-            let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
-                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let panel = RecordControlPanel(contentRect: NSRect(origin: .zero, size: size),
+                                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+                                           defer: false)
             panel.contentView = hosting
             panel.isFloatingPanel = true
             panel.level = .floating
@@ -39,6 +41,7 @@ final class RecordControlStrip: NSObject {
                 panel.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 12))
             }
             self.panel = panel
+            self.hosting = hosting
         }
         panel?.orderFrontRegardless()
         if statusItem == nil { makeStatusItem() }
@@ -48,13 +51,17 @@ final class RecordControlStrip: NSObject {
     func hide() {
         panel?.orderOut(nil)
         panel = nil
+        hosting = nil
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         statusItem = nil
         headerItem = nil
     }
 
-    /// Updates the menu-bar item's time and fault mark. The strip follows the model itself.
+    /// Updates the menu-bar item's time and fault mark, and re-fits the strip to its content. The strip's content
+    /// follows the model itself.
     func refresh() {
+        // SwiftUI applies the model's change on the next pass, so measure after it.
+        Task { @MainActor [weak self] in self?.fitPanel() }
         guard let record, let button = statusItem?.button else { return }
         let fault = !record.faults.isEmpty
         button.title = " " + record.elapsedText
@@ -63,6 +70,24 @@ final class RecordControlStrip: NSObject {
         button.setAccessibilityLabel("Lutty recording, \(record.elapsedText)" + (fault ? ", with a problem" : ""))
         headerItem?.title = fault ? "Recording \(record.elapsedText) — \(record.faults.last?.message ?? "")"
             : "Recording \(record.elapsedText)"
+    }
+
+    /// Resizes the strip to fit a fault or the mark count, keeping its top centre where it is.
+    private func fitPanel() {
+        guard let panel, let hosting else { return }
+        hosting.layoutSubtreeIfNeeded()
+        let size = hosting.fittingSize
+        let frame = panel.frame
+        guard size.width > 0, size.height > 0,
+              abs(size.width - frame.width) >= 0.5 || abs(size.height - frame.height) >= 0.5 else { return }
+        var fitted = NSRect(x: frame.midX - size.width / 2, y: frame.maxY - size.height,
+                            width: size.width, height: size.height)
+        // Keep the strip on its screen when it grows.
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            fitted.origin.x = min(max(fitted.minX, visible.minX), max(visible.minX, visible.maxX - fitted.width))
+            fitted.origin.y = min(max(fitted.minY, visible.minY), max(visible.minY, visible.maxY - fitted.height))
+        }
+        panel.setFrame(fitted, display: true)
     }
 
     private func makeStatusItem() {
@@ -99,6 +124,14 @@ final class RecordControlStrip: NSObject {
         NSApp.activate()
         NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
     }
+}
+
+/// The strip's panel. It can become key without activating Lutty, so VoiceOver and Full Keyboard Access can reach
+/// its buttons. Clicking a button does not make it key (`becomesKeyOnlyIfNeeded`), so the app being presented keeps
+/// the keyboard; it never becomes main.
+final class RecordControlPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
 }
 
 /// The floating strip's content: a red dot and the elapsed time, the latest fault, Mark and Stop.

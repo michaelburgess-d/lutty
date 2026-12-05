@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CoreMedia
 import Foundation
 
 /// Authorization state for a Capture media stream.
@@ -78,6 +79,12 @@ public struct RecordCaptureDeviceDescriptor: Equatable, Hashable, Sendable {
     public let isExternal: Bool
     public let isContinuityCamera: Bool
     public let isDeskViewCamera: Bool
+    /// Native active video width in pixels (populated for `.camera` devices when available).
+    public let activeWidth: Int?
+    /// Native active video height in pixels (populated for `.camera` devices when available).
+    public let activeHeight: Int?
+    /// Active or maximum supported frame rate for the device's active format (populated for `.camera` devices when available).
+    public let activeFrameRate: Double?
 
     public init(
         id: String,
@@ -89,7 +96,10 @@ public struct RecordCaptureDeviceDescriptor: Equatable, Hashable, Sendable {
         isConnected: Bool = true,
         isExternal: Bool = false,
         isContinuityCamera: Bool = false,
-        isDeskViewCamera: Bool = false
+        isDeskViewCamera: Bool = false,
+        activeWidth: Int? = nil,
+        activeHeight: Int? = nil,
+        activeFrameRate: Double? = nil
     ) {
         self.id = id
         self.name = name
@@ -101,6 +111,9 @@ public struct RecordCaptureDeviceDescriptor: Equatable, Hashable, Sendable {
         self.isExternal = isExternal
         self.isContinuityCamera = isContinuityCamera
         self.isDeskViewCamera = isDeskViewCamera
+        self.activeWidth = activeWidth
+        self.activeHeight = activeHeight
+        self.activeFrameRate = activeFrameRate
     }
 
     public var deviceMetadata: RecordDeviceMetadata {
@@ -143,7 +156,13 @@ public struct SystemRecordCaptureDeviceDiscovery: RecordCaptureDeviceDiscovering
         }
 
         return discovered.map { device in
-            RecordCaptureDeviceDescriptor(
+            let activeFormatInfo: (width: Int?, height: Int?, frameRate: Double?)
+            if kind == .camera {
+                activeFormatInfo = Self.activeVideoFormat(for: device)
+            } else {
+                activeFormatInfo = (nil, nil, nil)
+            }
+            return RecordCaptureDeviceDescriptor(
                 id: device.uniqueID,
                 name: device.localizedName,
                 kind: kind,
@@ -153,9 +172,45 @@ public struct SystemRecordCaptureDeviceDiscovery: RecordCaptureDeviceDiscovering
                 isConnected: device.isConnected,
                 isExternal: device.deviceType == .external,
                 isContinuityCamera: device.deviceType == .continuityCamera,
-                isDeskViewCamera: device.deviceType == .deskViewCamera
+                isDeskViewCamera: device.deviceType == .deskViewCamera,
+                activeWidth: activeFormatInfo.width,
+                activeHeight: activeFormatInfo.height,
+                activeFrameRate: activeFormatInfo.frameRate
             )
         }
+    }
+
+    private static func activeVideoFormat(
+        for device: AVCaptureDevice
+    ) -> (width: Int?, height: Int?, frameRate: Double?) {
+        let format = device.activeFormat
+        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let width: Int? = dims.width > 0 ? Int(dims.width) : nil
+        let height: Int? = dims.height > 0 ? Int(dims.height) : nil
+
+        let activeDuration = device.activeVideoMinFrameDuration
+        let frameRate: Double?
+        if activeDuration.isValid,
+           activeDuration.isNumeric,
+           !activeDuration.isIndefinite,
+           activeDuration.timescale > 0,
+           activeDuration.value > 0 {
+            let computed = Double(activeDuration.timescale) / Double(activeDuration.value)
+            if computed.isFinite, computed > 0 {
+                frameRate = computed
+            } else {
+                frameRate = format.videoSupportedFrameRateRanges
+                    .map(\.maxFrameRate)
+                    .filter { $0.isFinite && $0 > 0 }
+                    .max()
+            }
+        } else {
+            frameRate = format.videoSupportedFrameRateRanges
+                .map(\.maxFrameRate)
+                .filter { $0.isFinite && $0 > 0 }
+                .max()
+        }
+        return (width, height, frameRate)
     }
 
     internal static func resolveAVCaptureDevice(

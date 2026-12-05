@@ -26,11 +26,20 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
             deciding = true
             Task { @MainActor in
                 let alert = NSAlert()
-                alert.messageText = "Stop recording and quit?"
-                alert.informativeText = "Lutty will stop the recording and finish writing this take’s files before "
-                    + "quitting. Nothing recorded so far is lost."
-                alert.addButton(withTitle: "Keep Recording")
-                alert.addButton(withTitle: "Stop Recording and Quit")
+                if record.phase == .finalising {
+                    // Already stopped: only the files are being finished.
+                    alert.messageText = "Lutty is finishing the recording…"
+                    alert.informativeText = "This take’s files are still being written. Lutty can quit as soon as "
+                        + "they are done."
+                    alert.addButton(withTitle: "Don’t Quit")
+                    alert.addButton(withTitle: "Quit When Finished")
+                } else {
+                    alert.messageText = "Stop recording and quit?"
+                    alert.informativeText = "Lutty will stop the recording and finish writing this take’s files "
+                        + "before quitting. Nothing recorded so far is lost."
+                    alert.addButton(withTitle: "Keep Recording")
+                    alert.addButton(withTitle: "Stop Recording and Quit")
+                }
                 guard alert.runModal() == .alertSecondButtonReturn else {
                     deciding = false
                     sender.reply(toApplicationShouldTerminate: false)
