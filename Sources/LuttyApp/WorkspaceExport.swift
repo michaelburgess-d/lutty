@@ -416,7 +416,17 @@ extension Workspace {
     private func reportExportProgress(_ progress: ProductionExport.Progress, id: UUID) {
         let detail: String
         switch progress {
-        case let .encoding(fraction):
+        case let .analysing(fraction):
+            let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
+            exportJobProgress[id] = clamped
+            detail = "Analysing motion"
+            if let job = exportJobs.first(where: { $0.id == id }), job.isExportSetGroup, let groupID = job.groupID {
+                syncExportGroupBackgroundJob(groupID, activeDetail: detail)
+            } else {
+                jobs.updateFraction(id, fraction: clamped, detail: detail)
+            }
+            return
+        case .encoding(let fraction):
             let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
             exportJobProgress[id] = clamped
             detail = "Encoding video"

@@ -215,6 +215,24 @@ public extension GradeEngine {
             prepared.textTokenContext = TextTokenContext(source: source, metadata: metadata)
         }
         prepared = try await (SmartMaskResolver.override ?? .live).resolve(prepared, source: source)
+        if Self.isVideo(source), prepared.stabilisation.enabled, prepared.stabilisationSolution == nil {
+            let analyzer = StabilisationAnalyzer.override ?? .shared
+            let analysis = try await analyzer.analyze(
+                source: source,
+                includeRollingShutter: prepared.stabilisation.rollingShutter != .off
+            )
+            let timeMap: TimelineTimeMap? = prepared.timeline.hasEdits
+                ? prepared.timeline.timeMap(sourceDuration: analysis.track.sourceDuration.cmTime)
+                : nil
+            prepared.stabilisationSolution = StabilisationSolver.solve(
+                track: analysis.track,
+                settings: prepared.stabilisation,
+                grade: prepared,
+                timeMap: timeMap
+            )
+        } else if !Self.isVideo(source) || !prepared.stabilisation.enabled {
+            prepared.stabilisationSolution = nil
+        }
         return prepared
     }
 

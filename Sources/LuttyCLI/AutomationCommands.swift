@@ -330,6 +330,7 @@ extension Decision {
         customCropRatio = grade.customCropRatio
         cropVariants = grade.cropVariants.isEmpty ? nil : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
         geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
+        stabilisation = grade.stabilisation.isDefault && original.stabilisation == nil ? nil : (grade.stabilisation.isDefault ? nil : grade.stabilisation)
         auto = grade.autoMode.rawValue
         autoBias = grade.autoBias
         shotMatch = grade.shotMatch

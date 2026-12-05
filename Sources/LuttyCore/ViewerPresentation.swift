@@ -360,11 +360,14 @@ public struct ViewerRenderFrame: Sendable {
     public let backingScale: CGFloat
     /// Preview-only mask overlay; never forwarded to export preview.
     public let maskOverlay: StyleMaskOverlay?
+    /// Exact decoded source presentation timestamp for stabilisation and source-timed warps.
+    public let sourceTime: CMTime?
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
                 sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom,
-                pictureOwner: UUID? = nil, backingScale: CGFloat = 1, maskOverlay: StyleMaskOverlay? = nil) {
+                pictureOwner: UUID? = nil, backingScale: CGFloat = 1, maskOverlay: StyleMaskOverlay? = nil,
+                sourceTime: CMTime? = nil) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -379,6 +382,7 @@ public struct ViewerRenderFrame: Sendable {
         self.pictureOwner = pictureOwner
         self.backingScale = Self.sanitizedBackingScale(backingScale)
         self.maskOverlay = maskOverlay
+        self.sourceTime = sourceTime
     }
 
     private static func sanitizedBackingScale(_ backingScale: CGFloat) -> CGFloat {
@@ -405,7 +409,7 @@ public struct ViewerRenderFrame: Sendable {
         guard let exportPlan else {
             let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas,
                                        sourceScale: sourceScale, pictureOwner: pictureOwner,
-                                       maskOverlay: maskOverlay)
+                                       maskOverlay: maskOverlay, sourceTime: sourceTime)
             guard usesLanczos,
                   let fit = PictureFit(extent: graded.extent, in: bounds.size, zoom: zoom, pan: pan,
                                        anchor: pictureAnchor),
@@ -423,7 +427,8 @@ public struct ViewerRenderFrame: Sendable {
             .cropped(to: frame.insetBy(dx: -outlineWidth, dy: -outlineWidth).intersection(bounds))
         let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
                                                      engine: engine, time: time, size: frame.size,
-                                                     sourceScale: sourceScale, pictureOwner: pictureOwner)
+                                                     sourceScale: sourceScale, pictureOwner: pictureOwner,
+                                                     sourceTime: sourceTime)
         var backing = outline.composited(over: workspaceFill)
         if exportPlan.preservesAlpha,
            let pattern = Self.transparencyPattern(origin: frame.origin, backingScale: backingScale) {

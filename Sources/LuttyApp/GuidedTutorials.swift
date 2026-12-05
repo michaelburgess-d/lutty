@@ -71,6 +71,8 @@ enum TutorialTarget: Hashable {
     case selectMatchReference
     /// A Strength drag on the Match Layer card ended. As the last step, it finishes the tutorial.
     case adjustMatchStrength
+    /// Video stabilisation enabled in Picture › Stabilisation.
+    case stabilise
 
     var area: TutorialArea {
         switch self {
@@ -99,7 +101,7 @@ enum TutorialTarget: Hashable {
     var blocksOtherControls: Bool {
         switch self {
         // The Match picker is a popover in its own window, which the spotlight would otherwise cover.
-        case .split, .export, .select, .reelAdd, .batchExport, .reelExport, .mark, .selectMatchReference: false
+        case .split, .export, .select, .reelAdd, .batchExport, .reelExport, .mark, .selectMatchReference, .stabilise: false
         default: true
         }
     }
@@ -146,6 +148,7 @@ extension TutorialTarget {
         case .openMatchPicker: .init(.openMatchPicker)
         case .selectMatchReference: .init(.selectMatchReference)
         case .adjustMatchStrength: .init(.adjustMatchStrength)
+        case .stabilise: .init(.stabilise)
         }
     }
 
@@ -208,6 +211,7 @@ extension TutorialTarget {
         case .openMatchPicker: self = .openMatchPicker
         case .selectMatchReference: self = .selectMatchReference
         case .adjustMatchStrength: self = .adjustMatchStrength
+        case .stabilise: self = .stabilise
         }
     }
 }

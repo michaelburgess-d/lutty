@@ -104,6 +104,7 @@ fast_serial_patterns=(
     RawFirstOpenProbeTests
     MediaMetadataTests
     MediaPlacesTests
+    FolderAnalysisTests
     RecipeFidelityTests
     Unify
     unify
@@ -121,6 +122,7 @@ fast_serial_patterns=(
     exportPreviewAtViewerSize
     complexityProbeDeadline
     autoFrame
+    visionRegistrationAndOpticalFlowSignsMatchCoordinateConvention
 )
 
 IFS='|'

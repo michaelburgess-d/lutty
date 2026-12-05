@@ -319,7 +319,7 @@ struct ExportVideoSource {
             }
         }
 
-        let videoBuffer = BoundedSampleQueue<(CVPixelBuffer?, CMTime, UUID?)>(capacity: 2)
+        let videoBuffer = BoundedSampleQueue<(CVPixelBuffer?, CMTime, CMTime?, UUID?)>(capacity: 2)
         let audioBuffers = sound.map { _ in BoundedSampleQueue<CMSampleBuffer>(capacity: 8) }
         let videoWriterQueue = DispatchQueue(label: "lutty.export.video.writer", qos: .userInitiated)
         let audioWriterQueues = sound.indices.map {
@@ -338,15 +338,15 @@ struct ExportVideoSource {
             for buffer in audioBuffers { buffer.close() }
         }
 
-        let readFrame: () throws -> (CVPixelBuffer?, CMTime, UUID?)?
+        let readFrame: () throws -> (CVPixelBuffer?, CMTime, CMTime?, UUID?)?
         if let retimedSegments {
             let cursor = try RetimedPictureCursor(segments: retimedSegments, frameDuration: retimedStep,
                                                   sourceGaps: originalVideoGaps, truncateAt: end,
                                                   isAborted: { pumpState.isAborted }) {
-                try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.time, pixels: $0.pixels) }
+                try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.sourceTime, pixels: $0.pixels) }
             }
             readFrame = {
-                try cursor.next().map { ($0.sample?.pixels, $0.editedTime, $0.pictureOwner) }
+                try cursor.next().map { ($0.sample?.pixels, $0.editedTime, $0.sample?.time ?? $0.sourceTime, $0.pictureOwner) }
             }
         } else {
             let frames = ExportFrames(reader: videoReader, step: frameStep, end: min(end, videoEnd), gaps: gaps,
@@ -356,7 +356,7 @@ struct ExportVideoSource {
             readFrame = {
                 guard let frame = try frames.next() else { return nil }
                 let owner = frame.0 == nil ? nil : ShotFrameOwner.sectionID(at: frame.1, in: segments, mode: .stream)
-                return (frame.0, frame.1, owner)
+                return (frame.0, frame.1, frame.2, owner)
             }
         }
 
@@ -374,8 +374,8 @@ struct ExportVideoSource {
             requiresSamples: true, read: readFrame, onReaderExit: videoReader.stopReading
         ) { [weak writer] sample, frameIndex in
             guard let writer else { throw CancellationError() }
-            try append(sample.0, at: sample.1, pictureOwner: sample.2, frameIndex: frameIndex, isEightBit: isEightBit,
-                       plan: plan, grade: grade, engine: engine, picture: picture, writer: writer)
+            try append(sample.0, at: sample.1, sourceTime: sample.2, pictureOwner: sample.3, frameIndex: frameIndex,
+                       isEightBit: isEightBit, plan: plan, grade: grade, engine: engine, picture: picture, writer: writer)
             return min(1, max(0, sample.1.seconds / end.seconds))
         }
         let audioPumps = sound.enumerated().map { index, pipe in
@@ -499,7 +499,7 @@ struct ExportVideoSource {
         return overlap.isValid && overlap.duration > .zero
     }
 
-    private func append(_ pixels: CVPixelBuffer?, at time: CMTime, pictureOwner: UUID?, frameIndex: Int,
+    private func append(_ pixels: CVPixelBuffer?, at time: CMTime, sourceTime: CMTime?, pictureOwner: UUID?, frameIndex: Int,
                         isEightBit: Bool, plan: ProductionExport.Plan, grade: Grade,
                         engine: GradeEngine, picture: AVAssetWriterInputPixelBufferAdaptor,
                         writer: AVAssetWriter) throws {
@@ -519,7 +519,8 @@ struct ExportVideoSource {
         }
         let rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
                                                time: time.seconds, pictureUnavailable: pixels == nil,
-                                               pictureOwner: pixels == nil ? nil : pictureOwner)
+                                               pictureOwner: pixels == nil ? nil : pictureOwner,
+                                               sourceTime: pixels == nil ? nil : sourceTime)
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:
@@ -607,6 +608,7 @@ struct ExportVideoSource {
 private struct ExportPicture {
     let pixels: CVPixelBuffer
     let time: CMTime
+    let sourceTime: CMTime
 }
 
 /// Each kept range has its own decoder. Reading straight from the original track
@@ -707,10 +709,10 @@ private final class ExportPictureReader: @unchecked Sendable {
                 if let mapping = span.mapping {
                     guard mapping.source.containsTime(sourceTime) else { continue }
                     let time = CMTimeMapTimeFromRangeToRange(sourceTime, fromRange: mapping.source, toRange: mapping.target)
-                    return ExportPicture(pixels: pixels, time: time)
+                    return ExportPicture(pixels: pixels, time: time, sourceTime: sourceTime)
                 }
                 guard sourceTime >= span.start, sourceTime < span.end else { continue }
-                return ExportPicture(pixels: pixels, time: sourceTime)
+                return ExportPicture(pixels: pixels, time: sourceTime, sourceTime: sourceTime)
             } else {
                 if let error = reader?.error { throw error }
                 output = nil
@@ -788,10 +790,10 @@ private final class ExportFrames {
         nextGapTime = gaps.first?.start
     }
 
-    func next() throws -> (CVPixelBuffer?, CMTime)? {
+    func next() throws -> (CVPixelBuffer?, CMTime, CMTime?)? {
         if step == nil, gaps.isEmpty {
             guard let frame = try readPicture(), frame.time < end else { return nil }
-            return (frame.pixels, frame.time)
+            return (frame.pixels, frame.time, frame.sourceTime)
         }
         if !started {
             following = try readPicture()
@@ -808,19 +810,19 @@ private final class ExportFrames {
             }
             if isGap(time) {
                 current = nil
-                return (nil, time)
+                return (nil, time, nil)
             }
             guard let frame = current ?? following else { return nil }
-            return (frame.pixels, time)
+            return (frame.pixels, time, frame.sourceTime)
         }
         if let gap = nextGapTime, gap < end,
            following.map({ gap <= $0.time }) ?? true {
             advanceGap(from: gap)
-            return (nil, gap)
+            return (nil, gap, nil)
         }
         guard let frame = following, frame.time < end else { return nil }
         following = try readPicture()
-        return (frame.pixels, frame.time)
+        return (frame.pixels, frame.time, frame.sourceTime)
     }
 
     private func readPicture() throws -> ExportPicture? {

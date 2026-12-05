@@ -491,7 +491,7 @@ def preview_and_tutorial(cli, root):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
     assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
-        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match"]
+        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -7386,13 +7386,140 @@ def media_missing(cli, root):
     assert seeded_jobs["totalCount"] == 5, seeded_jobs
 
 
+def stabilization(cli, root):
+    cli.call("workspace", "init")
+    cli.call("media", "add", CHART, PHOTO)
+    cli.call("media", "select", CHART)
+
+    # 1. --status is strictly read-only and does not mutate workspace or history.
+    before_workspace = cli.workspace.read_text()
+    status_before = cli.call("picture", "stabilize", "--status")
+    assert status_before["file"] == str(CHART.resolve())
+    assert status_before["settings"]["enabled"] is False
+    assert status_before["solution"] is None
+    assert cli.workspace.read_text() == before_workspace
+    assert cli.call("history", "list")["undo"] == []
+
+    # 2. Enable smooth stabilisation (runs Vision analysis & caches track).
+    enabled = cli.call(
+        "picture", "stabilize",
+        "--mode", "smooth",
+        "--strength", "0.6",
+        "--max-zoom", "1.25",
+        "--rolling-shutter", "off",
+    )
+    assert enabled["file"] == str(CHART.resolve())
+    assert enabled["settings"]["enabled"] is True
+    assert enabled["settings"]["mode"] == "smooth"
+    assert abs(enabled["settings"]["strength"] - 0.6) < 1e-6
+    assert abs(enabled["settings"]["maxZoom"] - 1.25) < 1e-6
+    assert enabled["settings"]["framing"] == "crop-to-fill"
+    assert enabled["settings"]["rollingShutter"] == "off"
+    assert enabled["settings"]["tripodReferenceSourceTime"] is None
+    assert enabled["solution"]["frameCount"] > 0
+    assert enabled["solution"]["segmentCount"] >= 1
+    assert enabled["solution"]["minimumZoom"] >= 1.0
+    assert enabled["solution"]["effectiveWidth"] > 0
+    assert enabled["solution"]["effectiveHeight"] > 0
+
+    # 3. --status now reports cached=True and populated solution without mutating history.
+    hist_count = len(cli.call("history", "list")["undo"])
+    status_after = cli.call("picture", "stabilize", "--status")
+    assert status_after["cached"] is True
+    assert status_after["solution"]["frameCount"] == enabled["solution"]["frameCount"]
+    assert len(cli.call("history", "list")["undo"]) == hist_count
+
+    # 4. Tripod mode with --reference-time hits cached track.
+    tripod = cli.call(
+        "picture", "stabilize",
+        "--mode", "tripod",
+        "--reference-time", "0.5",
+        "--max-zoom", "1.30",
+    )
+    assert tripod["cached"] is True
+    assert tripod["settings"]["mode"] == "tripod"
+    assert abs(tripod["settings"]["maxZoom"] - 1.30) < 1e-6
+    assert tripod["settings"]["tripodReferenceSourceTime"] is not None
+    assert abs(tripod["settings"]["tripodReferenceSourceTime"] - 0.5) < 0.05
+
+    # 5. History records picture stabilize under picture scope and undo/redo restores it.
+    undo_list = cli.call("history", "list")["undo"]
+    assert undo_list[0]["command"] == "picture stabilize"
+    assert undo_list[0]["scope"] == "picture"
+    cli.call("history", "undo")
+    after_undo = cli.call("picture", "stabilize", "--status")
+    assert after_undo["settings"]["mode"] == "smooth"
+    cli.call("history", "redo")
+    after_redo = cli.call("picture", "stabilize", "--status")
+    assert after_redo["settings"]["mode"] == "tripod"
+
+    # 6. --off disables stabilisation.
+    off = cli.call("picture", "stabilize", "--off")
+    assert off["settings"]["enabled"] is False
+    assert off["solution"] is None
+
+    # 7. Still rejection returns exit 1 with E_MEDIA.
+    cli.call("media", "select", PHOTO)
+    still_err = cli.call("picture", "stabilize", expected=("E_MEDIA", 1))
+    assert "video" in str(still_err).lower()
+
+    # 8. edit recipe with stabilisation applies to video and skips silently on still.
+    recipe_json = json.dumps({"stabilisation": {"enabled": True, "mode": "smooth", "strength": 0.5, "maxZoom": 1.25}})
+    cli.call("edit", "recipe", recipe_json, "--scope", "all")
+    workspace_doc = json.loads(cli.workspace.read_text())
+    photo_decision = workspace_doc.get("decisions", {}).get(str(PHOTO.resolve()), {})
+    assert "stabilisation" not in photo_decision or photo_decision["stabilisation"] is None, (
+        f"PHOTO must not receive stabilisation under edit recipe --scope all: {photo_decision}"
+    )
+    cli.call("media", "select", CHART)
+    recipe_status = cli.call("picture", "stabilize", "--status")
+    assert recipe_status["settings"]["enabled"] is True
+    assert abs(recipe_status["settings"]["strength"] - 0.5) < 1e-6
+
+    # 8b. Mixed video + still export batch --recipe-file applies stabilisation only to video.
+    stab_recipe_file = root / "stabilise-batch-recipe.json"
+    stab_recipe_file.write_text(recipe_json)
+    batch_out = root / "stabilise-batch-out"
+    batched = cli.call(
+        "export", "batch", batch_out,
+        "--scope", "all",
+        "--preset", "custom",
+        "--recipe-file", stab_recipe_file,
+    )
+    assert batched["failures"] == 0 and len(batched["jobs"]) == 2, batched
+    jobs_by_source = {Path(j["file"]).resolve(): j for j in batched["jobs"]}
+    assert jobs_by_source[CHART.resolve()]["status"] == "done"
+    assert jobs_by_source[PHOTO.resolve()]["status"] == "done"
+    assert jobs_by_source[CHART.resolve()]["recipe"]["decision"].get("stabilisation", {}).get("enabled") is True
+    assert jobs_by_source[PHOTO.resolve()]["recipe"]["decision"].get("stabilisation") is None, (
+        f"Still job in batch export received stabilisation: {jobs_by_source[PHOTO.resolve()]}"
+    )
+
+    # 9. ui action stabilize updates state & records EditHistory under picture scope.
+    ui_res = cli.call(
+        "ui", "action", "stabilize",
+        "--value", json.dumps({"enabled": True, "mode": "smooth", "strength": 0.75}),
+    )
+    assert ui_res["state"]["stabilisation"]["enabled"] is True
+    assert abs(ui_res["state"]["stabilisation"]["strength"] - 0.75) < 1e-6
+    assert any(entry["scope"] == "picture" and "Stabilisation" in entry["label"] for entry in ui_res["state"]["history"])
+
+    # 10. tutorial verify stabilise completes all steps.
+    guide = cli.call("tutorial", "show", "stabilise", without_workspace=True)
+    events_path = root / "stabilise-events.json"
+    events_path.write_text(json.dumps([step["action"] for step in guide["steps"]]))
+    verified = cli.call("tutorial", "verify", "stabilise", events_path, without_workspace=True)
+    assert verified["complete"] is True
+    assert verified["completedSteps"] == verified["totalSteps"]
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
-             instagram_carousel, adjustment_brushes, updates_cli, media_missing]
+             instagram_carousel, adjustment_brushes, updates_cli, media_missing, stabilization]
 
 
 def main():

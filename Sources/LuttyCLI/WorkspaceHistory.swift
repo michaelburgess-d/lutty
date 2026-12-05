@@ -115,7 +115,7 @@ struct WorkspaceHistory: Codable {
     }
 
     fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
-        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, text, timeline, audio
+        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, stabilisation, text, timeline, audio
 
         static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
             var value = timeline ?? TimelineEdits()
@@ -144,6 +144,8 @@ struct WorkspaceHistory: Codable {
                 (lhs.retouch ?? []) == (rhs.retouch ?? [])
             case .crop:
                 CropState(lhs).normalizedEquals(CropState(rhs))
+            case .stabilisation:
+                (lhs.stabilisation ?? StabilisationSettings()) == (rhs.stabilisation ?? StabilisationSettings())
             case .text:
                 (lhs.textOverlays ?? []) == (rhs.textOverlays ?? [])
             case .timeline:
@@ -165,6 +167,7 @@ struct WorkspaceHistory: Codable {
             case .shotMatch: .shotMatch(before: before.shotMatch, after: after.shotMatch)
             case .retouch: .retouch(before: before.retouch, after: after.retouch)
             case .crop: .crop(before: CropState(before), after: CropState(after))
+            case .stabilisation: .stabilisation(before: before.stabilisation, after: after.stabilisation)
             case .text: .text(before: before.textOverlays, after: after.textOverlays)
             case .timeline: .timeline(before: before.timeline, after: after.timeline)
             case .audio: .audio(before: before.audio, after: after.audio)
@@ -182,6 +185,7 @@ struct WorkspaceHistory: Codable {
         case shotMatch(before: ShotMatchLayer?, after: ShotMatchLayer?)
         case retouch(before: [RetouchSpot]?, after: [RetouchSpot]?)
         case crop(before: CropState, after: CropState)
+        case stabilisation(before: StabilisationSettings?, after: StabilisationSettings?)
         case text(before: [TextOverlay]?, after: [TextOverlay]?)
         case timeline(before: TimelineEdits?, after: TimelineEdits?)
         case audio(before: AudioEdits?, after: AudioEdits?)
@@ -201,6 +205,7 @@ struct WorkspaceHistory: Codable {
             case .shotMatch: .shotMatch
             case .retouch: .retouch
             case .crop: .crop
+            case .stabilisation: .stabilisation
             case .text: .text
             case .timeline: .timeline
             case .audio: .audio
@@ -249,6 +254,8 @@ struct WorkspaceHistory: Codable {
                 (decision.retouch ?? []) == ((direction == .undo ? after : before) ?? [])
             case .crop(let before, let after):
                 CropState(decision).normalizedEquals(direction == .undo ? after : before)
+            case .stabilisation(let before, let after):
+                (decision.stabilisation ?? StabilisationSettings()) == ((direction == .undo ? after : before) ?? StabilisationSettings())
             case .text(let before, let after):
                 (decision.textOverlays ?? []) == ((direction == .undo ? after : before) ?? [])
             case .timeline(let before, let after):
@@ -270,6 +277,7 @@ struct WorkspaceHistory: Codable {
             case .shotMatch(let before, let after): decision.shotMatch = direction == .undo ? before : after
             case .retouch(let before, let after): decision.retouch = direction == .undo ? before : after
             case .crop(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
+            case .stabilisation(let before, let after): decision.stabilisation = direction == .undo ? before : after
             case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
             case .timeline(let before, let after): decision.timeline = direction == .undo ? before : after
             case .audio(let before, let after): decision.audio = direction == .undo ? before : after
@@ -307,6 +315,9 @@ struct WorkspaceHistory: Codable {
             case .crop:
                 self = .crop(before: try container.decode(CropState.self, forKey: .before),
                              after: try container.decode(CropState.self, forKey: .after))
+            case .stabilisation:
+                self = .stabilisation(before: try container.decodeIfPresent(StabilisationSettings.self, forKey: .before),
+                                      after: try container.decodeIfPresent(StabilisationSettings.self, forKey: .after))
             case .text:
                 self = .text(before: try container.decodeIfPresent([TextOverlay].self, forKey: .before),
                              after: try container.decodeIfPresent([TextOverlay].self, forKey: .after))
@@ -350,6 +361,9 @@ struct WorkspaceHistory: Codable {
             case .crop(let before, let after):
                 try container.encode(before, forKey: .before)
                 try container.encode(after, forKey: .after)
+            case .stabilisation(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
             case .text(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
@@ -396,12 +410,12 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark
+        case picture, retouch, crop, stabilisation, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark
 
         var scope: EditScope {
             switch self {
             case .picture, .styles, .shotGrades, .shotMatch: .styles
-            case .retouch, .crop: .picture
+            case .retouch, .crop, .stabilisation: .picture
             case .text: .text
             case .audio: .audio
             case .timeline, .moments: .timeline
@@ -414,6 +428,7 @@ struct WorkspaceHistory: Codable {
             case .picture: .picture
             case .retouch: .retouch
             case .crop: .crop
+            case .stabilisation: .stabilisation
             case .text: .text
             case .styles: .styles
             case .audio: .audio
@@ -432,6 +447,7 @@ struct WorkspaceHistory: Codable {
                  "picture straighten", "picture perspective", "picture stretch", "picture distortion",
                  "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
                 self = .crop
+            case "picture stabilize": self = .stabilisation
             case "text add", "text set", "text remove": self = .text
             case "style layers add", "style layers add-adjustment", "style layers set",
                  "style layers move", "style layers remove",
@@ -454,6 +470,7 @@ struct WorkspaceHistory: Codable {
             case .picture: .picture(decision.picture)
             case .retouch: .retouch(decision.retouch)
             case .crop: .crop(CropState(decision))
+            case .stabilisation: .stabilisation(decision.stabilisation)
             case .text: .text(decision.textOverlays)
             case .styles: .styles(decision.styleLayers)
             case .audio: .audio(decision.audio)
@@ -470,6 +487,7 @@ struct WorkspaceHistory: Codable {
         case picture(PictureAdjustments?)
         case retouch([RetouchSpot]?)
         case crop(CropState)
+        case stabilisation(StabilisationSettings?)
         case text([TextOverlay]?)
         case styles([StyleLayerDecision]?)
         case audio(AudioEdits?)
@@ -486,6 +504,7 @@ struct WorkspaceHistory: Codable {
             case .picture(let picture): decision.picture = picture
             case .retouch(let retouch): decision.retouch = retouch
             case .crop(let crop): crop.apply(to: &decision)
+            case .stabilisation(let stabilisation): decision.stabilisation = stabilisation
             case .text(let overlays): decision.textOverlays = overlays
             case .styles(let layers): decision.styleLayers = layers
             case .audio(let audio): decision.audio = audio

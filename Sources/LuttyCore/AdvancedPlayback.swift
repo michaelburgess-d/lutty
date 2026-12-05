@@ -142,7 +142,7 @@ public actor VideoFrameTimeline {
     }
 
     package func retimedFrameWithOwner(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
-                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         guard let end = segments.last?.endTime,
               let tick = retimedTime(from: seconds, by: 0, end: end) else {
             throw LuttyError.message("The video has no retimed frame at this time.")
@@ -151,7 +151,7 @@ public actor VideoFrameTimeline {
     }
 
     package func retimedFrameWithOwner(at time: CMTime, segments: [TimelineSegment], input: InputProfile,
-                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         guard TimelineTimeMath.isTimelineTime(time),
               let end = segments.last?.endTime else {
             throw LuttyError.message("The video has no retimed frame at this time.")
@@ -164,15 +164,15 @@ public actor VideoFrameTimeline {
     }
 
     private func retimedFrameWithOwner(atTick tick: CMTime, segments: [TimelineSegment], input: InputProfile,
-                                       longEdge: Int) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+                                       longEdge: Int) throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         guard let segment = TimelineSegment.containing(tick, in: segments) else {
             throw LuttyError.message("The video has no retimed frame at this time.")
         }
         let black = CIImage(color: .black).cropped(to: geometry.bounds)
         guard !segment.isGap, let sample = try displayedSample(at: segment.sourceTime(at: tick)),
-              sample >= segment.sourceStartTime else { return (black, tick.seconds, true, nil) }
+              sample >= segment.sourceStartTime else { return (black, tick.seconds, nil, true, nil) }
         let frame = try decodeFrameWithTimestamp(at: sample, input: input, longEdge: longEdge)
-        return (frame.image, tick.seconds, false, segment.sectionID)
+        return (frame.image, tick.seconds, frame.time, false, segment.sectionID)
     }
 
     func displayedSample(at source: CMTime) throws -> CMTime? {

@@ -191,6 +191,7 @@ struct PaletteIndexTests {
             ("instant export", .quickExport),
             ("snapshot", .grabFrame),
             ("shot match", .matchToReference),
+            ("rolling shutter", .toggleStabilisation),
         ]
         for (query, expected) in checks {
             let matches = index.search(query)
@@ -221,13 +222,13 @@ struct PaletteIndexTests {
             #expect(folderControl.unavailableReason(hasSelection: false, isVideo: false, hasFolder: true) == nil)
         }
 
-        // All audio controls require a selected video.
-        let audioControls: [PaletteDestination] = [
-            .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch,
+        // Video-only controls require a selected video.
+        let videoControls: [PaletteDestination] = [
+            .stabilisation, .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch,
         ]
-        for audioControl in audioControls {
-            #expect(audioControl.unavailableReason(hasSelection: true, isVideo: false) == "Needs a selected video")
-            #expect(audioControl.unavailableReason(hasSelection: true, isVideo: true) == nil)
+        for videoControl in videoControls {
+            #expect(videoControl.unavailableReason(hasSelection: true, isVideo: false) == "Needs a selected video")
+            #expect(videoControl.unavailableReason(hasSelection: true, isVideo: true) == nil)
         }
 
         // Always-available inspector controls remain enabled without a media selection.
@@ -252,6 +253,7 @@ struct PaletteIndexTests {
         #expect(index.search("multi preset").first?.id == "control:exportSets")
         #expect(index.search("dialogue").first?.id == "control:voiceIsolation")
         #expect(index.search("carousel export").first?.id == "control:batchExport")
+        #expect(index.search("camera shake").first?.id == "control:stabilisation")
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {

@@ -869,6 +869,7 @@ final class Workspace: ObservableObject {
         let fillColor: String
         let duration: Double
         let inputs: ProductionExport.PlanInputs
+        let stabilisationRevision: UInt64
         let settings: [String: String]
     }
 
@@ -878,7 +879,9 @@ final class Workspace: ObservableObject {
         return ExportPreviewKey(source: selection, target: exportTarget, aspect: exportAspect, fill: exportFill,
                                 matteWidth: exportMatteWidth, matteColor: exportMatteColor,
                                 fillColor: exportFillColor, duration: duration,
-                                inputs: ProductionExport.PlanInputs(grade), settings: exportSettings(for: selection))
+                                inputs: ProductionExport.PlanInputs(grade),
+                                stabilisationRevision: stabilisationSession.solutionRevision,
+                                settings: exportSettings(for: selection))
     }
 
     @Published var status = "Open a folder or drop files to start."
@@ -1087,7 +1090,7 @@ final class Workspace: ObservableObject {
                 oldValue.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle || oldValue.strength != grade.strength ||
                 oldValue.crop != grade.crop || oldValue.cropRectangle != grade.cropRectangle ||
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
-                oldValue.geometry != grade.geometry ||
+                oldValue.geometry != grade.geometry || oldValue.stabilisation != grade.stabilisation ||
                 oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
                 oldValue.shotMatch != grade.shotMatch ||
                 oldValue.picture != grade.picture || oldValue.shotGrades != grade.shotGrades ||
@@ -1115,6 +1118,7 @@ final class Workspace: ObservableObject {
                 }
                 updateSavedDecision()
             }
+            stabilisationGradeDidChange(from: oldValue)
         }
     }
     @Published var zoom = 1.0
@@ -1141,6 +1145,8 @@ final class Workspace: ObservableObject {
     let retouchSession = RetouchSession()
     /// Transient analysis status and preview overlay state for Smart Masks, published separately from the workspace.
     let smartMaskSession = SmartMaskSession()
+    /// Transient analysis, caching and crop-preview state for video stabilisation, published separately from the workspace.
+    let stabilisationSession = StabilisationSession()
     @Published var cropPreset = FrameCrop.original
     @Published var cropGuide = LuttySettings.shared.cropGuide {
         didSet {
@@ -1441,6 +1447,7 @@ final class Workspace: ObservableObject {
             original.customCropRatio != grade.customCropRatio || original.cropVariants != grade.cropVariants {
             return ("Change Crop", .picture)
         }
+        if original.stabilisation != grade.stabilisation { return stabilisationEditLabel(from: original) }
         if original.retouch != grade.retouch, let selection {
             let change = EditHistoryChange(media: selection, before: original, after: grade)
             return (change.inferredLabel, change.inferredScope ?? .picture)
@@ -1498,6 +1505,7 @@ final class Workspace: ObservableObject {
                 return "geometry." + changed[0].0
             }
         }
+        if let key = stabilisationContinuousEditKey(from: original) { return key }
         if original.audio != grade.audio {
             let before = original.audio
             let after = grade.audio
@@ -1588,7 +1596,9 @@ final class Workspace: ObservableObject {
                 guard let cache = AnalysisCache.shared else { return nil }
                 return Result { try cache.clear() }
             }.value
+            await StabilisationAnalyzer.shared.clearMemoryCache()
             guard let self else { return }
+            self.stabilisationCacheCleared()
             self.clearingAnalysisCache = false
             switch outcome {
             case nil:

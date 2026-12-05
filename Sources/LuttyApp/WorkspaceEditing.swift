@@ -274,7 +274,7 @@ extension Workspace {
             var grades: [URL: Grade] = [:]
             for url in targets {
                 let original = resolvedGrade(for: url)
-                var next = prepared.applying(to: original)
+                var next = prepared.applying(to: original, isVideo: GradeEngine.isVideo(url))
                 if prepared.runsAutoFrame { next = try await GradeEngine().autoFramed(next, source: url) }
                 changes.append(.init(media: url, before: original, after: next))
                 grades[url] = next

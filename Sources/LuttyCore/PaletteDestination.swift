@@ -6,7 +6,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     // Styles › Layers, RGB, Match, Source
     case styleLayers, tonalRGB, shotMatch, sourceAuto, personalAuto
     // Picture
-    case cropPresets, autoFrame, cropScale, straighten, perspective, lensCorrection, viewerZoom, safeZoneGuide
+    case cropPresets, autoFrame, stabilisation, cropScale, straighten, perspective, lensCorrection, viewerZoom, safeZoneGuide
     // Audio
     case audioEqualizer, audioGain, normalizeLoudness, audioDenoise, voiceIsolation, audioMatch
     // Text
@@ -28,7 +28,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
              .saturation, .vibrance, .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
              .styleLayers, .tonalRGB, .shotMatch, .sourceAuto, .personalAuto:
             "looks"
-        case .cropPresets, .autoFrame, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom, .safeZoneGuide:
+        case .cropPresets, .autoFrame, .stabilisation, .cropScale, .straighten, .perspective, .lensCorrection, .viewerZoom, .safeZoneGuide:
             "picture"
         case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
             "audio"
@@ -75,6 +75,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .personalAuto: "My Auto"
         case .cropPresets: "Crop Presets"
         case .autoFrame: "Auto Frame"
+        case .stabilisation: "Video Stabilisation"
         case .cropScale: "Crop Scale"
         case .straighten: "Straighten"
         case .perspective: "Perspective"
@@ -122,7 +123,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
              .generationJobs, .workflowSteps, .workflowLastRun,
              .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
             nil
-        case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
+        case .stabilisation, .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
             hasSelection && isVideo ? nil : "Needs a selected video"
         case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint,
              .saturation, .vibrance, .warmth, .tint, .definition, .noiseReduction, .sharpness, .vignette,
@@ -156,6 +157,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .personalAuto: ["personal auto", "make this my auto", "auto bias"]
         case .cropPresets: ["aspect ratio", "framing ratios", "square vertical"]
         case .autoFrame: ["level", "reframe", "smart crop"]
+        case .stabilisation: ["stabilise", "stabilize", "camera shake", "tripod", "rolling shutter"]
         case .cropScale: ["scale", "zoom crop", "resize frame"]
         case .straighten: ["horizon", "level tilt", "angle"]
         case .perspective: ["keystone", "vertical tilt", "horizontal skew"]

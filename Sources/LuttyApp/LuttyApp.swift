@@ -20,6 +20,7 @@ struct LuttyApp: App {
                         .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
                         .task(id: workspace.smartMaskTaskKey) { await workspace.refreshSmartMattes() }
                         .task(id: workspace.selection) { await workspace.refreshAvailableCameraMattes() }
+                        .task(id: workspace.stabilisationTaskKey) { await workspace.refreshStabilisation() }
                         .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
                 } else {
                     Color.clear

@@ -72,8 +72,9 @@ extension WorkspaceOperation {
             let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
                                                        preset: preset.id, aspect: aspect, settings: settings)
             if preset.id == "poster-frame" && GradeEngine.isVideo(file) {
-                let poster = try await ProductionExport.posterVideoFrame(source: file, grade: grade, settings: settings)
-                frame = Render.Frame(image: poster.image, time: poster.time, isGap: poster.isGap, pictureOwner: poster.pictureOwner)
+                let poster = try await ProductionExport.posterVideoFrameWithSourceTime(source: file, grade: grade, settings: settings)
+                frame = Render.Frame(image: poster.image, time: poster.time, sourceTime: poster.sourceTime,
+                                     isGap: poster.isGap, pictureOwner: poster.pictureOwner)
             } else {
                 let time = GradeEngine.isVideo(file) ? state.transport.time : nil
                 frame = try await render.frame(file.path, at: time, grade: grade)
@@ -89,7 +90,8 @@ extension WorkspaceOperation {
             frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
                                                        engine: render.engine, time: frame.time,
                                                        pictureUnavailable: frame.isGap,
-                                                       pictureOwner: frame.isGap ? nil : frame.pictureOwner)
+                                                       pictureOwner: frame.isGap ? nil : frame.pictureOwner,
+                                                       sourceTime: frame.isGap ? nil : frame.sourceTime)
         }
         try render.write(frameImage, to: output)
         var result = render.stillResult(frameImage, file: output, time: frame.time)
@@ -576,7 +578,12 @@ extension WorkspaceOperation {
                     continue
                 }
             } else {
-                decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
+                decision = try await recipe?.apply(
+                    to: original,
+                    state: state,
+                    file: file,
+                    isVideo: GradeEngine.isVideo(input)
+                ) ?? original
             }
             preparedItems.append(PreparedExportItem(
                 file: file,

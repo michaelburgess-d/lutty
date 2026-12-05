@@ -60,6 +60,9 @@ struct PicturePanel: View {
             savedCrops
         }
 
+        // Video-only on-device camera stabilisation, placed right after Crop & Framing.
+        StabilisationControls(workspace: workspace)
+
         // Its own section, kept with the tool: opening it enters Retouch, so bulk actions leave it alone.
         RetouchControls(workspace: workspace)
 
@@ -453,6 +456,7 @@ struct PicturePanel: View {
         run.rect = draft.rect
         run.geometry = draft.geometry
         form.carriedCrop = run
+        workspace.updateStabilisationCropPreview()
     }
 
     // MARK: Shared pieces

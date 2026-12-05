@@ -109,6 +109,11 @@ public struct EditHistoryChange: Sendable {
             var perspective = old
             (perspective.vertical, perspective.horizontal, perspective.focalLength35) = (new.vertical, new.horizontal, new.focalLength35)
             return perspective == new ? "Adjust Perspective" : "Change Framing"
+        case .stabilisation:
+            if before.stabilisation.enabled != after.stabilisation.enabled {
+                return after.stabilisation.enabled ? "Enable Stabilisation" : "Disable Stabilisation"
+            }
+            return "Adjust Stabilisation"
         case .timeline: return "Edit Timeline"
         case .audio:
             if after.audio.removed != before.audio.removed { return after.audio.removed ? "Delete Audio" : "Restore Audio" }
@@ -609,13 +614,13 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, text, timeline, audio
+    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, stabilisation, text, timeline, audio
 
     var scope: EditScope {
         switch self {
-        // Style Controls (the tone and colour sliders) live on the Styles tab; crop and geometry stay on Picture.
+        // Style Controls (the tone and colour sliders) live on the Styles tab; crop, geometry and stabilisation stay on Picture.
         case .input, .auto, .autoBias, .match, .styles, .picture, .shotGrades: .styles
-        case .crop, .retouch: .picture
+        case .crop, .retouch, .stabilisation: .picture
         case .text: .text
         case .timeline: .timeline
         case .audio: .audio
@@ -633,6 +638,7 @@ private enum Field: CaseIterable, Sendable {
         case .shotGrades: return .shotGrades(grade.shotGrades)
         case .retouch: return .retouch(grade.retouch)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
+        case .stabilisation: return .stabilisation(grade.stabilisation)
         case .text: return .text(grade.textOverlays)
         case .audio: return .audio(grade.audio)
         case .timeline:
@@ -653,6 +659,7 @@ private enum Value: Sendable, Equatable {
     case shotGrades(ShotGrades)
     case retouch([RetouchSpot])
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
+    case stabilisation(StabilisationSettings)
     case text([TextOverlay])
     case timeline(TimelineEdits)
     case audio(AudioEdits)
@@ -676,6 +683,7 @@ private enum Value: Sendable, Equatable {
         case let (.shotGrades(a), .shotGrades(b)): a == b
         case let (.retouch(a), .retouch(b)): a == b
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
+        case let (.stabilisation(a), .stabilisation(b)): a == b
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
         case let (.audio(a), .audio(b)): a == b
@@ -712,11 +720,16 @@ private enum Value: Sendable, Equatable {
             grade.customCropRatio = customRatio
             grade.cropVariants = variants
             grade.geometry = geometry
+            grade.stabilisationSolution = nil
+        case .stabilisation(let settings):
+            grade.stabilisation = settings
+            grade.stabilisationSolution = nil
         case .text(let overlays): grade.textOverlays = overlays
         case .audio(let edits): grade.audio = edits
         case .timeline(var timeline):
             timeline.rippleDelete = grade.timeline.rippleDelete
             grade.timeline = timeline
+            grade.stabilisationSolution = nil
         }
     }
 }

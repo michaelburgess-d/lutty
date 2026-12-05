@@ -11,9 +11,10 @@ struct TutorialGuideTests {
     ]
 
     @Test func guidesKeepTheHelpOrderAndIds() {
-        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull", "shot-match"])
+        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull", "shot-match", "stabilise"])
         #expect(TutorialGuide.shotMatch.title == "Match Two Shots")
         #expect(TutorialGuide.shotMatch.subtitle == "Align colour and exposure to a reference")
+        #expect(TutorialGuide.stabilise.title == "Stabilise Handheld Video")
         #expect(TutorialGuide.batch.title == "Edit Many at Once")
         #expect(TutorialGuide.batch.subtitle == "Select, apply and export together")
         #expect(TutorialGuide.workflows.title == "Record a Workflow")

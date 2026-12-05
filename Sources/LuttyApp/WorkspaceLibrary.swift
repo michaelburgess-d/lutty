@@ -194,6 +194,9 @@ extension Workspace {
         restored.timeline = edit.timeline ?? TimelineEdits()
         restored.shotGrades = edit.shotGrades ?? ShotGrades()
         restored.audio = edit.audio ?? AudioEdits()
+        if GradeEngine.isVideo(file), let stabilisation = edit.stabilisation {
+            restored.stabilisation = stabilisation.clamped
+        }
         return restored
     }
 
@@ -316,7 +319,8 @@ extension Workspace {
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
             shotGrades: decision.shotGrades.isEmpty ? nil : decision.shotGrades,
             audio: decision.audio.isNeutral ? nil : decision.audio,
-            rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue)
+            rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue,
+            stabilisation: decision.stabilisation.isDefault ? nil : decision.stabilisation.clamped)
     }
 
     func updateSavedDecision() {

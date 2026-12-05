@@ -15,6 +15,9 @@ struct WorkspaceOperation {
         if id == "picture show" || (["picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
             return try PictureCommands.run(command, state: state)
         }
+        if id == "picture stabilize", command["status"] != nil {
+            return try await StabilisationCommands.run(command, state: state)
+        }
         if id.hasPrefix("picture retouch ") {
             return try RetouchCommands.run(command, state: state)
         }
@@ -75,6 +78,8 @@ struct WorkspaceOperation {
         switch id {
         case "picture set", "picture reset":
             return try PictureCommands.run(command, state: state)
+        case "picture stabilize":
+            return try await StabilisationCommands.run(command, state: state)
         case "text add", "text set", "text remove":
             return try await TextCommands.run(command, state: state)
         case "style layers add", "style layers add-adjustment", "style layers move-adjustments",
@@ -173,7 +178,12 @@ struct WorkspaceOperation {
             var changed = false
             for file in files {
                 let original = state.decision(file)
-                let edit = try await recipe.apply(to: original, state: state, file: file)
+                let edit = try await recipe.apply(
+                    to: original,
+                    state: state,
+                    file: file,
+                    isVideo: GradeEngine.isVideo(URL(fileURLWithPath: file))
+                )
                 if !WorkspaceHistory.decisionsEqual(original, edit) {
                     state.decisions[file] = edit
                     changed = true

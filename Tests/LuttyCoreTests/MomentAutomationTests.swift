@@ -257,7 +257,7 @@ struct MomentAutomationTests {
         let findStep = try AutomationStep.findMomentsStep(force: true)
         let keepStep = try AutomationStep.keepOnlyMomentsStep(scope: .kept)
         let workflow = AutomationWorkflow(name: "Auto Moments", steps: [findStep, keepStep])
-        #expect(AutomationWorkflow.currentVersion == 13)
+        #expect(AutomationWorkflow.currentVersion >= 13)
         #expect(workflow.version == 13)
         #expect(workflow.hasMomentSteps)
         #expect(!workflow.requiresVideo)

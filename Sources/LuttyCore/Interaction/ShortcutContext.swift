@@ -301,7 +301,7 @@ public struct ShortcutContext: Equatable, Sendable {
              .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             return hasSelection ? nil : "Select media first"
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop,
-             .undo, .redo, .showHistory, .addMoment, .dismissMoment,
+             .undo, .redo, .showHistory, .addMoment, .dismissMoment, .toggleStabilisation,
              .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI:
             return nil
         case .matchToReference:
@@ -341,6 +341,8 @@ public struct ShortcutContext: Equatable, Sendable {
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal:
             hasSelection
+        case .toggleStabilisation:
+            isVideo && hasSelection
         case .addGenerationReference:
             hasSelection && isStill
         case .enhance:

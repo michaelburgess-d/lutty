@@ -267,6 +267,7 @@ package extension ShortcutAction {
         case .resetGeometry: ["clear transforms", "reset rotation", "restore geometry"]
         case .autoFrame: ["reframe", "smart crop", "auto level"]
         case .resetPicture: ["clear adjustments", "neutral tone", "zero sliders"]
+        case .toggleStabilisation: ["stabilise", "stabilize", "shake", "smooth", "tripod", "rolling shutter"]
 
         // Styles
         case .disableStyle: ["mute layer", "hide look", "toggle style"]

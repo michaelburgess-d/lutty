@@ -52,6 +52,8 @@ public struct TutorialAction: Hashable, Sendable {
         case selectMatchReference = "select-match-reference"
         /// A Match Layer Strength drag ended.
         case adjustMatchStrength = "adjust-match-strength"
+        /// Video stabilisation was enabled and solved for the current clip.
+        case stabilise = "stabilise"
     }
 
     public let kind: Kind
@@ -85,6 +87,7 @@ public struct TutorialStep: Sendable {
 public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case video, photo, batch, workflows, unify, cull
     case shotMatch = "shot-match"
+    case stabilise
 
     public var id: Self { self }
 
@@ -97,6 +100,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .unify: "Make a Reel"
         case .cull: "Cull a Shoot"
         case .shotMatch: "Match Two Shots"
+        case .stabilise: "Stabilise Handheld Video"
         }
     }
 
@@ -110,6 +114,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .unify: "film.stack"
         case .cull: "checkmark.rectangle.stack"
         case .shotMatch: "rectangle.split.2x1"
+        case .stabilise: "gyroscope"
         }
     }
 
@@ -122,6 +127,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .unify: "Turn several files into one video"
         case .cull: "Review, group bursts and pick the best"
         case .shotMatch: "Align colour and exposure to a reference"
+        case .stabilise: "Smooth handheld shake on-device"
         }
     }
 
@@ -134,6 +140,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .unify: "You added a photo and two clips to a reel, gave it the Memories style, played a draft, and exported one MP4. Next, try another style, reorder the storyboard, or add a soundtrack."
         case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
         case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the media selector to match many at once."
+        case .stabilise: "You analysed a handheld clip on-device, smoothed camera shake without black borders, and exported a steady copy. Next, try Tripod mode to lock a static shot, or trim shaky intros on the timeline to lower the zoom immediately."
         }
     }
 
@@ -146,6 +153,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .unify: Self.unifySteps
         case .cull: Self.cullSteps
         case .shotMatch: Self.shotMatchSteps
+        case .stabilise: Self.stabiliseSteps
         }
     }
 
@@ -225,6 +233,17 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Style Controls, click Match to… (or press ⌥M) to choose a reference frame."),
         .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony RX100 V · RAW. The clip is matched to it and the viewer shows them side by side."),
         .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Shot Match card under Style Layers, drag Strength to blend the correction. Undo restores the previous value.")
+    ]
+
+    private static let stabiliseSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a handheld sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Pacific-Arena-Cove-Stereo"], "Load the handheld sample", "Click the highlighted Pacific Ocean sample (or any video clip) to open it in the viewer."),
+        .init(.init(.tab, "picture"), "Open Picture", "Click Picture to access Stabilisation and crop controls."),
+        .init(.init(.stabilise), on: "picture", "Enable Stabilisation", "Under Stabilisation, click Stabilise Video to analyse camera motion on-device and smooth handheld shake."),
+        .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a stabilised copy."),
+        .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
+        .init(.init(.export), on: "export", "Export your video", "Click Export to render the stabilised clip.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)

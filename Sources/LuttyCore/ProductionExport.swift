@@ -143,6 +143,7 @@ public struct FrameRate: Codable, Equatable, Hashable, Sendable {
 
 public enum ProductionExport {
     public enum Progress: Sendable {
+        case analysing(Double)
         case encoding(Double)
         case finalizing
         case remuxing
@@ -354,6 +355,7 @@ public enum ProductionExport {
         public var customCropRatio: Double?
         public var cropVariants: [String: CGRect]
         public var geometry: PictureGeometry
+        public var stabilisation: StabilisationSettings
         public var textOverlays: [TextOverlay]
         public var timeline: TimelineEdits
         public var audio: AudioEdits
@@ -365,6 +367,7 @@ public enum ProductionExport {
             customCropRatio = grade.customCropRatio
             cropVariants = grade.cropVariants
             geometry = grade.geometry
+            stabilisation = grade.stabilisation
             textOverlays = grade.textOverlays
             timeline = grade.timeline
             audio = grade.audio
@@ -379,6 +382,7 @@ public enum ProductionExport {
             grade.customCropRatio = customCropRatio
             grade.cropVariants = cropVariants
             grade.geometry = geometry
+            grade.stabilisation = stabilisation
             grade.textOverlays = textOverlays
             grade.timeline = timeline
             grade.audio = audio
@@ -405,11 +409,20 @@ public enum ProductionExport {
         grade: Grade,
         settings: [String: String] = [:]
     ) async throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        let frame = try await posterVideoFrameWithSourceTime(source: source, grade: grade, settings: settings)
+        return (frame.image, frame.time, frame.isGap, frame.pictureOwner)
+    }
+
+    package static func posterVideoFrameWithSourceTime(
+        source: URL,
+        grade: Grade,
+        settings: [String: String] = [:]
+    ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         let configuration = try Configuration(source: source, preset: "poster-frame", settings: settings)
         guard configuration.isVideoSource else {
             throw LuttyError.message("Select a video frame.")
         }
-        return try await posterVideoFrame(source: source, grade: grade, posterTime: configuration.posterTime)
+        return try await posterVideoFrameWithSourceTime(source: source, grade: grade, posterTime: configuration.posterTime)
     }
 
     private static func resolvePosterTime(requested: Double?, duration: Double) -> Double {
@@ -420,11 +433,11 @@ public enum ProductionExport {
         return duration * 0.5
     }
 
-    private static func posterVideoFrame(
+    private static func posterVideoFrameWithSourceTime(
         source: URL,
         grade: Grade,
         posterTime: Double?
-    ) async throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+    ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?) {
         if grade.timeline.hasRetimeEdits {
             guard !MediaFormats.isMatroska(source) else {
                 throw LuttyError.message("Retimed frame capture does not support MKV input.")
@@ -433,7 +446,8 @@ public enum ProductionExport {
             let segments = try await timeline.retimedSegments(for: grade.timeline)
             let editedDuration = segments.last?.end ?? 0
             let targetTime = resolvePosterTime(requested: posterTime, duration: editedDuration)
-            return try await timeline.retimedFrameWithOwner(at: targetTime, segments: segments, input: grade.input)
+            let frame = try await timeline.retimedFrameWithOwner(at: targetTime, segments: segments, input: grade.input)
+            return (frame.image, frame.time, frame.sourceTime, frame.isGap, frame.pictureOwner)
         }
         let timeline = try await VideoFrameTimeline.load(from: source)
         let segments = try await timeline.snappedSegments(for: grade.timeline)
@@ -442,7 +456,7 @@ public enum ProductionExport {
             let cursor = min(max(0, targetTime), timeline.duration)
             let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
-            return (frame.image, cursor, false, owner)
+            return (frame.image, cursor, frame.time, false, owner)
         }
         guard let end = segments.last?.endTime else {
             throw LuttyError.message("The video has no playable frame.")
@@ -498,11 +512,11 @@ public enum ProductionExport {
             } else {
                 owner = seg.sectionID
             }
-            return (frame.image, cursorSeconds, false, owner)
+            return (frame.image, cursorSeconds, frame.time, false, owner)
         }
         let first = try await timeline.frame(at: 0, input: grade.input)
         let black = CIImage(color: .black).cropped(to: first.image.extent)
-        return (black, cursorSeconds, true, nil)
+        return (black, cursorSeconds, nil, true, nil)
     }
 
     /// Resolves the dimensions and encoder settings for one destination without writing an output.
@@ -513,7 +527,30 @@ public enum ProductionExport {
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let sourceGrade = grade
-        let grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
+        let incomingSolution = grade.stabilisationSolution
+        var grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
+        grade.stabilisationSolution = incomingSolution
+        var stabilisationTrack: StabilisationMotionTrack?
+        if configuration.isVideoSource, grade.stabilisation.enabled {
+            let analyzer = StabilisationAnalyzer.override ?? .shared
+            if let track = await analyzer.cachedTrack(
+                for: source,
+                includeRollingShutter: grade.stabilisation.rollingShutter != .off
+            ) {
+                stabilisationTrack = track
+                if grade.stabilisationSolution == nil {
+                    let timeMap: TimelineTimeMap? = grade.timeline.hasEdits
+                        ? grade.timeline.timeMap(sourceDuration: track.sourceDuration.cmTime)
+                        : nil
+                    grade.stabilisationSolution = StabilisationSolver.solve(
+                        track: track,
+                        settings: grade.stabilisation,
+                        grade: grade,
+                        timeMap: timeMap
+                    )
+                }
+            }
+        }
         try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         if MediaFormats.isMatroska(source), configuration.isVideoSource, !grade.timeline.changesPlayback {
             let clip = try await MatroskaMedia.inspect(source, ffprobe: FFmpegTools().ffprobe)
@@ -533,7 +570,8 @@ public enum ProductionExport {
                                                     fps: configuration.outputsVideo ? (track.fps ?? 30) : nil,
                                                     audioTrackCount: configuration.outputsVideo ? (grade.audio.removed ? 0 : clip.acceptedAudio.count) : 0,
                                                     sourceWarnings: clip.warnings + smartMaskPlanWarnings,
-                                                    sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false)
+                                                    sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false,
+                                                    stabilisationTrack: stabilisationTrack)
             if configuration.outputsVideo {
                 try ExportVideoSource.validateWriter(for: result)
             }
@@ -557,7 +595,8 @@ public enum ProductionExport {
                                                     sourceWarnings: video.warnings + smartMaskPlanWarnings,
                                                     frameDuration: configuration.outputsVideo ? video.frameDuration : nil,
                                                     contentComplexity: complexity,
-                                                    sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false)
+                                                    sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false,
+                                                    stabilisationTrack: stabilisationTrack)
             if configuration.outputsVideo {
                 _ = try video.retimedOutputTimeScale(configuration: configuration, plan: result)
                 try ExportVideoSource.validateWriter(for: result)
@@ -662,7 +701,37 @@ public enum ProductionExport {
         let tools = ext == "mkv" ? try FFmpegTools() : nil
         let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
         let engine = GradeEngine()
-        var grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
+        var workingGrade = grade
+        var stabilisationTrack: StabilisationMotionTrack?
+        if configuration.isVideoSource, workingGrade.stabilisation.enabled {
+            let analyzer = StabilisationAnalyzer.override ?? .shared
+            if workingGrade.stabilisationSolution == nil {
+                await progress?(.analysing(0))
+                let analysis = try await analyzer.analyze(
+                    source: source,
+                    includeRollingShutter: workingGrade.stabilisation.rollingShutter != .off,
+                    progress: { fraction in
+                        await progress?(.analysing(fraction))
+                    }
+                )
+                stabilisationTrack = analysis.track
+                let timeMap: TimelineTimeMap? = workingGrade.timeline.hasEdits
+                    ? workingGrade.timeline.timeMap(sourceDuration: analysis.track.sourceDuration.cmTime)
+                    : nil
+                workingGrade.stabilisationSolution = StabilisationSolver.solve(
+                    track: analysis.track,
+                    settings: workingGrade.stabilisation,
+                    grade: workingGrade,
+                    timeMap: timeMap
+                )
+            } else {
+                stabilisationTrack = await analyzer.cachedTrack(
+                    for: source,
+                    includeRollingShutter: workingGrade.stabilisation.rollingShutter != .off
+                )
+            }
+        }
+        var grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: workingGrade), preset: preset)
         var smartMaskWarnings: [String] = []
         let resolver = SmartMaskResolver.override ?? .live
         let videoDurationForMasks: Double? = configuration.outputsVideo ? (try? await GradeEngine.videoInfo(source).duration) : nil
@@ -727,25 +796,59 @@ public enum ProductionExport {
             var audioCalibration = AudioCalibrationCache()
             var planningBytes = configuration.delivery.targetBytes
             for attempt in 0..<3 {
-                let plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
+                var plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                      duration: video.duration.seconds, fps: video.fps,
                                                      audioTrackCount: audioTrackCount, planningBytes: planningBytes,
                                                      sourceWarnings: video.warnings, frameDuration: video.frameDuration,
-                                                     contentComplexity: complexity, sourceIsHDR: sourceIsHDR)
-                if !retimed, plan.audioMode != .none, grade.audio.normalizeLoudness, !grade.audio.silencesTrack {
+                                                     contentComplexity: complexity, sourceIsHDR: sourceIsHDR,
+                                                     stabilisationTrack: stabilisationTrack)
+                var exportGrade = grade
+                if exportGrade.stabilisation.enabled {
+                    let gradeNormCrop = exportGrade.normalizedCrop(for: video.bounds.size)
+                    let cropDiffers = !Self.normalizedCropMatches(plan.normalizedCrop, gradeNormCrop)
+                    if cropDiffers || exportGrade.stabilisationSolution == nil {
+                        if stabilisationTrack == nil {
+                            let analyzer = StabilisationAnalyzer.override ?? .shared
+                            await progress?(.analysing(0))
+                            let analysis = try await analyzer.analyze(
+                                source: source,
+                                includeRollingShutter: exportGrade.stabilisation.rollingShutter != .off,
+                                progress: { fraction in
+                                    await progress?(.analysing(fraction))
+                                }
+                            )
+                            stabilisationTrack = analysis.track
+                            plan = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
+                                                             duration: video.duration.seconds, fps: video.fps,
+                                                             audioTrackCount: audioTrackCount, planningBytes: planningBytes,
+                                                             sourceWarnings: video.warnings, frameDuration: video.frameDuration,
+                                                             contentComplexity: complexity, sourceIsHDR: sourceIsHDR,
+                                                             stabilisationTrack: stabilisationTrack)
+                        }
+                        if let track = stabilisationTrack {
+                            exportGrade.stabilisationSolution = Self.solveStabilisation(
+                                track: track,
+                                grade: exportGrade,
+                                planNormalizedCrop: plan.normalizedCrop,
+                                sourceExtent: video.bounds
+                            )
+                        }
+                    }
+                }
+                if !retimed, plan.audioMode != .none, exportGrade.audio.normalizeLoudness, !exportGrade.audio.silencesTrack {
                     // Measure in each track's delivered rate, layout and ceiling; a low-rate AAC retry
                     // lowers the ceiling, which changes the normalisation gain.
-                    let deliveries = try await video.audioDeliveries(for: plan, edits: grade.audio)
-                    if loudness.map({ !$0.matches(video.asset, edits: grade.audio, deliveries: deliveries) }) ?? true {
+                    let deliveries = try await video.audioDeliveries(for: plan, edits: exportGrade.audio)
+                    if loudness.map({ !$0.matches(video.asset, edits: exportGrade.audio, deliveries: deliveries) }) ?? true {
                         for track in video.audio { _ = try await audioCalibration.boundaries(for: track) }
                         loudness = try await AudioEditing.measureLoudness(
-                            for: video.asset, edits: grade.audio, deliveries: deliveries,
+                            for: video.asset, edits: exportGrade.audio, deliveries: deliveries,
                             boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio)
                     }
                 }
                 let write = try await video.write(
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
-                    grade: grade, engine: engine, loudness: loudness, includeLocation: includeLocation,
+                    grade: exportGrade, engine: engine, loudness: loudness, includeLocation: includeLocation,
                     audioCalibration: &audioCalibration, progress: progress)
                 warnings = smartMaskWarnings + write.warnings
                 if let tools {
@@ -770,18 +873,35 @@ public enum ProductionExport {
                 await progress?(.retrying)
             }
         } else if configuration.isVideoSource {
-            let frame = try await posterVideoFrame(source: source, grade: grade, posterTime: configuration.posterTime)
+            let frame = try await posterVideoFrameWithSourceTime(source: source, grade: grade, posterTime: configuration.posterTime)
             var imageScale = 1.0
             var qualityCap = 1.0
             for attempt in 0..<6 {
                 try Task.checkCancellation()
                 let plan = try configuration.resolve(bounds: frame.image.extent, grade: grade, aspect: aspect, ext: ext,
-                                                     imageScale: imageScale, qualityCap: qualityCap)
+                                                     imageScale: imageScale, qualityCap: qualityCap,
+                                                     stabilisationTrack: stabilisationTrack)
+                var exportGrade = grade
+                if exportGrade.stabilisation.enabled {
+                    let gradeNormCrop = exportGrade.normalizedCrop(for: frame.image.extent.size)
+                    let cropDiffers = !Self.normalizedCropMatches(plan.normalizedCrop, gradeNormCrop)
+                    if cropDiffers || exportGrade.stabilisationSolution == nil,
+                       let track = stabilisationTrack {
+                        exportGrade.stabilisationSolution = Self.solveStabilisation(
+                            track: track,
+                            grade: exportGrade,
+                            planNormalizedCrop: plan.normalizedCrop,
+                            sourceExtent: frame.image.extent
+                        )
+                    }
+                }
                 try folder.requireUnused(staging)
                 try autoreleasepool {
-                    try writeStill(frame.image, from: source, to: staging, plan: plan, grade: grade, engine: engine,
+                    try writeStill(frame.image, from: source, to: staging, plan: plan, grade: exportGrade, engine: engine,
                                    includeLocation: includeLocation, time: frame.time,
-                                   pictureUnavailable: frame.isGap, pictureOwner: frame.isGap ? nil : frame.pictureOwner)
+                                   pictureUnavailable: frame.isGap,
+                                   pictureOwner: frame.isGap ? nil : frame.pictureOwner,
+                                   sourceTime: frame.isGap ? .invalid : frame.sourceTime)
                 }
                 try folder.recordWritten(staging)
                 guard let target = plan.targetBytes else { break }
@@ -847,13 +967,42 @@ public enum ProductionExport {
         guard ["keep", "set"].contains(aspect) else { throw LuttyError.message("Export aspect must be keep or set.") }
     }
 
+    private static func normalizedCropMatches(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 1e-6 &&
+            abs(a.minY - b.minY) < 1e-6 &&
+            abs(a.width - b.width) < 1e-6 &&
+            abs(a.height - b.height) < 1e-6
+    }
+
+    private static func solveStabilisation(
+        track: StabilisationMotionTrack,
+        grade: Grade,
+        planNormalizedCrop: CGRect,
+        sourceExtent: CGRect
+    ) -> StabilisationSolution {
+        var planGrade = grade
+        planGrade.crop = .original
+        planGrade.cropRectangle = planNormalizedCrop
+        let timeMap: TimelineTimeMap? = planGrade.timeline.hasEdits
+            ? planGrade.timeline.timeMap(sourceDuration: track.sourceDuration.cmTime)
+            : nil
+        return StabilisationSolver.solve(
+            track: track,
+            settings: planGrade.stabilisation,
+            grade: planGrade,
+            timeMap: timeMap,
+            sourceExtent: sourceExtent
+        )
+    }
+
     public static func renderPreview(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
                                      time: Double? = nil, pictureUnavailable: Bool = false,
                                      size: CGSize? = nil, sourceScale: CGFloat = 1,
-                                     pictureOwner: UUID? = nil) -> CIImage {
+                                     pictureOwner: UUID? = nil, sourceTime: CMTime? = nil) -> CIImage {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha,
                time: time, pictureUnavailable: pictureUnavailable,
-               size: size, sourceScale: sourceScale, pictureOwner: pictureOwner)
+               size: size, sourceScale: sourceScale, pictureOwner: pictureOwner,
+               sourceTime: sourceTime)
     }
 
     /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.
@@ -882,7 +1031,7 @@ public enum ProductionExport {
     static func render(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
                        opaque: Bool, time: Double? = nil, pictureUnavailable: Bool = false,
                        size: CGSize? = nil, sourceScale: CGFloat = 1,
-                       pictureOwner: UUID? = nil) -> CIImage {
+                       pictureOwner: UUID? = nil, sourceTime: CMTime? = nil) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
         let bounds = CGRect(origin: .zero, size: size)
@@ -894,7 +1043,7 @@ public enum ProductionExport {
             adjusted.crop = .original
             adjusted.cropRectangle = plan.normalizedCrop
             let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
-                                                pictureOwner: pictureOwner)
+                                                pictureOwner: pictureOwner, sourceTime: sourceTime)
             let graded = rendered.picture
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             // The cover rule is measured in output pixels, so a scaled preview makes the same choice.
@@ -1431,7 +1580,8 @@ extension ProductionExport {
                      fps: Double? = nil, audioTrackCount: Int = 0, planningBytes: Int64? = nil,
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
                      frameDuration: CMTime? = nil, contentComplexity: Double? = nil,
-                     sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil) throws -> Plan {
+                     sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil,
+                     stabilisationTrack: StabilisationMotionTrack? = nil) throws -> Plan {
             let isVideo = outputsVideo
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
@@ -1601,6 +1751,40 @@ extension ProductionExport {
                 height = Int(size.height.rounded())
             }
             guard width > 0, height > 0 else { throw LuttyError.message("Export dimensions are too small.") }
+            let normalizedCrop = CarouselSplitPlan.clampedUnitRect(
+                x: (crop.minX - canvas.minX) / canvas.width,
+                y: (crop.minY - canvas.minY) / canvas.height,
+                width: crop.width / canvas.width,
+                height: crop.height / canvas.height
+            )
+            let effectiveStabilisationSolution: StabilisationSolution?
+            if isVideoSource, grade.stabilisation.enabled {
+                let gradeNormCrop = grade.normalizedCrop(for: bounds.size)
+                let cropDiffers = !ProductionExport.normalizedCropMatches(normalizedCrop, gradeNormCrop)
+                if let track = stabilisationTrack, (cropDiffers || grade.stabilisationSolution == nil) {
+                    effectiveStabilisationSolution = ProductionExport.solveStabilisation(
+                        track: track,
+                        grade: grade,
+                        planNormalizedCrop: normalizedCrop,
+                        sourceExtent: bounds
+                    )
+                } else {
+                    effectiveStabilisationSolution = grade.stabilisationSolution
+                }
+            } else {
+                effectiveStabilisationSolution = nil
+            }
+            if isVideoSource, grade.stabilisation.enabled, let solution = effectiveStabilisationSolution,
+               solution.minimumZoom > 1.001 {
+                let effectiveWidth = Double(crop.width) / solution.minimumZoom
+                let effectiveHeight = Double(crop.height) / solution.minimumZoom
+                if effectiveWidth < 0.85 * Double(width) || effectiveHeight < 0.85 * Double(height) {
+                    let zoomPercent = Int((solution.minimumZoom * 100).rounded())
+                    let effW = max(1, Int(effectiveWidth.rounded()))
+                    let effH = max(1, Int(effectiveHeight.rounded()))
+                    warnings.append("Stabilisation zooms to \(zoomPercent)% (effective \(effW) × \(effH)); consider Enhance Resolution or lowering Strength.")
+                }
+            }
 
             let outputFPS = outputRate?.value
             if delivery.targetBytes == nil, id == "youtube-4k" || id == "youtube-1080p", let outputFPS, outputFPS > 31 {
@@ -1685,12 +1869,6 @@ extension ProductionExport {
                 preflight.removeAll { $0.code == "aspect-framing" }
             }
             warnings.append(contentsOf: preflight.filter { $0.severity == .warning }.map(\.message))
-            let normalizedCrop = CarouselSplitPlan.clampedUnitRect(
-                x: (crop.minX - canvas.minX) / canvas.width,
-                y: (crop.minY - canvas.minY) / canvas.height,
-                width: crop.width / canvas.width,
-                height: crop.height / canvas.height
-            )
             return Plan(width: width, height: height, crop: crop, normalizedCrop: normalizedCrop,
                         codec: isVideo ? (videoCodec ?? "h264") : stillFormat.rawValue,
                         container: isVideo ? ext : stillFormat.rawValue,

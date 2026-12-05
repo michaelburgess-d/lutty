@@ -204,6 +204,35 @@ struct UIActionEdits {
         record(file, previous: previous, next: next, label: "Reset Edits", scope: .media)
     }
 
+    mutating func stabilize(_ settings: StabilisationSettings, in state: WorkspaceState) throws {
+        let file = URL(fileURLWithPath: try state.item())
+        guard GradeEngine.isVideo(file) else {
+            throw CLIError.failed("E_MEDIA", "Stabilisation requires a video clip.")
+        }
+        guard settings.isValid else {
+            throw CLIError.usage("Stabilisation settings are out of range.")
+        }
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        next.stabilisation = settings
+        next.stabilisationSolution = nil
+        let label = EditHistoryChange(media: file, before: previous, after: next).inferredLabel
+        record(file, previous: previous, next: next, label: label, scope: .picture)
+    }
+
+    mutating func toggleStabilisation(in state: WorkspaceState) throws {
+        let file = URL(fileURLWithPath: try state.item())
+        guard GradeEngine.isVideo(file) else {
+            throw CLIError.failed("E_MEDIA", "Stabilisation requires a video clip.")
+        }
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        next.stabilisation.enabled.toggle()
+        next.stabilisationSolution = nil
+        let label = EditHistoryChange(media: file, before: previous, after: next).inferredLabel
+        record(file, previous: previous, next: next, label: label, scope: .picture)
+    }
+
     mutating func deleteOverlay(index: Int, in state: WorkspaceState) throws {
         let file = URL(fileURLWithPath: try state.item())
         let previous = try grade(for: file, in: state)

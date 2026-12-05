@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CoreImage
+import CoreMedia
 import LuttyCore
 import MetalKit
 import SwiftUI
@@ -8,6 +9,12 @@ import os
 
 struct Viewer: NSViewRepresentable {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var stabilisationSession: StabilisationSession
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
+    }
 
     func makeCoordinator() -> Renderer { Renderer(workspace: workspace) }
 
@@ -41,6 +48,7 @@ struct Viewer: NSViewRepresentable {
     func updateNSView(_ view: CanvasView, context: Context) {
         _ = workspace.activeGeometry // Observe draft-only geometry while the canvas is open.
         _ = workspace.cropRegion.rect // Text is laid out in the draft crop while the whole canvas is shown.
+        _ = stabilisationSession.solutionRevision
         view.showCaptureSnapshot(workspace.captureImage)
         context.coordinator.updateDrawing(in: view)
     }
@@ -417,6 +425,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let customCropRatio: Double?
         let showFullCanvas: Bool
         let geometry: PictureGeometry
+        let stabilisation: StabilisationSettings
+        let stabilisationSolutionRevision: UInt64
+        let stabilisationWarp: StabilisationFrameWarp
+        let sourceTime: CMTime?
         let exportSize: CGSize?
         let exportPreservesAlpha: Bool?
         let exportJPEGBackground: String?
@@ -643,6 +655,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let maskTrackRevision = workspace.smartMaskSession.maskTrackRevision
         let hoverPreviewRevision = workspace.smartMaskSession.hoverPreviewRevision
         let hasTrackedSmartMask = workspace.hasTrackedSmartMask
+        let sourceTime = workspace.isVideo ? workspace.currentStabilisationSourceTime() : nil
+        let stabRevision = workspace.stabilisationSession.solutionRevision
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
@@ -651,6 +665,8 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.shotMatch == effectiveShotMatch, lastRender.referenceCompare == referenceCompare,
            lastRender.maskTrackRevision == maskTrackRevision,
            lastRender.hoverPreviewRevision == hoverPreviewRevision,
+           lastRender.stabilisationSolutionRevision == stabRevision,
+           (!workspace.grade.stabilisation.enabled || lastRender.sourceTime == sourceTime),
            (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
@@ -673,6 +689,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             for sectionID in grade.shotGrades.sectionIDs {
                 grade.shotGrades.setShotMatch(nil, for: sectionID)
             }
+            grade.stabilisation.enabled = false
+            grade.stabilisationSolution = nil
+        }
+        if workspace.cropEditing {
+            grade.stabilisation.enabled = false
+            grade.stabilisationSolution = nil
         }
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil
@@ -690,7 +712,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             pan = .zero
         }
         if let exportPlan {
+            grade.crop = .original
             grade.cropRectangle = exportPlan.normalizedCrop
+            if workspace.isVideo, grade.stabilisation.enabled {
+                grade.stabilisationSolution = workspace.exportPreviewStabilisationSolution(
+                    for: exportPlan,
+                    baseGrade: grade
+                ) ?? grade.stabilisationSolution
+            }
             zoom = 1
             pan = .zero
         }
@@ -747,6 +776,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let maskOverlay = exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
             ? workspace.viewerMaskOverlay : nil
+        let activeStabilisationWarp = source.map {
+            grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: $0.extent)
+        } ?? .identity
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
@@ -754,7 +786,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                             look: grade.look?.id, strength: grade.strength, crop: grade.crop,
                             area: grade.cropRectangle, customCropRatio: grade.customCropRatio,
                             showFullCanvas: workspace.cropEditing || workspace.brushEditing,
-                            geometry: grade.geometry.normalized, exportSize: exportSize,
+                            geometry: grade.geometry.normalized,
+                            stabilisation: grade.stabilisation,
+                            stabilisationSolutionRevision: stabRevision,
+                            stabilisationWarp: activeStabilisationWarp,
+                            sourceTime: sourceTime,
+                            exportSize: exportSize,
                             exportPreservesAlpha: exportPlan?.preservesAlpha,
                             exportJPEGBackground: exportPlan?.jpegBackground,
                             exportFill: exportPlan?.fill, exportMatteWidth: exportPlan?.matteWidth,
@@ -820,7 +857,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       pictureAnchor: anchor,
                                       pictureOwner: pictureOwner,
                                       backingScale: backingScale,
-                                      maskOverlay: maskOverlay)
+                                      maskOverlay: maskOverlay,
+                                      sourceTime: workspace.showingTimelineGap ? .invalid : sourceTime)
         let frameCompare = key.referenceCompare
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?

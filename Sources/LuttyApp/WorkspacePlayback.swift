@@ -144,6 +144,8 @@ extension Workspace {
         result.cropRectangle = grade.cropRectangle
         result.customCropRatio = grade.customCropRatio
         result.geometry = grade.geometry
+        result.stabilisation.enabled = false
+        result.stabilisationSolution = nil
         result.textOverlays = grade.textOverlays
         result.textTokenContext = grade.textTokenContext
         return result
@@ -391,6 +393,9 @@ extension Workspace {
         }
         if page == .generation && showingGenerationJobPreview {
             generation.clearJobPreview()
+        }
+        if page == .picture && cropEditing && grade.stabilisation.enabled {
+            finishCrop()
         }
         invalidateNavigation()
         playing = true
