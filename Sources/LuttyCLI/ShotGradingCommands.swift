@@ -212,17 +212,21 @@ enum ShotGradingCommands {
 
     private static func shotPayload(_ shot: ShotDescriptor, grade: Grade) throws -> [String: Any] {
         let delta = grade.shotGrades.pictureDelta(for: shot.sectionID)
+        let match = grade.shotGrades.shotMatch(for: shot.sectionID)
         var payload: [String: Any] = [
             "index": shot.index,
             "sectionID": shot.sectionID.uuidString,
             "startSeconds": shot.startSeconds,
             "endSeconds": shot.endSeconds,
             "hasFreezeHold": shot.hasFreezeHold,
-            "hasOverride": delta != nil,
+            "hasOverride": delta != nil || match != nil,
             "effectivePicture": try json(grade.effectivePicture(for: shot.sectionID, includeAutoBias: true)),
         ]
         if let delta {
             payload["pictureDelta"] = try json(delta)
+        }
+        if let match {
+            payload["shotMatch"] = try json(match)
         }
         return payload
     }

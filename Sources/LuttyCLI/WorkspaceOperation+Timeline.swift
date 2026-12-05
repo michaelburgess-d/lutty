@@ -125,6 +125,10 @@ extension WorkspaceOperation {
         if let freeze { result["freezeID"] = freeze.uuidString }
         guard id != "timeline list", timeline != previous else { return (result, nil) }
         decision.timeline = timeline
+        if var shotGrades = decision.shotGrades, !shotGrades.isEmpty {
+            TimelineEdits.syncShotGrades(&shotGrades, from: previous, to: timeline)
+            decision.shotGrades = shotGrades.isEmpty ? nil : shotGrades
+        }
         state.decisions[video.path] = decision
         state.transport.time = min(state.transport.time, duration)
         return (result, state)

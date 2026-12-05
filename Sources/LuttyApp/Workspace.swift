@@ -286,6 +286,7 @@ final class Workspace: ObservableObject {
                 enhanceSelectionChanged()
                 retouchSelectionChanged()
                 shotSelectionChanged()
+                shotMatchSelectionChanged()
             }
         }
     }
@@ -891,6 +892,11 @@ final class Workspace: ObservableObject {
     var displayedFrameStamp: DisplayedFrameStamp?
     var shotPictureSeekTarget: CMTime?
 
+    // MARK: Shot Match (WorkspaceShotMatch.swift)
+    @Published var shotMatchState = ShotMatchWorkspaceState()
+    @Published var matchReferenceSession: MatchReferenceSession?
+    let shotMatchRuntime = ShotMatchRuntime()
+
     func refreshTimelineSegments() {
         timelineSegments = snappedShotSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
     }
@@ -964,6 +970,7 @@ final class Workspace: ObservableObject {
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry ||
                 oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
+                oldValue.shotMatch != grade.shotMatch ||
                 oldValue.picture != grade.picture || oldValue.shotGrades != grade.shotGrades ||
                 oldValue.retouch != grade.retouch ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
@@ -1276,7 +1283,11 @@ final class Workspace: ObservableObject {
             let change = EditHistoryChange(media: selection, before: original, after: grade)
             return (change.inferredLabel, change.inferredScope ?? .picture)
         }
+        if original.shotMatch != grade.shotMatch {
+            return labelShotMatchEdit(from: original)
+        }
         if original.shotGrades != grade.shotGrades {
+            if let matchLabel = labelShotMatchEditIfOnlyShotMatchChanged(from: original) { return matchLabel }
             if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
             return ("Adjust Shot Style Controls", .styles)
         }
@@ -1296,6 +1307,7 @@ final class Workspace: ObservableObject {
     }
 
     private func continuousEditKey(from original: Grade) -> String? {
+        if let key = grade.shotMatchContinuousEditKey(from: original) { return key }
         if original.shotGrades != grade.shotGrades {
             return grade.shotPictureContinuousEditKey(from: original)
         }

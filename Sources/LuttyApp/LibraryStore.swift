@@ -24,6 +24,7 @@ struct LibrarySnapshot: Codable, Sendable {
         var geometry: PictureGeometry? = nil
         var auto: String
         var autoBias: AutoBias? = nil
+        var shotMatch: ShotMatchLayer? = nil
         var picture: PictureAdjustments? = nil
         var retouch: [RetouchSpot]? = nil
         var styleLayers: [StyleLayerDecision]? = nil

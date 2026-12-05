@@ -17,11 +17,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 5 adds saved Personal Auto offset changes. Version 6 adds per-source Enhance requests.
     /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
     /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
-    public static let currentVersion = 10
+    /// Version 11 adds Shot Match steps (clip-level and per-shot).
+    public static let currentVersion = 11
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.changesShotMatch) { return 11 }
         if !audioMatch.isEmpty { return 10 }
         if steps.contains(where: \.changesShotGrades) { return 9 }
         if steps.contains(where: \.usesExactTimelineTimes) { return 8 }
@@ -44,6 +46,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledRetimeChanges: Bool
     private let mislabelledShotGradeChanges: Bool
     private let mislabelledAudioMatchSteps: Bool
+    private let mislabelledShotMatchSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -64,6 +67,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledRetimeChanges = false
         self.mislabelledShotGradeChanges = false
         self.mislabelledAudioMatchSteps = false
+        self.mislabelledShotMatchSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -92,6 +96,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledRetimeChanges = false
             mislabelledShotGradeChanges = false
             mislabelledAudioMatchSteps = false
+            mislabelledShotMatchSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -122,6 +127,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledRetimeChanges = declaredVersion < 8 && steps.contains(where: \.usesExactTimelineTimes)
         mislabelledShotGradeChanges = declaredVersion < 9 && steps.contains(where: \.changesShotGrades)
         mislabelledAudioMatchSteps = declaredVersion < 10 && !audioMatch.isEmpty
+        mislabelledShotMatchSteps = declaredVersion < 11 && steps.contains(where: \.changesShotMatch)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -174,6 +180,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledAudioMatchSteps else {
             throw LuttyError.message("Match Audio steps need a version 10 workflow.")
+        }
+        guard !mislabelledShotMatchSteps else {
+            throw LuttyError.message("Shot Match steps need a version 11 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -323,6 +332,16 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                         continue
                     }
                     try step.apply(to: &result.grade, styles: styles, isVideo: isVideo, sourceDuration: sourceDuration)
+                    if let matchStep = step.shotMatch, matchStep.replayMode == .resolveWhenAvailable {
+                        result.grade.shotMatch = try await matchStep.resolvedLayer(
+                            for: source,
+                            targetGrade: result.grade,
+                            engine: engine
+                        )
+                    }
+                    if let shotGrades = step.shotGradesForReplay, shotGrades.changesShotMatch {
+                        try await shotGrades.applyResolvingShotMatch(to: &result.grade, source: source, engine: engine)
+                    }
                     if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
                         result.grade = try await engine().autoFramed(result.grade, source: source, mode: mode)
                     }
@@ -425,6 +444,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let text: AutomationStackChange<TextOverlay>?
     private let timeline: TimelineEdits.AutomationChange?
     private let shotGrades: ShotGrades.AutomationChange?
+    /// Recorded Shot Match layer apply, update, or removal (version 11).
+    public let shotMatch: ShotMatchAutomation?
     private let audio: AudioEdits.Change?
     fileprivate let moments: MomentAutomation?
     /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
@@ -438,7 +459,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, title, picture, crop, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, shotGrades, audio, moments, styleAuto, enhance, retouch, dependencyNames, lutDependencies
+        case styles, text, timeline, shotGrades, shotMatch, audio, moments, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
     public init(from decoder: Decoder) throws {
@@ -472,6 +493,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         text = try fields.decodeIfPresent(AutomationStackChange<TextOverlay>.self, forKey: .text)
         timeline = try fields.decodeIfPresent(TimelineEdits.AutomationChange.self, forKey: .timeline)
         shotGrades = fields.contains(.shotGrades) ? try fields.decode(ShotGrades.AutomationChange.self, forKey: .shotGrades) : nil
+        shotMatch = fields.contains(.shotMatch) ? try fields.decode(ShotMatchAutomation.self, forKey: .shotMatch) : nil
         audio = try fields.decodeIfPresent(AudioEdits.Change.self, forKey: .audio)
         moments = fields.contains(.moments) ? try fields.decode(MomentAutomation.self, forKey: .moments) : nil
         styleAuto = try fields.decodeIfPresent(StyleAutoRequest.self, forKey: .styleAuto)
@@ -484,6 +506,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var changesRetouch: Bool { retouch != nil }
     fileprivate var usesExactTimelineTimes: Bool { timeline?.usesExactTimes == true }
     fileprivate var changesShotGrades: Bool { shotGrades != nil }
+    fileprivate var changesShotMatch: Bool { shotMatch != nil || shotGrades?.changesShotMatch == true }
+    fileprivate var shotGradesForReplay: ShotGrades.AutomationChange? { shotGrades }
 
     private struct RetouchChange: Codable, Sendable {
         let before: [RetouchSpot]
@@ -635,9 +659,21 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         return step
     }
 
+    /// Creates a step that applies, replaces, or clears a clip-level Shot Match layer.
+    public static func shotMatchStep(id: UUID = UUID(), title: String = "Shot Match",
+                                     layer: ShotMatchLayer?,
+                                     replayMode: ShotMatchAutomation.ReplayMode = .reuseRecorded) throws -> Self {
+        let change = ShotMatchAutomation(layer: layer, replayMode: replayMode)
+        let step = try Self(id: id, before: Grade(), after: Grade(), title: title, availableStyles: [:],
+                            resetCuts: false, autoFrameMode: nil, explicitShotMatch: change)
+        try step.validate()
+        return step
+    }
+
     private init(id: UUID, before: Grade, after: Grade, title: String, availableStyles: [String: Cube],
                  resetCuts: Bool, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil,
-                 moments: MomentAutomation? = nil, enhance: EnhanceRequest? = nil) throws {
+                 moments: MomentAutomation? = nil, enhance: EnhanceRequest? = nil,
+                 explicitShotMatch: ShotMatchAutomation? = nil) throws {
         self.id = id
         self.title = title
         self.styleAuto = styleAuto
@@ -674,6 +710,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             after: after.shotGrades, afterTimeline: after.timeline,
             resetCuts: resetCuts
         )
+        if let explicitShotMatch {
+            shotMatch = explicitShotMatch
+        } else {
+            shotMatch = before.shotMatch == after.shotMatch ? nil : ShotMatchAutomation(layer: after.shotMatch)
+        }
         audio = .init(before: before.audio, after: after.audio)
 
         let library = availableStyles.merging(after.layerStyles) { _, current in current }
@@ -735,7 +776,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var hasGradeOperations: Bool {
         picture != nil || crop != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
-            timeline != nil || shotGrades != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
+            timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
 
     private var isEmpty: Bool { !hasGradeOperations && moments == nil }
@@ -795,6 +836,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         try retouch?.validate()
         try timeline?.validate()
         try shotGrades?.validate()
+        try shotMatch?.validate()
     }
 
     fileprivate func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
@@ -869,6 +911,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if let shotGrades {
             try shotGrades.apply(to: &grade.shotGrades, timeline: grade.timeline, sourceDuration: sourceDuration)
         }
+        shotMatch?.applyRecorded(to: &grade)
         audio?.apply(to: &grade.audio)
     }
 

@@ -6,11 +6,16 @@ extension WorkspaceOperation {
     func copyEdits(dryRun: Bool) async throws -> (Any, WorkspaceState?) {
         let source = try state.item(args[0])
         let files = try state.scope(command["scope"] ?? "current")
-        let groups = try EditRecipe.groups(command["groups"], fallback: PortableEditRecipe.defaultCopyGroups)
+        let explicitGroups = command["groups"] != nil
+        let requestedGroups = try EditRecipe.groups(command["groups"], fallback: PortableEditRecipe.defaultCopyGroups)
+        let sourceDecision = state.decision(source)
+        let groups = explicitGroups || sourceDecision.shotMatch != nil
+            ? requestedGroups : requestedGroups.subtracting([.match])
         let sourceIsVideo = GradeEngine.isVideo(URL(fileURLWithPath: source))
-        let sourceGroups = sourceIsVideo ? groups : groups.subtracting([.audio])
+        var sourceGroups = sourceIsVideo ? groups : groups.subtracting([.audio])
+        if sourceDecision.shotMatch == nil { sourceGroups.remove(.match) }
         let recipe = sourceGroups.isEmpty ? nil :
-            try EditRecipe(copyingEditsFrom: state.decision(source), groups: sourceGroups, state: state)
+            try EditRecipe(copyingEditsFrom: sourceDecision, groups: sourceGroups, state: state)
         var rows: [[String: Any]] = []
         var edits: [String: Decision] = [:]
         for file in files {

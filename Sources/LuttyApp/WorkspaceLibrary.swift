@@ -119,6 +119,7 @@ extension Workspace {
         restored.geometry = edit.geometry ?? PictureGeometry()
         restored.autoMode = AutoMode(rawValue: edit.auto) ?? .folderDefault
         restored.autoBias = edit.autoBias
+        restored.shotMatch = edit.shotMatch
         restored.picture = edit.picture ?? PictureAdjustments()
         restored.retouch = edit.retouch ?? []
         restored.styleLayers = edit.styleLayers ?? []
@@ -242,7 +243,8 @@ extension Workspace {
             rectangle: decision.cropRectangle, customCropRatio: decision.customCropRatio,
             cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,
             geometry: decision.geometry.isIdentity ? nil : decision.geometry.normalized,
-            auto: decision.autoMode.rawValue, autoBias: decision.autoBias, picture: decision.picture,
+            auto: decision.autoMode.rawValue, autoBias: decision.autoBias, shotMatch: decision.shotMatch,
+            picture: decision.picture,
             retouch: decision.retouch.isEmpty ? nil : decision.retouch,
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
             shotGrades: decision.shotGrades.isEmpty ? nil : decision.shotGrades,

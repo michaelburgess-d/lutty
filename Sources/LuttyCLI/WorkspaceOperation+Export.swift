@@ -64,7 +64,8 @@ extension WorkspaceOperation {
             var previewGrade = frame.isGap ? Grade() : grade
             previewGrade.textOverlays = grade.textOverlays
             frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
-                                                       engine: render.engine, time: frame.time)
+                                                       engine: render.engine, time: frame.time,
+                                                       pictureOwner: frame.isGap ? nil : frame.pictureOwner)
         }
         try render.write(frameImage, to: output)
         var result = render.stillResult(frameImage, file: output, time: frame.time)

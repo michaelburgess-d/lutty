@@ -54,6 +54,9 @@ struct WorkspaceOperation {
         if id == "audio profile" || (id == "audio match" && command["dry-run"] != nil) {
             return try await AudioMatchCommands.run(command, state: state)
         }
+        if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
+            return try await shotMatch()
+        }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
@@ -146,6 +149,8 @@ struct WorkspaceOperation {
         case "look import", "look remove", "look select", "look apply", "grade show",
              "grade input", "grade auto":
             return try await changeGrade()
+        case "grade match apply", "grade match set", "grade match remove":
+            return try await shotMatch()
         case "picture crop":
             return try await cropPicture()
         case "edit recipe":

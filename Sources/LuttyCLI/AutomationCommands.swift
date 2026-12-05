@@ -292,11 +292,13 @@ extension Decision {
         geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
         auto = grade.autoMode.rawValue
         autoBias = grade.autoBias
+        shotMatch = grade.shotMatch
         retouch = grade.retouch.isEmpty ? nil : grade.retouch
         picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
         textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays
         timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
+        shotGrades = grade.shotGrades.isEmpty && original.shotGrades == nil ? nil : (grade.shotGrades.isEmpty ? nil : grade.shotGrades)
         audio = grade.audio.isNeutral && original.audio == nil ? nil : grade.audio
     }
 }

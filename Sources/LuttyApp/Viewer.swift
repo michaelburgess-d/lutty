@@ -422,6 +422,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let picture: PictureAdjustments
         let pictureOwner: UUID?
         let shotPictureDelta: ShotPictureDelta?
+        let shotMatch: ShotMatchLayer?
         let retouch: [RetouchSpot]
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
@@ -618,6 +619,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let time = workspace.overlayTime
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
         let shotPictureDelta = workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
+        let effectiveShotMatch = workspace.grade.effectiveShotMatch(for: pictureOwner)
         let backingScale = Self.backingScale(for: view)
         let panScaleX = view.bounds.width > 0 ? bounds.width / view.bounds.width : backingScale
         let panScaleY = view.bounds.height > 0 ? bounds.height / view.bounds.height : backingScale
@@ -628,6 +630,7 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
            lastRender.usesLanczos == usesLanczos, lastPan == pixelPan,
            lastRender.pictureOwner == pictureOwner, lastRender.shotPictureDelta == shotPictureDelta,
+           lastRender.shotMatch == effectiveShotMatch,
            workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
@@ -721,6 +724,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             picture: grade.picture,
                             pictureOwner: pictureOwner,
                             shotPictureDelta: shotPictureDelta,
+                            shotMatch: grade.effectiveShotMatch(for: pictureOwner),
                             retouch: grade.retouch,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }

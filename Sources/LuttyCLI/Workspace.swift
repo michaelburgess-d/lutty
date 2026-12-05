@@ -15,6 +15,7 @@ struct Decision: Codable, Equatable {
     var auto = "default"
     var autoBias: AutoBias?
     var autoBiasBaseline: PictureAdjustments?
+    var shotMatch: ShotMatchLayer?
     var inputLut: String?
     var rendering: String?
     var picture: PictureAdjustments?
@@ -50,6 +51,7 @@ struct Decision: Codable, Equatable {
         }
         grade.autoMode = AutoMode(rawValue: auto) ?? .folderDefault
         grade.autoBias = autoBias
+        grade.shotMatch = shotMatch
         grade.retouch = retouch ?? []
         grade.input = InputProfile(rawValue: input) ?? .display
         grade.rendering = rendering.flatMap(LogRendering.init(rawValue:)) ?? .standard

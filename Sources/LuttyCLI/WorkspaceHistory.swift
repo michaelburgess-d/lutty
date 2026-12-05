@@ -31,11 +31,11 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, moments, mark
+        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark
 
         var scope: EditScope {
             switch self {
-            case .picture, .styles, .shotGrades: .styles
+            case .picture, .styles, .shotGrades, .shotMatch: .styles
             case .retouch, .crop: .picture
             case .text: .text
             case .audio: .audio
@@ -61,6 +61,7 @@ struct WorkspaceHistory: Codable {
             case "audio set", "audio preset", "audio match": self = .audio
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
+            case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
             case "media moments add", "media moments set", "media moments remove": self = .moments
             case "media mark", "media cull auto-pick", "media cull reject-flagged": self = .mark
             default: return nil
@@ -78,6 +79,7 @@ struct WorkspaceHistory: Codable {
             case .audio: .audio(decision.audio)
             case .timeline: .timeline(decision.timeline)
             case .shotGrades: .shotGrades(decision.shotGrades)
+            case .shotMatch: .shotMatch(decision.shotMatch)
             case .moments: .moments(state.moments(for: file))
             case .mark: .mark(state.mark(for: file))
             }
@@ -93,6 +95,7 @@ struct WorkspaceHistory: Codable {
         case audio(AudioEdits?)
         case timeline(TimelineEdits?)
         case shotGrades(ShotGrades?)
+        case shotMatch(ShotMatchLayer?)
         case moments(ClipMoments)
         case mark(MediaMark)
 
@@ -110,6 +113,7 @@ struct WorkspaceHistory: Codable {
                 decision.timeline = timeline
                 if let companionShotGrades { decision.shotGrades = companionShotGrades }
             case .shotGrades(let shotGrades): decision.shotGrades = shotGrades
+            case .shotMatch(let shotMatch): decision.shotMatch = shotMatch
             case .moments(let moments):
                 state.setMoments(moments, for: file)
                 return
@@ -177,7 +181,7 @@ struct WorkspaceHistory: Codable {
     static func recording(command: String, before: WorkspaceState, after: inout WorkspaceState) throws {
         // Relink already migrated every reference while the workspace was locked.
         if command == "workspace relink" { return }
-        guard let field = Field(command: command) else {
+        guard var field = Field(command: command) else {
             // A change outside this journal can invalidate the assumptions of a pending redo.
             if after.history?.undone.isEmpty == false,
                before.decisions != after.decisions || before.momentsByFile != after.momentsByFile || before.marks != after.marks {
@@ -186,6 +190,11 @@ struct WorkspaceHistory: Codable {
             return
         }
         var files = Set(before.decisions.keys).union(after.decisions.keys)
+        // Per-shot `grade match` commands mutate `shotGrades` rather than clip-level `shotMatch`.
+        if field == .shotMatch,
+           files.contains(where: { before.decision($0).shotGrades != after.decision($0).shotGrades }) {
+            field = .shotGrades
+        }
         if field == .moments {
             if let before = before.momentsByFile { files.formUnion(before.keys) }
             if let after = after.momentsByFile { files.formUnion(after.keys) }

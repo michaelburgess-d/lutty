@@ -628,17 +628,25 @@ extension ShotGrades {
             let start: RecordedTime
             /// Absence identifies the trailing section, extending to the target clip's duration.
             let end: RecordedTime?
-            /// Nil clears the shot's manual Picture override.
+            /// Nil clears the shot's manual Picture override when `updatesPictureDelta` is not `false`.
             let pictureDelta: ShotPictureDelta?
+            /// Omitted (treated as `true`) in v9 workflows and whenever `pictureDelta` changed.
+            /// Set to `false` in v11 workflows when only `shotMatch` changed on this section.
+            let updatesPictureDelta: Bool?
+            /// Present in v11 workflows when this shot's Shot Match changed (`layer == nil` clears it).
+            let shotMatch: ShotMatchAutomation?
 
             private enum CodingKeys: String, CodingKey {
-                case start, end, pictureDelta
+                case start, end, pictureDelta, updatesPictureDelta, shotMatch
             }
 
-            init(start: RecordedTime, end: RecordedTime?, pictureDelta: ShotPictureDelta?) {
+            init(start: RecordedTime, end: RecordedTime?, pictureDelta: ShotPictureDelta?,
+                 updatesPictureDelta: Bool? = nil, shotMatch: ShotMatchAutomation? = nil) {
                 self.start = start
                 self.end = end
                 self.pictureDelta = pictureDelta?.isEmpty == true ? nil : pictureDelta
+                self.updatesPictureDelta = updatesPictureDelta
+                self.shotMatch = shotMatch
             }
 
             init(from decoder: Decoder) throws {
@@ -652,6 +660,8 @@ extension ShotGrades {
                 end = try fields.decodeIfPresent(RecordedTime.self, forKey: .end)
                 let delta = try fields.decodeIfPresent(ShotPictureDelta.self, forKey: .pictureDelta)
                 pictureDelta = delta?.isEmpty == true ? nil : delta
+                updatesPictureDelta = try fields.decodeIfPresent(Bool.self, forKey: .updatesPictureDelta)
+                shotMatch = fields.contains(.shotMatch) ? try fields.decode(ShotMatchAutomation.self, forKey: .shotMatch) : nil
             }
 
             func encode(to encoder: Encoder) throws {
@@ -659,7 +669,12 @@ extension ShotGrades {
                 try fields.encode(start, forKey: .start)
                 try fields.encodeIfPresent(end, forKey: .end)
                 try fields.encodeIfPresent(pictureDelta, forKey: .pictureDelta)
+                try fields.encodeIfPresent(updatesPictureDelta, forKey: .updatesPictureDelta)
+                try fields.encodeIfPresent(shotMatch, forKey: .shotMatch)
             }
+
+            var appliesPictureDelta: Bool { updatesPictureDelta ?? true }
+            var changesShotMatch: Bool { shotMatch != nil || updatesPictureDelta != nil }
         }
 
         let sections: [SectionChange]
@@ -686,6 +701,10 @@ extension ShotGrades {
             sections.contains { $0.start.value > 0 || $0.end != nil }
         }
 
+        var changesShotMatch: Bool {
+            sections.contains(where: \.changesShotMatch)
+        }
+
         static func capture(before: ShotGrades, beforeTimeline: TimelineEdits,
                             after: ShotGrades, afterTimeline: TimelineEdits,
                             resetCuts: Bool) -> Self? {
@@ -698,10 +717,18 @@ extension ShotGrades {
             let changes: [SectionChange] = afterTimeline.keptSectionSpans.compactMap { span in
                 let beforeDelta = baseline.pictureDelta(for: span.id)
                 let afterDelta = after.pictureDelta(for: span.id)
-                guard beforeDelta != afterDelta else { return nil }
-                return SectionChange(start: RecordedTime(span.start),
-                                     end: span.end.map(RecordedTime.init),
-                                     pictureDelta: afterDelta)
+                let beforeMatch = baseline.shotMatch(for: span.id)
+                let afterMatch = after.shotMatch(for: span.id)
+                let pictureChanged = beforeDelta != afterDelta
+                let matchChanged = beforeMatch != afterMatch
+                guard pictureChanged || matchChanged else { return nil }
+                return SectionChange(
+                    start: RecordedTime(span.start),
+                    end: span.end.map(RecordedTime.init),
+                    pictureDelta: pictureChanged ? afterDelta : nil,
+                    updatesPictureDelta: pictureChanged ? nil : false,
+                    shotMatch: matchChanged ? ShotMatchAutomation(layer: afterMatch) : nil
+                )
             }
             return changes.isEmpty ? nil : Self(sections: changes)
         }
@@ -717,8 +744,12 @@ extension ShotGrades {
                       change.end.map({ $0.isValid && $0.time > change.start.time }) ?? true else {
                     throw LuttyError.message("The workflow contains invalid per-shot Picture intervals.")
                 }
+                if change.updatesPictureDelta == false && (change.pictureDelta != nil || change.shotMatch == nil) {
+                    throw LuttyError.message("The workflow contains an inconsistent per-shot grade edit.")
+                }
                 starts.append(change.start.time)
                 try change.pictureDelta?.validate()
+                try change.shotMatch?.validate()
             }
             starts.sort()
             for index in 1..<starts.count where starts[index] == starts[index - 1] {
@@ -753,9 +784,35 @@ extension ShotGrades {
                 }) else {
                     throw LuttyError.message("The clip does not have a matching shot for this per-shot Picture edit.")
                 }
-                try next.setPictureDelta(change.pictureDelta, for: target.id)
+                if change.appliesPictureDelta {
+                    try next.setPictureDelta(change.pictureDelta, for: target.id)
+                }
+                if let match = change.shotMatch {
+                    next.setShotMatch(match.layer, for: target.id)
+                }
             }
             shotGrades = next
+        }
+
+        func applyResolvingShotMatch(
+            to grade: inout Grade,
+            source: URL,
+            engine: () -> GradeEngine
+        ) async throws {
+            let spans = grade.timeline.keptSectionSpans
+            for change in sections {
+                guard let match = change.shotMatch, match.replayMode == .resolveWhenAvailable else { continue }
+                guard let target = spans.first(where: { span in
+                    span.start == change.start.time && span.end == change.end?.time
+                }) else { continue }
+                let resolved = try await match.resolvedLayer(
+                    for: source,
+                    targetGrade: grade,
+                    shotSectionID: target.id,
+                    engine: engine
+                )
+                grade.shotGrades.setShotMatch(resolved, for: target.id)
+            }
         }
     }
 }

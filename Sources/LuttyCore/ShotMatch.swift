@@ -970,3 +970,67 @@ struct ShotMatchPCHIP: Equatable, Sendable {
         return m
     }
 }
+
+public extension Grade {
+    /// Coalescing key when a single continuous Shot Match slider changed (clip-level or one shot),
+    /// or `nil` for discrete/compound edits.
+    package func shotMatchContinuousEditKey(from before: Grade) -> String? {
+        if before.shotMatch != shotMatch, before.shotGrades == shotGrades {
+            guard let old = before.shotMatch, let next = shotMatch,
+                  let field = Self.singleShotMatchContinuousField(from: old, to: next) else {
+                return nil
+            }
+            return "shotMatch." + field
+        }
+        if before.shotGrades != shotGrades, before.shotMatch == shotMatch {
+            let changedSections = before.shotGrades.sectionIDs.union(shotGrades.sectionIDs).filter { id in
+                before.shotGrades[id] != shotGrades[id]
+            }
+            guard changedSections.count == 1, let sectionID = changedSections.first else { return nil }
+            let beforeOverride = before.shotGrades[sectionID] ?? ShotGradeOverride()
+            let afterOverride = shotGrades[sectionID] ?? ShotGradeOverride()
+            guard beforeOverride.pictureDelta == afterOverride.pictureDelta,
+                  let old = beforeOverride.shotMatch, let next = afterOverride.shotMatch,
+                  let field = Self.singleShotMatchContinuousField(from: old, to: next) else {
+                return nil
+            }
+            return "shotMatch.\(sectionID.uuidString).\(field)"
+        }
+        return nil
+    }
+
+    private static func singleShotMatchContinuousField(from before: ShotMatchLayer, to after: ShotMatchLayer) -> String? {
+        guard before.reference == after.reference,
+              before.options.enabled == after.options.enabled,
+              before.options.skinAware == after.options.skinAware else {
+            return nil
+        }
+        let optionFields: [(String, KeyPath<ShotMatchOptions, Double>)] = [
+            ("strength", \.strength),
+            ("toneStrength", \.toneStrength),
+            ("colorStrength", \.colorStrength),
+            ("skinProtection", \.skinProtection),
+        ]
+        var changed: [String] = optionFields.compactMap { name, path in
+            before.options[keyPath: path] != after.options[keyPath: path] ? name : nil
+        }
+        if before.parameters != after.parameters {
+            var baseline = before.parameters
+            baseline.exposureEVDelta = after.parameters.exposureEVDelta
+            baseline.warmthDelta = after.parameters.warmthDelta
+            baseline.tintDelta = after.parameters.tintDelta
+            baseline.contrastDelta = after.parameters.contrastDelta
+            guard baseline == after.parameters else { return nil }
+            let deltaFields: [(String, KeyPath<ShotMatchParameters, Double>)] = [
+                ("exposure", \.exposureEVDelta),
+                ("warmth", \.warmthDelta),
+                ("tint", \.tintDelta),
+                ("contrast", \.contrastDelta),
+            ]
+            changed.append(contentsOf: deltaFields.compactMap { name, path in
+                before.parameters[keyPath: path] != after.parameters[keyPath: path] ? name : nil
+            })
+        }
+        return changed.count == 1 ? changed[0] : nil
+    }
+}
