@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import LuttyCore
 import SwiftUI
@@ -92,20 +93,46 @@ final class GenerationWorkspace: ObservableObject {
     private weak var reviewingDraft: GenerationDraft?
     private var focusedRequest = 0
     private var openedCleanupRequest = 0
+    private var settingsObservers: [AnyCancellable] = []
 
     init(jobMonitor: BackgroundJobs, defaults: UserDefaults = .standard) {
         self.jobMonitor = jobMonitor
         self.defaults = defaults
-        credentialSource = defaults.string(forKey: CredentialSource.preference)
-            .flatMap(CredentialSource.init(rawValue:)) ?? .disconnected
+        let usesSharedSettings = defaults === UserDefaults.standard
+        credentialSource = usesSharedSettings
+            ? LuttySettings.shared.openRouterCredentialSource
+            : (defaults.string(forKey: CredentialSource.preference)
+                .flatMap(CredentialSource.init(rawValue:)) ?? .disconnected)
         shelves = GenerationShelfChoices(defaults: defaults)
         let drafts: [GenerationKind: GenerationDraft] = [.image: GenerationDraft(.image), .video: GenerationDraft(.video)]
         // An earlier version saved SVG here. It opens Image and is overwritten the next time the output changes.
-        let mode = Self.composerKind(defaults.string(forKey: Self.modePreference)
-            .flatMap(GenerationKind.init(rawValue:)) ?? .image)
+        let mode = usesSharedSettings
+            ? LuttySettings.shared.generationDefaultMode
+            : Self.composerKind(defaults.string(forKey: Self.modePreference)
+                .flatMap(GenerationKind.init(rawValue:)) ?? .image)
         self.drafts = drafts
         self.mode = mode
         activeDraft = drafts[mode]!
+        if usesSharedSettings {
+            LuttySettings.shared.$openRouterCredentialSource.dropFirst().removeDuplicates()
+                .sink { [weak self] next in
+                    MainActor.assumeIsolated {
+                        guard let self, self.credentialSource != next else { return }
+                        self.credentialSource = next
+                    }
+                }
+                .store(in: &settingsObservers)
+            LuttySettings.shared.$generationDefaultMode.dropFirst().removeDuplicates()
+                .sink { [weak self] next in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let normalized = Self.composerKind(next)
+                        guard self.mode != normalized else { return }
+                        self.selectMode(normalized, persist: false)
+                    }
+                }
+                .store(in: &settingsObservers)
+        }
     }
 
     func draft(_ kind: GenerationKind) -> GenerationDraft { drafts[Self.composerKind(kind)]! }
@@ -198,7 +225,13 @@ final class GenerationWorkspace: ObservableObject {
         let next = draft(kind)
         if next !== previous, next.prompt != previous.prompt { next.prompt = previous.prompt }
         if mode != kind { mode = kind }
-        if persist { defaults.set(kind.rawValue, forKey: Self.modePreference) }
+        if persist {
+            if defaults === UserDefaults.standard {
+                LuttySettings.shared.generationDefaultMode = kind
+            } else {
+                defaults.set(kind.rawValue, forKey: Self.modePreference)
+            }
+        }
         activate(next)
         if wasCleanup { showingJobPreview = true }
     }
@@ -363,7 +396,13 @@ final class GenerationWorkspace: ObservableObject {
 
     private func selectCredentialSource(_ source: CredentialSource) {
         credentialSource = source
-        defaults.set(source.rawValue, forKey: CredentialSource.preference)
+        if defaults === UserDefaults.standard {
+            if LuttySettings.shared.openRouterCredentialSource != source {
+                LuttySettings.shared.openRouterCredentialSource = source
+            }
+        } else {
+            defaults.set(source.rawValue, forKey: CredentialSource.preference)
+        }
     }
 
     private func installService(_ newService: GenerationService?, hasKey: Bool) {

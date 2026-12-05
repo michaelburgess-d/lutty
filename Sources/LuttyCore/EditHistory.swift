@@ -224,13 +224,15 @@ public struct EditHistoryApplication: Sendable {
 public struct EditHistory: Sendable {
     private let limit: Int
     private let markLimit: Int
+    private let coalesceWindow: Duration
     private var transactions: [Transaction] = []
     private var nextSequence: UInt64 = 0
     private var latestUndo: UInt64 = 0
 
-    public init(limit: Int = 100, markLimit: Int = 500) {
+    public init(limit: Int = 100, markLimit: Int = 500, coalesceWindow: Duration = .milliseconds(650)) {
         self.limit = max(1, limit)
         self.markLimit = max(1, markLimit)
+        self.coalesceWindow = coalesceWindow < .zero ? .zero : coalesceWindow
     }
 
     public var entries: [EditHistoryEntry] { transactions.map(\.entry) }
@@ -267,7 +269,7 @@ public struct EditHistory: Sendable {
         if transactions.allSatisfy({ $0.entry.isApplied }), let key = coalescingKey, let last = transactions.last,
            last.key == key, last.entry.scope == scope, last.patches.count == patches.count,
            last.gesture == gesture,
-           gesture != nil || (last.time <= time && last.time.duration(to: time) <= .milliseconds(650)),
+           gesture != nil || (last.time <= time && last.time.duration(to: time) <= coalesceWindow),
            let merged = merge(last.patches, with: patches) {
             transactions.removeLast()
             if !merged.isEmpty {

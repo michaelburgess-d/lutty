@@ -182,8 +182,7 @@ private struct EnhancePopover: View {
 /// Settings › Editing › Enhance: which automatic corrections Enhance runs, separately for photos and video. The
 /// `E` key, the preview's Enhance button, Batch's Apply › Enhance and Enhance on Open all use these choices.
 struct EnhanceSettings: View {
-    @AppStorage(EnhancePreferences.stillKey) private var stillSteps: String?
-    @AppStorage(EnhancePreferences.videoKey) private var videoSteps: String?
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -196,11 +195,10 @@ struct EnhanceSettings: View {
             LuttyIconButton(title: "Restore Defaults", systemImage: "arrow.counterclockwise",
                             detail: "Color for photos, and Color and Audio for video. Level & Frame is off.",
                             showsTitle: true) {
-                stillSteps = nil
-                videoSteps = nil
-                EnhancePreferences.reset()
+                settings.resetEnhanceSteps()
             }
-            .disabled(stillSteps == nil && videoSteps == nil)
+            .disabled(!settings.isOverridden("editing.enhance.stillSteps")
+                      && !settings.isOverridden("editing.enhance.videoSteps"))
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.settings.enhance")
@@ -236,15 +234,14 @@ struct EnhanceSettings: View {
     }
 
     private func toggle(_ step: EnhanceStep, video: Bool) -> some View {
-        let stored = video ? videoSteps : stillSteps
-        let chosen = Set(EnhancePreferences.steps(video: video, stored: stored))
+        let chosen = Set(video ? settings.enhanceVideoSteps : settings.enhanceStillSteps)
         return Toggle(step.barTitle, isOn: Binding(
             get: { chosen.contains(step) },
             set: { on in
                 var next = chosen
                 if on { next.insert(step) } else { next.remove(step) }
-                let encoded = EnhancePreferences.encode(next)
-                if video { videoSteps = encoded } else { stillSteps = encoded }
+                let ordered = EnhanceStep.offered(video: video).filter(next.contains)
+                if video { settings.enhanceVideoSteps = ordered } else { settings.enhanceStillSteps = ordered }
             }
         ))
         .toggleStyle(.checkbox)

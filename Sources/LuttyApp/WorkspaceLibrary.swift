@@ -25,7 +25,7 @@ extension Workspace {
         snapshot = loaded
         placeNames.load(from: loaded.placeNames)
         var changed = loadLibraryMarks()
-        recentFolders = loaded.recentFolders.map { URL(fileURLWithPath: $0) }
+        recentFolders = Array(loaded.recentFolders.prefix(LuttySettings.shared.recentFoldersLimit).map { URL(fileURLWithPath: $0) })
         let moves = await Task.detached(priority: .utility) {
             let momentPaths = loaded.momentsByFile.map { Array($0.keys) } ?? []
             let paths = Set(loaded.edits.keys).union(momentPaths)

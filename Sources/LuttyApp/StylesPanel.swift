@@ -6,7 +6,6 @@ struct StylesPanel: View {
     @ObservedObject private var tutorials: GuidedTutorials
     // Sections open as saved in `LuttySettings` (plan 57); palette jumps open theirs in `PaletteJumpModel.begin`.
     @ObservedObject private var settings = LuttySettings.shared
-    @AppStorage("LuttyStyleAutoMethod") private var autoMethod = StyleAutoMethod.standard
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
@@ -112,11 +111,11 @@ struct StylesPanel: View {
                 }
                 if !workspace.isEditingShotPicture {
                     HStack(spacing: 6) {
-                        Text(autoMethod.title)
+                        Text(settings.styleAutoMethod.title)
                             .lineLimit(1)
                             .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(LuttyTheme.secondary)
-                            .optionTooltip("\(autoMethod.title) Method", detail: autoMethod.summary)
+                            .optionTooltip("\(settings.styleAutoMethod.title) Method", detail: settings.styleAutoMethod.summary)
                         Spacer(minLength: 4)
                         // My Auto's own controls are in Source & Recipes; while that is closed, its badge shows here.
                         if !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
@@ -207,30 +206,30 @@ struct StylesPanel: View {
         return HStack(spacing: 6) {
             LuttyIconButton(title: "Auto", systemImage: "wand.and.stars",
                             detail: shotScope ? shotReason : "Set exposure, color temperature, brilliance and tone from this picture using "
-                                + "the \(autoMethod.title) method. The values stay editable and Undo restores the previous ones.",
+                                + "the \(settings.styleAutoMethod.title) method. The values stay editable and Undo restores the previous ones.",
                             showsTitle: true) {
-                workspace.runAutoStyleControls(method: autoMethod)
+                workspace.runAutoStyleControls(method: settings.styleAutoMethod)
             }
             LuttyIconMenu(title: "Auto Options", systemImage: "chevron.down",
                           detail: shotScope ? shotReason : "Run Auto for some controls, or choose the method Auto uses.") {
                 Section("Auto") {
-                    Button("All Supported Controls") { workspace.runAutoStyleControls(method: autoMethod) }
-                    Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: autoMethod) }
+                    Button("All Supported Controls") { workspace.runAutoStyleControls(method: settings.styleAutoMethod) }
+                    Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: settings.styleAutoMethod) }
                     Button("Temperature (Warmth & Tint)") {
-                        workspace.runAutoStyleControls(StyleAutoControl.temperature, method: autoMethod)
+                        workspace.runAutoStyleControls(StyleAutoControl.temperature, method: settings.styleAutoMethod)
                     }
-                    Button("Brilliance") { workspace.runAutoStyleControls([.brilliance], method: autoMethod) }
+                    Button("Brilliance") { workspace.runAutoStyleControls([.brilliance], method: settings.styleAutoMethod) }
                     Button("Tone (Exposure, Contrast, Highlights, Shadows, Black Point, Brilliance)") {
-                        workspace.runAutoStyleControls(StyleAutoControl.tone, method: autoMethod)
+                        workspace.runAutoStyleControls(StyleAutoControl.tone, method: settings.styleAutoMethod)
                     }
-                    Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: autoMethod) }
+                    Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: settings.styleAutoMethod) }
                 }
                 Section("Method") {
                     ForEach(StyleAutoMethod.allCases) { method in
                         Button {
-                            autoMethod = method
+                            settings.styleAutoMethod = method
                         } label: {
-                            if autoMethod == method { Label(method.title, systemImage: "checkmark") }
+                            if settings.styleAutoMethod == method { Label(method.title, systemImage: "checkmark") }
                             else { Text(method.title) }
                         }
                         .help(method.summary)

@@ -36,7 +36,7 @@ enum TextCommands {
                     let playhead = file == state.current ? state.transport.time : 0
                     let start = max(0, min(playhead, editedEnd - 0.05))
                     overlay.start = start
-                    overlay.end = min(editedEnd, start + 3)
+                    overlay.end = min(editedEnd, start + SettingsStore.shared.double(for: "text.title.defaultDurationSeconds"))
                 }
             }
             try validate(overlay, file: file)

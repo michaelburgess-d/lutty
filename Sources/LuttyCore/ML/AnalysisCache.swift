@@ -90,20 +90,32 @@ package struct AnalysisCache: Sendable {
     package static let shared: AnalysisCache? = {
         if let override = ProcessInfo.processInfo.environment["LUTTY_ANALYSIS_CACHE_DIR"], !override.isEmpty {
             guard override.lowercased() != "off" else { return nil }
-            return AnalysisCache(directory: URL(fileURLWithPath: override, isDirectory: true))
+            return AnalysisCache(
+                directory: URL(fileURLWithPath: override, isDirectory: true),
+                byteLimit: Self.configuredByteLimit
+            )
         }
-        return AnalysisCache(directory: URL.cachesDirectory.appending(path: "Lutty/Analysis", directoryHint: .isDirectory))
+        return AnalysisCache(
+            directory: URL.cachesDirectory.appending(path: "Lutty/Analysis", directoryHint: .isDirectory),
+            byteLimit: Self.configuredByteLimit
+        )
     }()
 
     package static let inlinePayloadThresholdBytes: Int64 = 65_536
     package static let maximumPayloadBytes: Int64 = 2 << 20
     package static let maximumArtifactBytes: Int64 = 512 << 20
 
+    package static let defaultByteLimit: Int64 = 4 << 30
+
+    package static var configuredByteLimit: Int64 {
+        Int64(SettingsStore.shared.int(for: "cache.analysis.maxMB")) * 1024 * 1024
+    }
+
     package let directory: URL
     internal let byteLimit: Int64
     internal let busyTimeoutMilliseconds: Int32
 
-    package init(directory: URL, byteLimit: Int64 = 4 << 30, busyTimeoutMilliseconds: Int32 = 1000) {
+    package init(directory: URL, byteLimit: Int64 = defaultByteLimit, busyTimeoutMilliseconds: Int32 = 1000) {
         self.directory = directory
         self.byteLimit = max(0, byteLimit)
         self.busyTimeoutMilliseconds = max(0, busyTimeoutMilliseconds)

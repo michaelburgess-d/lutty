@@ -5,9 +5,9 @@ import LuttyCore
 extension WorkspaceOperation {
     func cache() -> PreviewCache {
         if let directory = ProcessInfo.processInfo.environment["LUTTY_CACHE_DIR"] {
-            return PreviewCache(directory: URL(fileURLWithPath: directory))
+            return PreviewCache.configured(directory: URL(fileURLWithPath: directory))
         }
-        return PreviewCache()
+        return PreviewCache.configured()
     }
 
     func thumbnails() async throws -> [String: Any] {

@@ -29,7 +29,7 @@ enum AdditionalCommands {
         var paths = state.recentFolders ?? []
         paths.removeAll { $0 == folder }
         paths.insert(folder, at: 0)
-        state.recentFolders = Array(paths.prefix(10))
+        state.recentFolders = Array(paths.prefix(SettingsStore.shared.int(for: "general.recentFolders.limit")))
         recordMedia(state.files, in: &state)
     }
 

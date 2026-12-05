@@ -10,7 +10,10 @@ struct UIActionEdits {
         let isApplied: Bool
     }
 
-    private(set) var history = EditHistory()
+    private(set) var history = EditHistory(
+        limit: SettingsStore.shared.int(for: "editing.history.maxEntries"),
+        coalesceWindow: .milliseconds(SettingsStore.shared.int(for: "editing.history.coalesceMs"))
+    )
     private var grades: [URL: Grade] = [:]
     private var momentsByFile: [URL: ClipMoments] = [:]
     private var marksByFile: [URL: MediaMark] = [:]
