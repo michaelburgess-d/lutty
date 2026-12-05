@@ -211,8 +211,12 @@ public struct RecordPlannedFile: Codable, Equatable, Sendable {
 /// avoids APFS purgeable snapshot over-reporting via `.volumeAvailableCapacityKey`, and falls
 /// back to POSIX `statvfs` on ExFAT/FAT32/SMB volumes where `URLResourceValues` returns `nil`.
 public enum RecordDiskSpace {
-    /// Returns `true` when `url` targets `/Volumes/<name>...` and that volume is not mounted.
+    /// Returns `true` when `url` targets an unmounted `/Volumes/<name>...` or `/System/Volumes/<name>...`
+    /// path, a dangling volume symlink, or a stale local directory left under `/Volumes/<name>`.
     public static func isVolumeMissing(for url: URL) -> Bool {
+        if VolumeSpace.isUnmountedVolumePath(url) {
+            return true
+        }
         let standardized = url.standardizedFileURL
         let components = standardized.pathComponents
         guard components.count >= 3,
@@ -260,23 +264,14 @@ public enum RecordDiskSpace {
 
     /// Returns conservative available bytes (excluding APFS purgeable space) for the volume hosting `url`,
     /// or `nil` if `url` targets a missing `/Volumes/<name>` mount or cannot be queried.
+    /// Reuses `VolumeSpace.nearestExistingAncestor` for mount-boundary and symlink traversal, while
+    /// intentionally avoiding `.volumeAvailableCapacityForImportantUsageKey` (APFS purgeable space) and
+    /// adding a POSIX `statvfs` fallback for ExFAT/FAT32/SMB volumes.
     public static func availableBytes(near url: URL) -> Int64? {
         guard url.isFileURL else { return nil }
-        let standardized = url.standardizedFileURL
-        if isVolumeMissing(for: standardized) {
-            return nil
-        }
-
-        let fm = FileManager.default
-        var probe = standardized
-        while !fm.fileExists(atPath: probe.path) {
-            let parent = probe.deletingLastPathComponent()
-            if parent.path == probe.path || parent.path == "/Volumes" {
-                return nil
-            }
-            probe = parent
-        }
-        if probe.path == "/Volumes" {
+        guard !isVolumeMissing(for: url),
+              let probe = VolumeSpace.nearestExistingAncestor(for: url),
+              probe.path != "/Volumes" else {
             return nil
         }
 
