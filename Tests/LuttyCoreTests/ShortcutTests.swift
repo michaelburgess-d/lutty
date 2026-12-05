@@ -238,3 +238,41 @@ import Testing
     #expect(migrated.bindings(for: .resetGeometry) == [ShortcutChord("r", [.command, .shift])])
     #expect(migrated.bindings(for: .recordTab).isEmpty)
 }
+
+/// Cull mode's shortcuts (plan 51) are Media-scoped, take free chords next to Freeze Frame, Focus Search, the
+/// arrows and Play, never work while typing, and yield to a saved binding that already uses one.
+@Test(.fastTest, .timeLimit(.minutes(1))) func cullShortcutsAreMediaScopedFreeAndYieldToCustomBindings() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    let expected: [ShortcutAction: ShortcutChord] = [
+        .toggleCullMode: .init("c", .option), .toggleGroupStacks: .init("g"), .toggleFaceLoupe: .init("f"),
+        .toggleCullOverlay: .init("i"), .compareGroupBest: .init("space", .option),
+        .previousInGroup: .init("left", .option), .nextInGroup: .init("right", .option),
+    ]
+    for (action, chord) in expected {
+        #expect(action.defaults == [chord])
+        #expect(action.scope == .media)
+        #expect(action.group == .media)
+        #expect(!action.worksWhileTyping)
+        #expect(chord.isValid && !chord.isReserved)
+        #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+        #expect(profile.matching(chord, in: [.browser, .asset, .video, .media]) == action)
+        // Media scope only: the same key does nothing on another tab.
+        #expect(profile.matching(chord, in: [.browser, .asset, .video, .picture]) == nil)
+    }
+    #expect(ShortcutAction.previousInGroup.repeats && ShortcutAction.nextInGroup.repeats)
+    #expect(profile.matching(.init("f", .shift), in: [.video, .media, .asset]) == .freezeFrame)
+    #expect(profile.matching(.init("f", .command), in: [.media]) == .focusSearch)
+    #expect(profile.matching(.init("space"), in: [.video, .media]) == .playPause)
+    #expect(profile.matching(.init("left"), in: [.media, .asset]) == .previousMedia)
+
+    var previous = ShortcutProfile()
+    previous.set(ShortcutChord("g"), for: .quickExport)
+    previous.set(ShortcutChord("left", .option), for: .zoomFit)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .quickExport) == [ShortcutChord("g")])
+    #expect(migrated.bindings(for: .toggleGroupStacks).isEmpty)
+    #expect(migrated.bindings(for: .previousInGroup).isEmpty)
+    #expect(migrated.bindings(for: .toggleFaceLoupe) == [ShortcutChord("f")])
+}

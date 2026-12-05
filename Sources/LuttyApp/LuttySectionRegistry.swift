@@ -82,6 +82,7 @@ enum LuttySectionRegistry {
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
+        .section("media.cull", .page(.media)),
         .section("media.library", .page(.media)),
         .section("media.filter", .page(.media)),
         .section("media.selection", .page(.media)),

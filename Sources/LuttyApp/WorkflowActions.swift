@@ -126,6 +126,24 @@ struct MediaMarkMenu: View {
     }
 }
 
+/// Cull mode's group marks in a tile's right-click menu (plan 51), shown for files in a burst group. Each is one
+/// undo step.
+struct CullGroupMenu: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var cull: CullController
+    let url: URL
+
+    var body: some View {
+        if let group = cull.group(for: url) {
+            Divider()
+            Button("Pick Best in Group", systemImage: "star") { workspace.cullPickBest(inGroupOf: url) }
+                .disabled(workspace.workflow.mark(for: group.bestURL) == .pick)
+            Button("Reject Others in Group", systemImage: "xmark.circle") { workspace.cullRejectOthers(keeping: url) }
+                .disabled(group.members.allSatisfy { $0 == url || workspace.workflow.mark(for: $0) == .reject })
+        }
+    }
+}
+
 struct VideoFrameActions: View {
     @ObservedObject var workspace: Workspace
 

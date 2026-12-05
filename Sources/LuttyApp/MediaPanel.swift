@@ -42,15 +42,27 @@ struct MediaPanel: View {
     @ObservedObject private var settings = LuttySettings.shared
     /// Saved place names and lookup progress, for Group: Place's status and place search. Reads never start a lookup.
     @ObservedObject private var placeNames: PlaceNameStore
+    /// Cull mode (plan 51): the mode switch, its section and the folder grid's stacks.
+    @ObservedObject private var cull: CullController
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _placeNames = ObservedObject(wrappedValue: workspace.placeNames)
+        _cull = ObservedObject(wrappedValue: workspace.cull)
     }
 
     var body: some View {
+        // section-inventory: header. Browse | Cull is the Media inspector's mode, not a section.
+        CullModeSwitch(workspace: workspace, cull: cull)
+        if cull.isCullMode {
+            LuttyDisclosure("Cull", id: "media.cull", systemImage: "checkmark.rectangle.stack",
+                            detail: cull.progress.running ? "\(cull.progress.completed)/\(cull.progress.total)" : nil,
+                            busy: cull.progress.running) {
+                CullInspectorControls(workspace: workspace, cull: cull)
+            }
+        }
         LuttyDisclosure("Library", id: "media.library", revealed: workspace.matroskaOpenFailed) {
             PhotosImportControl(workspace: workspace) {
                 LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
@@ -147,7 +159,7 @@ struct MediaPanel: View {
                                    detail: "List these examples in Unify and in the command palette's results.")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(examples, id: \.self) { file in
-                        MediaTile(workspace: workspace, url: file, example: true,
+                        MediaTile(workspace: workspace, cull: workspace.cull, url: file, example: true,
                                   guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
                     }
                 }
@@ -182,11 +194,7 @@ struct MediaPanel: View {
                         MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section)
                     }
                 } else {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        ForEach(folderMedia, id: \.self) { file in
-                            MediaTile(workspace: workspace, url: file)
-                        }
-                    }
+                    MediaTileGrid(workspace: workspace, cull: cull, urls: folderMedia)
                 }
             }
         }
@@ -245,9 +253,37 @@ private struct MediaSectionGrid: View {
 
     var body: some View {
         if !collapse.contains(section.id) {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(section.urls, id: \.self) { file in
-                    MediaTile(workspace: workspace, url: file)
+            MediaTileGrid(workspace: workspace, cull: workspace.cull, urls: section.urls)
+        }
+    }
+}
+
+/// The folder grid's tiles: every file, or in Cull mode on Media the cull filter's files with burst stacks.
+private struct MediaTileGrid: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var cull: CullController
+    let urls: [URL]
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+            if workspace.cullActive {
+                ForEach(cull.tiles(for: urls), id: \.url) { tile in
+                    if tile.isStackHead, let key = tile.groupKey {
+                        MediaStackTile(count: tile.memberCount, badge: cull.isBest(tile.url) ? .best : nil,
+                                       expanded: tile.isExpanded,
+                                       summary: CullBrowsing.stackSummary(count: tile.memberCount,
+                                                                          isBest: cull.isBest(tile.url),
+                                                                          mark: workspace.workflow.mark(for: tile.url)),
+                                       toggle: { cull.toggleExpanded(key) }) {
+                            MediaTile(workspace: workspace, cull: cull, url: tile.url, stackHead: true)
+                        }
+                    } else {
+                        MediaTile(workspace: workspace, cull: cull, url: tile.url)
+                    }
+                }
+            } else {
+                ForEach(urls, id: \.self) { file in
+                    MediaTile(workspace: workspace, cull: cull, url: file)
                 }
             }
         }
@@ -256,9 +292,12 @@ private struct MediaSectionGrid: View {
 
 private struct MediaTile: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var cull: CullController
     let url: URL
     var example = false
     var guidedKind: TutorialExample?
+    /// The head of a collapsed or expanded burst stack, whose ★ is in the stack's pill.
+    var stackHead = false
 
     var body: some View {
         let mark = workspace.workflow.mark(for: url)
@@ -302,6 +341,11 @@ private struct MediaTile: View {
                 .overlay(alignment: .topTrailing) {
                     if selectable && !example { checkBadge(selected: selected) }
                 }
+                .overlay(alignment: .topLeading) {
+                    CullQualityBadges(analysis: cull.analyses[url], isBest: !stackHead && cull.isBest(url),
+                                      compact: true)
+                        .padding(3)
+                }
                 HStack(spacing: 3) {
                     Text(workspace.mediaTitle(url)).lineLimit(2)
                     if mark != .unmarked {
@@ -312,6 +356,8 @@ private struct MediaTile: View {
                     }
                 }
                 .font(LuttyTheme.secondaryFont.weight(.medium))
+                // Room for the stack's count pill at the tile's bottom right.
+                .padding(.trailing, stackHead ? 44 : 0)
             }
             .padding(6)
             .background { LuttyTheme.optionSurface(selected: selected) }
@@ -329,6 +375,7 @@ private struct MediaTile: View {
                 Divider()
             }
             MediaMarkMenu(current: mark) { workspace.markMedia($0, urls: [url]) }
+            CullGroupMenu(workspace: workspace, cull: cull, url: url)
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,
                                    targets: selectable ? workspace.editPasteTargets(clicked: url) : [])
@@ -337,7 +384,10 @@ private struct MediaTile: View {
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
                                     url: url, title: workspace.mediaTitle(url),
                                     detail: url.lastPathComponent, value: ([selected ? "Selected" : ""]
-                                        + (mark == .unmarked ? [] : [mark.title])).filter { !$0.isEmpty }
+                                        + (mark == .unmarked ? [] : [mark.title])
+                                        + (cull.analyses[url].map {
+                                            [CullQualityBadges.description($0, isBest: cull.isBest(url))]
+                                        } ?? [])).filter { !$0.isEmpty }
                                         .joined(separator: ", ")))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
         .tutorialTarget(guidedKind.map(TutorialTarget.example))

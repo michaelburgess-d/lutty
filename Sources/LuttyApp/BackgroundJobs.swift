@@ -12,6 +12,8 @@ struct BackgroundJob: Identifiable, Equatable {
         /// A Record tab capture in progress (plan 82). It runs until stopped; Stop is its cancellation.
         case recording = "Record"
         case modelDownload = "Model Download"
+        /// On-device media analysis, such as Cull mode's quality scoring (plan 51, plan 00's `.analysis`).
+        case analysis = "Analysis"
 
         var symbol: String {
             switch self {
@@ -23,6 +25,7 @@ struct BackgroundJob: Identifiable, Equatable {
             case .unify: "film.stack"
             case .recording: "record.circle"
             case .modelDownload: "arrow.down.circle"
+            case .analysis: "wand.and.stars"
             }
         }
 
@@ -38,6 +41,7 @@ struct BackgroundJob: Identifiable, Equatable {
             case .unify: .unify
             case .recording: .recording
             case .modelDownload: nil
+            case .analysis: .media
             }
         }
     }

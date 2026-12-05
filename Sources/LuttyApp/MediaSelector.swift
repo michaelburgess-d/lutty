@@ -33,11 +33,14 @@ struct MediaSelector: View {
     @StateObject private var scroller = ScrollerStyle()
     /// The filter popover and the grid's resize drag. The app avoids `@State`, whose macro needs Xcode's plugins.
     @StateObject private var interaction = SelectorInteraction()
+    /// Cull mode's filter, stacks and quality badges (plan 51).
+    @ObservedObject private var cull: CullController
     @FocusState private var gridSearchFocused: Bool
 
     init(workspace: Workspace, height: CGFloat = 0, columnHeight: CGFloat = 0, maximumGridHeight: CGFloat = 0) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        _cull = ObservedObject(wrappedValue: workspace.cull)
         self.height = height
         self.columnHeight = columnHeight
         self.maximumGridHeight = maximumGridHeight
@@ -50,11 +53,13 @@ struct MediaSelector: View {
 
     var body: some View {
         let role = workspace.traySelectorRole
-        let media = workspace.trayMedia
+        // In Cull mode on Media the selector shows what Cull's grid shows: the filter's files, one per collapsed stack.
+        let tiles: [CullTile]? = role == .choose && workspace.cullActive ? cull.tiles(for: workspace.trayMedia) : nil
+        let media = tiles?.map(\.url) ?? workspace.trayMedia
         let size = workspace.layout.selector
         Group {
             if size == .grid {
-                grid(media, role: role)
+                grid(media, role: role, tiles: tiles)
             } else {
                 strip(media, role: role, size: size)
             }
@@ -362,7 +367,13 @@ struct MediaSelector: View {
 
     // MARK: - Grid
 
-    private func grid(_ media: [URL], role: TraySelectorRole) -> some View {
+    private func grid(_ media: [URL], role: TraySelectorRole, tiles: [CullTile]?) -> some View {
+        let stacks = Dictionary((tiles ?? []).filter(\.isStackHead).map { ($0.url, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        return gridBody(media, role: role, stacks: stacks)
+    }
+
+    private func gridBody(_ media: [URL], role: TraySelectorRole, stacks: [URL: CullTile]) -> some View {
         GeometryReader { geometry in
             HStack(alignment: .top, spacing: 0) {
                 // The same column as the strip's, below the resize handle on the grid's top edge.
@@ -378,7 +389,7 @@ struct MediaSelector: View {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 236), spacing: 10)],
                                           alignment: .leading, spacing: 10) {
                                     ForEach(media, id: \.self) { url in
-                                        gridTile(url, role: role).id(url)
+                                        gridCell(url, role: role, stack: stacks[url]).id(url)
                                     }
                                 }
                                 .padding(10)
@@ -528,7 +539,23 @@ struct MediaSelector: View {
         workspace.setGridHeight(height, columnHeight: columnHeight, maximumHeight: maximumGridHeight)
     }
 
-    private func gridTile(_ url: URL, role: TraySelectorRole) -> some View {
+    /// A grid tile, or in Cull mode a burst stack's head with its count and expand pill.
+    @ViewBuilder
+    private func gridCell(_ url: URL, role: TraySelectorRole, stack: CullTile?) -> some View {
+        if let stack, let key = stack.groupKey {
+            let best = cull.isBest(url)
+            MediaStackTile(count: stack.memberCount, badge: best ? .best : nil, expanded: stack.isExpanded,
+                           summary: CullBrowsing.stackSummary(count: stack.memberCount, isBest: best,
+                                                              mark: workspace.workflow.mark(for: url)),
+                           toggle: { cull.toggleExpanded(key) }) {
+                gridTile(url, role: role, stackHead: true)
+            }
+        } else {
+            gridTile(url, role: role)
+        }
+    }
+
+    private func gridTile(_ url: URL, role: TraySelectorRole, stackHead: Bool = false) -> some View {
         let title = workspace.mediaTitle(url)
         let origin = EditorLabels.mediaOrigin(url, isExample: workspace.examples.contains(url))
         let selected = isSelected(url, role: role)
@@ -550,7 +577,14 @@ struct MediaSelector: View {
                             }
                         }
                         .overlay(alignment: .topLeading) {
-                            if current { currentTag } else { issueGlyph(url, role: role) }
+                            HStack(spacing: 0) {
+                                if current { currentTag } else { issueGlyph(url, role: role) }
+                                // Cull's cached ★ Best and issue pills, on every tab that chooses files (Batch too).
+                                if role == .choose {
+                                    CullQualityBadges(analysis: cull.analyses[url], isBest: !stackHead && cull.isBest(url))
+                                        .padding(4)
+                                }
+                            }
                         }
                         .overlay(alignment: .bottomLeading) {
                             if mark != .unmarked { cornerGlyph(mark.icon, color: mark == .pick ? .green : .red) }
@@ -573,6 +607,8 @@ struct MediaSelector: View {
                         .font(current ? LuttyTheme.secondaryFont.weight(.semibold) : LuttyTheme.secondaryFont)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        // Room for a stack's count pill.
+                        .padding(.trailing, stackHead ? 44 : 0)
                 }
                 .padding(6)
                 .background { LuttyTheme.optionSurface(selected: selected) }
@@ -711,6 +747,7 @@ struct MediaSelector: View {
                 .disabled(workspace.batchSelection.isEmpty)
             Divider()
             MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.markMedia($0, urls: [url]) }
+            CullGroupMenu(workspace: workspace, cull: cull, url: url)
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
         }
@@ -759,6 +796,7 @@ struct MediaSelector: View {
             state = [workspace.batchSelection.contains(url) ? "Selected" : "Not selected"]
                 + (workspace.selection == url ? ["Current"] : [])
                 + (mark == .unmarked ? [] : [mark.title])
+                + (cull.analyses[url].map { [CullQualityBadges.description($0, isBest: cull.isBest(url))] } ?? [])
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             state = [unify?.position(of: url).map { "Source \($0) of \(count) in the video" } ?? "Not in the video"]

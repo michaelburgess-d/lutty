@@ -95,6 +95,12 @@ struct BatchPanel: View {
         currentAsset
         PhotosImportControl(workspace: workspace, selectsImported: true) {
             LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
+            // Triage first: Media in Cull mode scores, stacks and marks the shoot; Select Picks for Batch comes back.
+            LuttyIconButton(title: "Cull Folder…", systemImage: "checkmark.rectangle.stack",
+                            detail: "Open Media in Cull mode to score shots, group bursts and mark picks with P and X. "
+                                + "Select Picks for Batch brings them back here.",
+                            action: workspace.cullFolder)
+                .accessibilityIdentifier("lutty.batch.cullFolder")
         }
         // The section's one hand-off, so it is last and carries its title.
         LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,

@@ -298,7 +298,7 @@ struct NavigationRail: View {
             switch kind {
             case .export: workspace.page = .export
             case .generation: workspace.page = .generation
-            case .photos, .media: workspace.page = .media
+            case .photos, .media, .analysis: workspace.page = .media
             case .automation: workspace.page = .automation
             case .unify: workspace.page = .unify
             case .recording: workspace.page = .record
