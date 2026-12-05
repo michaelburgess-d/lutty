@@ -103,20 +103,85 @@ struct UIActionEdits {
         case .whole, .brush:
             SmartMaskEditing.setChoice(choice, on: &next.styleLayers[index])
             label = "Set Mask to \(choice.title)"
-        case .subject, .person:
-            let kind: SmartMaskKind = choice == .subject ? .subject : .person
+        case .subject, .person, .click:
+            let kind: SmartMaskKind = switch choice {
+            case .subject: .subject
+            case .person: .person
+            default: .click
+            }
             let refinement: SmartMaskRefinement = if current.mask == .smart, let existing = current.smartMask {
                 existing.refinement
             } else {
                 SmartMaskRefinement(invert: current.maskInverted)
             }
-            let config = SmartMaskConfig(kind: kind, refinement: refinement)
+            let prompts = (choice == .click && current.smartMask?.kind == .click) ? (current.smartMask?.prompts ?? []) : []
+            let config = SmartMaskConfig(kind: kind, refinement: refinement, prompts: prompts)
             SmartMaskEditing.apply(config, to: &next.styleLayers[index])
             label = "Mask \(kind.title)"
-        case .click:
-            throw CLIError.pending("mask.click")
         }
         record(file, previous: previous, next: next, label: label, scope: .styles)
+    }
+
+    mutating func clickMask(prompt: SmartMaskPrompt, clear: Bool, layer: WorkspaceInteraction.LayerRef?, in state: WorkspaceState) throws {
+        guard prompt.isValid else {
+            throw CLIError.usage("Mask click coordinates must be within 0...1.")
+        }
+        let file = URL(fileURLWithPath: try state.item())
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        if let legacy = next.look, let token = state.decision(file.path).look {
+            next.styleLayers.insert(.init(name: legacy.title, styleKey: token, strength: next.strength), at: 0)
+            next.look = nil
+        }
+        guard !next.styleLayers.isEmpty else {
+            throw CLIError.failed("E_LOOK", "Add a style layer before adding a mask prompt.")
+        }
+        let index: Int
+        switch layer {
+        case .none:
+            index = next.styleLayers.indices.last!
+        case .index(let i):
+            guard next.styleLayers.indices.contains(i) else {
+                throw CLIError.failed("E_LOOK", "Choose an existing style layer index.")
+            }
+            index = i
+        case .id(let id):
+            guard let found = next.styleLayers.firstIndex(where: { $0.id == id }) else {
+                throw CLIError.failed("E_LOOK", "Choose an existing style layer ID.")
+            }
+            index = found
+        }
+        let current = next.styleLayers[index]
+        let existing = current.mask == .smart ? current.smartMask : nil
+        let refinement = existing?.refinement ?? SmartMaskRefinement(invert: current.maskInverted)
+        var prompts = (clear || existing?.kind != .click) ? [] : (existing?.prompts ?? [])
+        prompts.append(prompt)
+        let config = SmartMaskConfig(kind: .click, sourceTime: existing?.sourceTime, refinement: refinement, prompts: prompts)
+        SmartMaskEditing.apply(config, to: &next.styleLayers[index])
+        do { try SmartMaskEditing.validate(next.styleLayers[index]) }
+        catch { throw CLIError.usage(error.localizedDescription) }
+        record(file, previous: previous, next: next, label: "Add Mask Point", scope: .styles)
+    }
+
+    mutating func invertMask(layer: WorkspaceInteraction.LayerRef?, in state: WorkspaceState) throws {
+        let file = URL(fileURLWithPath: try state.item())
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        guard !next.styleLayers.isEmpty else { return }
+        let index: Int
+        switch layer {
+        case .none: index = next.styleLayers.indices.last!
+        case .index(let i):
+            guard next.styleLayers.indices.contains(i) else { return }
+            index = i
+        case .id(let id):
+            guard let found = next.styleLayers.firstIndex(where: { $0.id == id }) else { return }
+            index = found
+        }
+        let current = next.styleLayers[index]
+        guard current.mask != .whole else { return }
+        SmartMaskEditing.setInverted(!current.maskInverted, on: &next.styleLayers[index])
+        record(file, previous: previous, next: next, label: "Invert Mask", scope: .styles)
     }
 
     mutating func enhance(in state: WorkspaceState, keepingCropDraft: Bool) async throws {

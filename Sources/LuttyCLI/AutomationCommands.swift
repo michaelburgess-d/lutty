@@ -215,6 +215,10 @@ enum AutomationCommands {
                 let result = try await replay.apply(to: state.decision(file), file: file, moments: originalMoments,
                                                     enhanceDeclined: state.enhanceRecord(for: file).declined)
                 var row: [String: Any] = ["file": file, "compatible": true, "decision": try json(result.decision)]
+                let maskWarnings = workflow.smartMaskWarnings()
+                if preview && !maskWarnings.isEmpty {
+                    row["warnings"] = maskWarnings
+                }
                 if workflow.hasMomentSteps {
                     row["moments"] = try json(result.moments.moments)
                     row["skippedMomentOperations"] = result.skippedMomentOperations
@@ -298,6 +302,8 @@ enum AutomationCommands {
             }
         }
         var response: [String: Any] = ["workflow": describe(replay.workflow), "items": rows]
+        let workflowWarnings = workflow.smartMaskWarnings()
+        if preview && !workflowWarnings.isEmpty { response["warnings"] = workflowWarnings }
         if let audioMatchSummary { response["audioMatch"] = audioMatchSummary }
         if let audioMatchError { response["audioMatchError"] = audioMatchError }
         return (response, changed ? next : nil)

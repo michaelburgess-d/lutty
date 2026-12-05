@@ -117,6 +117,10 @@ package struct ModelDescriptor: Sendable {
             components.reduce(0) { $0 + $1.downloadBytes }
         }
 
+        package var isBundleEligible: Bool {
+            downloadBytes <= ModelManifest.bundledModelByteLimit
+        }
+
         package init(
             version: String,
             components: [Component],
@@ -162,9 +166,21 @@ package struct ModelDescriptor: Sendable {
     package let displayName: String
     package let features: [String]
     package let delivery: Delivery
+
+    package var isBundleEligible: Bool {
+        switch delivery {
+        case .bundled:
+            true
+        case .download(let package):
+            package.isBundleEligible
+        case .system:
+            false
+        }
+    }
 }
 
 package enum ModelManifest {
+    package static let bundledModelByteLimit: Int64 = 100_000_000
     private static func hfFile(
         repo: String,
         revision: String,

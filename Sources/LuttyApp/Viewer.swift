@@ -143,17 +143,22 @@ final class CanvasView: MTKView {
         pendingPreviewClick = nil
     }
 
-    /// Right-click or Control-click on text in the Text tab opens the same menu as its Text Layers row.
+    /// Right-click or Control-click on text in the Text tab opens the same menu as its Text Layers row;
+    /// on the Styles tab with a selected style layer it offers smart-mask quick actions.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let workspace = renderer?.workspace,
-              let target = textInteraction.contextTarget(at: textPoint(for: event), workspace: workspace) else {
-            return super.menu(for: event)
+        guard let workspace = renderer?.workspace else { return super.menu(for: event) }
+        if let target = textInteraction.contextTarget(at: textPoint(for: event), workspace: workspace) {
+            redrawText()
+            let anchor = target.bounds
+            return TextOverlayMenu(workspace: workspace, overlayID: target.id) { [weak self] in
+                self?.showTextAdjustments(for: target.id, at: anchor)
+            }.nsMenu()
         }
-        redrawText()
-        let anchor = target.bounds
-        return TextOverlayMenu(workspace: workspace, overlayID: target.id) { [weak self] in
-            self?.showTextAdjustments(for: target.id, at: anchor)
-        }.nsMenu()
+        if workspace.page == .looks, !workspace.cropEditing, !workspace.retouchEditing,
+           let layer = workspace.selectedStyleLayerForContextMenu {
+            return StyleViewerContextMenu(workspace: workspace, layer: layer).nsMenu()
+        }
+        return super.menu(for: event)
     }
 
     private var textAdjustmentPopover: NSPopover?
@@ -428,6 +433,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let layerLooks: [UUID?]
         let mattes: SmartMatteSet
         let maskOverlay: StyleMaskOverlay?
+        let maskTrackRevision: UInt64
+        let hoverPreviewRevision: UInt64
+        let trackedMaskTime: Double?
         let overlays: [TextOverlay]
         let textTokenContext: TextTokenContext?
         let fullResolution: Bool
@@ -632,13 +640,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pixelPan = CGSize(width: workspace.pan.width * panScaleX, height: workspace.pan.height * panScaleY)
         scheduleMetricsUpdate(for: view)
         let referenceCompare = workspace.viewerReferenceComparison
+        let maskTrackRevision = workspace.smartMaskSession.maskTrackRevision
+        let hoverPreviewRevision = workspace.smartMaskSession.hoverPreviewRevision
+        let hasTrackedSmartMask = workspace.hasTrackedSmartMask
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
            lastRender.usesLanczos == usesLanczos, lastPan == pixelPan,
            lastRender.pictureOwner == pictureOwner, lastRender.shotPictureDelta == shotPictureDelta,
            lastRender.shotMatch == effectiveShotMatch, lastRender.referenceCompare == referenceCompare,
-           workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
+           lastRender.maskTrackRevision == maskTrackRevision,
+           lastRender.hoverPreviewRevision == hoverPreviewRevision,
+           (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
         if !workspace.isVideo {
@@ -754,6 +767,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, mattes: grade.smartMattes, maskOverlay: maskOverlay,
+                            maskTrackRevision: maskTrackRevision,
+                            hoverPreviewRevision: hoverPreviewRevision,
+                            trackedMaskTime: hasTrackedSmartMask ? time : nil,
                             overlays: overlays, textTokenContext: tokenContext,
                             fullResolution: fullResolution,
                             viewing: viewing, highDynamicRange: compositeIsHDR, headroom: headroom,

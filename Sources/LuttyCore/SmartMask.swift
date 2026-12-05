@@ -1,9 +1,23 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import Foundation
 
+/// Where a smart matte came from: on-device ML model (Vision / SAM 2.1) or camera-embedded ImageIO auxiliary matte.
+public enum SmartMaskOrigin: String, Codable, Hashable, Sendable {
+    case model
+    case cameraAuxiliary
+
+    public var cliName: String {
+        switch self {
+        case .model: "model"
+        case .cameraAuxiliary: "camera"
+        }
+    }
+}
+
 /// Lenient semantic mask kind. Unknown raw values decode cleanly and render as unsupported/skipped
-/// so future mask kinds (click, depth, camera mattes) never break loading older builds.
+/// so future mask kinds never break loading older builds.
 public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
 
@@ -13,15 +27,28 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
 
     public static let subject = Self(rawValue: "subject")
     public static let person = Self(rawValue: "person")
+    public static let click = Self(rawValue: "click")
+    /// Plan 94 camera-made ImageIO semantic segmentation mattes.
+    public static let cameraHair = Self(rawValue: "hair")
+    public static let cameraSkin = Self(rawValue: "skin")
+    public static let cameraSky = Self(rawValue: "sky")
+
+    public var isCameraAuxiliary: Bool {
+        self == .cameraHair || self == .cameraSkin || self == .cameraSky
+    }
 
     public var isSupported: Bool {
-        self == .subject || self == .person
+        self == .subject || self == .person || self == .click || isCameraAuxiliary
     }
 
     public var title: String {
         switch self {
         case .subject: "Subject"
         case .person: "Person"
+        case .click: "Click"
+        case .cameraHair: "Hair"
+        case .cameraSkin: "Skin"
+        case .cameraSky: "Sky"
         default: rawValue.isEmpty ? "Smart Mask" : rawValue.capitalized
         }
     }
@@ -30,6 +57,10 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
         switch self {
         case .subject: "masks.foreground"
         case .person: "masks.person"
+        case .click: "masks.click"
+        case .cameraHair: "masks.camera.hair"
+        case .cameraSkin: "masks.camera.skin"
+        case .cameraSky: "masks.camera.sky"
         default: "masks.\(rawValue)"
         }
     }
@@ -45,27 +76,118 @@ public struct SmartMaskKind: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+/// Interactive point or bounding-box prompt in normalized `[0, 1]^2` oriented source space (top-left origin).
+public struct SmartMaskPrompt: Codable, Hashable, Sendable, Identifiable {
+    /// SAM 2.1 `MaskDecoder` enumerated `sparse_embedding` shapes stop at `[1, 15, 256]`,
+    /// where `sparse_embeddings` length is `N + 1`, capping total prompt tokens at 14.
+    public static let maximumTokens = 14
+
+    public enum Kind: Codable, Hashable, Sendable {
+        case point(x: Double, y: Double, positive: Bool)
+        case box(x: Double, y: Double, width: Double, height: Double)
+
+        public var tokenCount: Int {
+            switch self {
+            case .point: 1
+            case .box: 2
+            }
+        }
+
+        public var isValid: Bool {
+            switch self {
+            case let .point(x, y, _):
+                return x.isFinite && y.isFinite && (0.0...1.0).contains(x) && (0.0...1.0).contains(y)
+            case let .box(x, y, width, height):
+                return x.isFinite && y.isFinite && width.isFinite && height.isFinite &&
+                    (0.0...1.0).contains(x) && (0.0...1.0).contains(y) &&
+                    width > 0 && height > 0 &&
+                    x + width <= 1.0 + 1e-6 && y + height <= 1.0 + 1e-6
+            }
+        }
+    }
+
+    /// Quantized, UUID-free representation used for cache identity and deduplication.
+    public struct Canonical: Hashable, Sendable, Codable {
+        public let type: String
+        public let a: Int64
+        public let b: Int64
+        public let c: Int64
+        public let d: Int64
+        public let positive: Bool
+
+        public init(from kind: Kind) {
+            func q(_ v: Double) -> Int64 {
+                Int64((min(1.0, max(0.0, v)) * 1_000_000.0).rounded())
+            }
+            switch kind {
+            case let .point(x, y, positive):
+                self.type = "point"
+                self.a = q(x)
+                self.b = q(y)
+                self.c = 0
+                self.d = 0
+                self.positive = positive
+            case let .box(x, y, width, height):
+                self.type = "box"
+                self.a = q(x)
+                self.b = q(y)
+                self.c = q(width)
+                self.d = q(height)
+                self.positive = true
+            }
+        }
+    }
+
+    public let id: UUID
+    public var kind: Kind
+    /// Optional source-timeline seconds for video keyframes; `nil` for stills.
+    public var sourceTime: Double?
+    public var segmentID: UUID?
+
+    public init(id: UUID = UUID(), kind: Kind, sourceTime: Double? = nil, segmentID: UUID? = nil) {
+        self.id = id
+        self.kind = kind
+        self.sourceTime = sourceTime
+        self.segmentID = segmentID
+    }
+
+    public var tokenCount: Int { kind.tokenCount }
+
+    public var isValid: Bool {
+        guard kind.isValid else { return false }
+        if let sourceTime {
+            guard sourceTime.isFinite, sourceTime >= 0 else { return false }
+        }
+        return true
+    }
+
+    public var canonical: Canonical { Canonical(from: kind) }
+}
+
 /// CPU-only post-processing applied to a cached smart matte at matte resolution.
-/// Not part of the cache key so slider drags never re-run Vision.
+/// Not part of the cache key so slider drags never re-run Vision or SAM 2.1.
 public struct SmartMaskRefinement: Codable, Hashable, Sendable {
     public static let featherRange: ClosedRange<Double> = 0.0...1.0
     public static let expandRange: ClosedRange<Double> = -0.5...0.5
-    public static let algorithmVersion = 1
+    public static let algorithmVersion = 2
 
     public var invert: Bool
     /// 0...1 -> Gaussian blur sigma = feather * 0.03 * matte short edge.
     public var feather: Double
     /// -0.5...0.5 -> dilate/erode radius = |expand| * 0.2 * matte short edge.
     public var expand: Double
+    /// Guided-filter edge snapping against source luminance (hair, fur, foliage).
+    public var fineEdges: Bool
 
-    public init(invert: Bool = false, feather: Double = 0.0, expand: Double = 0.0) {
+    public init(invert: Bool = false, feather: Double = 0.0, expand: Double = 0.0, fineEdges: Bool = false) {
         self.invert = invert
         self.feather = feather
         self.expand = expand
+        self.fineEdges = fineEdges
     }
 
     private enum CodingKeys: String, CodingKey {
-        case invert, feather, expand
+        case invert, feather, expand, fineEdges
     }
 
     public init(from decoder: Decoder) throws {
@@ -73,10 +195,21 @@ public struct SmartMaskRefinement: Codable, Hashable, Sendable {
         invert = try values.decodeIfPresent(Bool.self, forKey: .invert) ?? false
         feather = try values.decodeIfPresent(Double.self, forKey: .feather) ?? 0.0
         expand = try values.decodeIfPresent(Double.self, forKey: .expand) ?? 0.0
+        fineEdges = try values.decodeIfPresent(Bool.self, forKey: .fineEdges) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(invert, forKey: .invert)
+        try container.encode(feather, forKey: .feather)
+        try container.encode(expand, forKey: .expand)
+        if fineEdges {
+            try container.encode(true, forKey: .fineEdges)
+        }
     }
 
     public var isIdentity: Bool {
-        !invert && feather == 0 && expand == 0
+        !invert && feather == 0 && expand == 0 && !fineEdges
     }
 
     public var isValid: Bool {
@@ -85,7 +218,7 @@ public struct SmartMaskRefinement: Codable, Hashable, Sendable {
     }
 
     var cacheFragment: String {
-        "\(invert ? 1 : 0):\(feather.bitPattern):\(expand.bitPattern)"
+        "\(invert ? 1 : 0):\(feather.bitPattern):\(expand.bitPattern):\(fineEdges ? 1 : 0)"
     }
 }
 
@@ -99,29 +232,44 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
     /// Video analysis frame in source seconds; nil for stills or first retained frame.
     public var sourceTime: Double?
     public var refinement: SmartMaskRefinement
+    /// Interactive click/box prompts for `kind == .click` (capped to 14 tokens).
+    public var prompts: [SmartMaskPrompt]
+    /// Video `TimelineSegment` IDs that have tracked mask coverage.
+    public var trackedSegments: [UUID]
+    /// Optional model version stamp recorded when analyzed.
+    public var modelVersion: String?
 
     public struct Identity: Hashable, Sendable {
         public let kind: SmartMaskKind
         public let instances: [Int]?
         public let sourceTimeMilliseconds: Int64?
+        public let prompts: [SmartMaskPrompt.Canonical]
 
-        public init(kind: SmartMaskKind, instances: [Int]? = nil, sourceTimeMilliseconds: Int64? = nil) {
+        public init(kind: SmartMaskKind, instances: [Int]? = nil, sourceTimeMilliseconds: Int64? = nil,
+                    prompts: [SmartMaskPrompt.Canonical] = []) {
             self.kind = kind
             self.instances = instances
             self.sourceTimeMilliseconds = sourceTimeMilliseconds
+            self.prompts = prompts
         }
     }
 
     public init(kind: SmartMaskKind, instances: [Int]? = nil, sourceTime: Double? = nil,
-                refinement: SmartMaskRefinement = SmartMaskRefinement()) {
+                refinement: SmartMaskRefinement = SmartMaskRefinement(),
+                prompts: [SmartMaskPrompt] = [],
+                trackedSegments: [UUID] = [],
+                modelVersion: String? = nil) {
         self.kind = kind
         self.instances = instances
         self.sourceTime = sourceTime
         self.refinement = refinement
+        self.prompts = prompts
+        self.trackedSegments = trackedSegments
+        self.modelVersion = modelVersion
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, instances, sourceTime, refinement
+        case kind, instances, sourceTime, refinement, prompts, trackedSegments, modelVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -130,9 +278,31 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         instances = try values.decodeIfPresent([Int].self, forKey: .instances)
         sourceTime = try values.decodeIfPresent(Double.self, forKey: .sourceTime)
         refinement = try values.decodeIfPresent(SmartMaskRefinement.self, forKey: .refinement) ?? SmartMaskRefinement()
+        prompts = try values.decodeIfPresent([SmartMaskPrompt].self, forKey: .prompts) ?? []
+        trackedSegments = try values.decodeIfPresent([UUID].self, forKey: .trackedSegments) ?? []
+        modelVersion = try values.decodeIfPresent(String.self, forKey: .modelVersion)
     }
 
-    /// Excludes refinement so slider drags reuse the same cached matte.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(instances, forKey: .instances)
+        try container.encodeIfPresent(sourceTime, forKey: .sourceTime)
+        try container.encode(refinement, forKey: .refinement)
+        if !prompts.isEmpty {
+            try container.encode(prompts, forKey: .prompts)
+        }
+        if !trackedSegments.isEmpty {
+            try container.encode(trackedSegments, forKey: .trackedSegments)
+        }
+        try container.encodeIfPresent(modelVersion, forKey: .modelVersion)
+    }
+
+    public var promptTokenCount: Int {
+        prompts.reduce(0) { $0 + $1.tokenCount }
+    }
+
+    /// Excludes refinement and tracked segment metadata so slider drags reuse the same cached matte.
     public var identity: Identity {
         let normalizedInstances = instances.flatMap { values -> [Int]? in
             let sorted = Array(Set(values)).sorted()
@@ -143,7 +313,9 @@ public struct SmartMaskConfig: Codable, Hashable, Sendable {
         } else {
             nil
         }
-        return Identity(kind: kind, instances: normalizedInstances, sourceTimeMilliseconds: milliseconds)
+        let canonicalPrompts = prompts.map(\.canonical)
+        return Identity(kind: kind, instances: normalizedInstances,
+                        sourceTimeMilliseconds: milliseconds, prompts: canonicalPrompts)
     }
 }
 
@@ -163,11 +335,9 @@ public enum StyleMaskChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public var isAvailable: Bool { self != .click }
+    public var isAvailable: Bool { true }
 
-    public var unavailableReason: String? {
-        self == .click ? "Coming with the Subject Masks model" : nil
-    }
+    public var unavailableReason: String? { nil }
 }
 
 /// Preview-only mask overlay mode; never applied during export.
@@ -187,13 +357,26 @@ public enum MaskOverlayMode: String, Codable, CaseIterable, Identifiable, Sendab
 }
 
 /// Preview-only overlay target passed to `ViewerRenderFrame` and `GradeEngine.render`.
-public struct StyleMaskOverlay: Equatable, Sendable {
+public struct StyleMaskOverlay: Equatable, @unchecked Sendable {
     public var layerID: UUID
     public var mode: MaskOverlayMode
+    /// Optional preview-only hover candidate matte for `Click` mode; ignored by export.
+    public var previewMatte: CGImage?
+    /// Revision stamp identifying `previewMatte` for `Equatable` render keys.
+    public var previewMatteID: UInt64?
 
-    public init(layerID: UUID, mode: MaskOverlayMode) {
+    public init(layerID: UUID, mode: MaskOverlayMode, previewMatte: CGImage? = nil, previewMatteID: UInt64? = nil) {
         self.layerID = layerID
         self.mode = mode
+        self.previewMatte = previewMatte
+        self.previewMatteID = previewMatteID
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.layerID == rhs.layerID &&
+            lhs.mode == rhs.mode &&
+            lhs.previewMatteID == rhs.previewMatteID &&
+            lhs.previewMatte === rhs.previewMatte
     }
 }
 
@@ -236,6 +419,7 @@ extension StyleLayerDecision {
             switch smartMask?.kind {
             case .subject: return .subject
             case .person: return .person
+            case .click: return .click
             default: return .whole
             }
         }
@@ -281,12 +465,19 @@ public enum SmartMaskEditing {
         }
     }
 
-    /// Strips source-specific instance indices and video frame time for Automation and portable recipes.
+    /// Strips source-specific instance indices, video frame time, and tracked segments for Automation and portable recipes.
     public static func portable(_ layer: StyleLayerDecision) -> StyleLayerDecision {
         var copy = layer
         if copy.mask == .smart, var config = copy.smartMask {
             config.instances = nil
             config.sourceTime = nil
+            config.trackedSegments = []
+            config.prompts = config.prompts.map { prompt in
+                var p = prompt
+                p.sourceTime = nil
+                p.segmentID = nil
+                return p
+            }
             copy.smartMask = config
         } else if copy.mask != .smart {
             copy.smartMask = nil
@@ -316,6 +507,23 @@ public enum SmartMaskEditing {
             if let sourceTime = config.sourceTime {
                 guard sourceTime.isFinite, sourceTime >= 0 else {
                     throw LuttyError.message("Smart mask sourceTime must be finite and non-negative.")
+                }
+            }
+            guard config.prompts.count <= SmartMaskPrompt.maximumTokens,
+                  config.promptTokenCount <= SmartMaskPrompt.maximumTokens else {
+                throw LuttyError.message("Smart mask prompts exceed the \(SmartMaskPrompt.maximumTokens)-token limit.")
+            }
+            for prompt in config.prompts {
+                guard prompt.isValid else {
+                    throw LuttyError.message("Smart mask prompt coordinates must be finite values within 0...1 with positive box size.")
+                }
+            }
+            guard config.trackedSegments.count <= 4_096 else {
+                throw LuttyError.message("Smart mask tracked segment list exceeds the allowed limit.")
+            }
+            if let modelVersion = config.modelVersion {
+                guard modelVersion.utf8.count <= 128 else {
+                    throw LuttyError.message("Smart mask modelVersion is too long.")
                 }
             }
         } else if layer.smartMask != nil {
@@ -354,20 +562,64 @@ public final class SmartMatte: @unchecked Sendable, Equatable {
     public let frameTime: Double?
     public let isEmpty: Bool
     public let modelID: String
+    public let origin: SmartMaskOrigin
+    /// Optional tracked video matte pack; when present, `image(atEditedTime:timeline:)` resolves per-frame mattes.
+    public let track: MaskTrackHandle?
+    /// Optional video source duration used with `TimelineTimeMap` when mapping edited timeline times to source times.
+    public let sourceDuration: CMTime?
 
     public init(key: String, image: CGImage, instanceCount: Int, coverage: Double,
-                frameTime: Double? = nil, isEmpty: Bool? = nil, modelID: String = "") {
+                frameTime: Double? = nil, isEmpty: Bool? = nil, modelID: String = "",
+                origin: SmartMaskOrigin = .model,
+                track: MaskTrackHandle? = nil,
+                sourceDuration: CMTime? = nil) {
         self.key = key
         self.image = image
         self.instanceCount = instanceCount
         self.coverage = coverage
         self.frameTime = frameTime
-        self.isEmpty = isEmpty ?? (coverage <= 0)
+        self.isEmpty = isEmpty ?? (coverage <= 0 && (track?.frameCount ?? 0) == 0)
         self.modelID = modelID
+        self.origin = origin
+        self.track = track
+        self.sourceDuration = sourceDuration
+    }
+
+    /// Resolves the raw matte image for a still or video frame.
+    /// For tracked video masks, maps `editedTime` through `timeline` into source time via `TimelineTimeMap`
+    /// and decodes the matching frame from `track` (returning `nil` outside covered ranges or in gaps).
+    public func resolvedImage(atEditedTime editedTime: Double?, timeline: TimelineEdits) -> (image: CGImage, cacheTag: String)? {
+        guard let track else {
+            return isEmpty ? nil : (image, key)
+        }
+        guard let editedTime, editedTime.isFinite else {
+            if !isEmpty { return (image, key) }
+            if let first = track.decodeFrame(at: 0) {
+                return (first, "\(track.key)#0")
+            }
+            return nil
+        }
+        let sourceCMTime: CMTime
+        if timeline.changesPlayback, let sourceDuration, sourceDuration.isNumeric, sourceDuration > .zero {
+            let map = timeline.timeMap(sourceDuration: sourceDuration)
+            let editedCM = CMTime(seconds: max(0, editedTime), preferredTimescale: 600_000)
+            guard let sample = map.primarySample(atEditedTime: editedCM),
+                  sample.kind != .gap,
+                  TimelineTimeMath.isTimelineTime(sample.sourceTime) else {
+                return nil
+            }
+            sourceCMTime = sample.sourceTime
+        } else {
+            sourceCMTime = CMTime(seconds: max(0, editedTime), preferredTimescale: 600_000)
+        }
+        guard let matched = track.frameWithTag(atSourceTime: sourceCMTime) else {
+            return nil
+        }
+        return matched
     }
 
     public static func == (lhs: SmartMatte, rhs: SmartMatte) -> Bool {
-        lhs.key == rhs.key
+        lhs.key == rhs.key && lhs.origin == rhs.origin && lhs.track == rhs.track
     }
 }
 

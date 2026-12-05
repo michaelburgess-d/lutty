@@ -93,6 +93,7 @@ enum WorkspaceInteraction {
     case dragCrop(CGRect)
     case styleClick(StyleClick)
     case maskSelect(StyleMaskChoice, LayerRef?)
+    case maskClick(SmartMaskPrompt, Bool, LayerRef?)
     case maskOverlay(MaskOverlayMode)
     case resetEdits
     /// Opens, closes, or toggles the Edit History status-bar tray (`ui action history`, matching `.showHistory`).
@@ -460,6 +461,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .maskSelect(let choice, let layer):
             nav.previewLook = nil
             try edits.selectMask(choice, layer: layer, in: state)
+        case .maskClick(let prompt, let clear, let layer):
+            nav.previewLook = nil
+            try edits.clickMask(prompt: prompt, clear: clear, layer: layer, in: state)
         case .maskOverlay(let mode):
             maskOverlay = mode
         case .resetEdits:
@@ -724,6 +728,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try await applyNavigation(.toggleInspector)
         case .toggleTimelineLanes:
             try await applyNavigation(.toggleLanes)
+        case .toggleMaskOverlay:
+            maskOverlay = (maskOverlay ?? .off) == .off ? .ruby : .off
+        case .invertMask:
+            try edits.invertMask(layer: nil, in: state)
+        // As `reset-ui`: the view layout's defaults. Section state is app-only.
         case .resetUI:
             try await applyNavigation(.resetUI)
         case .matchToReference:
@@ -1124,6 +1133,34 @@ extension AdditionalCommands {
                 layerRef = nil
             }
             return .maskSelect(choice, layerRef)
+        case "mask-click":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let xNum = object["x"] as? NSNumber, CFGetTypeID(xNum) != CFBooleanGetTypeID(),
+                  let yNum = object["y"] as? NSNumber, CFGetTypeID(yNum) != CFBooleanGetTypeID() else {
+                throw CLIError.usage("Mask click needs {\"x\":0.5,\"y\":0.5,\"positive\":true} with optional \"layer\" and \"clear\".")
+            }
+            let x = xNum.doubleValue
+            let y = yNum.doubleValue
+            let positive = (object["positive"] as? Bool) ?? true
+            let clear = (object["clear"] as? Bool) ?? false
+            let prompt = SmartMaskPrompt(kind: .point(x: x, y: y, positive: positive))
+            guard prompt.isValid else {
+                throw CLIError.usage("Mask click x and y must be finite numbers in 0...1.")
+            }
+            let layerRef: WorkspaceInteraction.LayerRef?
+            if let rawLayer = object["layer"], !(rawLayer is NSNull) {
+                if let number = rawLayer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                   let index = Int(exactly: number.doubleValue), index >= 0 {
+                    layerRef = .index(index)
+                } else if let text = rawLayer as? String, let uuid = UUID(uuidString: text) {
+                    layerRef = .id(uuid)
+                } else {
+                    throw CLIError.usage("Mask click layer must be a zero-based index or layer UUID.")
+                }
+            } else {
+                layerRef = nil
+            }
+            return .maskClick(prompt, clear, layerRef)
         case "mask-overlay":
             let modeRaw: String?
             if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

@@ -1,12 +1,13 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import Foundation
 import ImageIO
 import os
 import UniformTypeIdentifiers
 
 /// Resolves and caches smart-mask mattes for both preview and export.
-/// Lookup order: memory NSCache -> persistent `AnalysisCache` -> injected `SmartMatteProvider`.
+/// Lookup order: memory NSCache -> persistent `AnalysisCache` -> camera ImageIO matte / SAM 2.1 / Vision provider.
 /// Identical concurrent requests share one in-flight task.
 public actor SmartMaskResolver {
     public static let live = SmartMaskResolver()
@@ -26,17 +27,106 @@ public actor SmartMaskResolver {
     }
 
     private let provider: any SmartMatteProvider
+    private let samProvider: SAM2MatteProvider
+    private let imageIOProvider: ImageIOMatteProvider
     private let cache: AnalysisCache?
+    private let scheduler: AnalysisScheduler
     private let memoryCache: NSCache<NSString, SmartMatte>
     private var inFlight: [String: InFlightEntry] = [:]
 
-    package init(provider: any SmartMatteProvider = VisionMatteProvider(), cache: AnalysisCache? = .shared) {
+    package init(
+        provider: any SmartMatteProvider = VisionMatteProvider(),
+        samProvider: SAM2MatteProvider = .live,
+        imageIOProvider: ImageIOMatteProvider = ImageIOMatteProvider(),
+        cache: AnalysisCache? = .shared,
+        scheduler: AnalysisScheduler = .shared
+    ) {
         self.provider = provider
+        self.samProvider = samProvider
+        self.imageIOProvider = imageIOProvider
         self.cache = cache
+        self.scheduler = scheduler
         let mem = NSCache<NSString, SmartMatte>()
         mem.totalCostLimit = 32 * 1024 * 1024
         mem.countLimit = 48
         self.memoryCache = mem
+    }
+
+    /// Returns camera-made ImageIO auxiliary matte kinds available on a still file (Plan 94).
+    public nonisolated func availableCameraMattes(for source: URL) -> [SmartMaskKind] {
+        imageIOProvider.availableMattes(for: source)
+    }
+
+    /// Runs lightweight SAM 2.1 hover preview at `hoverPoint` (normalized `[0, 1]^2`, top-left origin),
+    /// reusing the cached `ImageEncoder` embedding for the current frame.
+    package func previewClickMatte(
+        hoverPoint: CGPoint,
+        existingPrompts: [SmartMaskPrompt] = [],
+        source: URL,
+        grade: Grade,
+        sourceTime: Double? = nil
+    ) async throws -> SmartMatteResult {
+        try Task.checkCancellation()
+        let isVideo = GradeEngine.isVideo(source)
+        let inputProfile = grade.input.supported(for: source)
+        let input = try await Self.analysisInput(
+            source: source,
+            isVideo: isVideo,
+            input: inputProfile,
+            lensCorrection: grade.geometry.rawLensCorrection,
+            frameTime: isVideo ? (sourceTime ?? 0) : nil
+        )
+        let fp = SourceFingerprint(source).map { String(describing: $0) } ?? source.standardizedFileURL.path
+        let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
+        let key = "\(fp)|\(inputProfile.rawValue)|\(grade.geometry.rawLensCorrection ? 1 : 0)|\(timeTag)"
+        return try await samProvider.previewMatte(
+            hoverPoint: hoverPoint,
+            existingPrompts: existingPrompts,
+            image: input.image,
+            imageCacheKey: key
+        )
+    }
+
+    /// Tracks a video smart mask across `scope` (`.segment` or `.clip`) using this resolver's configured
+    /// providers and cache.
+    package func track(
+        config: SmartMaskConfig,
+        source: URL,
+        grade: Grade,
+        scope: MaskTrackScope = .segment,
+        anchorSourceTime: Double? = nil,
+        priority: AnalysisPriority = .interactive,
+        scheduler: AnalysisScheduler? = nil,
+        forceRetrack: Bool = false,
+        onProgress: (@Sendable (AnalysisProgress) -> Void)? = nil
+    ) async throws -> MaskTrackResult {
+        try await SmartMaskTracker.track(
+            config: config,
+            source: source,
+            grade: grade,
+            scope: scope,
+            anchorSourceTime: anchorSourceTime,
+            priority: priority,
+            cache: cache,
+            scheduler: scheduler ?? self.scheduler,
+            visionProvider: provider,
+            samProvider: samProvider,
+            forceRetrack: forceRetrack,
+            onProgress: onProgress
+        )
+    }
+
+    /// Looks up an existing cached `.lmask` track handle for `config` on `source`.
+    package func cachedTrack(for config: SmartMaskConfig, source: URL, grade: Grade) async -> MaskTrackHandle? {
+        guard let cache else { return nil }
+        return await SmartMaskTracker.anyCachedTrack(
+            config: config,
+            source: source,
+            grade: grade,
+            cache: cache,
+            visionProvider: provider,
+            samProvider: samProvider
+        )
     }
 
     /// Computes or loads a matte for one smart-mask config, sharing in-flight work.
@@ -50,18 +140,50 @@ public actor SmartMaskResolver {
         guard config.kind.isSupported else {
             throw LuttyError.message("Unsupported smart mask kind: \(config.kind.rawValue).")
         }
+        if config.kind == .click && config.prompts.isEmpty {
+            throw LuttyError.message("Click mask requires at least one point or box prompt.")
+        }
         let prepared = try await buildCacheKey(for: config, source: source, grade: grade)
         let digest = prepared.key.digest
 
+        let trackHandle: MaskTrackHandle? = if prepared.isVideo, let cache {
+            await SmartMaskTracker.anyCachedTrack(
+                config: config, source: source, grade: grade,
+                cache: cache, visionProvider: provider, samProvider: samProvider
+            )
+        } else {
+            nil
+        }
+
+        func attachingTrack(_ base: SmartMatte) -> SmartMatte {
+            guard trackHandle != nil || prepared.sourceDuration != nil else { return base }
+            let resolvedIsEmpty = trackHandle.map { $0.frameCount == 0 } ?? base.isEmpty
+            if base.track == trackHandle && base.sourceDuration == prepared.sourceDuration && base.isEmpty == resolvedIsEmpty {
+                return base
+            }
+            return SmartMatte(
+                key: base.key,
+                image: base.image,
+                instanceCount: base.instanceCount,
+                coverage: base.coverage,
+                frameTime: base.frameTime,
+                isEmpty: resolvedIsEmpty,
+                modelID: base.modelID,
+                origin: base.origin,
+                track: trackHandle,
+                sourceDuration: prepared.sourceDuration
+            )
+        }
+
         if let memHit = memoryCache.object(forKey: digest as NSString) {
-            return (memHit, true)
+            return (attachingTrack(memHit), true)
         }
 
         let snapshot = try? cache?.get([prepared.key])
         if let data = snapshot?.hits[prepared.key],
            let decoded = Self.decodePayload(data, key: digest, modelID: prepared.modelID) {
             storeInMemory(decoded)
-            return (decoded, true)
+            return (attachingTrack(decoded), true)
         }
 
         if var existing = inFlight[digest] {
@@ -69,10 +191,14 @@ public actor SmartMaskResolver {
             inFlight[digest] = existing
             let matte = try await awaitInFlight(digest: digest, entryID: existing.id, task: existing.task)
             recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
-            return (matte, false)
+            return (attachingTrack(matte), false)
         }
 
         let provider = self.provider
+        let samProvider = self.samProvider
+        let imageIOProvider = self.imageIOProvider
+        let scheduler = self.scheduler
+        let preparedKey = prepared.key
         let inputProfile = prepared.input
         let lensCorrection = grade.geometry.rawLensCorrection
         let frameTime = prepared.frameTime
@@ -80,6 +206,9 @@ public actor SmartMaskResolver {
         let modelID = prepared.modelID
         let normalizedInstances = prepared.instances
         let kind = config.kind
+        let prompts = config.prompts
+        let useCameraAuxiliary = prepared.useCameraAuxiliary
+        let fingerprintDesc = prepared.fingerprint.map { String(describing: $0) } ?? source.standardizedFileURL.path
 
         let task = Task.detached(priority: .userInitiated) { () throws -> SmartMatte in
             try Task.checkCancellation()
@@ -91,7 +220,41 @@ public actor SmartMaskResolver {
                 frameTime: frameTime
             )
             try Task.checkCancellation()
-            let result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+            let result: SmartMatteResult
+            var resolvedModelID = modelID
+            if useCameraAuxiliary {
+                let targetSize = CGSize(width: input.image.width, height: input.image.height)
+                if let aux = try imageIOProvider.matte(kind: kind, source: source, targetSize: targetSize) {
+                    result = aux
+                } else if kind.isCameraAuxiliary {
+                    let empty = try SmartMatteResult.empty(width: input.image.width, height: input.image.height, instanceCount: 0)
+                    result = SmartMatteResult(image: empty.image, instanceCount: 0, coverage: 0, isEmpty: true, origin: .cameraAuxiliary)
+                } else {
+                    resolvedModelID = provider.modelID(kind: kind, instances: normalizedInstances)
+                    result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+                }
+            } else if kind.isCameraAuxiliary {
+                let empty = try SmartMatteResult.empty(width: input.image.width, height: input.image.height, instanceCount: 0)
+                result = SmartMatteResult(image: empty.image, instanceCount: 0, coverage: 0, isEmpty: true, origin: .cameraAuxiliary)
+            } else if kind == .click {
+                let timeTag = input.frameTime.map { String(Int64(($0 * 1000.0).rounded())) } ?? "still"
+                let imageKey = "\(fingerprintDesc)|\(inputProfile.rawValue)|\(lensCorrection ? 1 : 0)|\(timeTag)"
+                let clickRequest = AnalysisJobRequest(
+                    cacheKey: preparedKey,
+                    title: "Click Mask",
+                    featureID: kind.featureID,
+                    sourceURL: source,
+                    modelID: samProvider.modelID,
+                    weightClass: .heavy,
+                    priority: .interactive
+                )
+                result = try await scheduler.submit(clickRequest) { context in
+                    try await context.checkpoint()
+                    return try await samProvider.matte(prompts: prompts, image: input.image, imageCacheKey: imageKey)
+                }
+            } else {
+                result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
+            }
             return SmartMatte(
                 key: digest,
                 image: result.image,
@@ -99,7 +262,8 @@ public actor SmartMaskResolver {
                 coverage: result.coverage,
                 frameTime: input.frameTime,
                 isEmpty: result.isEmpty,
-                modelID: modelID
+                modelID: resolvedModelID,
+                origin: result.origin
             )
         }
 
@@ -108,7 +272,7 @@ public actor SmartMaskResolver {
 
         let matte = try await awaitInFlight(digest: digest, entryID: entryID, task: task)
         recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
-        return (matte, false)
+        return (attachingTrack(matte), false)
     }
 
     private func awaitInFlight(digest: String, entryID: UUID, task: Task<SmartMatte, Error>) async throws -> SmartMatte {
@@ -165,20 +329,66 @@ public actor SmartMaskResolver {
     /// Read-only lookup: returns a cached matte from memory or `AnalysisCache` without running inference.
     public func cachedMatte(for config: SmartMaskConfig, source: URL, grade: Grade) async -> SmartMatte? {
         guard config.kind.isSupported,
+              !(config.kind == .click && config.prompts.isEmpty),
               let prepared = try? await buildCacheKey(for: config, source: source, grade: grade) else {
             return nil
         }
         let digest = prepared.key.digest
+        let base: SmartMatte?
         if let memHit = memoryCache.object(forKey: digest as NSString) {
-            return memHit
+            base = memHit
+        } else if let snapshot = try? cache?.get([prepared.key]),
+                  let data = snapshot.hits[prepared.key],
+                  let decoded = Self.decodePayload(data, key: digest, modelID: prepared.modelID) {
+            storeInMemory(decoded)
+            base = decoded
+        } else {
+            base = nil
         }
-        guard let snapshot = try? cache?.get([prepared.key]),
-              let data = snapshot.hits[prepared.key],
-              let decoded = Self.decodePayload(data, key: digest, modelID: prepared.modelID) else {
-            return nil
+        let track: MaskTrackHandle? = if prepared.isVideo, let cache {
+            await SmartMaskTracker.anyCachedTrack(
+                config: config, source: source, grade: grade,
+                cache: cache, visionProvider: provider, samProvider: samProvider
+            )
+        } else {
+            nil
         }
-        storeInMemory(decoded)
-        return decoded
+        if let base {
+            if let track {
+                return SmartMatte(
+                    key: base.key,
+                    image: base.image,
+                    instanceCount: base.instanceCount,
+                    coverage: base.coverage,
+                    frameTime: base.frameTime,
+                    isEmpty: track.frameCount == 0,
+                    modelID: base.modelID,
+                    origin: base.origin,
+                    track: track,
+                    sourceDuration: prepared.sourceDuration
+                )
+            }
+            return base
+        }
+        if let track {
+            let anchorCM = CMTime(seconds: max(0, prepared.frameTime ?? 0), preferredTimescale: 600_000)
+            if let anchorImage = track.frame(atSourceTime: anchorCM) ?? track.decodeFrame(at: 0) {
+                let stats = SmartMatteRefinement.extractGray8(from: anchorImage).map { SmartMatteResult.measure(gray8: $0) }
+                return SmartMatte(
+                    key: digest,
+                    image: anchorImage,
+                    instanceCount: (stats?.isEmpty ?? true) ? 0 : 1,
+                    coverage: stats?.coverage ?? 0,
+                    frameTime: prepared.frameTime,
+                    isEmpty: track.frameCount == 0,
+                    modelID: prepared.modelID,
+                    origin: .model,
+                    track: track,
+                    sourceDuration: prepared.sourceDuration
+                )
+            }
+        }
+        return nil
     }
 
     /// Ensures every enabled smart layer with a style and positive strength has an up-to-date matte on `grade`.
@@ -191,10 +401,21 @@ public actor SmartMaskResolver {
         for layer in resolved.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
+            if config.kind == .click && config.prompts.isEmpty { continue }
             let identity = config.identity
             guard active.contains(identity), resolvedIdentities.insert(identity).inserted else { continue }
             let prepared = try await buildCacheKey(for: config, source: source, grade: resolved)
             if let existing = resolved.smartMattes.matte(for: config), existing.key == prepared.key.digest {
+                if prepared.isVideo && existing.track == nil,
+                   let track = await cachedTrack(for: config, source: source, grade: resolved) {
+                    let updated = SmartMatte(
+                        key: existing.key, image: existing.image, instanceCount: existing.instanceCount,
+                        coverage: existing.coverage, frameTime: existing.frameTime, isEmpty: track.frameCount == 0,
+                        modelID: existing.modelID, origin: existing.origin,
+                        track: track, sourceDuration: prepared.sourceDuration
+                    )
+                    resolved.smartMattes.insert(updated, for: identity)
+                }
                 continue
             }
             let matte = try await matte(for: config, source: source, grade: resolved)
@@ -213,6 +434,7 @@ public actor SmartMaskResolver {
     private struct CacheParameters: Encodable {
         let kind: String
         let instances: [Int]?
+        let prompts: [SmartMaskPrompt.Canonical]?
         let frameMilliseconds: Int64?
         let input: String
         let rawLensCorrection: Bool?
@@ -227,7 +449,9 @@ public actor SmartMaskResolver {
         let input: InputProfile
         let instances: [Int]?
         let frameTime: Double?
+        let sourceDuration: CMTime?
         let isVideo: Bool
+        let useCameraAuxiliary: Bool
     }
 
     private func buildCacheKey(for config: SmartMaskConfig, source: URL, grade: Grade) async throws -> PreparedKey {
@@ -235,11 +459,13 @@ public actor SmartMaskResolver {
         let input = grade.input.supported(for: source)
         let instances = config.identity.instances
         let frameTime: Double?
+        let sourceDuration: CMTime?
         if isVideo {
+            let info = try? await GradeEngine.videoInfo(source)
+            sourceDuration = info.map { CMTime(seconds: max(0, $0.duration), preferredTimescale: 600_000) }
             if let explicit = config.sourceTime, explicit.isFinite, explicit >= 0 {
                 frameTime = explicit
-            } else if grade.timeline.changesPlayback {
-                let info = try await GradeEngine.videoInfo(source)
+            } else if grade.timeline.changesPlayback, let info {
                 let segments = grade.timeline.segments(sourceDuration: info.duration)
                 frameTime = segments.first(where: { !$0.isGap })?.sourceStart ?? 0
             } else {
@@ -247,14 +473,34 @@ public actor SmartMaskResolver {
             }
         } else {
             frameTime = nil
+            sourceDuration = nil
         }
 
         let frameMilliseconds: Int64? = frameTime.map { Int64(($0 * 1000.0).rounded()) }
-        let modelID = provider.modelID(kind: config.kind, instances: instances)
-        let modelVersion = provider.modelVersion(kind: config.kind, instances: instances)
+        let wantsCameraAuxiliary = !isVideo && (
+            config.kind.isCameraAuxiliary ||
+                (config.kind == .person && (instances == nil || instances?.isEmpty == true))
+        )
+        let useCameraAuxiliary = wantsCameraAuxiliary && imageIOProvider.availableMattes(for: source).contains(config.kind)
+
+        let modelID: String
+        let modelVersion: String
+        if useCameraAuxiliary || config.kind.isCameraAuxiliary {
+            modelID = ImageIOMatteProvider.modelID(for: config.kind)
+            modelVersion = "imageio-aux-v1"
+        } else if config.kind == .click {
+            modelID = samProvider.modelID
+            modelVersion = await samProvider.modelVersion()
+        } else {
+            modelID = provider.modelID(kind: config.kind, instances: instances)
+            modelVersion = provider.modelVersion(kind: config.kind, instances: instances)
+        }
+
+        let canonicalPrompts = config.identity.prompts
         let parameters = CacheParameters(
             kind: config.kind.rawValue,
             instances: instances,
+            prompts: canonicalPrompts.isEmpty ? nil : canonicalPrompts,
             frameMilliseconds: frameMilliseconds,
             input: input.rawValue,
             rawLensCorrection: isVideo ? nil : grade.geometry.rawLensCorrection,
@@ -279,7 +525,9 @@ public actor SmartMaskResolver {
             input: input,
             instances: instances,
             frameTime: frameTime,
-            isVideo: isVideo
+            sourceDuration: sourceDuration,
+            isVideo: isVideo,
+            useCameraAuxiliary: useCameraAuxiliary
         )
     }
 
@@ -368,6 +616,7 @@ public actor SmartMaskResolver {
         let instanceCount: Int
         let coverage: Double
         let frameTime: Double?
+        let origin: SmartMaskOrigin?
         let png: Data
     }
 
@@ -392,6 +641,7 @@ public actor SmartMaskResolver {
             instanceCount: matte.instanceCount,
             coverage: matte.coverage,
             frameTime: matte.frameTime,
+            origin: matte.origin,
             png: png
         )
         let encoder = PropertyListEncoder()
@@ -427,7 +677,8 @@ public actor SmartMaskResolver {
             coverage: payload.coverage,
             frameTime: payload.frameTime,
             isEmpty: isEmpty,
-            modelID: modelID
+            modelID: modelID,
+            origin: payload.origin ?? .model
         )
     }
 }

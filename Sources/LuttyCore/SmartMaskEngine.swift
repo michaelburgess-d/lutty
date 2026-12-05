@@ -10,12 +10,15 @@ package struct SmartMatteResult: Sendable {
     package let instanceCount: Int
     package let coverage: Double
     package let isEmpty: Bool
+    package let origin: SmartMaskOrigin
 
-    package init(image: CGImage, instanceCount: Int, coverage: Double, isEmpty: Bool) {
+    package init(image: CGImage, instanceCount: Int, coverage: Double, isEmpty: Bool,
+                 origin: SmartMaskOrigin = .model) {
         self.image = image
         self.instanceCount = instanceCount
         self.coverage = coverage
         self.isEmpty = isEmpty
+        self.origin = origin
     }
 
     package static func measure(gray8 pixels: [UInt8]) -> (coverage: Double, isEmpty: Bool) {
@@ -247,5 +250,39 @@ package struct VisionMatteProvider: SmartMatteProvider {
         }
         return SmartMatteResult(image: cgImage, instanceCount: instanceCount,
                                 coverage: stats.coverage, isEmpty: stats.isEmpty)
+    }
+
+    package static func scaleGray8(_ source: [UInt8], srcWidth: Int, srcHeight: Int,
+                                   targetWidth: Int, targetHeight: Int) throws -> [UInt8] {
+        guard srcWidth > 0, srcHeight > 0, targetWidth > 0, targetHeight > 0,
+              source.count == srcWidth * srcHeight else {
+            throw LuttyError.message("Invalid dimensions for matte scaling.")
+        }
+        if srcWidth == targetWidth && srcHeight == targetHeight {
+            return source
+        }
+        var mutableSource = source
+        var scaled = [UInt8](repeating: 0, count: targetWidth * targetHeight)
+        let err = mutableSource.withUnsafeMutableBytes { srcBytes in
+            scaled.withUnsafeMutableBytes { dstBytes -> vImage_Error in
+                var srcBuf = vImage_Buffer(
+                    data: srcBytes.baseAddress!,
+                    height: vImagePixelCount(srcHeight),
+                    width: vImagePixelCount(srcWidth),
+                    rowBytes: srcWidth
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstBytes.baseAddress!,
+                    height: vImagePixelCount(targetHeight),
+                    width: vImagePixelCount(targetWidth),
+                    rowBytes: targetWidth
+                )
+                return vImageScale_Planar8(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling))
+            }
+        }
+        guard err == kvImageNoError else {
+            throw LuttyError.message("Failed to scale matte (vImage error \(err)).")
+        }
+        return scaled
     }
 }

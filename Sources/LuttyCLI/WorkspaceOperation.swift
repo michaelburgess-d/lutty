@@ -81,7 +81,7 @@ struct WorkspaceOperation {
              "style layers set", "style layers move", "style layers remove",
              "style custom save", "style custom apply", "style custom rename", "style custom delete":
             return try StyleLayerCommands.run(command, state: state)
-        case "mask set", "mask clear", "mask export":
+        case "mask set", "mask click", "mask track", "mask clear", "mask export":
             return try await MaskCommands.run(command, state: state)
         case "workspace defaults", "workspace recent", "workspace relink", "debug info":
             return try AdditionalCommands.workspace(command, state: &state)

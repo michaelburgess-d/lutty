@@ -89,9 +89,9 @@ extension Workspace {
             }
         }
         if handleRetouchEditorKey(event) { return true }
-        // Escape ends the Shot Match reference comparison only when it is visible and no text/IME edit is active.
+        // Escape ends the Shot Match reference comparison, smart-mask brush refinement, or click hover preview
+        // when visible and no text/IME edit is active.
         if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
-           isComparingMatchReference, viewerReferenceCompareAllowed,
            !LuttySettings.shared.isRecordingShortcut,
            event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
            let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
@@ -100,8 +100,21 @@ extension Workspace {
             let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
                 || textual?.hasMarkedText() == true
             if !editingText {
-                endMatchReferenceComparison()
-                return true
+                if isComparingMatchReference, viewerReferenceCompareAllowed {
+                    endMatchReferenceComparison()
+                    return true
+                }
+                if page == .looks, styleBrush.enabled,
+                   let id = selectedStyleLayer,
+                   grade.styleLayers.first(where: { $0.id == id })?.mask == .smart {
+                    styleBrush.enabled = false
+                    viewerRedraw.send()
+                    return true
+                }
+                if clickMaskOverlayActive, smartMaskSession.hoverPreviewMatte != nil {
+                    clearClickHoverPreview()
+                    return true
+                }
             }
         }
         // Composite live vision-mixer keys: plain Tab cycles focus ONLY while playing (preserving keyboard
@@ -168,7 +181,7 @@ extension Workspace {
         case .freezeFrame: canInsertFreezeFrame
         case .detectShots: canDetectShots
         case .addMoment: canAddMoment
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
         // On Unify, Undo and Redo apply to the reel; in Record › Composite they apply to the Composite project.
         case .undo:
@@ -325,13 +338,25 @@ extension Workspace {
         case .toggleBrush:
             if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
                layer.enabled && layer.hasActiveContent {
-                if !layer.mask.usesBrush {
+                if !layer.mask.usesBrush && layer.mask != .smart {
                     changeSelectedLayer { $0.mask = .brush }
                     styleBrush.erases = false
                 }
+                if layer.mask == .smart {
+                    clearClickHoverPreview()
+                }
                 styleBrush.enabled.toggle()
             }
-        case .undoStroke: changeSelectedLayer { _ = $0.strokes.popLast() }
+        case .undoStroke:
+            if let id = selectedStyleLayer,
+               let layer = grade.styleLayers.first(where: { $0.id == id }),
+               layer.mask == .smart,
+               layer.smartMask?.kind == .click,
+               !styleBrush.enabled {
+                undoLastSmartMaskPrompt(on: id)
+            } else {
+                changeSelectedLayer { _ = $0.strokes.popLast() }
+            }
         case .moveStyleUp: moveSelectedLayer(by: 1)
         case .moveStyleDown: moveSelectedLayer(by: -1)
         case .addTitle: addTextOverlay(.openingTitle)
@@ -371,6 +396,10 @@ extension Workspace {
         case .matchToReference: openMatchPicker()
         case .toggleMatchReference: toggleMatchReferenceComparison()
         case .toggleSafeZoneGuide: toggleSafeZoneGuide()
+        case .toggleMaskOverlay:
+            toggleSmartMaskOverlay()
+        case .invertMask:
+            toggleSmartMaskInvert()
         }
     }
 
@@ -425,7 +454,8 @@ extension Workspace {
         case .previousMoment, .nextMoment: "Needs a clip with moments"
         case .keepMoment: "Needs a selected suggested moment"
         case .keepOnlyMoments: "Needs a video with moments to keep"
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown: "Needs a selected style layer"
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask:
+            "Needs a selected style layer"
         case .undo: "Nothing to undo"
         case .redo: "Nothing to redo"
         case .revealOutput: "No finished export yet"

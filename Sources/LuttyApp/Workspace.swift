@@ -601,7 +601,7 @@ final class Workspace: ObservableObject {
     var activeBrushMask: StyleMaskMode? {
         guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         return grade.styleLayers.first {
-            $0.id == selectedStyleLayer && $0.mask.usesBrush && $0.enabled && $0.hasActiveContent
+            $0.id == selectedStyleLayer && ($0.mask.usesBrush || $0.mask == .smart) && $0.enabled && $0.hasActiveContent
         }?.mask
     }
 

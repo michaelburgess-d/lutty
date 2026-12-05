@@ -75,6 +75,7 @@ struct ModelRowState: Equatable {
     var available = false
     var unsupportedReason: String?
     var installedBytes: Int64 = 0
+    var bundledBytes: Int64 = 0
     var activity: ModelDownloadActivity?
     var failure: ModelDownloadFailure?
     /// Why Verify Installed rejected the installed copy. Kept across refreshes, since `ModelStore.status` checks
@@ -190,6 +191,7 @@ final class ModelStoreController: ObservableObject {
     @Published private(set) var rows: [String: ModelRowState] = [:]
     @Published private(set) var isOffline = ModelStore.defaultIsOffline()
     @Published private(set) var totalInstalledBytes: Int64 = 0
+    @Published private(set) var totalBundledBytes: Int64 = 0
     @Published private(set) var totalPartialBytes: Int64 = 0
     /// Interrupted installs and removals awaiting cleanup.
     @Published private(set) var totalStagingBytes: Int64 = 0
@@ -220,6 +222,7 @@ final class ModelStoreController: ObservableObject {
     /// Bumped on every row change, per model, so a snapshot taken before a change never overwrites it.
     private var rowEpochs: [String: Int] = [:]
     private var builtInChecked = false
+    private var prunedBundledDownloads = false
     private final class PathMonitorHandle: @unchecked Sendable {
         let monitor: NWPathMonitor
         init(_ monitor: NWPathMonitor) { self.monitor = monitor }
@@ -246,6 +249,13 @@ final class ModelStoreController: ObservableObject {
 
     func descriptor(_ id: String) -> ModelDescriptor? { models.first { $0.id == id } }
 
+    func isBundled(_ id: String) -> Bool {
+        guard let model = descriptor(id) else { return false }
+        if case .bundled = model.delivery { return true }
+        if case .bundled = rows[id]?.status { return true }
+        return false
+    }
+
     func availability(_ id: String) -> ModelAvailability {
         guard let model = descriptor(id) else { return .unavailable("Unknown model ‘\(id)’.") }
         guard let row = rows[id] else { return .unknown }
@@ -253,9 +263,15 @@ final class ModelStoreController: ObservableObject {
         guard model.downloadPackage != nil else {
             return row.available ? .ready : .unavailable(Self.unavailableReason(model))
         }
-        if let reason = row.verificationFailure { return .needsRepair(reason) }
-        if case .installed = row.status { return .ready }
         if let reason = row.unsupportedReason { return .unsupported(reason) }
+        if let reason = row.verificationFailure {
+            if case .bundled = row.status {
+                return .unavailable("The bundled model files failed verification: \(reason)")
+            }
+            return .needsRepair(reason)
+        }
+        if case .bundled = row.status { return .ready }
+        if case .installed = row.status { return .ready }
         switch row.failure {
         case .offline: return .offline
         case .lowDisk(let required, let available): return .lowDisk(required: required, available: available)
@@ -274,11 +290,12 @@ final class ModelStoreController: ObservableObject {
 
     var hasActiveDownloads: Bool { !active.isEmpty }
 
-    /// Downloadable models this Mac supports that are neither installed nor downloading.
+    /// Downloadable models this Mac supports that are neither bundled, installed nor downloading.
     var downloadAllCandidates: [ModelDescriptor] {
         models.filter { model in
             guard model.downloadPackage != nil, let row = rows[model.id], row.unsupportedReason == nil,
                   active[model.id] == nil else { return false }
+            if case .bundled = row.status { return false }
             if case .installed = row.status, row.verificationFailure == nil { return false }
             return true
         }
@@ -318,10 +335,17 @@ final class ModelStoreController: ObservableObject {
         refreshing = true
         defer { refreshing = false }
         let checkBuiltIn = !builtInChecked
+        let shouldPruneBundled = !prunedBundledDownloads
         let epochs = rowEpochs
-        let snapshot = await Self.snapshot(store: store, models: models, checkBuiltIn: checkBuiltIn)
+        let snapshot = await Self.snapshot(
+            store: store,
+            models: models,
+            checkBuiltIn: checkBuiltIn,
+            pruneBundledDownloads: shouldPruneBundled
+        )
         refreshed = true
         builtInChecked = true
+        if snapshot.ranBundledPrune { prunedBundledDownloads = true }
         var updated = rows
         var changedSince = false
         for (id, entry) in snapshot.entries {
@@ -337,13 +361,19 @@ final class ModelStoreController: ObservableObject {
             if let available = entry.available { row.available = available }
             if entry.status != nil { row.unsupportedReason = entry.unsupportedReason }
             row.installedBytes = entry.installedBytes
+            row.bundledBytes = entry.bundledBytes
             if case .installed = row.status { row.failure = nil }
+            if case .bundled = row.status {
+                row.failure = nil
+                row.removeError = nil
+            }
             updated[id] = row
         }
         if updated != rows { rows = updated }
         // Totals from an outdated snapshot wait for the per-model refresh that follows the change.
         guard !changedSince else { return }
         totalInstalledBytes = snapshot.installedBytes
+        totalBundledBytes = snapshot.bundledBytes
         totalPartialBytes = snapshot.partialBytes
         totalStagingBytes = snapshot.stagingBytes
         availableVolumeBytes = snapshot.freeBytes
@@ -355,25 +385,34 @@ final class ModelStoreController: ObservableObject {
             var available: Bool?
             var unsupportedReason: String?
             var installedBytes: Int64 = 0
+            var bundledBytes: Int64 = 0
         }
 
         var entries: [String: Entry] = [:]
         var installedBytes: Int64 = 0
+        var bundledBytes: Int64 = 0
         var partialBytes: Int64 = 0
         var stagingBytes: Int64 = 0
         var freeBytes: Int64?
+        var ranBundledPrune = false
     }
 
-    private nonisolated static func snapshot(store: ModelStore, models: [ModelDescriptor],
-                                             checkBuiltIn: Bool) async -> Snapshot {
+    private nonisolated static func snapshot(
+        store: ModelStore,
+        models: [ModelDescriptor],
+        checkBuiltIn: Bool,
+        pruneBundledDownloads: Bool
+    ) async -> Snapshot {
         var snapshot = Snapshot()
+        var hasBundledCoreML = false
         for model in models {
             var entry = Snapshot.Entry()
             if model.downloadPackage != nil {
-                entry.status = await store.status(for: model.id)
+                let status = await store.status(for: model.id)
+                entry.status = status
+                if case .bundled = status { hasBundledCoreML = true }
                 let support = await store.platformSupport(for: model.id)
                 entry.unsupportedReason = support.supported ? nil : (support.reason ?? "Unsupported on this Mac.")
-                entry.installedBytes = await store.installedBytes(for: model.id)
             } else if checkBuiltIn {
                 // Bundled weights are hashed here, once per launch; macOS frameworks are probed.
                 entry.available = ModelInventory.isAvailable(model)
@@ -383,8 +422,21 @@ final class ModelStoreController: ObservableObject {
             }
             snapshot.entries[model.id] = entry
         }
+        if pruneBundledDownloads && hasBundledCoreML {
+            _ = await store.pruneRedundantBundledDownloads()
+            snapshot.ranBundledPrune = true
+        }
         let usage = await store.diskUsage()
+        let usageByID = Dictionary(uniqueKeysWithValues: usage.entries.map { ($0.modelID, $0) })
+        for model in models where model.downloadPackage != nil {
+            if var entry = snapshot.entries[model.id], let u = usageByID[model.id] {
+                entry.installedBytes = u.installedBytes
+                entry.bundledBytes = u.bundledBytes
+                snapshot.entries[model.id] = entry
+            }
+        }
         snapshot.installedBytes = usage.totalInstalledBytes
+        snapshot.bundledBytes = usage.totalBundledBytes
         snapshot.partialBytes = usage.totalPartialBytes
         snapshot.stagingBytes = usage.totalStagingBytes
         snapshot.freeBytes = try? await store.availableDiskSpace()
@@ -397,16 +449,23 @@ final class ModelStoreController: ObservableObject {
         let epoch = rowEpochs[id, default: 0]
         let status = await store.status(for: id)
         let bytes = await store.installedBytes(for: id)
+        let bundled = await store.bundledBytes(for: id)
         let usage = await store.diskUsage()
         let freeBytes = try? await store.availableDiskSpace()
         if rowEpochs[id, default: 0] == epoch {
             update(id) {
                 $0.status = status
                 $0.installedBytes = bytes
+                $0.bundledBytes = bundled
                 if case .installed = status { $0.failure = nil }
+                if case .bundled = status {
+                    $0.failure = nil
+                    $0.removeError = nil
+                }
             }
         }
         totalInstalledBytes = usage.totalInstalledBytes
+        totalBundledBytes = usage.totalBundledBytes
         totalPartialBytes = usage.totalPartialBytes
         totalStagingBytes = usage.totalStagingBytes
         availableVolumeBytes = freeBytes
@@ -847,19 +906,25 @@ final class ModelStoreController: ObservableObject {
 
     // MARK: Verifying
 
-    /// Checks every installed downloadable model against its receipt and pinned digests. A model that fails shows
-    /// Repair with the reason, and `verificationSummary` gives the result line.
+    /// Checks every installed or bundled Core ML model against its receipt and pinned digests. A downloaded model
+    /// that fails shows Repair with the reason, and `verificationSummary` gives the result line.
     func verifyInstalled() async {
         guard !verifying else { return }
         verifying = true
         defer { verifying = false }
         let ids = models.filter { $0.downloadPackage != nil && active[$0.id] == nil }.map(\.id)
-            .filter { if case .installed = rows[$0]?.status { true } else { false } }
+            .filter {
+                switch rows[$0]?.status {
+                case .installed, .bundled: true
+                default: false
+                }
+            }
         guard !ids.isEmpty else {
-            verificationSummary = "No downloaded models to verify."
+            verificationSummary = "No installed or bundled models to verify."
             return
         }
         var failed: [String] = []
+        var anyFailedDownloadable = false
         for id in ids {
             var reason: String?
             do {
@@ -873,11 +938,18 @@ final class ModelStoreController: ObservableObject {
             // A download that started meanwhile replaces whatever is on disk, so its row is left alone.
             guard active[id] == nil else { continue }
             update(id) { $0.verificationFailure = reason }
-            if reason != nil { failed.append(descriptor(id)?.shortName ?? id) }
+            if reason != nil {
+                failed.append(descriptor(id)?.shortName ?? id)
+                if !isBundled(id) { anyFailedDownloadable = true }
+            }
         }
-        verificationSummary = failed.isEmpty
-            ? "All \(ids.count) installed model\(ids.count == 1 ? "" : "s") verified."
-            : "\(ListFormatter.localizedString(byJoining: failed)) failed verification — Repair to re-download."
+        if failed.isEmpty {
+            verificationSummary = "All \(ids.count) model\(ids.count == 1 ? "" : "s") verified."
+        } else if anyFailedDownloadable {
+            verificationSummary = "\(ListFormatter.localizedString(byJoining: failed)) failed verification — Repair to re-download."
+        } else {
+            verificationSummary = "\(ListFormatter.localizedString(byJoining: failed)) failed verification — reinstall Lutty."
+        }
     }
 
     // MARK: Navigation

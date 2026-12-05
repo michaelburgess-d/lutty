@@ -146,9 +146,24 @@ public struct EditHistoryChange: Sendable {
                             return "Invert Mask"
                         }
                     } else if old.mask == .smart, let oldConfig = old.smartMask, let newConfig = new.smartMask {
+                        if oldConfig.prompts != newConfig.prompts {
+                            if newConfig.prompts.isEmpty && !oldConfig.prompts.isEmpty {
+                                return "Clear Mask Points"
+                            }
+                            if newConfig.prompts.count > oldConfig.prompts.count {
+                                return "Add Mask Point"
+                            }
+                            return "Edit Mask Points"
+                        }
+                        if oldConfig.trackedSegments != newConfig.trackedSegments &&
+                            oldConfig.refinement == newConfig.refinement &&
+                            oldConfig.instances == newConfig.instances {
+                            return "Track Mask"
+                        }
                         if oldConfig.refinement.invert != newConfig.refinement.invert &&
                             oldConfig.refinement.feather == newConfig.refinement.feather &&
                             oldConfig.refinement.expand == newConfig.refinement.expand &&
+                            oldConfig.refinement.fineEdges == newConfig.refinement.fineEdges &&
                             oldConfig.instances == newConfig.instances &&
                             oldConfig.sourceTime == newConfig.sourceTime {
                             return "Invert Mask"

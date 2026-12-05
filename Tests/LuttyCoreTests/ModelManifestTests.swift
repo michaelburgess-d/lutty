@@ -80,6 +80,65 @@ struct ModelManifestTests {
         }
     }
 
+    @Test func bundledModelPolicyLimitAndEligibility() throws {
+        #expect(ModelManifest.bundledModelByteLimit == 100_000_000)
+
+        let rnnoise = try #require(ModelManifest.model(id: "rnnoise"))
+        #expect(rnnoise.isBundleEligible)
+
+        let vision = try #require(ModelManifest.model(id: "apple-vision"))
+        let sound = try #require(ModelManifest.model(id: "apple-sound"))
+        #expect(!vision.isBundleEligible)
+        #expect(!sound.isBundleEligible)
+
+        let sam = try #require(ModelManifest.model(id: "sam2.1-small"))
+        let samPackage = try downloadPackage(id: "sam2.1-small")
+        #expect(samPackage.downloadBytes <= ModelManifest.bundledModelByteLimit)
+        #expect(samPackage.isBundleEligible)
+        #expect(sam.isBundleEligible)
+
+        let depth = try #require(ModelManifest.model(id: "depth-anything-v2-small"))
+        let depthPackage = try downloadPackage(id: "depth-anything-v2-small")
+        #expect(depthPackage.downloadBytes <= ModelManifest.bundledModelByteLimit)
+        #expect(depthPackage.isBundleEligible)
+        #expect(depth.isBundleEligible)
+
+        let sha = String(repeating: "0", count: 64)
+        let license = ModelDescriptor.License(
+            spdx: "Apache-2.0",
+            upstreamURL: "https://example.com/model",
+            noticeFile: "NOTICE.txt"
+        )
+        let exactLimitPkg = ModelDescriptor.DownloadPackage(
+            version: "1.0",
+            components: [.init(name: "Net", packageName: "Net.mlpackage", files: [
+                .init(relativePath: "weight.bin", url: "https://huggingface.co/a/b/resolve/c/weight.bin",
+                      byteCount: ModelManifest.bundledModelByteLimit, sha256: sha),
+            ])],
+            license: license,
+            weightClass: .heavy
+        )
+        #expect(exactLimitPkg.isBundleEligible)
+
+        let oversizedPkg = ModelDescriptor.DownloadPackage(
+            version: "1.0",
+            components: [.init(name: "Net", packageName: "Net.mlpackage", files: [
+                .init(relativePath: "weight.bin", url: "https://huggingface.co/a/b/resolve/c/weight.bin",
+                      byteCount: ModelManifest.bundledModelByteLimit + 1, sha256: sha),
+            ])],
+            license: license,
+            weightClass: .heavy
+        )
+        #expect(!oversizedPkg.isBundleEligible)
+        let oversizedDescriptor = ModelDescriptor(
+            id: "oversized-model",
+            displayName: "Oversized",
+            features: ["captions"],
+            delivery: .download(oversizedPkg)
+        )
+        #expect(!oversizedDescriptor.isBundleEligible)
+    }
+
     @Test func packagedWeightsAndNoticeVerify() throws {
         let resource = try rnnoise()
         let weights = try #require(ModelInventory.bundledWeightsURL)

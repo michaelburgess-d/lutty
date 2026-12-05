@@ -61,6 +61,9 @@ struct TimelineEditor: View {
                         .help(sectionLabel(segment))
                     }
                     if workspace.duration > 0 {
+                        if let coverage = workspace.smartMaskTimelineCoverage {
+                            SmartMaskTimelineCoverageBar(coverage: coverage, width: proxy.size.width, scale: scale)
+                        }
                         ShotSuggestionTicks(workspace: workspace, suggestions: suggestions, scale: scale,
                                             height: proxy.size.height)
                         TimelineMarker(workspace: workspace, width: proxy.size.width, scale: scale)
@@ -268,5 +271,50 @@ struct TimelineMarker: View {
             .frame(width: 1)
             .offset(x: min(width - 1, scale * workspace.playhead))
             .allowsHitTesting(false)
+    }
+}
+
+/// Thin 4 pt tracking coverage band pinned along the top edge of the cut strip (no extra lane added).
+/// Shows tracked intervals in `LuttyTheme.accent`, untracked intervals as a dimmed dashed band, and
+/// detected cut boundaries as 1.5 pt amber ticks.
+private struct SmartMaskTimelineCoverageBar: View {
+    let coverage: SmartMaskTimelineCoverage
+    let width: CGFloat
+    let scale: CGFloat
+
+    private static let barHeight: CGFloat = 4
+
+    var body: some View {
+        Canvas { canvas, size in
+            for span in coverage.spans {
+                let x = CGFloat(span.start) * scale
+                let w = max(1, CGFloat(span.end - span.start) * scale)
+                let rect = CGRect(x: x, y: 0, width: w, height: size.height)
+                if span.tracked {
+                    canvas.fill(Path(rect), with: .color(LuttyTheme.accent))
+                } else {
+                    canvas.fill(Path(rect), with: .color(Color.white.opacity(0.14)))
+                    var dashLine = Path()
+                    dashLine.move(to: CGPoint(x: rect.minX, y: size.height * 0.5))
+                    dashLine.addLine(to: CGPoint(x: rect.maxX, y: size.height * 0.5))
+                    canvas.stroke(
+                        dashLine,
+                        with: .color(Color.white.opacity(0.30)),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])
+                    )
+                }
+            }
+            for cut in coverage.cuts {
+                let cx = min(size.width - 1.5, max(0, CGFloat(cut) * scale - 0.75))
+                let tick = CGRect(x: cx, y: 0, width: 1.5, height: size.height)
+                canvas.fill(Path(tick), with: .color(.orange))
+            }
+        }
+        .frame(width: width, height: Self.barHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 1.5))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Smart mask tracking coverage")
+        .accessibilityValue(coverage.accessibilitySummary)
     }
 }

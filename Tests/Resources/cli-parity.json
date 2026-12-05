@@ -1767,6 +1767,34 @@
       "reason": ""
     },
     {
+      "kind": "shortcutAction",
+      "id": "toggleMaskOverlay",
+      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "invertMask",
+      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "cli": [
+        "mask set",
+        "mask click",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",
@@ -5434,6 +5462,16 @@
     },
     {
       "id": "mask set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask click",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask track",
       "inCapabilities": true,
       "inCLIdoc": true
     },

@@ -210,17 +210,77 @@ struct ModelStoreTests {
         freeSpace: Int64 = 4 * 1024 * 1024 * 1024,
         offline: Bool = false,
         isAppleSilicon: Bool = true,
+        bundledModelsDirectories: [URL] = [],
+        activeLeaseChecker: @escaping @Sendable (String, String?, String?) -> Bool = { _, _, _ in false },
         extraModels: [ModelDescriptor] = []
     ) -> ModelStore {
         ModelStore(
             rootDirectory: fixture.root,
+            bundledModelsDirectories: bundledModelsDirectories,
             manifest: [fixture.descriptor] + extraModels,
             transport: transport,
             compiler: TestFixture.stubCompiler,
             freeDiskSpace: { _ in freeSpace },
             isOffline: { offline },
-            isAppleSilicon: { isAppleSilicon }
+            isAppleSilicon: { isAppleSilicon },
+            activeLeaseChecker: activeLeaseChecker
         )
+    }
+
+    private func stageSyntheticBundledModel(
+        for fixture: TestFixture,
+        in bundledRoot: URL,
+        includeNotice: Bool = true
+    ) throws -> URL {
+        guard case .download(let package) = fixture.descriptor.delivery else {
+            throw ModelStoreError.missingModel("Fixture is not downloadable")
+        }
+        let modelDir = bundledRoot.appending(path: fixture.descriptor.id, directoryHint: .isDirectory)
+        let installDir = modelDir.appending(path: package.version, directoryHint: .isDirectory)
+        let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: compiledDir, withIntermediateDirectories: true)
+
+        var fileDigests: [String: String] = [:]
+        for component in package.components {
+            let compDir = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: compDir, withIntermediateDirectories: true)
+            for file in component.files {
+                fileDigests["\(component.packageName)/\(file.relativePath)"] = file.sha256
+                let dest = compDir.appending(path: file.relativePath)
+                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = fixture.payloads[file.url] ?? Data("synthetic".utf8)
+                try data.write(to: dest)
+            }
+        }
+
+        var noticeBytes: Int64 = 0
+        if includeNotice {
+            let noticeID = package.license.noticeID ?? fixture.descriptor.id
+            let noticeText = ModelNotices.text(for: noticeID) ?? "Apache-2.0 Test Notice"
+            let noticeData = Data(noticeText.utf8)
+            try noticeData.write(to: installDir.appending(path: "NOTICE.txt"))
+            noticeBytes = Int64(noticeData.count)
+        }
+
+        let treeDigest = try ModelStore.computeInstallationTreeDigest(at: installDir)
+        let receipt = ModelReceipt(
+            schemaVersion: 1,
+            modelID: fixture.descriptor.id,
+            version: package.version,
+            fileDigests: fileDigests,
+            treeDigest: treeDigest,
+            macOSVersion: "15.0.0",
+            architecture: "arm64",
+            installedAt: "2026-12-05T00:00:00.000Z",
+            installedBytes: noticeBytes + 4096,
+            licenseSPDX: package.license.spdx
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(receipt).write(to: installDir.appending(path: "receipt.json"))
+        try encoder.encode(ActiveModelPointer(version: package.version, directory: package.version))
+            .write(to: modelDir.appending(path: "active.json"))
+        return installDir
     }
 
     // MARK: - Tests
@@ -1621,5 +1681,296 @@ struct ModelStoreTests {
         #expect(!description.contains(missingVolume))
         #expect(description.contains(LuttyLog.redactedPath(unmounted)))
         #expect(description.contains("Models#"))
+    }
+
+    // MARK: - Bundled Core ML Model Policy tests
+
+    @Test func defaultBundledModelsDirectoriesHonorsEnvOverrideAndDisable() {
+        #expect(ModelStore.defaultBundledModelsDirectories(environment: ["LUTTY_BUNDLED_MODELS_DIR": "none"]).isEmpty)
+        #expect(ModelStore.defaultBundledModelsDirectories(environment: ["LUTTY_BUNDLED_MODELS_DIR": "OFF"]).isEmpty)
+        let custom = ModelStore.defaultBundledModelsDirectories(environment: ["LUTTY_BUNDLED_MODELS_DIR": "/tmp/lutty-custom-models"])
+        #expect(custom.map(\.path) == ["/tmp/lutty-custom-models"])
+    }
+
+    @Test func bundledModelPrecedenceOfflineAndReadOnlyResolution() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        // Remove fixture.root so we can verify bundled resolution never creates or writes into rootDirectory.
+        try FileManager.default.removeItem(at: fixture.root)
+
+        let bundledRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-bundled-models-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundledRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundledRoot) }
+
+        let bundledInstallDir = try stageSyntheticBundledModel(for: fixture, in: bundledRoot)
+        let transport = StubTransport(payloads: fixture.payloads)
+        let store = makeStore(
+            fixture: fixture,
+            transport: transport,
+            offline: true,
+            bundledModelsDirectories: [bundledRoot]
+        )
+
+        #expect(await store.status(for: "tiny-model") == .bundled(version: "1.0-test"))
+        #expect(await store.installedVersion(for: "tiny-model") == "1.0-test")
+
+        let compiledURL = try await store.compiledModelURL(id: "tiny-model", component: "TinyNet")
+        #expect(compiledURL.standardizedFileURL.path.hasPrefix(bundledInstallDir.standardizedFileURL.path))
+        let active = try await store.activeInstallation(id: "tiny-model")
+        #expect(active.installDirectory.standardizedFileURL == bundledInstallDir.standardizedFileURL)
+        #expect(active.version == "1.0-test")
+        let noticeURL = await store.noticeURL(for: "tiny-model")
+        #expect(noticeURL?.standardizedFileURL.path.hasPrefix(bundledInstallDir.standardizedFileURL.path) == true)
+
+        // Works 100% offline with zero transport calls and zero writes to rootDirectory.
+        let installResult = try await store.install("tiny-model")
+        #expect(installResult.action == .alreadyInstalled)
+        #expect(installResult.downloadedBytes == 0)
+        #expect(installResult.path.standardizedFileURL == bundledInstallDir.standardizedFileURL)
+        #expect(transport.callCount == 0)
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.path))
+
+        // Disk usage tracks bundledBytes separately from user-installed bytes.
+        let usage = await store.diskUsage()
+        #expect(usage.totalBundledBytes > 0)
+        #expect(usage.totalInstalledBytes == 0)
+        let entry = try #require(usage.entries.first { $0.modelID == "tiny-model" })
+        #expect(entry.bundledBytes > 0)
+        #expect(entry.installedBytes == 0)
+
+        // Bundled copy also takes precedence over an existing user-installed copy in rootDirectory.
+        try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+        let unbundledStore = makeStore(fixture: fixture, transport: transport, offline: false, bundledModelsDirectories: [])
+        _ = try await unbundledStore.install("tiny-model")
+        #expect(await unbundledStore.status(for: "tiny-model") == .installed(version: "1.0-test"))
+
+        #expect(await store.status(for: "tiny-model") == .bundled(version: "1.0-test"))
+        let activeWithBoth = try await store.activeInstallation(id: "tiny-model")
+        #expect(activeWithBoth.installDirectory.standardizedFileURL == bundledInstallDir.standardizedFileURL)
+    }
+
+    @Test func bundledModelVerifyDetectsTamperingMissingNoticeAndSymlinks() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let bundledRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-bundled-verify-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundledRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundledRoot) }
+
+        let installDir = try stageSyntheticBundledModel(for: fixture, in: bundledRoot)
+        let store = makeStore(
+            fixture: fixture,
+            transport: StubTransport(payloads: fixture.payloads),
+            offline: true,
+            bundledModelsDirectories: [bundledRoot]
+        )
+
+        // 1. Intact bundled model passes verification.
+        let ok = try await store.verify("tiny-model")
+        #expect(ok.valid)
+        #expect(ok.version == "1.0-test")
+
+        // 2. Tampering with a compiled file fails with checksumMismatch.
+        let weightFile = installDir.appending(path: "compiled/TinyNet.mlmodelc/Data/com.apple.CoreML/weights/weight.bin")
+        let original = try Data(contentsOf: weightFile)
+        var tampered = original
+        tampered[0] ^= 0xFF
+        try tampered.write(to: weightFile)
+
+        let tamperError = await #expect(throws: ModelStoreError.self) {
+            _ = try await store.verify("tiny-model")
+        }
+        guard case .checksumMismatch = tamperError else {
+            Issue.record("Expected checksumMismatch on tampered bundled file, got \(String(describing: tamperError))")
+            return
+        }
+        #expect(tamperError?.cliErrorCode == "E_MODEL_CHECKSUM")
+        try original.write(to: weightFile)
+
+        // 3. Symlink inside compiled/ is rejected with unsafePath.
+        let symlinkURL = installDir.appending(path: "compiled/TinyNet.mlmodelc/evil-link")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: weightFile)
+        let symlinkError = await #expect(throws: ModelStoreError.self) {
+            _ = try await store.verify("tiny-model")
+        }
+        guard case .unsafePath = symlinkError else {
+            Issue.record("Expected unsafePath for symlink in bundled tree, got \(String(describing: symlinkError))")
+            return
+        }
+        try FileManager.default.removeItem(at: symlinkURL)
+
+        // 4. Deleting NOTICE.txt flags status as corrupt and fails verify.
+        let noticeURL = installDir.appending(path: "NOTICE.txt")
+        try FileManager.default.removeItem(at: noticeURL)
+        let statusAfterDelete = await store.status(for: "tiny-model")
+        guard case .corrupt = statusAfterDelete else {
+            Issue.record("Expected corrupt status when bundled NOTICE.txt is missing, got \(statusAfterDelete)")
+            return
+        }
+        let noticeError = await #expect(throws: ModelStoreError.self) {
+            _ = try await store.verify("tiny-model")
+        }
+        guard case .verificationFailed = noticeError else {
+            Issue.record("Expected verificationFailed when bundled NOTICE.txt is missing, got \(String(describing: noticeError))")
+            return
+        }
+        #expect(noticeError?.cliErrorCode == "E_MODEL_CHECKSUM")
+    }
+
+    @Test func bundledModelCannotBeRemoved() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let bundledRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-bundled-remove-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundledRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundledRoot) }
+
+        let installDir = try stageSyntheticBundledModel(for: fixture, in: bundledRoot)
+        let store = makeStore(
+            fixture: fixture,
+            transport: StubTransport(payloads: fixture.payloads),
+            offline: true,
+            bundledModelsDirectories: [bundledRoot]
+        )
+
+        let error = await #expect(throws: ModelStoreError.self) {
+            _ = try await store.remove("tiny-model")
+        }
+        guard case .notRemovable = error else {
+            Issue.record("Expected notRemovable for bundled model, got \(String(describing: error))")
+            return
+        }
+        #expect(error?.cliErrorCode == "E_MODEL_NOT_REMOVABLE")
+        #expect(FileManager.default.fileExists(atPath: installDir.path))
+    }
+
+    @Test func pruneRedundantBundledDownloadsRespectsActiveLeases() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let bundledRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-bundled-prune-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundledRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bundledRoot) }
+
+        // Install a user copy in rootDirectory and leave a stale partial file.
+        let transport = StubTransport(payloads: fixture.payloads)
+        let unbundledStore = makeStore(fixture: fixture, transport: transport, bundledModelsDirectories: [])
+        _ = try await unbundledStore.install("tiny-model")
+        let downloadsDir = fixture.root.appending(path: ".downloads", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        let stalePartial = downloadsDir.appending(path: "tiny-model-1.0-test-TinyNet-0.partial")
+        try Data(repeating: 0xAA, count: 512).write(to: stalePartial)
+        let siblingPrefixPartial = downloadsDir.appending(path: "tiny-model-extra-1.0-test-TinyNet-0.partial")
+        try Data(repeating: 0xBB, count: 256).write(to: siblingPrefixPartial)
+
+        // Now stage the same version in bundledRoot.
+        _ = try stageSyntheticBundledModel(for: fixture, in: bundledRoot)
+
+        final class LeaseToggle: @unchecked Sendable {
+            private let lock = NSLock()
+            private var leased = true
+            func set(_ value: Bool) { lock.withLock { leased = value } }
+            func isLeased() -> Bool { lock.withLock { leased } }
+        }
+        let leaseToggle = LeaseToggle()
+
+        let bundledStore = makeStore(
+            fixture: fixture,
+            transport: transport,
+            offline: true,
+            bundledModelsDirectories: [bundledRoot],
+            activeLeaseChecker: { id, _, _ in id == "tiny-model" && leaseToggle.isLeased() }
+        )
+
+        // While leased, redundant user copy MUST NOT be pruned.
+        let freedWhileLeased = await bundledStore.pruneRedundantBundledDownloads()
+        #expect(freedWhileLeased == 0)
+        #expect(FileManager.default.fileExists(atPath: fixture.root.appending(path: "tiny-model").path))
+        #expect(FileManager.default.fileExists(atPath: stalePartial.path))
+
+        // Once lease drops, redundant user copy and stale partial are reclaimed cleanly.
+        leaseToggle.set(false)
+        let freedAfterRelease = await bundledStore.pruneRedundantBundledDownloads()
+        #expect(freedAfterRelease > 0)
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appending(path: "tiny-model").path))
+        #expect(!FileManager.default.fileExists(atPath: stalePartial.path))
+        #expect(FileManager.default.fileExists(atPath: siblingPrefixPartial.path))
+        #expect(await bundledStore.diskUsage().totalInstalledBytes == 0)
+        #expect(await bundledStore.status(for: "tiny-model") == .bundled(version: "1.0-test"))
+        #expect((try await bundledStore.verify("tiny-model")).valid)
+    }
+
+    @Test func fetchModelsScriptEnforcesRedirectHostAllowlistAndSwiftParsing() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let scriptURL = repoRoot.appending(path: "Scripts/fetch-models.sh")
+        #expect(FileManager.default.fileExists(atPath: scriptURL.path))
+
+        let pythonCheck = """
+        import pathlib, urllib.request
+        src = pathlib.Path(\(String(reflecting: scriptURL.path))).read_text(encoding="utf-8")
+        marker = "<<'PY'\\n"
+        py_body = src.split(marker, 1)[1].rsplit("\\nPY", 1)[0]
+        ns = {}
+        exec(compile(py_body, "fetch-models.sh", "exec"), ns)
+
+        handler = ns["AllowlistedRedirectHandler"](max_redirects=5)
+
+        # 1. Redirect to un-allowlisted HTTPS host MUST raise ValueError.
+        req = urllib.request.Request("https://huggingface.co/apple/coreml-sam2.1-small/resolve/main/file.bin")
+        req._lutty_redirect_hops = 0
+        try:
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example.com/payload.bin")
+            raise AssertionError("Expected untrusted redirect host to be rejected")
+        except ValueError as exc:
+            assert "Untrusted host" in str(exc), str(exc)
+
+        # 2. HTTP downgrade redirect MUST raise ValueError.
+        try:
+            handler.redirect_request(req, None, 302, "Found", {}, "http://cdn-lfs.hf.co/payload.bin")
+            raise AssertionError("Expected non-HTTPS redirect to be rejected")
+        except ValueError as exc:
+            assert "Non-HTTPS" in str(exc), str(exc)
+
+        # 3. Allowlisted redirect hop succeeds and increments hop counter.
+        hop1 = handler.redirect_request(req, None, 302, "Found", {}, "https://cdn-lfs.hf.co/objects/abc")
+        assert hop1 is not None and hop1.full_url == "https://cdn-lfs.hf.co/objects/abc"
+        assert getattr(hop1, "_lutty_redirect_hops", 0) == 1
+
+        # 4. Exceeding max_redirects (5) MUST raise ValueError.
+        cur = req
+        for i in range(5):
+            cur = handler.redirect_request(cur, None, 302, "Found", {}, f"https://cdn-lfs.hf.co/hop/{i}")
+        try:
+            handler.redirect_request(cur, None, 302, "Found", {}, "https://cdn-lfs.hf.co/hop/too-many")
+            raise AssertionError("Expected > 5 redirects to be rejected")
+        except ValueError as exc:
+            assert "Too many redirects" in str(exc), str(exc)
+
+        # 5. Swift string escapes & multiline literal skipping in split_top_level.
+        parse_swift_string = ns["parse_swift_string"]
+        split_top_level = ns["split_top_level"]
+        assert parse_swift_string(r'"it\\'s \\u{2014} ok"') == "it's \\u2014 ok"
+        parts = split_top_level('a: \"\"\"hello, world\"\"\", b: "x, y"')
+        assert len(parts) == 2 and parts[1] == 'b: "x, y"', parts
+        print("OK")
+        """
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-I", "-c", pythonCheck]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        proc.waitUntilExit()
+        let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        #expect(proc.terminationStatus == 0, "fetch-models.sh redirect test failed: \(stderr)")
+        #expect(stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "OK")
     }
 }

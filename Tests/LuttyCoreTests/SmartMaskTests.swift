@@ -161,18 +161,48 @@ struct SmartMaskTests {
         #expect(decoded.maskInverted == true)
 
         // Unknown kind decodes cleanly, is unsupported, and renders as skipped.
-        let unknown = try JSONDecoder().decode(SmartMaskConfig.self, from: Data(#"{"kind":"sky"}"#.utf8))
-        #expect(unknown.kind.rawValue == "sky")
+        let unknown = try JSONDecoder().decode(SmartMaskConfig.self, from: Data(#"{"kind":"vehicles"}"#.utf8))
+        #expect(unknown.kind.rawValue == "vehicles")
         #expect(!unknown.kind.isSupported)
         let engine = GradeEngine()
         let source = ViewerParityTests.chart()
         var grade = Grade()
-        var unknownLayer = StyleLayerDecision(name: "Sky", styleKey: "warm", strength: 1.0)
+        var unknownLayer = StyleLayerDecision(name: "Vehicles", styleKey: "warm", strength: 1.0)
         SmartMaskEditing.apply(unknown, to: &unknownLayer)
         grade.styleLayers = [unknownLayer]
         let base = engine.render(source, with: Grade())
         let rendered = engine.render(source, with: grade)
         #expect(ViewerParityTests.maximumDifference(base, rendered, in: source.extent, engine: engine) < 0.0001)
+
+        // Stage 2–3 click prompts, fineEdges, and camera kinds round-trip cleanly.
+        let clickConfig = SmartMaskConfig(
+            kind: .click,
+            refinement: SmartMaskRefinement(invert: false, feather: 0.1, expand: 0.05, fineEdges: true),
+            prompts: [
+                SmartMaskPrompt(kind: .point(x: 0.5, y: 0.4, positive: true)),
+                SmartMaskPrompt(kind: .box(x: 0.2, y: 0.2, width: 0.5, height: 0.5)),
+            ],
+            trackedSegments: [UUID()],
+            modelVersion: "2.1-apple-883f578"
+        )
+        var clickLayer = StyleLayerDecision(name: "Click Layer", styleKey: "warm", strength: 0.8)
+        SmartMaskEditing.apply(clickConfig, to: &clickLayer)
+        try SmartMaskEditing.validate(clickLayer)
+        let decodedClick = try JSONDecoder().decode(StyleLayerDecision.self, from: JSONEncoder().encode(clickLayer))
+        #expect(decodedClick == clickLayer)
+        #expect(decodedClick.maskChoice == .click)
+        #expect(decodedClick.smartMask?.refinement.fineEdges == true)
+        #expect(decodedClick.smartMask?.promptTokenCount == 3)
+
+        // Portable form strips trackedSegments and per-prompt sourceTime/segmentID while keeping click prompts.
+        let portableClick = SmartMaskEditing.portable(clickLayer)
+        #expect(portableClick.smartMask?.trackedSegments.isEmpty == true)
+        #expect(portableClick.smartMask?.prompts.count == 2)
+
+        // Camera semantic kinds are supported.
+        for camKind in [SmartMaskKind.cameraHair, .cameraSkin, .cameraSky] {
+            #expect(camKind.isSupported && camKind.isCameraAuxiliary)
+        }
     }
 
     // MARK: 2. Enum semantics
@@ -600,6 +630,29 @@ struct SmartMaskTests {
         afterFeather.styleLayers[0].smartMask?.refinement.feather = 0.25
         #expect(EditHistoryChange(media: media, before: afterSubject, after: afterFeather).inferredLabel == "Refine Mask")
 
+        // Prompt edits and tracking labels.
+        var clickBase = before
+        SmartMaskEditing.apply(SmartMaskConfig(kind: .click), to: &clickBase.styleLayers[0])
+        var clickAdded = clickBase
+        clickAdded.styleLayers[0].smartMask?.prompts = [SmartMaskPrompt(kind: .point(x: 0.5, y: 0.5, positive: true))]
+        #expect(EditHistoryChange(media: media, before: clickBase, after: clickAdded).inferredLabel == "Add Mask Point")
+        #expect(EditHistoryChange(media: media, before: clickAdded, after: clickBase).inferredLabel == "Clear Mask Points")
+
+        var trackedAfter = afterSubject
+        trackedAfter.styleLayers[0].smartMask?.trackedSegments = [UUID()]
+        #expect(EditHistoryChange(media: media, before: afterSubject, after: trackedAfter).inferredLabel == "Track Mask")
+
+        // Mask shortcuts are conflict-free.
+        let profile = ShortcutProfile()
+        #expect(profile.validationProblems().isEmpty)
+        for action in [ShortcutAction.toggleMaskOverlay, .invertMask] {
+            #expect(action.scope == .styles && action.group == .styles)
+            for chord in action.defaults {
+                #expect(chord.isValid && !chord.isReserved)
+                #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+            }
+        }
+
         // Record transition, patch runtime `smartMattes`, and verify undo succeeds without conflict.
         var history = EditHistory()
         let recorded = history.record([changeSubject], label: changeSubject.inferredLabel, scope: .styles)
@@ -882,8 +935,8 @@ struct SmartMaskMediaTests {
         // Unsupported smart mask kind emits a dedicated unsupported warning during ProductionExport.runVerified.
         var unsupportedGrade = Grade()
         unsupportedGrade.autoMode = .off
-        var unsupportedLayer = StyleLayerDecision(name: "Sky", styleKey: "warm", strength: 1.0)
-        SmartMaskEditing.apply(SmartMaskConfig(kind: SmartMaskKind(rawValue: "sky")), to: &unsupportedLayer)
+        var unsupportedLayer = StyleLayerDecision(name: "Vehicles", styleKey: "warm", strength: 1.0)
+        SmartMaskEditing.apply(SmartMaskConfig(kind: SmartMaskKind(rawValue: "vehicles")), to: &unsupportedLayer)
         unsupportedGrade.styleLayers = [unsupportedLayer]
         let unsupportedExportURL = dir.appending(path: "exported-unsupported.png")
         let unsupportedPublished = try await ProductionExport.runVerified(
@@ -891,7 +944,7 @@ struct SmartMaskMediaTests {
             preset: "custom", aspect: "keep", includeLocation: false, settings: settings
         )
         #expect(unsupportedPublished.warnings.contains(
-            "Layer 1 Sky mask is not supported by this version of Lutty; the layer is not applied."
+            "Layer 1 Vehicles mask is not supported by this version of Lutty; the layer is not applied."
         ))
     }
 
