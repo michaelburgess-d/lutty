@@ -1,0 +1,378 @@
+import Foundation
+import LuttyCore
+
+enum CullCommands {
+    static func run(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+        switch command.command.id {
+        case "media cull analyze":
+            return (try await analyze(command, state: state), nil)
+        case "media cull list":
+            return (try await list(command, state: state), nil)
+        case "media cull groups":
+            return (try await groups(command, state: state), nil)
+        case "media cull auto-pick":
+            return try await autoPick(command, state: state)
+        case "media cull reject-flagged":
+            return try await rejectFlagged(command, state: state)
+        default:
+            throw CLIError.usage(command.command.usage)
+        }
+    }
+
+    // MARK: - Subcommands
+
+    private static func analyze(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
+        let scopeName = try command.choice(
+            command["scope"] ?? "all",
+            from: ["all", "filtered", "selection"],
+            label: "scope"
+        )
+        let force = command["force"] != nil
+        let files = try state.scope(scopeName)
+        let urls = files.map { URL(fileURLWithPath: $0) }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        let analyses = try await analyzer.analyzeBatch(urls, force: force)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        let groupMap = groupLookup(from: burstGroups)
+
+        let items: [[String: Any]] = urls.map { url in
+            let analysis = analyses[url] ?? .failed(reason: "Analysis unavailable.")
+            let membership = groupMap[url]
+            return describeItem(
+                file: url.path,
+                analysis: analysis,
+                mark: state.mark(for: url.path),
+                groupID: membership?.groupID,
+                isBest: membership?.isBest,
+                includeGroupFields: true
+            )
+        }
+        let failedCount = urls.reduce(0) { $0 + ((analyses[$1]?.analysisFailed ?? true) ? 1 : 0) }
+        let flaggedCount = urls.reduce(0) { count, url in
+            guard let analysis = analyses[url], !analysis.analysisFailed else { return count }
+            return count + (analysis.issues.isEmpty ? 0 : 1)
+        }
+        return [
+            "aestheticsAvailable": CullScoring.isAestheticsAvailable,
+            "scope": scopeName,
+            "force": force,
+            "analyzedCount": urls.count - failedCount,
+            "failedCount": failedCount,
+            "groupCount": burstGroups.count,
+            "flaggedCount": flaggedCount,
+            "items": items,
+        ]
+    }
+
+    private static func list(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
+        let filterName = try command.choice(
+            command["filter"] ?? "all",
+            from: ["all", "unreviewed", "picks", "rejects", "best", "issues"],
+            label: "filter"
+        )
+        let sortName = try command.choice(
+            command["sort"] ?? "quality",
+            from: ["quality", "group", "name"],
+            label: "sort"
+        )
+
+        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        let groupMap = groupLookup(from: burstGroups)
+
+        let filtered = urls.filter { url in
+            let mark = state.mark(for: url.path)
+            let analysis = analyses[url]
+            switch filterName {
+            case "all":
+                return true
+            case "unreviewed":
+                return mark == .unmarked
+            case "picks":
+                return mark == .pick
+            case "rejects":
+                return mark == .reject
+            case "best":
+                return groupMap[url]?.isBest == true
+            case "issues":
+                guard let analysis else { return false }
+                return analysis.analysisFailed || !analysis.issues.isEmpty
+            default:
+                return true
+            }
+        }
+
+        let sorted = filtered.sorted { lhs, rhs in
+            let scoreA = analyses[lhs]?.compositeScore ?? -1
+            let scoreB = analyses[rhs]?.compositeScore ?? -1
+            switch sortName {
+            case "quality":
+                if scoreA != scoreB { return scoreA > scoreB }
+                return compareNames(lhs, rhs)
+            case "group":
+                let grpA = groupMap[lhs]
+                let grpB = groupMap[rhs]
+                switch (grpA, grpB) {
+                case let (a?, b?):
+                    if a.groupOrder != b.groupOrder { return a.groupOrder < b.groupOrder }
+                    if a.memberOrder != b.memberOrder { return a.memberOrder < b.memberOrder }
+                    return compareNames(lhs, rhs)
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    if scoreA != scoreB { return scoreA > scoreB }
+                    return compareNames(lhs, rhs)
+                }
+            case "name":
+                return compareNames(lhs, rhs)
+            default:
+                return compareNames(lhs, rhs)
+            }
+        }
+
+        let items: [[String: Any]] = sorted.map { url in
+            let analysis = analyses[url] ?? .failed(reason: "Analysis unavailable.")
+            let membership = groupMap[url]
+            return describeItem(
+                file: url.path,
+                analysis: analysis,
+                mark: state.mark(for: url.path),
+                groupID: membership?.groupID,
+                isBest: membership?.isBest,
+                includeGroupFields: true
+            )
+        }
+        return [
+            "aestheticsAvailable": CullScoring.isAestheticsAvailable,
+            "filter": filterName,
+            "sort": sortName,
+            "count": items.count,
+            "items": items,
+        ]
+    }
+
+    private static func groups(_ command: Invocation, state: WorkspaceState) async throws -> [String: Any] {
+        let sensitivity = try parseSensitivity(command["sensitivity"])
+        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
+
+        let groupEntries: [[String: Any]] = burstGroups.map { group in
+            let members: [[String: Any]] = group.members.map { url in
+                let analysis = analyses[url] ?? .failed(reason: "Analysis unavailable.")
+                return describeItem(
+                    file: url.path,
+                    analysis: analysis,
+                    mark: state.mark(for: url.path),
+                    groupID: nil,
+                    isBest: nil,
+                    includeGroupFields: false
+                )
+            }
+            return [
+                "id": group.id,
+                "best": group.bestURL.path,
+                "members": members,
+            ]
+        }
+
+        return [
+            "aestheticsAvailable": CullScoring.isAestheticsAvailable,
+            "sensitivity": sensitivity.rawValue,
+            "groupCount": burstGroups.count,
+            "groups": groupEntries,
+        ]
+    }
+
+    private static func autoPick(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+        let sensitivity = try parseSensitivity(command["sensitivity"])
+        let overwrite = command["overwrite"] != nil
+        let dryRun = command["dry-run"] != nil
+
+        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
+
+        let changes = CullActions.autoPickChanges(
+            groups: burstGroups,
+            existingMarks: { state.mark(for: $0.path) },
+            overwrite: overwrite
+        )
+
+        let sortedChanges = changes.keys.sorted { $0.path < $1.path }
+        let changeEntries: [[String: Any]] = sortedChanges.compactMap { url in
+            guard let after = changes[url] else { return nil }
+            return [
+                "file": url.path,
+                "before": state.mark(for: url.path).rawValue,
+                "after": after.rawValue,
+            ]
+        }
+
+        let result: [String: Any] = [
+            "aestheticsAvailable": CullScoring.isAestheticsAvailable,
+            "sensitivity": sensitivity.rawValue,
+            "overwrite": overwrite,
+            "dryRun": dryRun,
+            "groupCount": burstGroups.count,
+            "changedCount": changeEntries.count,
+            "changes": changeEntries,
+        ]
+
+        guard !dryRun, !changes.isEmpty else {
+            return (result, nil)
+        }
+        var updated = state
+        for url in sortedChanges {
+            if let mark = changes[url] {
+                updated.setMark(mark, files: [url.path])
+            }
+        }
+        return (result, updated)
+    }
+
+    private static func rejectFlagged(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
+        let overwrite = command["overwrite"] != nil
+        let dryRun = command["dry-run"] != nil
+
+        var selectedIssues: Set<CullIssue> = []
+        if command["blurry"] != nil { selectedIssues.insert(.blurry) }
+        if command["utility"] != nil { selectedIssues.insert(.utility) }
+        if command["eyes-closed"] != nil { selectedIssues.insert(.eyesClosed) }
+        if command["exposure"] != nil {
+            selectedIssues.insert(.overexposed)
+            selectedIssues.insert(.underexposed)
+        }
+        if selectedIssues.isEmpty {
+            selectedIssues = CullActions.defaultRejectIssues
+        }
+
+        let urls = state.files.map { URL(fileURLWithPath: $0) }
+        let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+
+        let changes = CullActions.rejectFlaggedChanges(
+            urls: urls,
+            analyses: analyses,
+            issues: selectedIssues,
+            existingMarks: { state.mark(for: $0.path) },
+            overwrite: overwrite
+        )
+
+        let sortedChanges = changes.keys.sorted { $0.path < $1.path }
+        let changeEntries: [[String: Any]] = sortedChanges.compactMap { url in
+            guard let after = changes[url] else { return nil }
+            let matched = (analyses[url]?.issues ?? []).filter { selectedIssues.contains($0) }.map(\.rawValue)
+            return [
+                "file": url.path,
+                "before": state.mark(for: url.path).rawValue,
+                "after": after.rawValue,
+                "matchedIssues": matched,
+            ]
+        }
+
+        let orderedIssueNames = CullIssue.allCases.filter { selectedIssues.contains($0) }.map(\.rawValue)
+        let result: [String: Any] = [
+            "aestheticsAvailable": CullScoring.isAestheticsAvailable,
+            "issues": orderedIssueNames,
+            "overwrite": overwrite,
+            "dryRun": dryRun,
+            "changedCount": changeEntries.count,
+            "changes": changeEntries,
+        ]
+
+        guard !dryRun, !changes.isEmpty else {
+            return (result, nil)
+        }
+        var updated = state
+        for url in sortedChanges {
+            if let mark = changes[url] {
+                updated.setMark(mark, files: [url.path])
+            }
+        }
+        return (result, updated)
+    }
+
+    // MARK: - Formatting & Helpers
+
+    private struct GroupMembership {
+        let groupID: String
+        let groupOrder: Int
+        let memberOrder: Int
+        let isBest: Bool
+    }
+
+    private static func groupLookup(from groups: [CullGroup]) -> [URL: GroupMembership] {
+        var map: [URL: GroupMembership] = [:]
+        for (groupIdx, group) in groups.enumerated() {
+            for (memberIdx, url) in group.members.enumerated() {
+                map[url] = GroupMembership(
+                    groupID: group.id,
+                    groupOrder: groupIdx,
+                    memberOrder: memberIdx,
+                    isBest: url == group.bestURL
+                )
+            }
+        }
+        return map
+    }
+
+    private static func parseSensitivity(_ raw: String?) throws -> CullSensitivity {
+        let value = try raw.map { candidate -> String in
+            guard CullSensitivity(rawValue: candidate) != nil else {
+                throw CLIError.usage("sensitivity must be one of tight, normal, loose.")
+            }
+            return candidate
+        } ?? CullSensitivity.normal.rawValue
+        return CullSensitivity(rawValue: value) ?? .normal
+    }
+
+    private static func compareNames(_ lhs: URL, _ rhs: URL) -> Bool {
+        let order = lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent)
+        return order == .orderedSame ? lhs.path < rhs.path : order == .orderedAscending
+    }
+
+    private static func finiteNumber(_ value: Float) -> Double {
+        value.isFinite ? Double(value) : 0.0
+    }
+
+    private static func describeItem(
+        file: String,
+        analysis: CullAnalysis,
+        mark: MediaMark,
+        groupID: String?,
+        isBest: Bool?,
+        includeGroupFields: Bool
+    ) -> [String: Any] {
+        var item: [String: Any] = [
+            "file": file,
+            "mark": mark.rawValue,
+            "compositeScore": finiteNumber(analysis.compositeScore),
+            "aestheticsScore": analysis.aestheticsScore.map { finiteNumber($0) as Any } ?? NSNull(),
+            "isUtility": analysis.isUtility.map { $0 as Any } ?? NSNull(),
+            "sharpnessScore": finiteNumber(analysis.sharpnessScore),
+            "eyesClosed": analysis.eyesClosed,
+            "issues": analysis.issues.map(\.rawValue),
+        ]
+        if let faceSharpness = analysis.faceSharpnessScore {
+            item["faceSharpnessScore"] = finiteNumber(faceSharpness)
+        }
+        if analysis.analysisFailed {
+            item["analysisFailed"] = true
+            if let reason = analysis.failureReason {
+                item["failureReason"] = reason
+            }
+        }
+        if includeGroupFields {
+            item["group"] = groupID.map { $0 as Any } ?? NSNull()
+            item["isBest"] = isBest ?? false
+        }
+        return item
+    }
+}

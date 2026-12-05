@@ -145,7 +145,9 @@ def contract(cli, root):
     commands = {entry["command"]: entry for entry in inventory["commands"]}
     assert len(commands) == len(inventory["commands"])
     assert {entry["status"] for entry in commands.values()} <= {"ready", "partial", "planned"}
-    assert {"media open", "look preview", "grade auto", "picture crop", "transport scrub",
+    assert {"media open", "media cull analyze", "media cull list", "media cull groups",
+            "media cull auto-pick", "media cull reject-flagged",
+            "look preview", "grade auto", "picture crop", "transport scrub",
             "export run", "ui screenshot"} <= commands.keys()
     assert commands["auto bias set"]["usage"] == (
         "auto bias set JSON [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video] [--strength N]"
@@ -2601,11 +2603,187 @@ def export_quick(cli, root):
     assert "lastExport" not in resaved_state, resaved_state
 
 
+def cull(cli, root):
+    import zlib
+
+    def write_png(path, width, height, rgb_fn):
+        rows = bytearray()
+        for y in range(height):
+            rows.append(0)
+            for x in range(width):
+                r, g, b = rgb_fn(x, y)
+                rows.extend((r, g, b))
+
+        def chunk(tag, payload):
+            crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        idat = zlib.compress(bytes(rows), level=6)
+        data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+        path.write_bytes(data)
+
+    folder = root / "cull-shoot"
+    folder.mkdir()
+    w = h = 256
+
+    # Scene A: crisp high-contrast architectural checker + lines
+    scene_a = [[(0, 0, 0)] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            if y < 80:
+                r, g, b = 70 + y, 110 + y, 185 + y // 2
+                if (x % 32 == 0) or (y % 16 == 0):
+                    r, g, b = 230, 235, 245
+            else:
+                tile = ((x // 8) + (y // 8)) % 2
+                v = 205 if tile == 0 else 45
+                r, g, b = v, max(0, v - 15), max(0, v - 30)
+                if x % 24 == 0:
+                    r, g, b = 240, 238, 230
+            scene_a[y][x] = (min(255, r), min(255, g), min(255, b))
+
+    # Fast separable box blur (3 passes of radius 6 -> smooth Gaussian-like blur)
+    def box_blur(grid, radius=6, passes=3):
+        cur = grid
+        span = 2 * radius + 1
+        for _ in range(passes):
+            horiz = [[(0, 0, 0)] * w for _ in range(h)]
+            for y in range(h):
+                row = cur[y]
+                sr = sg = sb = 0
+                for dx in range(-radius, radius + 1):
+                    p = row[min(w - 1, max(0, dx))]
+                    sr += p[0]
+                    sg += p[1]
+                    sb += p[2]
+                for x in range(w):
+                    horiz[y][x] = (sr // span, sg // span, sb // span)
+                    out_p = row[max(0, x - radius)]
+                    in_p = row[min(w - 1, x + radius + 1)]
+                    sr += in_p[0] - out_p[0]
+                    sg += in_p[1] - out_p[1]
+                    sb += in_p[2] - out_p[2]
+            vert = [[(0, 0, 0)] * w for _ in range(h)]
+            for x in range(w):
+                sr = sg = sb = 0
+                for dy in range(-radius, radius + 1):
+                    p = horiz[min(h - 1, max(0, dy))][x]
+                    sr += p[0]
+                    sg += p[1]
+                    sb += p[2]
+                for y in range(h):
+                    vert[y][x] = (sr // span, sg // span, sb // span)
+                    out_p = horiz[max(0, y - radius)][x]
+                    in_p = horiz[min(h - 1, y + radius + 1)][x]
+                    sr += in_p[0] - out_p[0]
+                    sg += in_p[1] - out_p[1]
+                    sb += in_p[2] - out_p[2]
+            cur = vert
+        return cur
+
+    blur_a = box_blur(scene_a, radius=6, passes=3)
+
+    sharp_1 = folder / "01_scene_a_sharp.png"
+    sharp_2 = folder / "02_scene_a_dup.png"
+    blurred = folder / "03_scene_a_blur.png"
+    distinct = folder / "04_scene_b_other.png"
+
+    write_png(sharp_1, w, h, lambda x, y: scene_a[y][x])
+    write_png(
+        sharp_2,
+        w,
+        h,
+        lambda x, y: (
+            max(0, scene_a[y][x][0] - 8),
+            max(0, scene_a[y][x][1] - 8),
+            max(0, scene_a[y][x][2] - 8),
+        ),
+    )
+    write_png(blurred, w, h, lambda x, y: blur_a[y][x])
+    write_png(
+        distinct,
+        w,
+        h,
+        lambda x, y: (
+            210 if ((x - 128) ** 2 + (y - 128) ** 2) < 75 ** 2 else 35,
+            50 + (y * 120) // h,
+            190 if (x // 16) % 2 == 0 else 60,
+        ),
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "open", folder)
+    before_analyze = digest(cli.workspace)
+
+    analyzed = cli.call("media", "cull", "analyze")
+    assert analyzed["analyzedCount"] == 4 and analyzed["failedCount"] == 0, analyzed
+    assert isinstance(analyzed["aestheticsAvailable"], bool), analyzed
+    assert digest(cli.workspace) == before_analyze
+    assert cli.call("analysis", "status", "--feature", "media.cull", without_workspace=True)["stats"]["entries"] == 4
+
+    by_file = {item["file"]: item for item in analyzed["items"]}
+    assert "blurry" in by_file[str(blurred)]["issues"], by_file[str(blurred)]
+    assert "blurry" not in by_file[str(sharp_1)]["issues"], by_file[str(sharp_1)]
+
+    grouped = cli.call("media", "cull", "groups", "--sensitivity", "normal")
+    assert grouped["sensitivity"] == "normal"
+    assert grouped["groupCount"] >= 1, grouped
+    assert digest(cli.workspace) == before_analyze
+    # The two sharp near-duplicates of scene A should group together, separate from distinct scene B.
+    pair_groups = [g for g in grouped["groups"] if str(sharp_1) in {m["file"] for m in g["members"]}]
+    assert len(pair_groups) == 1, grouped
+    member_files = {m["file"] for m in pair_groups[0]["members"]}
+    assert str(sharp_2) in member_files and str(distinct) not in member_files, grouped
+
+    listed = cli.call("media", "cull", "list", "--filter", "issues", "--sort", "quality")
+    assert str(blurred) in {item["file"] for item in listed["items"]}, listed
+
+    # Dry-run auto-pick writes nothing to the workspace
+    dry_pick = cli.call("media", "cull", "auto-pick", "--dry-run")
+    assert dry_pick["dryRun"] is True and dry_pick["changedCount"] >= 2, dry_pick
+    assert digest(cli.workspace) == before_analyze
+
+    # Real auto-pick applies marks as one undoable media history entry
+    picked = cli.call("media", "cull", "auto-pick")
+    assert picked["dryRun"] is False and picked["changedCount"] == dry_pick["changedCount"], picked
+    picks = cli.call("media", "list", "--mark", "pick")
+    rejects = cli.call("media", "list", "--mark", "reject")
+    assert picks["count"] >= 1 and rejects["count"] >= 1, (picks, rejects)
+
+    undone = cli.call("history", "undo", "--scope", "media")
+    assert len(undone["edits"]) == 1 and undone["edits"][0]["command"] == "media cull auto-pick", undone
+    assert cli.call("media", "list", "--mark", "pick")["count"] == 0
+    assert cli.call("media", "list", "--mark", "reject")["count"] == 0
+
+    redone = cli.call("history", "redo")
+    assert redone["edits"][0]["command"] == "media cull auto-pick", redone
+    assert cli.call("media", "list", "--mark", "pick")["count"] >= 1
+
+    # Reject-flagged dry-run and real apply (undoable via history undo --scope media)
+    before_reject = digest(cli.workspace)
+    dry_reject = cli.call("media", "cull", "reject-flagged", "--blurry", "--overwrite", "--dry-run")
+    assert dry_reject["dryRun"] is True, dry_reject
+    assert digest(cli.workspace) == before_reject
+
+    # Reset marks first so blurred is unmarked and clearly rejected by reject-flagged
+    cli.call("media", "mark", "unmarked", "--scope", "all")
+    applied_reject = cli.call("media", "cull", "reject-flagged", "--blurry")
+    assert applied_reject["changedCount"] >= 1, applied_reject
+    assert str(blurred) in {c["file"] for c in applied_reject["changes"]}, applied_reject
+    assert cli.call("media", "info", blurred)["mark"] == "reject"
+
+    undone_reject = cli.call("history", "undo", "--scope", "media")
+    assert undone_reject["edits"][0]["command"] == "media cull reject-flagged", undone_reject
+    assert cli.call("media", "info", blurred)["mark"] == "unmarked"
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places, cli_parity, export_quick]
+             personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places, cli_parity, export_quick,
+             cull]
 
 
 def main():
@@ -2623,10 +2801,6 @@ def main():
             [ROOT / "Scripts/build.sh", "cli", "--print-bin-path"], cwd=ROOT, text=True
         )
         options.cli = Path(binary.rstrip("\n"))
-    if not PHOTO.is_file():
-        parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
-    if not shutil.which("ffprobe") or (options.suite == "full" and not shutil.which("ffmpeg")):
-        parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the full suite fixtures.")
     cases = [(case.__name__, case) for case in PROTOTYPE]
     if options.suite == "full":
         from cli_acceptance import scenarios
@@ -2644,6 +2818,13 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
+    self_contained = {"contract", "cull"}
+    if not PHOTO.is_file() and any(name not in self_contained for name, _ in cases):
+        parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
+    if (not shutil.which("ffprobe") and any(name not in self_contained for name, _ in cases)) or (
+        options.suite == "full" and not shutil.which("ffmpeg")
+    ):
+        parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the full suite fixtures.")
     failures = pending = 0
     for name, case in cases:
         with tempfile.TemporaryDirectory(prefix="lutty-cli-test-") as work:

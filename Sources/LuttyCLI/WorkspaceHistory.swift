@@ -61,7 +61,7 @@ struct WorkspaceHistory: Codable {
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "media moments add", "media moments set", "media moments remove": self = .moments
-            case "media mark": self = .mark
+            case "media mark", "media cull auto-pick", "media cull reject-flagged": self = .mark
             default: return nil
             }
         }

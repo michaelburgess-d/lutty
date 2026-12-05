@@ -26,6 +26,9 @@ struct WorkspaceOperation {
         if id.hasPrefix("media moments ") {
             return try await MomentCommands.run(command, state: state)
         }
+        if id.hasPrefix("media cull ") {
+            return try await CullCommands.run(command, state: state)
+        }
         if id == "shots split" {
             return try await ShotCommands.split(command, state: state)
         }
