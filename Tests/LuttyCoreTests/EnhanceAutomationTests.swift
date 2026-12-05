@@ -80,7 +80,7 @@ struct EnhanceAutomationTests {
             let mislabelled = try decode(root)
             #expect(throws: LuttyError.self) { try mislabelled.prepared(availableStyles: [:]) }
         }
-        root["version"] = 9
+        root["version"] = AutomationWorkflow.currentVersion + 1
         root["steps"] = [["futureField": true]]
         let future = try decode(root)
         #expect(throws: LuttyError.self) { try future.validate() }

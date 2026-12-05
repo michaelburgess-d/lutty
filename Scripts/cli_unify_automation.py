@@ -52,7 +52,7 @@ def workflow_compatibility(cli, root):
     assert [s["title"] for s in summary["unifySteps"]] == ["Choose Night Vibe", "Pace"], summary
     assert not any(s["namesFiles"] for s in summary["unifySteps"])
     future = root / "future.json"
-    future.write_text(dumps({"version": 9, "id": str(uuid4()), "name": "Later", "steps": []}))
+    future.write_text(dumps({"version": 999, "id": str(uuid4()), "name": "Later", "steps": []}))
     message = cli.call("automation", "validate", future, without_workspace=True, expected=("E_AUTOMATION", 1))
     assert "newer version" in message, message
     cli.call("workspace", "init")

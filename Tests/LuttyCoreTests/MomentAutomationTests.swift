@@ -198,7 +198,7 @@ struct MomentAutomationTests {
         func decode(_ object: [String: Any]) throws -> AutomationWorkflow {
             try JSONDecoder().decode(AutomationWorkflow.self, from: JSONSerialization.data(withJSONObject: object))
         }
-        for version in [1, 2, 3, 9] {
+        for version in [1, 2, 3, AutomationWorkflow.currentVersion + 1] {
             root["version"] = version
             let mislabelled = try decode(root)
             #expect(throws: LuttyError.self) { try mislabelled.validate() }

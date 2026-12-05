@@ -19,7 +19,7 @@ struct MediaPlacesTests {
         #expect(MediaPlaces.Coordinate(latitude: .nan, longitude: 0) == nil)
         #expect(MediaPlaces.Coordinate(latitude: 0, longitude: .infinity) == nil)
 
-        let sanDiego = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.6615, longitude: -117.3315))
+        let sanDiego = try #require(MediaPlaces.RoundedCoordinate(latitude: 32.6616, longitude: -117.3316))
         #expect(sanDiego.latitudeMilliDegrees == 32_662)
         #expect(sanDiego.longitudeMilliDegrees == -117_332)
         #expect(sanDiego.latitude == 32.662)
@@ -28,6 +28,9 @@ struct MediaPlacesTests {
 
         let roundTripped = try #require(MediaPlaces.RoundedCoordinate(storageKey: sanDiego.storageKey))
         #expect(roundTripped == sanDiego)
+
+        let exactHalfway = try #require(MediaPlaces.RoundedCoordinate(latitude: 1.0625, longitude: -1.0625))
+        #expect(exactHalfway.storageKey == "1.063,-1.063")
 
         let zero = try #require(MediaPlaces.RoundedCoordinate(latitude: -0.0004, longitude: -0.0))
         #expect(zero.storageKey == "0.000,0.000")
