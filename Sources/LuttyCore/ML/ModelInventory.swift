@@ -23,6 +23,9 @@ package enum ModelInventory {
             return true
         case .system(.soundIsolation):
             return VoiceIsolationUnit.isAvailable(channels: 1)
+        case .download:
+            // Downloadable models are tracked asynchronously by ModelStore.
+            return false
         }
     }
 

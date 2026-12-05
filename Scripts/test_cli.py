@@ -2979,12 +2979,67 @@ def cull(cli, root):
     assert ui_picture.get("shortcutAction") is None, ui_picture
 
 
+def models_store(cli, root):
+    models_dir = root / "models"
+    env = {"LUTTY_MODELS_DIR": str(models_dir)}
+
+    inventory = cli.call("capabilities", without_workspace=True, env_overrides=env)
+    commands = {entry["command"]: entry for entry in inventory["commands"]}
+    assert {"models list", "models fetch", "models remove", "models verify"} <= commands.keys()
+
+    listed = cli.call("models", "list", without_workspace=True, env_overrides=env)
+    assert listed["modelsDirectory"] == str(models_dir), listed
+    assert listed["totalInstalledBytes"] == 0, listed
+    assert listed["totalPartialBytes"] == 0, listed
+    by_id = {entry["id"]: entry for entry in listed["models"]}
+    assert {"rnnoise", "apple-vision", "apple-sound", "sam2.1-small", "depth-anything-v2-small"} <= by_id.keys()
+
+    sam = by_id["sam2.1-small"]
+    assert sam["delivery"] == "download" and sam["status"] == "notInstalled" and sam["available"] is False, sam
+    assert sam["downloadBytes"] == 93_893_011 and sam["installedBytes"] == 0, sam
+    assert sam["features"] == ["smart-masks"] and sam["license"]["spdx"] == "Apache-2.0", sam
+
+    depth = by_id["depth-anything-v2-small"]
+    assert depth["delivery"] == "download" and depth["status"] == "notInstalled" and depth["available"] is False, depth
+    assert depth["downloadBytes"] == 49_819_122 and depth["installedBytes"] == 0, depth
+    assert depth["features"] == ["depth-effects"] and depth["license"]["spdx"] == "Apache-2.0", depth
+
+    # Offline fetch is rejected before network access.
+    offline_env = {**env, "LUTTY_OFFLINE": "1"}
+    cli.call("models", "fetch", "sam2.1-small", without_workspace=True, env_overrides=offline_env,
+             expected=("E_MODEL_OFFLINE", 1))
+    cli.call("models", "fetch", "--all", without_workspace=True, env_overrides=offline_env,
+             expected=("E_MODEL_OFFLINE", 1))
+
+    # Unknown IDs and usage validation.
+    cli.call("models", "fetch", "nonexistent", without_workspace=True, env_overrides=env,
+             expected=("E_MODEL_NOT_FOUND", 1))
+    cli.call("models", "fetch", without_workspace=True, env_overrides=env, expected=("E_USAGE", 2))
+    cli.call("models", "remove", "nonexistent", without_workspace=True, env_overrides=env,
+             expected=("E_MODEL_NOT_FOUND", 1))
+    cli.call("models", "remove", without_workspace=True, env_overrides=env, expected=("E_USAGE", 2))
+
+    # Bundled and system models cannot be removed.
+    cli.call("models", "remove", "rnnoise", without_workspace=True, env_overrides=env,
+             expected=("E_MODEL_NOT_REMOVABLE", 1))
+    cli.call("models", "remove", "apple-vision", without_workspace=True, env_overrides=env,
+             expected=("E_MODEL_NOT_REMOVABLE", 1))
+
+    # Verify checks bundled RNNoise cleanly and rejects missing/unknown downloads.
+    verified = cli.call("models", "verify", without_workspace=True, env_overrides=env)
+    assert verified["valid"] is True and any(item["id"] == "rnnoise" for item in verified["checked"]), verified
+    cli.call("models", "verify", "sam2.1-small", without_workspace=True, env_overrides=env,
+             expected=("E_MODEL_MISSING", 1))
+    cli.call("models", "verify", "nonexistent", without_workspace=True, env_overrides=env,
+             expected=("E_MODEL_NOT_FOUND", 1))
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places, cli_parity, export_quick,
-             cull, record_cli]
+             cull, record_cli, models_store]
 
 
 def main():

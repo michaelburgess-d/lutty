@@ -139,6 +139,8 @@ struct Command {
         .init("palette search QUERY [--limit N]", 1...1, values: ["limit"]),
         .init("models list [--status installed|available|bundled|system|all] [--feature FEATURE]",
               values: ["status", "feature"]),
+        .init("models fetch [ID...] [--all] [--force]", 0...10_000, flags: ["all", "force"]),
+        .init("models remove [ID...] [--all]", 0...10_000, flags: ["all"]),
         .init("models verify [ID...]", 0...10_000),
         .init("analysis status [--feature FEATURE]", values: ["feature"]),
         .init("analysis clear [--feature FEATURE]", values: ["feature"]),
