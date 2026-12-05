@@ -1,0 +1,170 @@
+import Combine
+import Foundation
+import LuttyCore
+import SwiftUI
+
+/// Clean Workspace bridge for Record › Composite (Plan 80 Stage 1):
+/// connects `LibrarySnapshot.compositeProjects`, per-file saved edit lookup (`CompositeSourceEditOverrides`),
+/// and Composite keyboard actions without bloating `Workspace.swift`.
+@MainActor
+extension Workspace {
+    /// Connects `RecordWorkspace.composite` to Workspace's saved edits and library snapshot persistence.
+    func configureCompositeBridge(_ recordWorkspace: RecordWorkspace) {
+        let composite = recordWorkspace.composite
+        composite.sourceEditsProvider = { [weak self] sources in
+            self?.compositeSourceEdits(for: sources) ?? [:]
+        }
+        composite.onProjectChanged = { [weak self] project in
+            self?.persistCompositeProject(project)
+        }
+        composite.onAutomationStep = { [weak self] step in
+            self?.automation.captureComposite(step)
+        }
+        composite.onCameraMomentsExtracted = { [weak self] cameraURL, extracted in
+            guard let self, !extracted.moments.isEmpty else { return }
+            let standardized = cameraURL.standardizedFileURL
+            var merged = self.clipMoments(for: standardized)
+            for moment in extracted.moments {
+                try? merged.upsert(moment)
+            }
+            self.saveMoments(merged, for: standardized)
+            self.scheduleLibraryWrite()
+        }
+        recordSectionObserver = recordWorkspace.$section
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+        if let saved = snapshot.compositeProjects?.first {
+            composite.loadSavedProject(saved)
+        }
+    }
+
+    /// Replays `workflow`'s Composite steps onto `record.composite` as one undoable step (or previews them).
+    func runCompositeAutomation(_ workflow: AutomationWorkflow, purpose: AutomationRunPurpose) {
+        guard workflow.hasCompositeSteps, automation.canEdit, !automation.running else { return }
+        let composite = record.composite
+        let result: CompositeProject
+        do {
+            result = try workflow.applyingComposite(to: composite.project)
+        } catch {
+            automation.note(error.localizedDescription)
+            reportWorkflowStatus(error.localizedDescription)
+            return
+        }
+        let stepCount = workflow.composite.count
+        let summary = "\(result.scenes.count) \(result.scenes.count == 1 ? "scene" : "scenes"), \(result.output.width)×\(result.output.height)"
+        guard purpose == .apply else {
+            let message = "“\(workflow.name)” replays \(stepCount) Composite \(stepCount == 1 ? "step" : "steps") (\(summary)). Nothing was changed."
+            automation.note(message)
+            reportWorkflowStatus(message)
+            return
+        }
+        composite.replay(result, label: "Apply \(workflow.name)")
+        let message = "Applied “\(workflow.name)” to Composite (\(summary))."
+        automation.note(message)
+        reportWorkflowStatus(message)
+    }
+
+    /// Loads persisted Composite projects from `LibrarySnapshot` once `loadLibrary()` finishes.
+    func restoreCompositeProjectsFromLibrary() {
+        guard let saved = snapshot.compositeProjects?.first,
+              let record = RecordWorkspace.loaded else { return }
+        // Only restore when the active project is still empty.
+        if record.composite.project.sources.isEmpty && record.composite.project.scenes.count <= 1 {
+            record.composite.loadSavedProject(saved)
+        }
+    }
+
+    /// Persists the active `CompositeProject` into `LibrarySnapshot.compositeProjects`.
+    func persistCompositeProject(_ project: CompositeProject) {
+        var list = snapshot.compositeProjects ?? []
+        if let idx = list.firstIndex(where: { $0.id == project.id }) {
+            list[idx] = project
+        } else {
+            list.insert(project, at: 0)
+        }
+        // Keep the 12 most recently touched Composite projects in the snapshot.
+        if list.count > 12 {
+            list = Array(list.prefix(12))
+        }
+        let normalized: [CompositeProject]? = list.isEmpty ? nil : list
+        guard snapshot.compositeProjects != normalized else { return }
+        snapshot.compositeProjects = normalized
+        scheduleLibraryWrite()
+    }
+
+    /// Builds `CompositeSourceEditOverrides` for each source that has saved per-file Lutty edits
+    /// (grade, crop, geometry, timeline edits, or audio edits) in this workspace.
+    func compositeSourceEdits(for sources: [CompositeSource]) -> [String: CompositeSourceEditOverrides] {
+        var overrides: [String: CompositeSourceEditOverrides] = [:]
+        let baseDir = record.composite.baseDirectory
+        for source in sources {
+            let url = source.resolvedURL(relativeTo: baseDir)
+            let hasSavedEdit = (url == selection)
+                || decisions[url] != nil
+                || snapshot.edits[url.path] != nil
+            guard hasSavedEdit else { continue }
+            let resolved = resolvedGrade(for: url)
+            let duration = record.composite.sourceDurations[source.id]
+                ?? source.durationSeconds.map { TimelineEdits.roundedTime($0) }
+            let sourceOverrides = CompositeSourceEditOverrides.from(
+                grade: resolved,
+                sourceDuration: duration
+            )
+            if !sourceOverrides.isEmpty {
+                overrides[source.id] = sourceOverrides
+            }
+        }
+        return overrides
+    }
+
+    /// True when the Record › Composite subtab is active.
+    var isCompositeActive: Bool {
+        page == .record && record.section == .composite
+    }
+
+    /// Dispatches Plan 80 Composite shortcut actions (`1`–`9`, `n`, `b`).
+    func performCompositeShortcut(_ action: ShortcutAction) {
+        switch action {
+        case .compositeLayout1: record.composite.switchLayout(number: 1)
+        case .compositeLayout2: record.composite.switchLayout(number: 2)
+        case .compositeLayout3: record.composite.switchLayout(number: 3)
+        case .compositeLayout4: record.composite.switchLayout(number: 4)
+        case .compositeLayout5: record.composite.switchLayout(number: 5)
+        case .compositeLayout6: record.composite.switchLayout(number: 6)
+        case .compositeLayout7: record.composite.switchLayout(number: 7)
+        case .compositeLayout8: record.composite.switchLayout(number: 8)
+        case .compositeLayout9: record.composite.switchLayout(number: 9)
+        case .compositeNextFocus: record.composite.cycleFocus()
+        case .compositeCutScene: record.composite.cutSceneAtPlayhead()
+        default: break
+        }
+    }
+}
+
+/// Routes Edit menu Undo/Redo to Record › Composite when active, delegating Unify and per-clip edits
+/// to `HistoryMenuCommands` (keeping `UnifyAutomation.swift` untouched).
+struct CompositeAwareHistoryMenuCommands: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        if workspace.historyDocument == .composite {
+            CompositeHistoryMenuItems(composite: workspace.record.composite)
+        } else {
+            HistoryMenuCommands(workspace: workspace)
+        }
+    }
+}
+
+private struct CompositeHistoryMenuItems: View {
+    @ObservedObject var composite: CompositeWorkspace
+
+    var body: some View {
+        Button(composite.undoTitle ?? "Undo Composite Change", action: composite.undo)
+            .disabled(!composite.canUndo)
+        Button(composite.redoTitle ?? "Redo Composite Change", action: composite.redo)
+            .disabled(!composite.canRedo)
+    }
+}

@@ -46,6 +46,11 @@ extension Workspace {
            let requestedPage = Page.allCases.first(where: { $0.automationName == pageName || $0.rawValue.lowercased() == pageName }) {
             page = requestedPage
         }
+        if page == .record,
+           let sectionName = value("--capture-section"),
+           let section = RecordSection(rawValue: sectionName.lowercased()) {
+            record.section = section
+        }
         let samples = if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
             URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
         } else {

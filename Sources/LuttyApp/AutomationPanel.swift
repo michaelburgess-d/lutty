@@ -25,6 +25,7 @@ struct AutomationPanel: View {
                 steps
                 audioMatchSteps
                 unifySteps
+                compositeSteps
             }
             .paletteTarget(.workflowSteps)
             LuttyDisclosure("Last Run", id: "workflows.lastRun", detail: lastRunDetail) {
@@ -88,6 +89,9 @@ struct AutomationPanel: View {
         if !draft.unify.isEmpty {
             parts.append("\(draft.unify.count) Unify \(draft.unify.count == 1 ? "step" : "steps")")
         }
+        if !draft.composite.isEmpty {
+            parts.append("\(draft.composite.count) Composite \(draft.composite.count == 1 ? "step" : "steps")")
+        }
         if draft.requiresVideo { parts.append("needs video") }
         if let id = savedDraftID, automation.batchWorkflowID == id { parts.append("chosen in Batch") }
         return parts.joined(separator: ", ")
@@ -102,6 +106,11 @@ struct AutomationPanel: View {
                 .lineLimit(1)
         } else if automation.recordingUnify {
             Label("Recording Unify changes", systemImage: "record.circle")
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(.red)
+                .lineLimit(1)
+        } else if automation.recordingComposite {
+            Label("Recording Composite changes", systemImage: "record.circle")
                 .font(LuttyTheme.bodyFont)
                 .foregroundStyle(.red)
                 .lineLimit(1)
@@ -180,6 +189,25 @@ struct AutomationPanel: View {
                         .disabled(index == steps.count - 1)
                     stepButton("Delete Step", icon: "trash") { automation.remove(step.id) }
                 })
+            }
+        }
+    }
+
+    /// Composite steps replay onto Record › Composite's active project.
+    @ViewBuilder private var compositeSteps: some View {
+        let steps = automation.draft.composite
+        if !steps.isEmpty {
+            sectionHeading("Composite")
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                stepRow(index: index, title: step.title) {
+                    stepButton("Record After Step", icon: "record.circle") { beginCompositeRecording(at: index + 1) }
+                        .disabled(automation.running)
+                    stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
+                        .disabled(index == 0)
+                    stepButton("Move Step Down", icon: "arrow.down") { automation.move(step.id, by: 1) }
+                        .disabled(index == steps.count - 1)
+                    stepButton("Delete Step", icon: "trash") { automation.remove(step.id) }
+                }
             }
         }
     }
@@ -327,7 +355,9 @@ struct AutomationPanel: View {
         automation.saved.contains(where: { $0.id == automation.draft.id }) ? automation.draft.id : nil
     }
 
-    private var isRecording: Bool { automation.recordingAsset != nil || automation.recordingUnify }
+    private var isRecording: Bool {
+        automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite
+    }
 
     private var libraryLocked: Bool { !automation.canEdit || automation.unsaved || automation.running }
 
@@ -421,6 +451,7 @@ struct AutomationPanel: View {
         if workflow.requiresVideo { parts.append("Needs video") }
         if workflow.hasAudioMatchSteps { parts.append("Match Audio") }
         if workflow.hasUnifySteps { parts.append("Unify reel") }
+        if workflow.hasCompositeSteps { parts.append("Composite") }
         if automation.batchWorkflowID == workflow.id { parts.append("Chosen in Batch") }
         if automation.draft.id == workflow.id { parts.append(automation.unsaved ? "Open, edited" : "Open") }
         return parts
@@ -438,6 +469,11 @@ struct AutomationPanel: View {
                 if automation.recordingUnify {
                     LuttyIconButton(title: "Open Unify", systemImage: Page.unify.icon, showsTitle: true) {
                         workspace.page = .unify
+                    }
+                } else if automation.recordingComposite {
+                    LuttyIconButton(title: "Open Composite", systemImage: Page.record.icon, showsTitle: true) {
+                        workspace.page = .record
+                        workspace.record.section = .composite
                     }
                 }
             }
@@ -563,6 +599,14 @@ struct AutomationPanel: View {
                 workspace.runUnifyAutomation(automation.draft, purpose: purpose)
             }
             .disabled(!automation.draft.hasUnifySteps)
+            Button("Composite Project") {
+                if purpose == .apply {
+                    workspace.page = .record
+                    workspace.record.section = .composite
+                }
+                workspace.runCompositeAutomation(automation.draft, purpose: purpose)
+            }
+            .disabled(!automation.draft.hasCompositeSteps)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
@@ -630,6 +674,14 @@ struct AutomationPanel: View {
         if automation.recordingUnify { workspace.page = .unify }
     }
 
+    private func beginCompositeRecording(at index: Int? = nil) {
+        automation.beginComposite(at: index)
+        if automation.recordingComposite {
+            workspace.page = .record
+            workspace.record.section = .composite
+        }
+    }
+
     private func importWorkflow() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
@@ -691,7 +743,8 @@ struct AutomationRecordingBadge: View {
         if let asset = automation.recordingAsset {
             return "Recording edits to \(asset.lastPathComponent). Click to pause."
         }
-        return automation.recordingUnify ? "Recording Unify changes. Click to pause." : nil
+        if automation.recordingUnify { return "Recording Unify changes. Click to pause." }
+        return automation.recordingComposite ? "Recording Composite changes. Click to pause." : nil
     }
 
     /// Pauses as `Workspace.pauseWorkflowRecording()` does. The badge has only the automation workspace, so it

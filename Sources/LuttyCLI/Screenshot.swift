@@ -39,6 +39,12 @@ enum Screenshot {
             else { command["page"] ?? (fullscreen ? "media" : "looks") }
         let page = try command.choice(WorkspaceState.ViewState.page(named: requestedPage),
                                       from: WorkspaceState.ViewState.pages, label: "page")
+        let section = try command["section"].map {
+            try command.choice($0.lowercased(), from: WorkspaceState.ViewState.recordSections, label: "section")
+        }
+        if section != nil && page != "record" {
+            throw CLIError.usage("--section is only supported with --page record.")
+        }
         if fullscreen && !WorkspaceState.ViewState.editorPages.contains(page) {
             throw CLIError.usage("Full-screen preview requires an editor page.")
         }
@@ -73,6 +79,7 @@ enum Screenshot {
         let application = Process()
         application.executableURL = executable
         application.arguments = ["--capture-receipt", receipt.path, "--capture-page", page]
+        if let section { application.arguments?.append(contentsOf: ["--capture-section", section]) }
         for flag in ["file", "look"] {
             if let value = command[flag] { application.arguments?.append(contentsOf: ["--capture-" + flag, WorkspaceState.path(value)]) }
         }
@@ -128,6 +135,8 @@ enum Screenshot {
         try Render.withNewOutput(output) { try scratch.publish(capture, to: output) }
         var result: [String: Any] = ["output": output.path, "page": page, "window": window, "backend": backend,
                                     "previewMode": fullscreen ? "fullscreen" : "editor", "cleanup": cleanup]
+        if let section { result["section"] = section }
+        else if page == "record" { result["section"] = "capture" }
         if let tutorial { result["tutorial"] = tutorial }
         if let generationMode { result["generationMode"] = generationMode }
         if let textPreset { result["textPreset"] = textPreset }

@@ -92,8 +92,8 @@ struct LuttyApp: App {
                 EditClipboardCommands(workspace: workspace)
             }
             CommandGroup(after: .undoRedo) {
-                // On the Unify tab these undo and redo the reel (UnifyAutomation.swift).
-                HistoryMenuCommands(workspace: workspace)
+                // On Record › Composite these undo/redo the Composite project; on Unify, the reel (UnifyAutomation.swift).
+                CompositeAwareHistoryMenuCommands(workspace: workspace)
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Folder…", action: workspace.openFolder)

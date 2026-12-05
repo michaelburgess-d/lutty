@@ -146,7 +146,7 @@ struct WorkspaceView: View {
             // probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
             let needsCaptureProbe = workspace.page == .record
                 || (!workspace.multiPreviewEffective
-                    && [.settings, .help, .batch, .generation, .automation].contains(workspace.page)
+                    && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
                     && (workspace.selection == nil || workspace.showingGenerationJobPreview))
             if workspace.awaitingCapture && needsCaptureProbe {
                 SettingsCaptureProbe(workspace: workspace)
@@ -193,6 +193,8 @@ struct WorkspaceView: View {
         case .help:
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
             TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
+        case .updates:
+            UpdatesPanel().devLabel("UpdatesPanel", .above)
         case .record:
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         }
@@ -293,6 +295,7 @@ struct NavigationRail: View {
             Divider().padding(.horizontal, 5)
             HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
                        reel: workspace.historyDocument == .reel ? workspace.unify : nil,
+                       composite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
                        showHistory: $workspace.showEditHistory,
                        canReset: workspace.selection != nil, reset: workspace.resetCurrentEdits) { direction, scope, target in
                 // The arrows pass no scope or target: they follow the tab, as the Edit menu and keyboard do.
@@ -320,6 +323,9 @@ struct NavigationRail: View {
             case .automation: workspace.page = .automation
             case .unify: workspace.page = .unify
             case .recording: workspace.page = .record
+            case .composite:
+                workspace.page = .record
+                workspace.record.section = .composite
             }
         }
     }

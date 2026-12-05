@@ -1495,35 +1495,185 @@
     {
       "kind": "shortcutAction",
       "id": "recordCaptureTab",
-      "where": "Sources/LuttyCore/Shortcuts.swift:139",
-      "cli": [],
-      "status": "none",
+      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
       "history": "n/a",
-      "missing": "Switches to the Capture subtab inside the Record tab.",
-      "decision": "exempt",
-      "reason": "Proposal: purely visual Record subtab navigation; CLI runs record devices, record plan, record run and record session show directly."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
       "id": "recordCompositeTab",
-      "where": "Sources/LuttyCore/Shortcuts.swift:139",
-      "cli": [],
-      "status": "none",
+      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "cli": [
+        "view page",
+        "composite plan"
+      ],
+      "status": "covered",
       "history": "n/a",
-      "missing": "Switches to the Composite subtab inside the Record tab.",
-      "decision": "exempt",
-      "reason": "Proposal: purely visual Record subtab navigation; CLI invokes composite commands (currently composite layouts) directly."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
       "id": "recordStreamTab",
-      "where": "Sources/LuttyCore/Shortcuts.swift:139",
-      "cli": [],
-      "status": "none",
+      "where": "Sources/LuttyCore/Shortcuts.swift:149",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
       "history": "n/a",
-      "missing": "Switches to the Stream subtab inside the Record tab.",
-      "decision": "exempt",
-      "reason": "Proposal: purely visual Record subtab navigation; going on air stays an app action per Plan 95 Exemptions expected."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout1",
+      "where": "Sources/LuttyCore/Shortcuts.swift:151",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout2",
+      "where": "Sources/LuttyCore/Shortcuts.swift:151",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout3",
+      "where": "Sources/LuttyCore/Shortcuts.swift:151",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout4",
+      "where": "Sources/LuttyCore/Shortcuts.swift:151",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout5",
+      "where": "Sources/LuttyCore/Shortcuts.swift:151",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout6",
+      "where": "Sources/LuttyCore/Shortcuts.swift:152",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout7",
+      "where": "Sources/LuttyCore/Shortcuts.swift:152",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout8",
+      "where": "Sources/LuttyCore/Shortcuts.swift:152",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeLayout9",
+      "where": "Sources/LuttyCore/Shortcuts.swift:152",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeNextFocus",
+      "where": "Sources/LuttyCore/Shortcuts.swift:153",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "compositeCutScene",
+      "where": "Sources/LuttyCore/Shortcuts.swift:153",
+      "cli": [
+        "composite scene"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -3238,6 +3388,22 @@
       "reason": ""
     },
     {
+      "kind": "automationStep",
+      "id": "composite",
+      "where": "Sources/LuttyCore/Composite/AutomationComposite.swift:7",
+      "cli": [
+        "composite plan",
+        "composite frame",
+        "composite run",
+        "automation validate"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "editField",
       "id": "Edit.bookmark",
       "where": "Sources/LuttyApp/LibraryStore.swift:15",
@@ -4773,15 +4939,23 @@
     {
       "kind": "project",
       "id": "composite",
-      "where": "Sources/LuttyCore/Composite/CompositeLayout.swift:108",
+      "where": "Sources/LuttyCore/Composite/CompositeProject.swift:462",
       "cli": [
-        "composite layouts"
+        "composite layouts",
+        "composite new",
+        "composite source",
+        "composite scene",
+        "composite audio",
+        "composite output",
+        "composite plan",
+        "composite frame",
+        "composite run"
       ],
-      "status": "partial",
+      "status": "covered",
       "history": "n/a",
-      "missing": "Built-in CompositeLayout catalog landed with composite layouts; full Composite project model (Plans 80 and 81) has not landed in Sources/ yet.",
-      "decision": "add",
-      "reason": "Proposal: add remaining composite CLI commands alongside Plan 80/81 when Composite lands; parity test will enforce coverage."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "project",
@@ -5662,6 +5836,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "updates list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "updates show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "unify styles",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -5813,6 +5997,46 @@
     },
     {
       "id": "composite layouts",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite new",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite source",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite scene",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite audio",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite output",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite plan",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite frame",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite run",
       "inCapabilities": true,
       "inCLIdoc": true
     },

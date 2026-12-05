@@ -181,6 +181,7 @@ public struct RecordCaptureConfiguration: Equatable, Sendable {
     public let layoutID: String?
     public let attachments: [RecordSessionAttachment]
     public let cues: [RecordCue]
+    public let pointerLogFileName: String?
 
     public init(
         sessionDirectory: URL,
@@ -196,7 +197,8 @@ public struct RecordCaptureConfiguration: Equatable, Sendable {
         operationTimeout: Duration = .seconds(15),
         layoutID: String? = nil,
         attachments: [RecordSessionAttachment] = [],
-        cues: [RecordCue] = []
+        cues: [RecordCue] = [],
+        pointerLogFileName: String? = nil
     ) {
         self.sessionDirectory = sessionDirectory
         self.name = name
@@ -212,6 +214,7 @@ public struct RecordCaptureConfiguration: Equatable, Sendable {
         self.layoutID = layoutID
         self.attachments = attachments
         self.cues = cues
+        self.pointerLogFileName = pointerLogFileName
     }
 }
 
@@ -321,6 +324,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         var microphoneState: AudioStreamState?
         var attachments: [RecordSessionAttachment]
         var cues: [RecordCue]
+        var pointerLogFileName: String?
         var latestSession: RecordSession
         var videoReadinessOverrideForTesting: (@Sendable (RecordStreamKind) -> Bool)?
         var embeddedAudioReadinessOverrideForTesting: (@Sendable (RecordStreamKind) -> Bool)?
@@ -390,6 +394,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         layoutID: String?,
         attachments: [RecordSessionAttachment],
         cues: [RecordCue],
+        pointerLogFileName: String?,
         clock: RecordClock,
         operationTimeout: Duration,
         cameraState: VideoStreamState?,
@@ -414,6 +419,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 microphoneState: microphoneState,
                 attachments: attachments,
                 cues: cues,
+                pointerLogFileName: pointerLogFileName,
                 latestSession: initialSession
             )
         )
@@ -458,7 +464,8 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 streams: initialStreams,
                 layoutID: configuration.layoutID,
                 attachments: configuration.attachments,
-                cues: configuration.cues
+                cues: configuration.cues,
+                pointerLogFileName: validated.pointerLogFileName
             )
             try owner.publishInitial(initialSession)
             return RecordCaptureWriter(
@@ -470,6 +477,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 layoutID: configuration.layoutID,
                 attachments: configuration.attachments,
                 cues: configuration.cues,
+                pointerLogFileName: validated.pointerLogFileName,
                 clock: validated.clock,
                 operationTimeout: configuration.operationTimeout,
                 cameraState: cameraState,
@@ -1475,6 +1483,37 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         }
     }
 
+    /// Attaches or clears the Stage 4 pointer telemetry sidecar filename and checkpoints the manifest.
+    public func setPointerLogFileName(_ fileName: String?) async throws {
+        let validated: String?
+        if let fileName {
+            validated = try RecordSessionPath.validateLocalFileName(fileName)
+        } else {
+            validated = nil
+        }
+        try await manifestGate.withLock {
+            try self.stateLock.withLock { s in
+                guard s.lifecycle == .active else {
+                    throw RecordCaptureWriterError.takeAlreadyClosed
+                }
+                if let validated {
+                    let existingNames = [
+                        s.cameraState?.targetFileName,
+                        s.screenState?.targetFileName,
+                        s.microphoneState?.targetFileName,
+                    ].compactMap { $0?.lowercased() }
+                    guard !existingNames.contains(validated.lowercased()) else {
+                        throw RecordSessionError.invalidPath(
+                            "Pointer log filename '\(validated)' collides with a configured stream file."
+                        )
+                    }
+                }
+                s.pointerLogFileName = validated
+            }
+            try self.checkpointInProgressUnderManifestGate()
+        }
+    }
+
     /// Records the latest measured source-to-host clock drift telemetry for a stream without blocking I/O.
     public func recordClockDrift(
         for stream: RecordStreamKind,
@@ -1738,12 +1777,13 @@ public final class RecordCaptureWriter: @unchecked Sendable {
             let finalCamera = camera
             let finalScreen = screen
             let finalMic = mic
-            let (mergedCamera, mergedScreen, mergedMic, attachmentsSnapshot, cuesSnapshot, releasedWriters) = self.stateLock.withLock { s -> (
+            let (mergedCamera, mergedScreen, mergedMic, attachmentsSnapshot, cuesSnapshot, pointerLogSnapshot, releasedWriters) = self.stateLock.withLock { s -> (
                 VideoStreamState?,
                 VideoStreamState?,
                 AudioStreamState?,
                 [RecordSessionAttachment],
                 [RecordCue],
+                String?,
                 [VideoStreamWriter]
             ) in
                 var writersToRelease: [VideoStreamWriter] = []
@@ -1784,7 +1824,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                     current.interruption = finalMic.interruption
                     s.microphoneState = current
                 }
-                return (s.cameraState, s.screenState, s.microphoneState, s.attachments, s.cues, writersToRelease)
+                return (s.cameraState, s.screenState, s.microphoneState, s.attachments, s.cues, s.pointerLogFileName, writersToRelease)
             }
             withExtendedLifetime(releasedWriters) {}
 
@@ -1836,7 +1876,8 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 interruption: finalInterruption,
                 layoutID: self.layoutID,
                 attachments: attachmentsSnapshot,
-                cues: cuesSnapshot
+                cues: cuesSnapshot,
+                pointerLogFileName: pointerLogSnapshot
             )
 
             defer {
@@ -2476,7 +2517,8 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 streams: streams,
                 layoutID: layoutID,
                 attachments: s.attachments,
-                cues: s.cues
+                cues: s.cues,
+                pointerLogFileName: s.pointerLogFileName
             )
         }
         guard let session = candidateSession else { return }
@@ -2836,6 +2878,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         let camera: ValidatedVideoConfig?
         let screen: ValidatedVideoConfig?
         let microphone: ValidatedAudioConfig?
+        let pointerLogFileName: String?
     }
 
     private static func validateConfiguration(_ configuration: RecordCaptureConfiguration) throws -> ValidatedConfiguration {
@@ -2862,6 +2905,18 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         }
 
         var usedFileNames: Set<String> = []
+        let pointerLogFileName: String?
+        if let rawPointerName = configuration.pointerLogFileName {
+            do {
+                let validatedName = try RecordSessionPath.validateLocalFileName(rawPointerName)
+                usedFileNames.insert(validatedName.lowercased())
+                pointerLogFileName = validatedName
+            } catch {
+                throw RecordCaptureWriterError.invalidConfiguration(error.localizedDescription)
+            }
+        } else {
+            pointerLogFileName = nil
+        }
         let camera = try configuration.camera.map {
             try validateVideoConfig($0, kind: .camera, usedFileNames: &usedFileNames)
         }
@@ -2871,7 +2926,13 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         let microphone = try configuration.microphone.map {
             try validateAudioConfig($0, usedFileNames: &usedFileNames)
         }
-        return ValidatedConfiguration(clock: clock, camera: camera, screen: screen, microphone: microphone)
+        return ValidatedConfiguration(
+            clock: clock,
+            camera: camera,
+            screen: screen,
+            microphone: microphone,
+            pointerLogFileName: pointerLogFileName
+        )
     }
 
     private static func validateVideoConfig(

@@ -4,10 +4,13 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
     case global, asset, media, browser, picture, crop, retouch, styles, audio, text, batch, export, video, timelineSelection, overlaySelection, momentSelection, generation
     /// The Record tab (plan 82): start and stop a recording and switch its Capture, Composite and Stream subtabs.
     case record
+    /// Record › Composite subtab (plan 80): layout switching (`1`–`9`), focus cycling (`n`), and scene cut (`b`).
+    case composite
 
     private var page: Self? {
         switch self {
         case .media, .picture, .styles, .audio, .text, .batch, .export, .generation, .record: self
+        case .composite: .record
         case .crop, .retouch: .picture
         case .overlaySelection: .text
         default: nil
@@ -16,6 +19,11 @@ public enum ShortcutScope: String, Codable, Hashable, Sendable {
 
     func canOverlap(_ other: Self) -> Bool {
         if self == .browser || other == .browser { return true }
+        let outsideComposite: Set<Self> = [
+            .asset, .video, .crop, .retouch, .timelineSelection, .overlaySelection, .momentSelection,
+        ]
+        if self == .composite, outsideComposite.contains(other) { return false }
+        if other == .composite, outsideComposite.contains(self) { return false }
         let outsideRetouch: Set<Self> = [.crop, .video, .timelineSelection, .momentSelection]
         if self == .retouch, outsideRetouch.contains(other) { return false }
         if other == .retouch, outsideRetouch.contains(self) { return false }
@@ -139,6 +147,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case resetUI
     /// Plan 82: Go to Record, start or stop a recording, and the Record tab's three subtabs.
     case recordTab, startRecording, recordCaptureTab, recordCompositeTab, recordStreamTab
+    /// Plan 80: Record › Composite manual vision-mixer keys (`1`–`9` layouts, `n` next focus, `b` cut scene).
+    case compositeLayout1, compositeLayout2, compositeLayout3, compositeLayout4, compositeLayout5
+    case compositeLayout6, compositeLayout7, compositeLayout8, compositeLayout9
+    case compositeNextFocus, compositeCutScene
     /// Shot Match (plan 31): open the Match reference picker in Styles, and show or hide the viewer's reference comparison.
     case matchToReference, toggleMatchReference
     /// Plan 53 / 94: preview the selected file's unmodified original in Quick Look (`⌘Y`).
@@ -196,7 +208,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .history
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration:
             .generation
-        case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab:
+        case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
+             .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+             .compositeNextFocus, .compositeCutScene:
             .record
         }
     }
@@ -321,6 +336,17 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .recordCaptureTab: "Show Capture"
         case .recordCompositeTab: "Show Composite"
         case .recordStreamTab: "Show Stream"
+        case .compositeLayout1: "Composite Layout 1"
+        case .compositeLayout2: "Composite Layout 2"
+        case .compositeLayout3: "Composite Layout 3"
+        case .compositeLayout4: "Composite Layout 4"
+        case .compositeLayout5: "Composite Layout 5"
+        case .compositeLayout6: "Composite Layout 6"
+        case .compositeLayout7: "Composite Layout 7"
+        case .compositeLayout8: "Composite Layout 8"
+        case .compositeLayout9: "Composite Layout 9"
+        case .compositeNextFocus: "Composite Next Focus"
+        case .compositeCutScene: "Composite Cut Scene"
         case .matchToReference: "Match to Reference"
         case .toggleMatchReference: "Toggle Match Reference View"
         case .quickLookOriginal: "Quick Look Original"
@@ -358,6 +384,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
         case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab: .record
+        case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+             .compositeNextFocus, .compositeCutScene:
+            .composite
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
@@ -470,6 +500,17 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .recordCaptureTab: [.init("1", .control)]
         case .recordCompositeTab: [.init("2", .control)]
         case .recordStreamTab: [.init("3", .control)]
+        case .compositeLayout1: [.init("1")]
+        case .compositeLayout2: [.init("2")]
+        case .compositeLayout3: [.init("3")]
+        case .compositeLayout4: [.init("4")]
+        case .compositeLayout5: [.init("5")]
+        case .compositeLayout6: [.init("6")]
+        case .compositeLayout7: [.init("7")]
+        case .compositeLayout8: [.init("8")]
+        case .compositeLayout9: [.init("9")]
+        case .compositeNextFocus: [.init("n")]
+        case .compositeCutScene: [.init("b")]
         case .matchToReference: [.init("m", .option)]
         case .toggleMatchReference: [.init("v", .option)]
         case .quickLookOriginal: [.init("y", .command)]
@@ -523,6 +564,9 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
                        .markPick, .markReject, .clearMark,
                        .recordTab, .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
+                       .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+                       .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+                       .compositeNextFocus, .compositeCutScene,
                        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
                        .previousInGroup, .nextInGroup,
                        .matchToReference, .toggleMatchReference, .quickLookOriginal]

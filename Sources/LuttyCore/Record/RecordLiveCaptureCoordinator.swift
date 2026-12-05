@@ -89,6 +89,8 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
     public let layoutID: String?
     public let attachments: [RecordPlannedAttachment]
     public let copyAttachments: Bool
+    /// Optional Stage 4 pointer-telemetry sampling configuration (samples pointer positions only, no click tap).
+    public let pointerLogConfiguration: RecordPointerSamplingConfiguration?
 
     public init(
         sessionDirectory: URL,
@@ -112,7 +114,8 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
         staticScreenHeartbeatInterval: Duration? = nil,
         layoutID: String? = nil,
         attachments: [RecordPlannedAttachment] = [],
-        copyAttachments: Bool = false
+        copyAttachments: Bool = false,
+        pointerLogConfiguration: RecordPointerSamplingConfiguration? = nil
     ) {
         self.sessionDirectory = sessionDirectory
         self.name = name
@@ -136,6 +139,7 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
         self.layoutID = layoutID
         self.attachments = attachments
         self.copyAttachments = copyAttachments
+        self.pointerLogConfiguration = pointerLogConfiguration
     }
 }
 
@@ -194,12 +198,15 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         let initialAttachments: [RecordSessionAttachment]
         let copyAttachments: Bool
         var lastCueNS: Int64?
+        let pointerLogWriter: RecordPointerLogWriter?
+        let pointerSamplingTask: Task<Void, Never>?
     }
 
     private let authorizer: any RecordCapturePermissionAuthorizer
     private let avBackendFactory: any RecordCaptureBackendFactory
     private let screenBackendFactory: any RecordScreenCaptureBackendFactory
     private let hostClock: any RecordCaptureHostClock
+    private let pointerSampler: (any RecordPointerSampler)?
     private let sinkFactory: @Sendable (RecordCaptureConfiguration) throws -> any RecordCaptureSampleSink
     private let gate = RecordAsyncSerialGate()
 
@@ -213,12 +220,14 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         avBackendFactory: any RecordCaptureBackendFactory = SystemRecordCaptureBackendFactory(),
         screenBackendFactory: any RecordScreenCaptureBackendFactory = SystemRecordScreenCaptureBackendFactory(),
         hostClock: any RecordCaptureHostClock = SystemRecordCaptureHostClock(),
+        pointerSampler: (any RecordPointerSampler)? = nil,
         sinkFactory: (@Sendable (RecordCaptureConfiguration) throws -> any RecordCaptureSampleSink)? = nil
     ) {
         self.authorizer = authorizer
         self.avBackendFactory = avBackendFactory
         self.screenBackendFactory = screenBackendFactory
         self.hostClock = hostClock
+        self.pointerSampler = pointerSampler
         self.sinkFactory = sinkFactory ?? { config in
             try RecordCaptureWriter.start(configuration: config)
         }
@@ -228,6 +237,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         let recording = activeRecording
         activeRecording = nil
         guard let recording else { return }
+
+        recording.pointerSamplingTask?.cancel()
+        recording.pointerLogWriter?.close()
 
         var backendsToStop: [(RecordStreamKind, any RecordCaptureStreamBackend)] = []
         for pipeline in recording.pipelines {
@@ -405,6 +417,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
             var screenAudioStream: AsyncStream<RecordCaptureStreamEvent>?
             var createdBackends: [(RecordStreamKind, any RecordCaptureStreamBackend)] = []
             var createdSink: (any RecordCaptureSampleSink)?
+            var createdPointerWriter: RecordPointerLogWriter?
+            var createdPointerTask: Task<Void, Never>?
 
             let videoBufferingPolicy: AsyncStream<RecordCaptureStreamEvent>.Continuation.BufferingPolicy =
                 configuration.dropOldestVideoFramesWhenFull
@@ -564,6 +578,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 }
 
                 let initialAttachments = Self.makeInitialSessionAttachments(from: configuration.attachments)
+                if let pointerConfig = configuration.pointerLogConfiguration {
+                    try pointerConfig.validate()
+                }
 
                 let writerConfig = RecordCaptureConfiguration(
                     sessionDirectory: configuration.sessionDirectory,
@@ -579,11 +596,23 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     operationTimeout: configuration.operationTimeout,
                     layoutID: configuration.layoutID,
                     attachments: initialAttachments,
-                    cues: []
+                    cues: [],
+                    pointerLogFileName: configuration.pointerLogConfiguration?.fileName
                 )
 
                 let sink = try self.sinkFactory(writerConfig)
                 createdSink = sink
+
+                if let pointerConfig = configuration.pointerLogConfiguration {
+                    let writer = try RecordPointerLogWriter(
+                        inTakeDirectory: sink.takeDirectory,
+                        configuration: pointerConfig
+                    )
+                    createdPointerWriter = writer
+                    if writerConfig.pointerLogFileName != pointerConfig.fileName {
+                        try? await sink.setPointerLogFileName(pointerConfig.fileName)
+                    }
+                }
 
                 // Start all prepared backends concurrently so streams align tightly on the shared clock.
                 let backendsToStart = createdBackends
@@ -807,6 +836,25 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     ))
                 }
 
+                if let pointerConfig = configuration.pointerLogConfiguration,
+                   let pointerWriter = createdPointerWriter {
+                    let sampler = self.pointerSampler ?? SystemRecordPointerSampler()
+                    let clock = self.hostClock
+                    let originNS = sink.clock.originNanoseconds
+                    let interval = Duration.nanoseconds(pointerConfig.intervalNanoseconds)
+                    createdPointerTask = Task<Void, Never> {
+                        while !Task.isCancelled {
+                            let now = clock.now()
+                            if let nowNS = try? RecordClock.normalizeHostTimestamp(now),
+                               nowNS >= originNS,
+                               let sample = sampler.samplePointer(at: nowNS) {
+                                _ = try? pointerWriter.append(sample)
+                            }
+                            try? await Task.sleep(for: interval)
+                        }
+                    }
+                }
+
                 self.activeRecording = ActiveRecording(
                     sink: sink,
                     operationTimeout: configuration.operationTimeout,
@@ -817,11 +865,15 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     driftStore: driftStore,
                     initialAttachments: initialAttachments,
                     copyAttachments: configuration.copyAttachments,
-                    lastCueNS: nil
+                    lastCueNS: nil,
+                    pointerLogWriter: createdPointerWriter,
+                    pointerSamplingTask: createdPointerTask
                 )
                 self.lifecycle = .recording
             } catch {
                 // Full rollback on any prepare, sink, or concurrent start failure/timeout.
+                createdPointerTask?.cancel()
+                createdPointerWriter?.close()
                 cameraGate?.closeNormally()
                 micGate?.closeNormally()
                 screenGate?.closeNormally()
@@ -930,7 +982,19 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 }
             }
 
-            // 4. Finish meter stream and drain meter task bounded by operationTimeout.
+            // 4. Finish pointer sampler, meter stream, and drain tasks bounded by operationTimeout.
+            recording.pointerSamplingTask?.cancel()
+            if let pointerTask = recording.pointerSamplingTask {
+                _ = await RecordBoundedOperation.runBoundedCleanup(
+                    recording.operationTimeout,
+                    operationName: "drainPointerSampler",
+                    stream: nil
+                ) {
+                    await pointerTask.value
+                }
+            }
+            recording.pointerLogWriter?.close()
+
             recording.meterContinuation?.finish()
             if let meterTask = recording.meterTask {
                 let meterDrained = await RecordBoundedOperation.runBoundedCleanup(
@@ -1018,6 +1082,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     task.cancel()
                 }
             }
+            recording.pointerSamplingTask?.cancel()
+            recording.pointerLogWriter?.close()
             recording.meterContinuation?.finish()
             recording.meterTask?.cancel()
 

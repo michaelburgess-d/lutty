@@ -65,6 +65,8 @@ struct LibrarySnapshot: Codable, Sendable {
     var marks: [String: MediaMark]? = nil
     /// Saved custom adjustment styles (Plan 33). Nil when empty or in older snapshots.
     var customStyles: [CustomAdjustmentStyle]? = nil
+    /// Saved Record › Composite projects (plan 80). Nil when empty so older libraries decode unchanged.
+    var compositeProjects: [CompositeProject]? = nil
 }
 
 actor LibraryStore {

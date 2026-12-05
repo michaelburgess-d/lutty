@@ -21,9 +21,9 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     /// selected generation job's preview on AI Generation) above the shared tray (plan 57 D–E).
     /// Record (plan 82) draws its own stage — the layout preview, recording status or the take's player — in place of
     /// the shared canvas, with every Capture control in its inspector.
-    public static let previewPages = stagePages + ["record", "batch", "generation", "automation", "settings", "help"]
+    public static let previewPages = stagePages + ["record", "batch", "generation", "automation", "settings", "help", "updates"]
     /// Every tab in rail order.
-    public static let allPages = stagePages + ["record", "unify", "batch", "generation", "automation", "settings", "help"]
+    public static let allPages = stagePages + ["record", "unify", "batch", "generation", "automation", "settings", "help", "updates"]
 
     /// The surface for an automation page name, such as `looks` or `generation`.
     public init?(page: String) {
@@ -71,6 +71,8 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
     case edits
     /// The Unify reel: its media, order and options. Grade edits are undone on their own tabs.
     case reel
+    /// Record › Composite: scenes, layouts, sources, titles, audio and output settings.
+    case composite
 }
 
 /// What the shared tray's transport slot controls.

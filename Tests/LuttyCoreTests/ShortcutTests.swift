@@ -325,3 +325,52 @@ import Testing
     #expect(migrated.bindings(for: .matchToReference).isEmpty)
     #expect(migrated.bindings(for: .toggleMatchReference) == ShortcutAction.toggleMatchReference.defaults)
 }
+
+/// Plan 80: Composite layout keys (`1`–`9`), cut (`b`), and next focus (`n`) live in `.composite` scope
+/// without conflicting with `.asset` (`1`/`2`/`0`) or `.video` (`b`/`k`/`l`/`,`/`.`), yield cleanly during
+/// profile migration, and `HistoryDocument.composite` round-trips through Codable.
+@Test(.fastTest, .timeLimit(.minutes(1))) func compositeShortcutsAvoidAssetAndVideoConflictsAndMigrate() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+
+    let expected: [(ShortcutAction, String)] = [
+        (.compositeLayout1, "1"), (.compositeLayout2, "2"), (.compositeLayout3, "3"),
+        (.compositeLayout4, "4"), (.compositeLayout5, "5"), (.compositeLayout6, "6"),
+        (.compositeLayout7, "7"), (.compositeLayout8, "8"), (.compositeLayout9, "9"),
+        (.compositeNextFocus, "n"), (.compositeCutScene, "b"),
+    ]
+    for (action, key) in expected {
+        #expect(action.scope == .composite)
+        #expect(action.group == .record)
+        #expect(!action.worksWhileTyping)
+        let chord = ShortcutChord(key)
+        #expect(action.defaults == [chord])
+        #expect(chord.isValid && !chord.isReserved)
+        #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+        #expect(profile.matching(chord, in: [.record, .composite, .browser]) == action)
+        // Does not leak onto editing tabs where 1/2 are zoom and b is split.
+        #expect(profile.matching(chord, in: [.picture, .asset, .video, .browser]) != action)
+    }
+
+    // Verify existing .asset (`1`, `2`) and .video (`b`) bindings still match on editing tabs without conflict.
+    #expect(profile.matching(.init("1"), in: [.picture, .asset, .video]) == .zoomFit)
+    #expect(profile.matching(.init("2"), in: [.picture, .asset, .video]) == .zoomActual)
+    #expect(profile.matching(.init("b"), in: [.picture, .asset, .video]) == .split)
+    #expect(profile.conflicts(for: .init("1"), assigning: .zoomFit).isEmpty)
+    #expect(profile.conflicts(for: .init("2"), assigning: .zoomActual).isEmpty)
+    #expect(profile.conflicts(for: .init("b"), assigning: .split).isEmpty)
+
+    // Saved custom binding on Record or Global using "n" wins over newly introduced compositeNextFocus default.
+    var previous = ShortcutProfile()
+    previous.set(ShortcutChord("n"), for: .startRecording)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .startRecording) == [ShortcutChord("n")])
+    #expect(migrated.bindings(for: .compositeNextFocus).isEmpty)
+    #expect(migrated.bindings(for: .compositeCutScene) == [ShortcutChord("b")])
+
+    // HistoryDocument.composite Codable round-trip.
+    let encodedDoc = try JSONEncoder().encode(HistoryDocument.composite)
+    let decodedDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedDoc)
+    #expect(decodedDoc == .composite)
+}

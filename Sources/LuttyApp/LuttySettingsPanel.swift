@@ -71,8 +71,10 @@ struct LuttySettingsPanel: View {
         @Published var search = ""
         @Published var modelSearch = ""
         @Published var recording: ShortcutAction?
+        @Published var recordingCue: RecordCueAction?
         @Published var physical = false
         @Published var message: String?
+        @Published var cueMessage: String?
         @Published var includeImporter = false
         @Published var includeExporter = false
         @Published var pendingConflict: Assignment?
@@ -170,8 +172,19 @@ struct LuttySettingsPanel: View {
                                 detail: "\(entry.actions.count)", expanded: searchExpansion(entry.group)) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(entry.actions, id: \.self) { shortcutRow($0) }
+                        if entry.group == .record {
+                            Text("macOS Mission Control uses ⌃1–⌃3 for Switch to Desktop when enabled in System Settings › Keyboard › Keyboard Shortcuts › Mission Control. Rebind Show Capture, Composite, or Stream above if they clash.")
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 8)
+                        }
                     }
                 }
+            }
+            LuttyDisclosure("Global Recording Cues", id: "settings.keys.recordCues", systemImage: "record.circle",
+                            detail: globalCueProfile.enabled ? "On" : "Off") {
+                globalCueControls
             }
         }
     }
@@ -360,14 +373,164 @@ struct LuttySettingsPanel: View {
     private func beginRecording(_ action: ShortcutAction, physical: Bool) {
         model.message = nil
         model.pendingConflict = nil
+        model.recordingCue = nil
         model.physical = physical
         model.recording = action
         settings.isRecordingShortcut = true
     }
 
     private func cancelRecording() {
-        if model.recording != nil { settings.isRecordingShortcut = false }
+        if model.recording != nil || model.recordingCue != nil { settings.isRecordingShortcut = false }
         model.recording = nil
+        model.recordingCue = nil
+    }
+
+    // MARK: Global Recording Cues (Plan 82 Stage 4)
+
+    private var globalCueProfile: RecordGlobalCueProfile {
+        settings.record.globalCues ?? RecordGlobalCueProfile()
+    }
+
+    private func updateGlobalCueProfile(_ mutate: (inout RecordGlobalCueProfile) -> Void) {
+        var profile = globalCueProfile
+        mutate(&profile)
+        var prefs = settings.record
+        prefs.globalCues = profile
+        settings.record = prefs
+    }
+
+    private var globalCueControls: some View {
+        let profile = globalCueProfile
+        return VStack(alignment: .leading, spacing: 8) {
+            Toggle("Enable global cue keys while recording", isOn: Binding(
+                get: { profile.enabled },
+                set: { enabled in updateGlobalCueProfile { $0.enabled = enabled } }
+            ))
+            Text("Active only while Capture is recording, even when another app is in front. Uses system hot keys and requires no Accessibility permission.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let cueMessage = model.cueMessage {
+                Label(cueMessage, systemImage: "info.circle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(RecordCueAction.allCases) { action in
+                    globalCueRow(action, profile: profile)
+                }
+            }
+            .opacity(profile.enabled ? 1.0 : 0.5)
+            HStack {
+                Spacer(minLength: 0)
+                Button("Reset Cue Keys") {
+                    cancelRecording()
+                    model.cueMessage = nil
+                    updateGlobalCueProfile { $0.resetAllBindings() }
+                }
+                .buttonStyle(LuttyButtonStyle())
+            }
+        }
+    }
+
+    private func globalCueRow(_ action: RecordCueAction, profile: RecordGlobalCueProfile) -> some View {
+        let chord = profile.binding(for: action)
+        let badge = chord?.display ?? "Off"
+        return HStack(spacing: 6) {
+            Text(action.title)
+                .font(LuttyTheme.bodyFont)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+            Spacer(minLength: 4)
+            if model.recordingCue == action {
+                Text("Press keys")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .fixedSize()
+                    .background {
+                        GlobalCueRecorder { recorded in writeGlobalCue(recorded, for: action) }
+                    }
+                Button("Cancel", systemImage: "xmark", action: cancelRecording)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+            } else {
+                Button { beginRecordingGlobalCue(action) } label: {
+                    Text(badge)
+                        .font(.system(size: 13, design: .monospaced))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minWidth: 28, maxWidth: 110)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Record global cue shortcut for \(action.title)")
+                .accessibilityValue(badge)
+                Menu {
+                    Button("Record Cue Key…") { beginRecordingGlobalCue(action) }
+                    Button("Disable") {
+                        model.cueMessage = nil
+                        updateGlobalCueProfile { $0.set(nil, for: action) }
+                    }
+                    Button("Reset to Default") {
+                        model.cueMessage = nil
+                        let defaultChord = action.defaultChord
+                        let conflicts = globalCueProfile.conflicts(for: defaultChord, assigning: action)
+                        updateGlobalCueProfile { p in
+                            for conflict in conflicts { p.set(nil, for: conflict) }
+                            p.reset(action)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 17, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("Global cue options for \(action.title)")
+            }
+        }
+        .frame(minHeight: 30)
+        .onDisappear {
+            if model.recordingCue == action { cancelRecording() }
+        }
+    }
+
+    private func beginRecordingGlobalCue(_ action: RecordCueAction) {
+        model.cueMessage = nil
+        model.recording = nil
+        model.recordingCue = action
+        settings.isRecordingShortcut = true
+    }
+
+    private func writeGlobalCue(_ chord: RecordGlobalCueChord?, for action: RecordCueAction) {
+        cancelRecording()
+        guard let chord else { return }
+        guard chord.isValid else {
+            model.cueMessage = "Global cue keys require Control, Option, or Command with a supported key."
+            return
+        }
+        let conflicts = globalCueProfile.conflicts(for: chord, assigning: action)
+        updateGlobalCueProfile { profile in
+            for conflict in conflicts {
+                profile.set(nil, for: conflict)
+            }
+            profile.set(chord, for: action)
+        }
+        if !conflicts.isEmpty {
+            model.cueMessage = "Assigned \(chord.display) to \(action.title) and cleared \(conflicts.map(\.title).joined(separator: ", "))."
+        } else {
+            model.cueMessage = nil
+        }
     }
 
     private func write(_ chord: ShortcutChord?, for action: ShortcutAction) {
@@ -741,6 +904,50 @@ private struct ShortcutRecorder: NSViewRepresentable {
                 }
                 guard let chord = ShortcutRouter.chord(event, physical: self.physical) else { return nil }
                 self.receive?(chord)
+                return nil
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
+
+private struct GlobalCueRecorder: NSViewRepresentable {
+    let receive: (RecordGlobalCueChord?) -> Void
+
+    func makeNSView(context: Context) -> RecorderView { RecorderView() }
+
+    func updateNSView(_ view: RecorderView, context: Context) {
+        view.receive = receive
+    }
+
+    static func dismantleNSView(_ view: RecorderView, coordinator: ()) {
+        view.stop()
+    }
+
+    final class RecorderView: NSView {
+        var receive: ((RecordGlobalCueChord?) -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window == self.window, !event.isARepeat else { return event }
+                let logical = ShortcutRouter.chord(event, physical: false)
+                if logical == ShortcutChord("escape") {
+                    self.receive?(nil)
+                    return nil
+                }
+                if let logical {
+                    self.receive?(RecordGlobalCueChord(logical))
+                } else if let physical = ShortcutRouter.chord(event, physical: true) {
+                    self.receive?(RecordGlobalCueChord(physical))
+                }
                 return nil
             }
         }

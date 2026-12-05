@@ -17,8 +17,6 @@ enum RecordCommands {
             return try sessionShow(command)
         case "record session recover":
             return try await sessionRecover(command)
-        case "composite layouts":
-            return try compositeLayouts()
         default:
             throw CLIError.usage("Unknown record command: \(command.command.id).")
         }
@@ -200,6 +198,8 @@ enum RecordCommands {
     private static func plan(_ command: Invocation) async throws -> Any {
         let (plan, _) = try await buildPlan(command)
         var payload = (try json(plan) as? [String: Any]) ?? [:]
+        payload["recordPointerLog"] = plan.settings.recordPointerLog
+        payload["showsCursor"] = plan.settings.showsCursor
         if RecordDiskSpace.isVolumeMissing(for: plan.sessionFolder) {
             var warnings = (payload["warnings"] as? [String]) ?? []
             warnings.append("Destination volume is not mounted: \(plan.sessionFolder.path)")
@@ -498,18 +498,15 @@ enum RecordCommands {
         if let layoutID = inspection.session.layoutID {
             validation["layoutID"] = layoutID
         }
+        if let pointerLogFileName = inspection.session.pointerLogFileName {
+            validation["pointerLogFileName"] = pointerLogFileName
+        }
 
         return [
             "folder": folderURL.path,
             "manifest": try sessionJSON(inspection.session),
             "validation": validation,
         ]
-    }
-
-    // MARK: - composite layouts
-
-    private static func compositeLayouts() throws -> [String: Any] {
-        ["layouts": try json(CompositeLayout.builtIn)]
     }
 
     // MARK: - Shared Plan Parsing & Helpers
@@ -607,28 +604,34 @@ enum RecordCommands {
         let displayArg = command["display"]
         let windowArg = command["window"]
         let appArg = command["app"]
-        let screenTargetCount = [displayArg, windowArg, appArg].compactMap { $0 }.count
-        guard screenTargetCount <= 1 else {
-            throw CLIError.usage("Choose at most one of --display, --window, or --app.")
+        if windowArg != nil && (displayArg != nil || appArg != nil) {
+            throw CLIError.usage("Do not combine --window with --display or --app.")
         }
 
-        let screenChoice: RecordScreenChoice?
+        let parsedDisplayID: UInt32?
         if let displayArg {
             guard let id = UInt32(displayArg) else {
                 throw CLIError.usage("--display must be an unsigned integer display ID.")
             }
-            screenChoice = .display(id: id)
+            parsedDisplayID = id
+        } else {
+            parsedDisplayID = nil
+        }
+
+        let screenChoice: RecordScreenChoice?
+        if let appArg {
+            let trimmed = appArg.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw CLIError.usage("--app requires a non-empty bundle identifier.")
+            }
+            screenChoice = .application(bundleIdentifier: trimmed, displayID: parsedDisplayID)
         } else if let windowArg {
             guard let id = UInt32(windowArg) else {
                 throw CLIError.usage("--window must be an unsigned integer window ID.")
             }
             screenChoice = .window(id: id)
-        } else if let appArg {
-            let trimmed = appArg.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                throw CLIError.usage("--app requires a non-empty bundle identifier.")
-            }
-            screenChoice = .application(bundleIdentifier: trimmed)
+        } else if let parsedDisplayID {
+            screenChoice = .display(id: parsedDisplayID)
         } else {
             screenChoice = nil
         }
@@ -671,6 +674,8 @@ enum RecordCommands {
             screenCodec: screenCodec,
             screenFrameRate: screenFrameRate,
             screenFullRetina: command["full-retina"] != nil,
+            showsCursor: command["hide-cursor"] == nil,
+            recordPointerLog: command["pointer-log"] != nil,
             backgroundPath: backgroundPath,
             contentPaths: contentPaths,
             copyAttachments: command["copy-attachments"] != nil,

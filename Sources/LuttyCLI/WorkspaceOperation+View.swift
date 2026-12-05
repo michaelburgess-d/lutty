@@ -55,7 +55,17 @@ extension WorkspaceOperation {
         case "view status": return (try json(state.view), nil)
         case "view page":
             let page = WorkspaceState.ViewState.page(named: args[0])
-            state.view.navigate(to: try command.choice(page, from: WorkspaceState.ViewState.pages, label: "page"))
+            let resolvedPage = try command.choice(page, from: WorkspaceState.ViewState.pages, label: "page")
+            let section = try command["section"].map {
+                try command.choice($0.lowercased(), from: WorkspaceState.ViewState.recordSections, label: "section")
+            }
+            if section != nil && resolvedPage != "record" {
+                throw CLIError.usage("--section is only supported with view page record.")
+            }
+            state.view.navigate(to: resolvedPage)
+            if resolvedPage == "record" {
+                state.view.recordSection = section ?? state.view.recordSection ?? "capture"
+            }
         case "view fullscreen":
             let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: "full screen")
             let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)

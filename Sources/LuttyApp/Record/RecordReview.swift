@@ -96,6 +96,12 @@ struct RecordReviewSection: View {
                 LuttyValueRow("Marks", value: review.marks.map { RecordWorkspace.timeText($0.elapsed) }
                     .joined(separator: ", "))
             }
+            if review.totalCueCount > 0 {
+                LuttyValueRow("Cues", value: Self.cuesSummaryText(for: review))
+            }
+            if review.hasPointerLog {
+                LuttyValueRow("Pointer log", value: "Recorded (pointer.ndjson)")
+            }
             if let layout = review.layoutName { LuttyValueRow("Layout", value: layout) }
             ForEach(review.attachments) { attachment in attachmentRow(attachment) }
             if let error = record.reviewError {
@@ -159,6 +165,14 @@ struct RecordReviewSection: View {
         return parts.joined(separator: " · ")
     }
 
+    private static func cuesSummaryText(for review: RecordTakeSummary) -> String {
+        var parts: [String] = ["\(review.totalCueCount) total"]
+        if review.layoutCueCount > 0 { parts.append("\(review.layoutCueCount) layout/focus") }
+        if !review.marks.isEmpty { parts.append("\(review.marks.count) marks") }
+        if review.redoCueCount > 0 { parts.append("\(review.redoCueCount) redo") }
+        return parts.joined(separator: " · ")
+    }
+
     private static func symbol(_ kind: RecordStreamKind) -> String {
         switch kind {
         case .camera: "video"
@@ -169,14 +183,21 @@ struct RecordReviewSection: View {
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            LuttyIconButton(title: "Record Another Take", systemImage: "record.circle",
-                            detail: "Keep this setup and get ready for the next take.", prominent: true,
-                            showsTitle: true, action: record.recordAnotherTake)
-            // Composite (plan 80) is not built yet; the button shows where the take goes next.
             LuttyIconButton(title: "Continue in Composite", systemImage: "rectangle.3.group",
-                            detail: "Composite is coming soon. This take is saved with its sync and roles, ready "
-                                + "to open there.", showsTitle: true) {}
-                .disabled(true)
+                            detail: "Open this take in Composite with its sync, roles, layout, and cues already set.",
+                            prominent: true, showsTitle: true, action: record.continueInComposite)
+                .disabled(review.takeDirectory == nil || review.files.isEmpty)
+                .accessibilityIdentifier("lutty.record.review.continueComposite")
+            HStack(spacing: 8) {
+                LuttyIconButton(title: "Quick Export…", systemImage: "square.and.arrow.up",
+                                detail: "Export this composed take directly using its layout and cues.",
+                                showsTitle: true, action: record.quickExportReviewTake)
+                    .disabled(review.takeDirectory == nil || review.files.isEmpty || record.composite.isExporting)
+                    .accessibilityIdentifier("lutty.record.review.quickExport")
+                LuttyIconButton(title: "Record Another Take", systemImage: "record.circle",
+                                detail: "Keep this setup and get ready for the next take.",
+                                showsTitle: true, action: record.recordAnotherTake)
+            }
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Reveal in Finder", systemImage: "folder",
                                 detail: "Show this take’s folder in the session folder.", showsTitle: true,

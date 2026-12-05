@@ -33,6 +33,14 @@ enum AutomationCommands {
                 ] as [String: Any]
             }
         }
+        if workflow.hasCompositeSteps {
+            summary["compositeSteps"] = workflow.composite.map {
+                [
+                    "id": $0.id.uuidString,
+                    "title": $0.title,
+                ] as [String: Any]
+            }
+        }
         return summary
     }
 
@@ -102,6 +110,10 @@ enum AutomationCommands {
         init(workflow: AutomationWorkflow, library: [URL], allowingUnifyOnly: Bool = false,
              referenceGrade: (@Sendable (URL) -> Grade?)? = nil) throws {
             guard allowingUnifyOnly || !workflow.steps.isEmpty || workflow.hasAudioMatchSteps else {
+                if workflow.hasCompositeSteps && !workflow.hasUnifySteps {
+                    throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Composite steps. " +
+                        "Replay it with lutty-cli composite plan|frame|run --workflow.")
+                }
                 throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Unify steps. " +
                     "Replay it with lutty-cli unify plan|frame|run|recipe --workflow.")
             }

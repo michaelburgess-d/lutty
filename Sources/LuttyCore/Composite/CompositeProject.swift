@@ -1,0 +1,1325 @@
+import CoreGraphics
+import CoreMedia
+import Foundation
+
+/// Errors thrown while validating, encoding, decoding, or persisting a `CompositeProject`.
+public enum CompositeProjectError: LocalizedError, Equatable, Sendable {
+    case unsupportedVersion(found: Int, supported: ClosedRange<Int>)
+    case validationFailed(String)
+    case ioFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .unsupportedVersion(found, supported):
+            if found > supported.upperBound {
+                return "Composite project version \(found) requires a newer version of Lutty (supported: \(supported.lowerBound)...\(supported.upperBound))."
+            }
+            return "Composite project version \(found) is not supported (supported: \(supported.lowerBound)...\(supported.upperBound))."
+        case let .validationFailed(detail):
+            return "Invalid Composite project: \(detail)"
+        case let .ioFailed(detail):
+            return "Composite project I/O failed: \(detail)"
+        }
+    }
+}
+
+/// Semantic role of one input source in a `CompositeProject`.
+public enum CompositeSourceRole: String, Codable, CaseIterable, Hashable, Sendable {
+    case camera
+    case screen
+    case content
+    case background
+    case voice
+    case music
+
+    /// True for roles that provide visual frames to layout slots.
+    public var isVisual: Bool {
+        switch self {
+        case .camera, .screen, .content, .background:
+            return true
+        case .voice, .music:
+            return false
+        }
+    }
+
+    /// True for audio-only roles.
+    public var isAudioOnly: Bool {
+        switch self {
+        case .voice, .music:
+            return true
+        case .camera, .screen, .content, .background:
+            return false
+        }
+    }
+
+    /// True for primary content sources eligible for focus cycling (`screen`, `content`).
+    public var isFocusCandidate: Bool {
+        self == .screen || self == .content
+    }
+}
+
+/// One media file (video, still image, or audio) participating in a `CompositeProject`.
+public struct CompositeSource: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var path: String
+    public var role: CompositeSourceRole
+    public var label: String?
+    /// Master timeline timestamp in seconds where this source's local time `0` starts.
+    /// Positive offsets delay entry; negative offsets pre-roll the source before master `0`.
+    public var offsetSeconds: Double
+    /// Optional known duration of the source in seconds.
+    public var durationSeconds: Double?
+    public var isStillImage: Bool
+    public var hasAudio: Bool
+    /// When set, this source's audio duplicates the referenced source (for example `camera.mov`
+    /// duplicating `voice.wav`) so Composite never plays both simultaneously.
+    public var audioDuplicateOfSourceID: String?
+    /// Linear gain trim (`>= 0`, `1.0` is unity).
+    public var audioGain: Double
+    public var audioMuted: Bool
+    /// Optional explicit color input profile override (e.g. `.hlg`, `.pq`, `.display`).
+    public var inputProfile: InputProfile?
+    /// Optional path to a Stage 4 pointer-telemetry NDJSON sidecar associated with this source.
+    public var pointerLogPath: String?
+
+    public init(
+        id: String,
+        path: String,
+        role: CompositeSourceRole,
+        label: String? = nil,
+        offsetSeconds: Double = 0,
+        durationSeconds: Double? = nil,
+        isStillImage: Bool = false,
+        hasAudio: Bool = false,
+        audioDuplicateOfSourceID: String? = nil,
+        audioGain: Double = 1.0,
+        audioMuted: Bool = false,
+        inputProfile: InputProfile? = nil,
+        pointerLogPath: String? = nil
+    ) {
+        self.id = id
+        self.path = path
+        self.role = role
+        self.label = label
+        self.offsetSeconds = offsetSeconds
+        self.durationSeconds = durationSeconds
+        self.isStillImage = isStillImage
+        self.hasAudio = hasAudio
+        self.audioDuplicateOfSourceID = audioDuplicateOfSourceID
+        self.audioGain = audioGain
+        self.audioMuted = audioMuted
+        self.inputProfile = inputProfile
+        self.pointerLogPath = pointerLogPath
+    }
+
+    /// Resolves `path` into a standardized file `URL`, interpreting relative paths against `baseDirectory` when provided.
+    public func resolvedURL(relativeTo baseDirectory: URL? = nil) -> URL {
+        Self.resolveFilePath(path, relativeTo: baseDirectory)
+    }
+
+    /// Resolves `pointerLogPath` into a standardized file `URL` when present.
+    public func resolvedPointerLogURL(relativeTo baseDirectory: URL? = nil) -> URL? {
+        guard let pointerLogPath,
+              !pointerLogPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return Self.resolveFilePath(pointerLogPath, relativeTo: baseDirectory)
+    }
+
+    public static func resolveFilePath(_ rawPath: String, relativeTo baseDirectory: URL? = nil) -> URL {
+        if rawPath.hasPrefix("/") {
+            return URL(fileURLWithPath: rawPath).standardizedFileURL
+        }
+        if let baseDirectory {
+            return baseDirectory.appendingPathComponent(rawPath).standardizedFileURL
+        }
+        return URL(fileURLWithPath: rawPath).standardizedFileURL
+    }
+}
+
+/// Background styling for a Composite title card scene.
+public enum CompositeTitleCardBackground: Codable, Equatable, Hashable, Sendable {
+    case solid(hex: String)
+    case gradient(topHex: String, bottomHex: String)
+    case image(path: String)
+    case blurredSource(sourceID: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case hex
+        case topHex
+        case bottomHex
+        case path
+        case sourceID
+    }
+
+    private enum Kind: String, Codable {
+        case solid
+        case gradient
+        case image
+        case blurredSource = "blurred-source"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .solid:
+            self = .solid(hex: try container.decode(String.self, forKey: .hex))
+        case .gradient:
+            self = .gradient(
+                topHex: try container.decode(String.self, forKey: .topHex),
+                bottomHex: try container.decode(String.self, forKey: .bottomHex)
+            )
+        case .image:
+            self = .image(path: try container.decode(String.self, forKey: .path))
+        case .blurredSource:
+            self = .blurredSource(sourceID: try container.decode(String.self, forKey: .sourceID))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .solid(hex):
+            try container.encode(Kind.solid, forKey: .kind)
+            try container.encode(hex, forKey: .hex)
+        case let .gradient(topHex, bottomHex):
+            try container.encode(Kind.gradient, forKey: .kind)
+            try container.encode(topHex, forKey: .topHex)
+            try container.encode(bottomHex, forKey: .bottomHex)
+        case let .image(path):
+            try container.encode(Kind.image, forKey: .kind)
+            try container.encode(path, forKey: .path)
+        case let .blurredSource(sourceID):
+            try container.encode(Kind.blurredSource, forKey: .kind)
+            try container.encode(sourceID, forKey: .sourceID)
+        }
+    }
+}
+
+/// Templated title card fields rendered into a `"title-card"` scene, reusing `TextPreset` / `TextOverlay` styling and `TextTokens`.
+public struct CompositeTitleCard: Codable, Equatable, Hashable, Sendable {
+    public var title: String
+    public var subtitle: String?
+    public var speaker: String?
+    public var date: String?
+    public var background: CompositeTitleCardBackground
+    /// Optional `TextPreset.rawValue` (for example `"opening-title"`, `"editorial-title"`, `"chapter-title"`).
+    public var presetID: String?
+    /// Optional font override (PostScript or family name).
+    public var fontName: String?
+    /// Optional primary text color hex override (defaults to `"#FFFFFF"`).
+    public var textColorHex: String?
+    /// Optional secondary/subtitle text color hex override.
+    public var accentColorHex: String?
+    public var alignment: TextOverlay.Alignment
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        speaker: String? = nil,
+        date: String? = nil,
+        background: CompositeTitleCardBackground = .solid(hex: "#111318"),
+        presetID: String? = TextPreset.openingTitle.rawValue,
+        fontName: String? = nil,
+        textColorHex: String? = nil,
+        accentColorHex: String? = nil,
+        alignment: TextOverlay.Alignment = .center
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.speaker = speaker
+        self.date = date
+        self.background = background
+        self.presetID = presetID
+        self.fontName = fontName
+        self.textColorHex = textColorHex
+        self.accentColorHex = accentColorHex
+        self.alignment = alignment
+    }
+
+    /// Resolves `presetID` to a `TextPreset` when recognized.
+    public func resolvedPreset() -> TextPreset? {
+        presetID.flatMap(TextPreset.init(rawValue:))
+    }
+}
+
+/// Transition applied when entering a `CompositeScene`.
+public enum CompositeTransition: Codable, Equatable, Hashable, Sendable {
+    case cut
+    case crossfade(durationSeconds: Double)
+
+    /// Transition duration in seconds (`0` for `.cut`).
+    public var durationSeconds: Double {
+        switch self {
+        case .cut:
+            return 0
+        case let .crossfade(durationSeconds):
+            return durationSeconds
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case durationSeconds
+    }
+
+    private enum Kind: String, Codable {
+        case cut
+        case crossfade
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .cut:
+            self = .cut
+        case .crossfade:
+            let duration = try container.decode(Double.self, forKey: .durationSeconds)
+            guard duration.isFinite, duration >= 0 else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .durationSeconds,
+                    in: container,
+                    debugDescription: "CompositeTransition crossfade durationSeconds must be finite and non-negative."
+                )
+            }
+            self = .crossfade(durationSeconds: duration)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .cut:
+            try container.encode(Kind.cut, forKey: .kind)
+        case let .crossfade(durationSeconds):
+            try container.encode(Kind.crossfade, forKey: .kind)
+            try container.encode(durationSeconds, forKey: .durationSeconds)
+        }
+    }
+}
+
+/// One scene segment on the Composite master timeline: one layout, one source assignment,
+/// an optional focus crop region, an optional title card, and an incoming transition.
+public struct CompositeScene: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String?
+    public var startSeconds: Double
+    /// Explicit scene duration in seconds, or `nil` to run until the next scene or end of composition.
+    public var durationSeconds: Double?
+    public var layoutID: String
+    public var focusSourceID: String?
+    public var secondarySourceID: String?
+    /// Optional normalized top-left crop region within the focus source (Plan 80 line 96/177).
+    public var focusRegion: CompositeRect?
+    /// Optional per-scene customized layout overriding `layoutID`.
+    public var customLayout: CompositeLayout?
+    /// Optional title card rendered when `layoutID == "title-card"` or the layout contains a `.card` slot.
+    public var titleCard: CompositeTitleCard?
+    public var transitionIn: CompositeTransition
+
+    public init(
+        id: String,
+        name: String? = nil,
+        startSeconds: Double,
+        durationSeconds: Double? = nil,
+        layoutID: String = "presenter",
+        focusSourceID: String? = nil,
+        secondarySourceID: String? = nil,
+        focusRegion: CompositeRect? = nil,
+        customLayout: CompositeLayout? = nil,
+        titleCard: CompositeTitleCard? = nil,
+        transitionIn: CompositeTransition = .cut
+    ) {
+        self.id = id
+        self.name = name
+        self.startSeconds = startSeconds
+        self.durationSeconds = durationSeconds
+        self.layoutID = layoutID
+        self.focusSourceID = focusSourceID
+        self.secondarySourceID = secondarySourceID
+        self.focusRegion = focusRegion
+        self.customLayout = customLayout
+        self.titleCard = titleCard
+        self.transitionIn = transitionIn
+    }
+}
+
+/// Project-wide audio mixing, ducking, fade, and limiter settings for Composite.
+public struct CompositeAudioSettings: Codable, Equatable, Hashable, Sendable {
+    public var primaryVoiceSourceID: String?
+    public var sourceLevels: [String: Double]
+    public var sourceMuted: [String: Bool]
+    /// Music attenuation in decibels beneath the primary voice (`<= 0`, default `-12.0`).
+    public var musicDuckDB: Double
+    public var fadeInSeconds: Double
+    public var fadeOutSeconds: Double
+    /// Master true-peak limiter ceiling in dBTP (defaults to `AudioTruePeak.defaultCeilingDB`).
+    public var ceilingDB: Double
+
+    public init(
+        primaryVoiceSourceID: String? = nil,
+        sourceLevels: [String: Double] = [:],
+        sourceMuted: [String: Bool] = [:],
+        musicDuckDB: Double = -12.0,
+        fadeInSeconds: Double = 0.0,
+        fadeOutSeconds: Double = 0.0,
+        ceilingDB: Double = AudioTruePeak.defaultCeilingDB
+    ) {
+        self.primaryVoiceSourceID = primaryVoiceSourceID
+        self.sourceLevels = sourceLevels
+        self.sourceMuted = sourceMuted
+        self.musicDuckDB = musicDuckDB
+        self.fadeInSeconds = fadeInSeconds
+        self.fadeOutSeconds = fadeOutSeconds
+        self.ceilingDB = ceilingDB
+    }
+}
+
+/// Canvas, frame rate, container/codec delivery, end-of-source, and preview settings for Composite.
+public struct CompositeOutputSettings: Codable, Equatable, Hashable, Sendable {
+    public var width: Int
+    public var height: Int
+    public var frameRate: FrameRate
+    public var container: MediaFormats.VideoContainer
+    public var codec: MediaFormats.VideoCodec
+    public var dynamicRange: DynamicRange
+    public var videoBitrate: Int
+    public var audioCodec: CompositionDeliverySettings.AudioCodec
+    public var audioBitrate: Int
+    public var endPolicy: SourceEndPolicy
+    public var halfScalePreview: Bool
+
+    public init(
+        width: Int = 1920,
+        height: Int = 1080,
+        frameRate: FrameRate = .rate30,
+        container: MediaFormats.VideoContainer = .mp4,
+        codec: MediaFormats.VideoCodec = .h264,
+        dynamicRange: DynamicRange = .sdr,
+        videoBitrate: Int = 8_000_000,
+        audioCodec: CompositionDeliverySettings.AudioCodec = .aac,
+        audioBitrate: Int = 192_000,
+        endPolicy: SourceEndPolicy = .holdLastFrame,
+        halfScalePreview: Bool = false
+    ) {
+        self.width = width
+        self.height = height
+        self.frameRate = frameRate
+        self.container = container
+        self.codec = codec
+        self.dynamicRange = dynamicRange
+        self.videoBitrate = videoBitrate
+        self.audioCodec = audioCodec
+        self.audioBitrate = audioBitrate
+        self.endPolicy = endPolicy
+        self.halfScalePreview = halfScalePreview
+    }
+
+    public var canvasSize: CGSize {
+        CGSize(width: width, height: height)
+    }
+
+    public var deliverySettings: CompositionDeliverySettings {
+        CompositionDeliverySettings(
+            container: container,
+            codec: codec,
+            dynamicRange: dynamicRange,
+            videoBitrate: videoBitrate,
+            audioCodec: audioCodec,
+            audioBitrate: audioBitrate
+        )
+    }
+}
+
+/// A marked moment on the Composite master timeline (for example from a live Capture Mark cue).
+public struct CompositeMark: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var timeSeconds: Double
+    public var label: String?
+
+    public init(id: String, timeSeconds: Double, label: String? = nil) {
+        self.id = id
+        self.timeSeconds = timeSeconds
+        self.label = label
+    }
+}
+
+/// A redo-from-here marker on the Composite master timeline (Plan 82).
+public struct CompositeRedoMarker: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var timeSeconds: Double
+
+    public init(id: String, timeSeconds: Double) {
+        self.id = id
+        self.timeSeconds = timeSeconds
+    }
+}
+
+/// Saved multi-source Composite project document shared by Capture, Composite, Stream, and CLI.
+public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public static let currentVersion = 1
+    public static let supportedVersions = 1...currentVersion
+
+    public var version: Int
+    public var id: String
+    public var name: String
+    public var sources: [CompositeSource]
+    public var customLayouts: [CompositeLayout]
+    public var scenes: [CompositeScene]
+    public var audio: CompositeAudioSettings
+    public var output: CompositeOutputSettings
+    public var marks: [CompositeMark]
+    public var redoMarkers: [CompositeRedoMarker]
+    /// Optional Capture take directory path when imported from a Record session.
+    public var sourceSessionDirectory: String?
+
+    public init(
+        version: Int = CompositeProject.currentVersion,
+        id: String = UUID().uuidString,
+        name: String = "Untitled Composite",
+        sources: [CompositeSource] = [],
+        customLayouts: [CompositeLayout] = [],
+        scenes: [CompositeScene] = [],
+        audio: CompositeAudioSettings = CompositeAudioSettings(),
+        output: CompositeOutputSettings = CompositeOutputSettings(),
+        marks: [CompositeMark] = [],
+        redoMarkers: [CompositeRedoMarker] = [],
+        sourceSessionDirectory: String? = nil
+    ) {
+        self.version = version
+        self.id = id
+        self.name = name
+        self.sources = sources
+        self.customLayouts = customLayouts
+        self.scenes = scenes
+        self.audio = audio
+        self.output = output
+        self.marks = marks
+        self.redoMarkers = redoMarkers
+        self.sourceSessionDirectory = sourceSessionDirectory
+    }
+
+    // MARK: - Lookup Helpers
+
+    /// Looks up a layout by identifier, searching project `customLayouts` before `CompositeLayout.builtIn`.
+    public func layout(forID id: String) -> CompositeLayout? {
+        if let custom = customLayouts.first(where: { $0.id == id }) {
+            return custom
+        }
+        return CompositeLayout.builtIn(id: id)
+    }
+
+    /// Looks up a layout by shortcut number (`1...9`), checking `customLayouts` before `CompositeLayout.builtIn`.
+    public func layout(forNumber number: Int) -> CompositeLayout? {
+        if let custom = customLayouts.first(where: { $0.number == number }) {
+            return custom
+        }
+        return CompositeLayout.builtIn.first { $0.number == number }
+    }
+
+    /// Looks up a source by identifier.
+    public func source(forID id: String) -> CompositeSource? {
+        sources.first { $0.id == id }
+    }
+
+    /// Returns the active scene covering `timeSeconds`, or `nil` when `scenes` is empty or `timeSeconds` is invalid.
+    public func scene(at timeSeconds: Double) -> CompositeScene? {
+        guard timeSeconds.isFinite, timeSeconds >= 0, !scenes.isEmpty else { return nil }
+        let ordered = scenes.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.startSeconds != rhs.element.startSeconds {
+                    return lhs.element.startSeconds < rhs.element.startSeconds
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+
+        var active: CompositeScene?
+        for index in ordered.indices {
+            let candidate = ordered[index]
+            guard candidate.startSeconds <= timeSeconds else { break }
+            let nextStart = index + 1 < ordered.count ? ordered[index + 1].startSeconds : Double.infinity
+            let explicitEnd = candidate.durationSeconds.map { candidate.startSeconds + $0 } ?? Double.infinity
+            let effectiveEnd = min(nextStart, explicitEnd)
+            if timeSeconds < effectiveEnd || (index == ordered.count - 1 && candidate.durationSeconds == nil) {
+                active = candidate
+            } else {
+                active = nil
+            }
+        }
+        return active
+    }
+
+    // MARK: - Validation
+
+    /// Validates project schema version, identifiers, source references, layouts, scenes, audio, and output settings.
+    public func validate() throws {
+        guard Self.supportedVersions.contains(version) else {
+            throw CompositeProjectError.unsupportedVersion(found: version, supported: Self.supportedVersions)
+        }
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CompositeProjectError.validationFailed("Project id must not be empty.")
+        }
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CompositeProjectError.validationFailed("Project name must not be empty.")
+        }
+
+        var sourceIDs: Set<String> = []
+        for source in sources {
+            guard !source.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("CompositeSource id must not be empty.")
+            }
+            guard sourceIDs.insert(source.id).inserted else {
+                throw CompositeProjectError.validationFailed("Duplicate CompositeSource id '\(source.id)'.")
+            }
+            guard !source.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("Source '\(source.id)' path must not be empty.")
+            }
+            guard source.offsetSeconds.isFinite else {
+                throw CompositeProjectError.validationFailed("Source '\(source.id)' offsetSeconds must be finite.")
+            }
+            if let duration = source.durationSeconds {
+                guard duration.isFinite, duration >= 0 else {
+                    throw CompositeProjectError.validationFailed("Source '\(source.id)' durationSeconds must be finite and non-negative.")
+                }
+            }
+            guard source.audioGain.isFinite, source.audioGain >= 0 else {
+                throw CompositeProjectError.validationFailed("Source '\(source.id)' audioGain must be finite and non-negative.")
+            }
+        }
+
+        for source in sources {
+            if let duplicateID = source.audioDuplicateOfSourceID {
+                guard duplicateID != source.id else {
+                    throw CompositeProjectError.validationFailed("Source '\(source.id)' cannot mark itself as an audio duplicate.")
+                }
+                guard sourceIDs.contains(duplicateID) else {
+                    throw CompositeProjectError.validationFailed(
+                        "Source '\(source.id)' references missing audioDuplicateOfSourceID '\(duplicateID)'."
+                    )
+                }
+            }
+        }
+
+        var customLayoutIDs: Set<String> = []
+        for customLayout in customLayouts {
+            do {
+                try customLayout.validate()
+            } catch {
+                throw CompositeProjectError.validationFailed(error.localizedDescription)
+            }
+            guard customLayoutIDs.insert(customLayout.id).inserted else {
+                throw CompositeProjectError.validationFailed("Duplicate custom layout id '\(customLayout.id)'.")
+            }
+        }
+
+        var sceneIDs: Set<String> = []
+        var previousStart: Double?
+        for scene in scenes {
+            guard !scene.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("CompositeScene id must not be empty.")
+            }
+            guard sceneIDs.insert(scene.id).inserted else {
+                throw CompositeProjectError.validationFailed("Duplicate CompositeScene id '\(scene.id)'.")
+            }
+            guard scene.startSeconds.isFinite, scene.startSeconds >= 0 else {
+                throw CompositeProjectError.validationFailed(
+                    "Scene '\(scene.id)' startSeconds must be finite and non-negative."
+                )
+            }
+            if let previousStart, scene.startSeconds < previousStart {
+                throw CompositeProjectError.validationFailed(
+                    "Scenes must be ordered by non-decreasing startSeconds ('\(scene.id)' starts at \(scene.startSeconds) < \(previousStart))."
+                )
+            }
+            previousStart = scene.startSeconds
+
+            if let duration = scene.durationSeconds {
+                guard duration.isFinite, duration > 0 else {
+                    throw CompositeProjectError.validationFailed(
+                        "Scene '\(scene.id)' durationSeconds must be finite and positive."
+                    )
+                }
+            }
+            if let custom = scene.customLayout {
+                do {
+                    try custom.validate()
+                } catch {
+                    throw CompositeProjectError.validationFailed(
+                        "Scene '\(scene.id)' customLayout is invalid: \(error.localizedDescription)"
+                    )
+                }
+            } else if layout(forID: scene.layoutID) == nil {
+                throw CompositeProjectError.validationFailed(
+                    "Scene '\(scene.id)' references unknown layoutID '\(scene.layoutID)'."
+                )
+            }
+            if let focusID = scene.focusSourceID, !sourceIDs.contains(focusID) {
+                throw CompositeProjectError.validationFailed(
+                    "Scene '\(scene.id)' references unknown focusSourceID '\(focusID)'."
+                )
+            }
+            if let secondaryID = scene.secondarySourceID, !sourceIDs.contains(secondaryID) {
+                throw CompositeProjectError.validationFailed(
+                    "Scene '\(scene.id)' references unknown secondarySourceID '\(secondaryID)'."
+                )
+            }
+            if let region = scene.focusRegion {
+                guard region.x.isFinite, region.y.isFinite,
+                      region.width.isFinite, region.height.isFinite,
+                      region.x >= 0, region.y >= 0,
+                      region.width > 0, region.height > 0,
+                      region.x + region.width <= 1.0 + 1e-9,
+                      region.y + region.height <= 1.0 + 1e-9 else {
+                    throw CompositeProjectError.validationFailed(
+                        "Scene '\(scene.id)' focusRegion must be a non-empty normalized rectangle within 0...1."
+                    )
+                }
+            }
+            if case let .crossfade(duration) = scene.transitionIn {
+                guard duration.isFinite, duration >= 0 else {
+                    throw CompositeProjectError.validationFailed(
+                        "Scene '\(scene.id)' crossfade duration must be finite and non-negative."
+                    )
+                }
+            }
+            if let card = scene.titleCard,
+               case let .blurredSource(blurredID) = card.background,
+               !sourceIDs.contains(blurredID) {
+                throw CompositeProjectError.validationFailed(
+                    "Scene '\(scene.id)' titleCard references unknown blurredSource '\(blurredID)'."
+                )
+            }
+        }
+
+        // Audio settings
+        if let primaryID = audio.primaryVoiceSourceID, !sourceIDs.contains(primaryID) {
+            throw CompositeProjectError.validationFailed(
+                "Audio primaryVoiceSourceID '\(primaryID)' does not match any project source."
+            )
+        }
+        guard audio.musicDuckDB.isFinite, audio.musicDuckDB <= 0 else {
+            throw CompositeProjectError.validationFailed("Audio musicDuckDB must be finite and <= 0.")
+        }
+        guard audio.fadeInSeconds.isFinite, audio.fadeInSeconds >= 0 else {
+            throw CompositeProjectError.validationFailed("Audio fadeInSeconds must be finite and non-negative.")
+        }
+        guard audio.fadeOutSeconds.isFinite, audio.fadeOutSeconds >= 0 else {
+            throw CompositeProjectError.validationFailed("Audio fadeOutSeconds must be finite and non-negative.")
+        }
+        guard audio.ceilingDB.isFinite, audio.ceilingDB <= 0 else {
+            throw CompositeProjectError.validationFailed("Audio ceilingDB must be finite and <= 0.")
+        }
+        for (sourceID, level) in audio.sourceLevels {
+            guard level.isFinite, level >= 0 else {
+                throw CompositeProjectError.validationFailed(
+                    "Audio source level for '\(sourceID)' must be finite and non-negative."
+                )
+            }
+        }
+
+        // Output settings
+        guard output.width >= 2, output.height >= 2,
+              output.width.isMultiple(of: 2), output.height.isMultiple(of: 2) else {
+            throw CompositeProjectError.validationFailed(
+                "Output canvas dimensions (\(output.width)×\(output.height)) must be positive even integers."
+            )
+        }
+        guard output.container == .mp4 || output.container == .mov else {
+            throw CompositeProjectError.validationFailed("Composite output container must be mp4 or mov.")
+        }
+        guard output.codec.supports(output.container) else {
+            throw CompositeProjectError.validationFailed(
+                "Output codec '\(output.codec.rawValue)' is not supported in container '\(output.container.rawValue)'."
+            )
+        }
+        guard output.dynamicRange == .sdr || output.codec.isTenBit else {
+            throw CompositeProjectError.validationFailed("HLG Composite output requires HEVC 10-bit or ProRes.")
+        }
+        guard output.audioCodec != .pcm24 || output.container == .mov else {
+            throw CompositeProjectError.validationFailed("24-bit PCM audio requires the mov container.")
+        }
+        guard output.videoBitrate > 0, output.audioBitrate > 0 else {
+            throw CompositeProjectError.validationFailed("Output videoBitrate and audioBitrate must be positive.")
+        }
+
+        // Marks & Redo markers
+        var markIDs: Set<String> = []
+        for mark in marks {
+            guard !mark.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("CompositeMark id must not be empty.")
+            }
+            guard markIDs.insert(mark.id).inserted else {
+                throw CompositeProjectError.validationFailed("Duplicate CompositeMark id '\(mark.id)'.")
+            }
+            guard mark.timeSeconds.isFinite, mark.timeSeconds >= 0 else {
+                throw CompositeProjectError.validationFailed("CompositeMark '\(mark.id)' timeSeconds must be finite and non-negative.")
+            }
+        }
+
+        var redoIDs: Set<String> = []
+        for redo in redoMarkers {
+            guard !redo.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw CompositeProjectError.validationFailed("CompositeRedoMarker id must not be empty.")
+            }
+            guard redoIDs.insert(redo.id).inserted else {
+                throw CompositeProjectError.validationFailed("Duplicate CompositeRedoMarker id '\(redo.id)'.")
+            }
+            guard redo.timeSeconds.isFinite, redo.timeSeconds >= 0 else {
+                throw CompositeProjectError.validationFailed("CompositeRedoMarker '\(redo.id)' timeSeconds must be finite and non-negative.")
+            }
+        }
+    }
+
+    // MARK: - Persistence (Atomic JSON)
+
+    public func encodeJSON() throws -> Data {
+        try validate()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(self)
+        data.append(0x0A)
+        return data
+    }
+
+    public static func decodeJSON(_ data: Data) throws -> CompositeProject {
+        guard !data.isEmpty else {
+            throw CompositeProjectError.validationFailed("Composite project JSON is empty.")
+        }
+        let decoder = JSONDecoder()
+        let project: CompositeProject
+        do {
+            project = try decoder.decode(CompositeProject.self, from: data)
+        } catch let error as CompositeProjectError {
+            throw error
+        } catch {
+            throw CompositeProjectError.validationFailed("Could not decode Composite project: \(error.localizedDescription)")
+        }
+        try project.validate()
+        return project
+    }
+
+    public static func load(from url: URL) throws -> CompositeProject {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw CompositeProjectError.ioFailed("Could not read '\(url.path)': \(error.localizedDescription)")
+        }
+        return try decodeJSON(data)
+    }
+
+    /// Validates and atomically persists this project as pretty-printed JSON to `url`.
+    public func save(to url: URL) throws {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CompositeProjectError.ioFailed("Cannot overwrite directory at '\(url.path)'.")
+        }
+        let data = try encodeJSON()
+        let directory = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let tempURL = directory.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+            do {
+                try data.write(to: tempURL, options: .withoutOverwriting)
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
+            } catch {
+                try? FileManager.default.removeItem(at: tempURL)
+                throw error
+            }
+        } catch {
+            throw CompositeProjectError.ioFailed("Could not write '\(url.path)': \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Pure Deterministic Mutation Helpers
+
+    /// Returns a copy with `source` added (or replacing an existing source with the same `id`).
+    public func addingSource(_ source: CompositeSource) -> CompositeProject {
+        var copy = self
+        if let idx = copy.sources.firstIndex(where: { $0.id == source.id }) {
+            copy.sources[idx] = source
+        } else {
+            copy.sources.append(source)
+        }
+        return copy
+    }
+
+    /// Returns a copy with source `id` removed and all references in scenes, audio settings, and duplicates cleaned up.
+    public func removingSource(id: String) -> CompositeProject {
+        var copy = self
+        copy.sources.removeAll { $0.id == id }
+        for index in copy.sources.indices {
+            if copy.sources[index].audioDuplicateOfSourceID == id {
+                copy.sources[index].audioDuplicateOfSourceID = nil
+            }
+        }
+        for index in copy.scenes.indices {
+            if copy.scenes[index].focusSourceID == id {
+                copy.scenes[index].focusSourceID = nil
+            }
+            if copy.scenes[index].secondarySourceID == id {
+                copy.scenes[index].secondarySourceID = nil
+            }
+            if case let .blurredSource(blurredID) = copy.scenes[index].titleCard?.background,
+               blurredID == id {
+                copy.scenes[index].titleCard?.background = .solid(hex: "#111318")
+            }
+        }
+        if copy.audio.primaryVoiceSourceID == id {
+            copy.audio.primaryVoiceSourceID = nil
+        }
+        copy.audio.sourceLevels.removeValue(forKey: id)
+        copy.audio.sourceMuted.removeValue(forKey: id)
+        return copy
+    }
+
+    /// Inserts or updates a scene cut at `timeSeconds` switching to `layoutID` while preserving focus sources.
+    public func switchingLayout(
+        at timeSeconds: Double,
+        layoutID: String,
+        transitionIn: CompositeTransition = .cut,
+        sceneID: String? = nil
+    ) -> CompositeProject {
+        let t = timeSeconds.isFinite ? max(0, timeSeconds) : 0
+        var copy = self
+        copy.sortScenesInPlace()
+
+        let epsilon = 1e-6
+        if let existingIdx = copy.scenes.firstIndex(where: { abs($0.startSeconds - t) <= epsilon }) {
+            copy.scenes[existingIdx].layoutID = layoutID
+            copy.scenes[existingIdx].customLayout = nil
+            copy.scenes[existingIdx].transitionIn = transitionIn
+            if layoutID != "title-card" {
+                copy.scenes[existingIdx].titleCard = nil
+            }
+            return copy
+        }
+
+        let precedingIdx = copy.scenes.lastIndex(where: { $0.startSeconds < t })
+        let inheritedFocus = precedingIdx.flatMap { copy.scenes[$0].focusSourceID } ?? copy.defaultFocusSourceID()
+        let inheritedSecondary = precedingIdx.flatMap { copy.scenes[$0].secondarySourceID }
+            ?? copy.defaultSecondarySourceID(excluding: inheritedFocus)
+
+        if let precedingIdx, let prevDuration = copy.scenes[precedingIdx].durationSeconds {
+            let maxDuration = t - copy.scenes[precedingIdx].startSeconds
+            if prevDuration > maxDuration, maxDuration > 0 {
+                copy.scenes[precedingIdx].durationSeconds = maxDuration
+            }
+        }
+
+        let newScene = CompositeScene(
+            id: sceneID ?? copy.nextSceneID(),
+            startSeconds: t,
+            layoutID: layoutID,
+            focusSourceID: inheritedFocus,
+            secondarySourceID: inheritedSecondary,
+            transitionIn: transitionIn
+        )
+        copy.scenes.append(newScene)
+        copy.sortScenesInPlace()
+        return copy
+    }
+
+    /// Inserts or updates a scene cut at `timeSeconds` cycling focus to the next eligible focus source.
+    public func cyclingFocus(
+        at timeSeconds: Double,
+        sceneID: String? = nil
+    ) -> CompositeProject {
+        let t = timeSeconds.isFinite ? max(0, timeSeconds) : 0
+        let candidates = focusCandidateIDs()
+        guard !candidates.isEmpty else { return self }
+
+        var copy = self
+        copy.sortScenesInPlace()
+
+        let epsilon = 1e-6
+        let existingIdx = copy.scenes.firstIndex(where: { abs($0.startSeconds - t) <= epsilon })
+        let referenceScene: CompositeScene? = existingIdx.map { copy.scenes[$0] }
+            ?? copy.scenes.last(where: { $0.startSeconds < t })
+            ?? copy.scenes.first
+
+        let currentFocus = referenceScene?.focusSourceID
+        let nextFocus: String
+        if let currentFocus, let currentIndex = candidates.firstIndex(of: currentFocus) {
+            nextFocus = candidates[(currentIndex + 1) % candidates.count]
+        } else {
+            nextFocus = candidates[0]
+        }
+        let nextSecondary: String?
+        if candidates.count > 1, let nextIndex = candidates.firstIndex(of: nextFocus) {
+            nextSecondary = candidates[(nextIndex + 1) % candidates.count]
+        } else {
+            nextSecondary = nil
+        }
+
+        if let existingIdx {
+            copy.scenes[existingIdx].focusSourceID = nextFocus
+            copy.scenes[existingIdx].secondarySourceID = nextSecondary
+            return copy
+        }
+
+        let precedingIdx = copy.scenes.lastIndex(where: { $0.startSeconds < t })
+        if let precedingIdx, let prevDuration = copy.scenes[precedingIdx].durationSeconds {
+            let maxDuration = t - copy.scenes[precedingIdx].startSeconds
+            if prevDuration > maxDuration, maxDuration > 0 {
+                copy.scenes[precedingIdx].durationSeconds = maxDuration
+            }
+        }
+
+        let layoutID = referenceScene?.layoutID ?? "presenter"
+        let newScene = CompositeScene(
+            id: sceneID ?? copy.nextSceneID(),
+            startSeconds: t,
+            layoutID: layoutID,
+            focusSourceID: nextFocus,
+            secondarySourceID: nextSecondary,
+            transitionIn: .cut
+        )
+        copy.scenes.append(newScene)
+        copy.sortScenesInPlace()
+        return copy
+    }
+
+    /// Inserts a title-card scene at `timeSeconds` lasting `durationSeconds` without creating overlapping scenes.
+    ///
+    /// When `shiftTimeline` is `true`, all sources' `offsetSeconds` and all scenes, marks, and redo markers
+    /// at or after `timeSeconds` shift forward by `durationSeconds` (ideal for inserting an opening title card
+    /// before a recorded take). When `false`, existing scenes at or spanning `timeSeconds` split/shift cleanly
+    /// around `[timeSeconds, timeSeconds + durationSeconds)` without altering source offsets.
+    public func insertingTitleCard(
+        _ card: CompositeTitleCard,
+        at timeSeconds: Double = 0,
+        durationSeconds: Double = 3.0,
+        transitionIn: CompositeTransition = .cut,
+        sceneID: String? = nil,
+        shiftTimeline: Bool = false
+    ) -> CompositeProject {
+        let t = timeSeconds.isFinite ? max(0, timeSeconds) : 0
+        let duration = durationSeconds.isFinite && durationSeconds > 0 ? durationSeconds : 3.0
+        let cardEnd = t + duration
+        let epsilon = 1e-6
+
+        var copy = self
+        copy.sortScenesInPlace()
+
+        let hadScenes = !copy.scenes.isEmpty
+        let hasVisualSources = copy.sources.contains(where: \.role.isVisual)
+        let reservedSceneIDs: [String] = sceneID.map { [$0] } ?? []
+
+        if shiftTimeline {
+            for idx in copy.sources.indices {
+                if t <= epsilon || copy.sources[idx].offsetSeconds >= t - epsilon {
+                    copy.sources[idx].offsetSeconds += duration
+                }
+            }
+            for idx in copy.scenes.indices where copy.scenes[idx].startSeconds >= t - epsilon {
+                copy.scenes[idx].startSeconds += duration
+            }
+            for idx in copy.marks.indices where copy.marks[idx].timeSeconds >= t - epsilon {
+                copy.marks[idx].timeSeconds += duration
+            }
+            for idx in copy.redoMarkers.indices where copy.redoMarkers[idx].timeSeconds >= t - epsilon {
+                copy.redoMarkers[idx].timeSeconds += duration
+            }
+            // If a scene started strictly before `t` and spanned across `t`, split it around the card.
+            if let spanningIdx = copy.scenes.lastIndex(where: { $0.startSeconds < t - epsilon }) {
+                let spanning = copy.scenes[spanningIdx]
+                let oldDuration = spanning.durationSeconds
+                let firstPart = t - spanning.startSeconds
+                if oldDuration == nil || (spanning.startSeconds + oldDuration!) > t + epsilon {
+                    copy.scenes[spanningIdx].durationSeconds = firstPart
+                    let remainingDuration = oldDuration.map { max(0, $0 - firstPart) }
+                    if remainingDuration == nil || remainingDuration! > epsilon {
+                        var resume = spanning
+                        resume.id = copy.nextSceneID(avoiding: reservedSceneIDs)
+                        resume.startSeconds = cardEnd
+                        resume.durationSeconds = remainingDuration
+                        copy.scenes.append(resume)
+                    }
+                }
+            }
+        } else {
+            // Non-shifting insertion: trim/split any scene covering `t` and push any scene starting at `t` to `cardEnd`.
+            var updatedScenes: [CompositeScene] = []
+            for idx in copy.scenes.indices {
+                let existing = copy.scenes[idx]
+                let nextStart = idx + 1 < copy.scenes.count ? copy.scenes[idx + 1].startSeconds : Double.infinity
+                let existingEnd = existing.durationSeconds.map { existing.startSeconds + $0 } ?? nextStart
+
+                if abs(existing.startSeconds - t) <= epsilon {
+                    if existingEnd > cardEnd + epsilon {
+                        var moved = existing
+                        moved.startSeconds = cardEnd
+                        if let oldDur = existing.durationSeconds {
+                            moved.durationSeconds = max(epsilon, (existing.startSeconds + oldDur) - cardEnd)
+                        }
+                        updatedScenes.append(moved)
+                    }
+                } else if existing.startSeconds < t && existingEnd > t + epsilon {
+                    var before = existing
+                    before.durationSeconds = t - existing.startSeconds
+                    updatedScenes.append(before)
+                    if existingEnd > cardEnd + epsilon {
+                        var after = existing
+                        after.id = copy.nextSceneID(avoiding: updatedScenes.map(\.id) + reservedSceneIDs)
+                        after.startSeconds = cardEnd
+                        if let oldDur = existing.durationSeconds {
+                            after.durationSeconds = max(epsilon, (existing.startSeconds + oldDur) - cardEnd)
+                        }
+                        updatedScenes.append(after)
+                    }
+                } else if existing.startSeconds > t && existing.startSeconds < cardEnd - epsilon {
+                    // Scene starts inside the card window: keep tail if it extends past cardEnd.
+                    if existingEnd > cardEnd + epsilon {
+                        var trimmed = existing
+                        trimmed.startSeconds = cardEnd
+                        if let oldDur = existing.durationSeconds {
+                            trimmed.durationSeconds = max(epsilon, (existing.startSeconds + oldDur) - cardEnd)
+                        }
+                        updatedScenes.append(trimmed)
+                    }
+                } else {
+                    updatedScenes.append(existing)
+                }
+            }
+            copy.scenes = updatedScenes
+        }
+
+        if !hadScenes && hasVisualSources {
+            let defaultFocus = copy.defaultFocusSourceID()
+            let defaultSecondary = copy.defaultSecondarySourceID(excluding: defaultFocus)
+            let resumeScene = CompositeScene(
+                id: copy.nextSceneID(avoiding: reservedSceneIDs),
+                startSeconds: cardEnd,
+                layoutID: "presenter",
+                focusSourceID: defaultFocus,
+                secondarySourceID: defaultSecondary,
+                transitionIn: .cut
+            )
+            copy.scenes.append(resumeScene)
+        }
+
+        let cardScene = CompositeScene(
+            id: sceneID ?? copy.nextSceneID(),
+            name: card.title.isEmpty ? "Title Card" : card.title,
+            startSeconds: t,
+            durationSeconds: duration,
+            layoutID: "title-card",
+            focusSourceID: nil,
+            secondarySourceID: nil,
+            focusRegion: nil,
+            customLayout: nil,
+            titleCard: card,
+            transitionIn: transitionIn
+        )
+        copy.scenes.append(cardScene)
+        copy.sortScenesInPlace()
+        return copy
+    }
+
+    /// Cuts the composition back to the given redo marker (or the latest redo marker when `markerID == nil`),
+    /// discarding `[0, marker.timeSeconds)` by shifting all source offsets, scenes, marks, and later redo markers
+    /// earlier by `marker.timeSeconds` while keeping all sources in exact sync.
+    public func cuttingBackToRedoMarker(_ markerID: String? = nil) -> CompositeProject {
+        let targetMarker: CompositeRedoMarker?
+        if let markerID {
+            targetMarker = redoMarkers.first { $0.id == markerID }
+        } else {
+            targetMarker = redoMarkers.max(by: { $0.timeSeconds < $1.timeSeconds })
+        }
+        guard let marker = targetMarker else { return self }
+        let cutTime = max(0, marker.timeSeconds)
+
+        var copy = self
+        copy.sortScenesInPlace()
+
+        for idx in copy.sources.indices {
+            copy.sources[idx].offsetSeconds -= cutTime
+        }
+
+        let epsilon = 1e-6
+        var shiftedScenes: [CompositeScene] = []
+        if let activeAtCut = copy.scene(at: cutTime) {
+            var anchored = activeAtCut
+            if let oldDur = activeAtCut.durationSeconds {
+                let remaining = (activeAtCut.startSeconds + oldDur) - cutTime
+                if remaining > epsilon {
+                    anchored.durationSeconds = remaining
+                    anchored.startSeconds = 0
+                    shiftedScenes.append(anchored)
+                }
+            } else {
+                anchored.startSeconds = 0
+                shiftedScenes.append(anchored)
+            }
+        }
+        for scene in copy.scenes where scene.startSeconds > cutTime + epsilon {
+            var moved = scene
+            moved.startSeconds = max(0, scene.startSeconds - cutTime)
+            shiftedScenes.append(moved)
+        }
+        copy.scenes = shiftedScenes
+        copy.sortScenesInPlace()
+
+        copy.marks = copy.marks.compactMap { mark in
+            guard mark.timeSeconds >= cutTime - epsilon else { return nil }
+            var moved = mark
+            moved.timeSeconds = max(0, mark.timeSeconds - cutTime)
+            return moved
+        }
+
+        copy.redoMarkers = copy.redoMarkers.compactMap { redo in
+            guard redo.id != marker.id, redo.timeSeconds > cutTime + epsilon else { return nil }
+            var moved = redo
+            moved.timeSeconds = max(0, redo.timeSeconds - cutTime)
+            return moved
+        }
+
+        return copy
+    }
+
+    /// Converts project `marks` into `ClipMoments` anchored on the camera source's native timeline.
+    ///
+    /// Returns an empty `ClipMoments` when the project has no camera source or no marks within camera bounds.
+    public func cameraClipMoments(cameraDurationSeconds: Double? = nil) throws -> ClipMoments {
+        guard let camera = sources.first(where: { $0.role == .camera }) else {
+            return ClipMoments()
+        }
+        var clipMoments = ClipMoments()
+        guard !marks.isEmpty else { return clipMoments }
+
+        let inferredMaxMarkLocal = marks
+            .map { $0.timeSeconds - camera.offsetSeconds }
+            .filter { $0.isFinite && $0 >= 0 }
+            .max()
+        let resolvedDurationSeconds: Double
+        if let explicit = cameraDurationSeconds, explicit.isFinite, explicit > 0 {
+            resolvedDurationSeconds = explicit
+        } else if let stored = camera.durationSeconds, stored.isFinite, stored > 0 {
+            resolvedDurationSeconds = stored
+        } else if let maxLocal = inferredMaxMarkLocal {
+            resolvedDurationSeconds = max(maxLocal + 3.0, 1.0)
+        } else {
+            return clipMoments
+        }
+
+        let sourceDuration = TimelineEdits.roundedTime(resolvedDurationSeconds)
+        guard TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else {
+            return clipMoments
+        }
+
+        let lead = CMTime(value: 2, timescale: 1)
+        let trail = CMTime(value: 3, timescale: 1)
+
+        for mark in marks {
+            let localSeconds = mark.timeSeconds - camera.offsetSeconds
+            guard localSeconds.isFinite, localSeconds >= 0 else { continue }
+            let point = TimelineEdits.roundedTime(localSeconds)
+            guard TimelineTimeMath.isTimelineTime(point), point >= .zero, point < sourceDuration else {
+                continue
+            }
+            let start = point > lead ? (point - lead) : .zero
+            let rawEnd = TimelineTimeMath.add(point, trail)
+            let end = min(rawEnd, sourceDuration)
+            guard end > point else { continue }
+
+            let momentID = Self.deterministicMomentUUID(forMarkID: mark.id)
+            let moment = try Moment(
+                id: momentID,
+                sourceTime: point,
+                sourceStart: start,
+                sourceEnd: end,
+                origin: .user,
+                score: 1.0,
+                reasons: [.manual],
+                state: .kept,
+                label: mark.label
+            )
+            try clipMoments.upsert(moment)
+        }
+        return clipMoments
+    }
+
+    // MARK: - Internal Helpers
+
+    internal func focusCandidateIDs() -> [String] {
+        let screensAndContent = sources
+            .filter { $0.role == .screen || $0.role == .content }
+            .map(\.id)
+        if !screensAndContent.isEmpty {
+            return screensAndContent
+        }
+        return sources.filter { $0.role == .camera }.map(\.id)
+    }
+
+    internal func defaultFocusSourceID() -> String? {
+        if let screen = sources.first(where: { $0.role == .screen }) {
+            return screen.id
+        }
+        if let content = sources.first(where: { $0.role == .content }) {
+            return content.id
+        }
+        return sources.first(where: { $0.role == .camera })?.id
+    }
+
+    internal func defaultSecondarySourceID(excluding focusID: String?) -> String? {
+        let candidates = sources.filter { ($0.role == .content || $0.role == .screen) && $0.id != focusID }
+        return candidates.first?.id
+    }
+
+    private mutating func sortScenesInPlace() {
+        scenes = scenes.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.startSeconds != rhs.element.startSeconds {
+                    return lhs.element.startSeconds < rhs.element.startSeconds
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    private func nextSceneID(avoiding extra: [String] = []) -> String {
+        let existing = Set(scenes.map(\.id)).union(extra)
+        var counter = existing.count + 1
+        while existing.contains("scene-\(counter)") {
+            counter += 1
+        }
+        return "scene-\(counter)"
+    }
+
+    private static func deterministicMomentUUID(forMarkID markID: String) -> UUID {
+        if let parsed = UUID(uuidString: markID) {
+            return parsed
+        }
+        // FNV-1a 128-bit deterministic UUID from markID so repeated cameraClipMoments() calls are identical.
+        var h1: UInt64 = 0xcbf29ce484222325
+        var h2: UInt64 = 0x84222325cbf29ce4
+        for byte in markID.utf8 {
+            h1 ^= UInt64(byte)
+            h1 = h1 &* 0x100000001b3
+            h2 ^= UInt64(byte) &+ 0x9e
+            h2 = h2 &* 0x100000001b3
+        }
+        let b0 = UInt8(truncatingIfNeeded: h1 >> 56)
+        let b1 = UInt8(truncatingIfNeeded: h1 >> 48)
+        let b2 = UInt8(truncatingIfNeeded: h1 >> 40)
+        let b3 = UInt8(truncatingIfNeeded: h1 >> 32)
+        let b4 = UInt8(truncatingIfNeeded: h1 >> 24)
+        let b5 = UInt8(truncatingIfNeeded: h1 >> 16)
+        let b6 = (UInt8(truncatingIfNeeded: h1 >> 8) & 0x0F) | 0x50
+        let b7 = UInt8(truncatingIfNeeded: h1)
+        let b8 = (UInt8(truncatingIfNeeded: h2 >> 56) & 0x3F) | 0x80
+        let b9 = UInt8(truncatingIfNeeded: h2 >> 48)
+        let b10 = UInt8(truncatingIfNeeded: h2 >> 40)
+        let b11 = UInt8(truncatingIfNeeded: h2 >> 32)
+        let b12 = UInt8(truncatingIfNeeded: h2 >> 24)
+        let b13 = UInt8(truncatingIfNeeded: h2 >> 16)
+        let b14 = UInt8(truncatingIfNeeded: h2 >> 8)
+        let b15 = UInt8(truncatingIfNeeded: h2)
+        return UUID(uuid: (b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15))
+    }
+}

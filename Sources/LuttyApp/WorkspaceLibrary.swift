@@ -25,6 +25,7 @@ extension Workspace {
         snapshot = loaded
         customStyles = loaded.customStyles ?? []
         placeNames.load(from: loaded.placeNames)
+        restoreCompositeProjectsFromLibrary()
         var changed = loadLibraryMarks()
         recentFolders = Array(loaded.recentFolders.prefix(LuttySettings.shared.recentFoldersLimit).map { URL(fileURLWithPath: $0) })
         let moves = await Task.detached(priority: .utility) {

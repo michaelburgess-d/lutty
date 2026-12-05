@@ -62,6 +62,8 @@ install -m 755 "$binaries/Lutty" "$bundle/Contents/MacOS/Lutty"
 install -m 755 "$binaries/lutty-cli" "$output_dir/lutty-cli"
 /usr/bin/ditto "$model_bundle" "$bundle/Contents/Resources/Lutty_CRNNoise.bundle"
 /usr/bin/ditto "$model_bundle" "$output_dir/Lutty_CRNNoise.bundle"
+install -m 644 CHANGELOG.md "$bundle/Contents/Resources/CHANGELOG.md"
+install -m 644 CHANGELOG.md "$output_dir/CHANGELOG.md"
 bundled_samples="$bundle/Contents/Resources/Samples"
 rm -rf "$bundled_samples"
 mkdir -p "$bundled_samples/Looks" "$bundled_samples/Media" "$bundled_samples/Extra"
@@ -115,8 +117,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPhotoLibraryAddUsageDescription</key><string>Save the files you choose from Lutty’s export queue as new items in Photos.</string>
-    <key>NSCameraUsageDescription</key><string>Record camera footage in Lutty’s Capture workspace.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Record microphone audio in Lutty’s Capture workspace.</string>
+    <key>NSCameraUsageDescription</key><string>Record camera video and preview your layout in Lutty’s Record tab.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Record microphone audio in Lutty’s Record tab.</string>
 </dict>
 </plist>
 PLIST

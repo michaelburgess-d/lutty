@@ -109,6 +109,11 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
     public var screenCodec: RecordVideoCodecChoice
     public var screenFrameRate: Int
     public var screenFullRetina: Bool
+    /// Whether ScreenCaptureKit embeds the system cursor in `screen.mov` (defaults to `true`;
+    /// may be set `false` when recording a Stage 4 pointer log for crisp re-rendered cursors/zoom).
+    public var showsCursor: Bool
+    /// Whether live capture writes a Stage 4 pointer-position NDJSON sidecar (`pointer.ndjson`).
+    public var recordPointerLog: Bool
     public var backgroundPath: String?
     public var contentPaths: [String]
     public var copyAttachments: Bool
@@ -126,6 +131,8 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
         screenCodec: RecordVideoCodecChoice = .hevc,
         screenFrameRate: Int = 30,
         screenFullRetina: Bool = false,
+        showsCursor: Bool = true,
+        recordPointerLog: Bool = false,
         backgroundPath: String? = nil,
         contentPaths: [String] = [],
         copyAttachments: Bool = false,
@@ -143,12 +150,41 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
         self.screenCodec = screenCodec
         self.screenFrameRate = screenFrameRate
         self.screenFullRetina = screenFullRetina
+        self.showsCursor = showsCursor
+        self.recordPointerLog = recordPointerLog
         self.backgroundPath = backgroundPath
         self.contentPaths = contentPaths
         self.copyAttachments = copyAttachments
         self.layoutID = layoutID
         self.sessionsFolder = sessionsFolder
         self.name = name
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cameraDeviceID, microphoneDeviceID, screen, systemAudio, separateVoiceFile
+        case cameraCodec, screenCodec, screenFrameRate, screenFullRetina, showsCursor, recordPointerLog
+        case backgroundPath, contentPaths, copyAttachments, layoutID, sessionsFolder, name
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cameraDeviceID = try container.decodeIfPresent(String.self, forKey: .cameraDeviceID)
+        self.microphoneDeviceID = try container.decodeIfPresent(String.self, forKey: .microphoneDeviceID)
+        self.screen = try container.decodeIfPresent(RecordScreenChoice.self, forKey: .screen)
+        self.systemAudio = try container.decode(Bool.self, forKey: .systemAudio)
+        self.separateVoiceFile = try container.decode(Bool.self, forKey: .separateVoiceFile)
+        self.cameraCodec = try container.decode(RecordVideoCodecChoice.self, forKey: .cameraCodec)
+        self.screenCodec = try container.decode(RecordVideoCodecChoice.self, forKey: .screenCodec)
+        self.screenFrameRate = try container.decode(Int.self, forKey: .screenFrameRate)
+        self.screenFullRetina = try container.decode(Bool.self, forKey: .screenFullRetina)
+        self.showsCursor = try container.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? true
+        self.recordPointerLog = try container.decodeIfPresent(Bool.self, forKey: .recordPointerLog) ?? false
+        self.backgroundPath = try container.decodeIfPresent(String.self, forKey: .backgroundPath)
+        self.contentPaths = try container.decode([String].self, forKey: .contentPaths)
+        self.copyAttachments = try container.decode(Bool.self, forKey: .copyAttachments)
+        self.layoutID = try container.decode(String.self, forKey: .layoutID)
+        self.sessionsFolder = try container.decode(URL.self, forKey: .sessionsFolder)
+        self.name = try container.decode(String.self, forKey: .name)
     }
 }
 
@@ -480,7 +516,7 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                 target: screenChoice.captureTarget,
                 maxLongEdgePixels: settings.screenFullRetina ? nil : RecordPlanner.maxCappedScreenLongEdge,
                 frameRate: Double(settings.screenFrameRate),
-                showsCursor: true,
+                showsCursor: settings.showsCursor,
                 capturesSystemAudio: settings.systemAudio,
                 excludesCurrentProcessAudio: true,
                 audioSampleRate: RecordPlanner.audioSampleRate,
@@ -514,7 +550,8 @@ public struct RecordPlan: Codable, Equatable, Sendable {
             dropOldestVideoFramesWhenFull: true,
             layoutID: layoutID,
             attachments: attachments,
-            copyAttachments: settings.copyAttachments
+            copyAttachments: settings.copyAttachments,
+            pointerLogConfiguration: settings.recordPointerLog ? RecordPointerSamplingConfiguration() : nil
         )
     }
 }

@@ -614,10 +614,10 @@ struct LayoutPreferencesTests {
 
     @Test func resolvedLayoutTableCoversMediaMomentsAndPreferences() {
         let size = CGSize(width: 840, height: 700)
-        let pages = ["media", "looks", "record", "batch", "settings", "help", "unify", "generation", "automation"]
+        let pages = ["media", "looks", "record", "batch", "settings", "help", "updates", "unify", "generation", "automation"]
         let stagePages: Set<String> = [
             "media", "looks", "picture", "audio", "text", "export", "record", "batch", "generation", "automation",
-            "settings", "help",
+            "settings", "help", "updates",
         ]
         for page in pages {
             for media in PreviewMediaKind.allCases {

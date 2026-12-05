@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct RecordPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var record: RecordWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         switch record.section {
@@ -34,11 +35,7 @@ struct RecordPanel: View {
                                 revealed: record.needsPermission && record.phase == .idle) { permissions }
             }
         case .composite:
-            LuttyDisclosure("Composite", id: "record.composite", systemImage: "rectangle.3.group") {
-                note("Composite will arrange your camera, screen, background and content with layouts, switch "
-                     + "between them as scenes, and export one video. Takes recorded now are saved with their sync, ready "
-                     + "for it.")
-            }
+            CompositePanel(workspace: workspace, record: record, composite: record.composite)
         case .stream:
             LuttyDisclosure("Stream", id: "record.stream", systemImage: "dot.radiowaves.left.and.right") {
                 note("Stream will show your composition on a virtual display of a size you choose, to share into a "
@@ -78,6 +75,9 @@ struct RecordPanel: View {
                         + "folder in Save To.", symbol: "externaldrive.badge.exclamationmark", color: .yellow)
             }
             ForEach(record.faults) { fault in warning(fault.message, symbol: "exclamationmark.triangle", color: .yellow) }
+            if let hotKeyWarning = record.globalHotKeyWarning, record.phase == .recording {
+                warning(hotKeyWarning, symbol: "keyboard.badge.exclamationmark", color: .yellow)
+            }
             if let error = record.planError, record.phase == .idle {
                 warning(error, symbol: "exclamationmark.triangle", color: .yellow)
             }
@@ -232,7 +232,8 @@ struct RecordPanel: View {
                 if !targets.applications.isEmpty {
                     Section("Apps") {
                         ForEach(targets.applications, id: \.bundleIdentifier) { app in
-                            screenItem(.application(app.bundleIdentifier), app.name)
+                            let displayID = record.preferredDisplayID(forApplication: app.bundleIdentifier)
+                            screenItem(.application(app.bundleIdentifier, displayID: displayID), app.name)
                         }
                     }
                 }
@@ -270,7 +271,11 @@ struct RecordPanel: View {
         Button {
             record.screen = selection
         } label: {
-            if record.screen == selection { Label(title, systemImage: "checkmark") } else { Text(title) }
+            let isSelected: Bool = switch (record.screen, selection) {
+            case let (.application(a, _), .application(b, _)): a == b
+            default: record.screen == selection
+            }
+            if isSelected { Label(title, systemImage: "checkmark") } else { Text(title) }
         }
     }
 
@@ -281,8 +286,13 @@ struct RecordPanel: View {
         case .picker: return record.pickerScreenFilter?.displayName ?? "Selected Screen"
         case .display(let id): return targets?.display(withID: id)?.name ?? "Display \(id)"
         case .window(let id): return targets?.window(withID: id)?.displayName ?? "Window \(id)"
-        case .application(let bundle):
-            return targets?.application(bundleIdentifier: bundle)?.name ?? Self.applicationName(bundle)
+        case .application(let bundle, let displayID):
+            let appName = targets?.application(bundleIdentifier: bundle)?.name ?? Self.applicationName(bundle)
+            if let displayID, (targets?.displays.count ?? 0) > 1,
+               let displayName = targets?.display(withID: displayID)?.name {
+                return "\(appName) (\(displayName))"
+            }
+            return appName
         }
     }
 
@@ -427,6 +437,30 @@ struct RecordPanel: View {
                 .disabled(record.screen == .none)
                 .optionTooltip("Full Retina Size", detail: "Record the screen at its full pixel size. Off, it is capped "
                                + "at 4K on the long edge, which keeps files from a 5K display much smaller.")
+            Divider()
+            Toggle("Record pointer log", isOn: $record.recordPointerLog)
+                .disabled(record.screen == .none)
+                .optionTooltip("Record Pointer Log", detail: "Save pointer positions to pointer.ndjson alongside the take "
+                               + "at ~30 Hz without needing Accessibility permission.")
+            Toggle("Hide cursor in screen video", isOn: Binding(
+                get: { !record.showsCursor },
+                set: { record.showsCursor = !$0 }
+            ))
+                .disabled(record.screen == .none)
+                .optionTooltip("Hide Cursor", detail: "Exclude the system cursor from screen.mov, useful when logging "
+                               + "pointer positions for Composite.")
+            Toggle("Global cue keys (⌃⌥)", isOn: Binding(
+                get: { (settings.record.globalCues ?? RecordGlobalCueProfile()).enabled },
+                set: { enabled in
+                    var prefs = settings.record
+                    var profile = prefs.globalCues ?? RecordGlobalCueProfile()
+                    profile.enabled = enabled
+                    prefs.globalCues = profile
+                    settings.record = prefs
+                }
+            ))
+                .optionTooltip("Global Cue Keys", detail: "Use ⌃⌥ hot keys for layouts, focus, marks, redo, and stop "
+                               + "while recording, even in another app. Edit bindings in Settings › Keys.")
         }
         .disabled(record.phase != .idle)
     }

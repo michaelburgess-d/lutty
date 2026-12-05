@@ -28,7 +28,7 @@ PREFIXES = {
     "page.media": ("media.",), "page.looks": ("styles.", "styleLayers."), "page.picture": ("picture.",),
     "page.audio": ("audio.",), "page.text": ("text.",), "page.export": ("export.",), "page.unify": ("unify.",),
     "page.batch": ("batch.",), "page.generation": ("generation.",), "page.automation": ("workflows.",),
-    "page.help": ("help.",), "page.record": ("record.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),
+    "page.help": ("help.",), "page.updates": ("updates.",), "page.record": ("record.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),
     "settings.interface": ("settings.ui.",), "settings.editing": ("settings.editing.",),
     "settings.models": ("settings.models.",), "settings.ai": ("settings.ai.",),
 }
@@ -184,15 +184,22 @@ def registry(src, errors):
     path = src.file("LuttySectionRegistry.swift")
     text = src.files[path]
     entries = {}
+    dynamic = {}
 
     def add(ident, level, scope):
-        if ident in entries:
+        if ident in entries or ident in dynamic:
             errors.append(f"registry: {ident} is registered twice")
         entries[ident] = (level, scope)
 
     for found in re.finditer(r'\.(section|group)\(\s*"([^"]*)"\s*,\s*\.(page|settings)\(\.(\w+)\)', text):
         if "\\(" not in found.group(2):
             add(found.group(2), found.group(1), f"{found.group(3)}.{found.group(4)}")
+    for found in re.finditer(r'\.dynamicSection\(\s*prefix:\s*"([^"]*)"\s*,\s*\.(page|settings)\(\.(\w+)\)', text):
+        prefix = found.group(1)
+        scope = f"{found.group(2)}.{found.group(3)}"
+        if prefix in entries or prefix in dynamic:
+            errors.append(f"registry: {prefix} is registered twice")
+        dynamic[prefix] = ("section", scope)
     for found in re.finditer(r'([\w.]+)\.allCases\.map\s*\{\s*(?:LuttySectionEntry)?\.(section|group)\(\s*"([^"]*)"'
                              r'\s*,\s*\.(page|settings)\(\.(\w+)\)', text):
         template = found.group(3)
@@ -201,10 +208,10 @@ def registry(src, errors):
             continue
         for raw in src.enum_cases(found.group(1)):
             add(template.replace("\\($0.rawValue)", raw), found.group(2), f"{found.group(4)}.{found.group(5)}")
-    return entries
+    return entries, dynamic
 
 
-def expand(src, path, expr, where, errors):
+def expand(src, path, expr, where, dynamic_prefixes, errors):
     """The ids a disclosure's `id:` argument can take."""
     expr = expr.strip()
     literal = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', expr)
@@ -219,6 +226,9 @@ def expand(src, path, expr, where, errors):
     ident = literal.group(1)
     if "\\(" not in ident:
         return [ident]
+    for prefix in dynamic_prefixes:
+        if re.fullmatch(re.escape(prefix) + r"\\\([^)]+\)", ident):
+            return [prefix]
     for prefix, enum in COMPUTED.items():
         if re.fullmatch(re.escape(prefix) + r"\\\([^)]*\.rawValue\)", ident):
             return [prefix + raw for raw in src.enum_cases(enum)]
@@ -226,7 +236,7 @@ def expand(src, path, expr, where, errors):
     return []
 
 
-def disclosures(src, errors):
+def disclosures(src, dynamic_prefixes, errors):
     """Every `LuttyDisclosure(...)` in the app: {id: {levels}}."""
     used = {}
     for path, m in src.masked.items():
@@ -242,7 +252,7 @@ def disclosures(src, errors):
                 errors.append(f"{where}: disclosure without an id")
                 continue
             level = "group" if re.search(r"level:\s*\.group", args) else "section"
-            for value in expand(src, path, ident.group(1), where, errors):
+            for value in expand(src, path, ident.group(1), where, dynamic_prefixes, errors):
                 used.setdefault(value, set()).add((level, where))
     return used
 
@@ -324,15 +334,23 @@ def case_names(src, file, enum):
 
 def check(root):
     src, errors = Source(root), []
-    entries = registry(src, errors)
-    used = disclosures(src, errors)
+    entries, dynamic = registry(src, errors)
+    used = disclosures(src, list(dynamic.keys()), errors)
+    dynamic_used = set()
     for ident, uses in sorted(used.items()):
-        if ident not in entries:
+        if ident in entries:
+            for level, where in uses:
+                if level != entries[ident][0]:
+                    errors.append(f"{where}: {ident} is a {level} here but a {entries[ident][0]} in the registry")
+            continue
+        matched_prefix = next((prefix for prefix in dynamic if ident == prefix or ident.startswith(prefix)), None)
+        if matched_prefix is None:
             errors.append(f"{sorted(uses)[0][1]}: {ident} is not in LuttySectionRegistry")
             continue
+        dynamic_used.add(matched_prefix)
         for level, where in uses:
-            if level != entries[ident][0]:
-                errors.append(f"{where}: {ident} is a {level} here but a {entries[ident][0]} in the registry")
+            if level != dynamic[matched_prefix][0]:
+                errors.append(f"{where}: {ident} is a {level} here but a {dynamic[matched_prefix][0]} in the registry")
     for ident, (level, scope) in sorted(entries.items()):
         if ident not in used:
             errors.append(f"registry: {ident} is registered but no LuttyDisclosure uses it")
@@ -340,14 +358,22 @@ def check(root):
             errors.append(f"registry: scope {scope} has no prefix in this script")
         elif not ident.startswith(PREFIXES[scope]):
             errors.append(f"registry: {ident} does not belong to scope {scope}")
+    for prefix, (level, scope) in sorted(dynamic.items()):
+        if prefix not in dynamic_used:
+            errors.append(f"registry: dynamic prefix {prefix} is registered but no LuttyDisclosure uses it")
+        if scope not in PREFIXES:
+            errors.append(f"registry: scope {scope} has no prefix in this script")
+        elif not prefix.startswith(PREFIXES[scope]):
+            errors.append(f"registry: {prefix} does not belong to scope {scope}")
     scopes = [f"page.{c}" for c in case_names(src, "Page.swift", "Page") if c != "settings"]
     scopes += [f"settings.{c}" for c in case_names(src, "LuttySettingsPanel.swift", "SettingsSection")]
+    all_registered = list(entries.values()) + list(dynamic.values())
     for scope in scopes:
-        if not any(s == scope and lvl == "section" for lvl, s in entries.values()):
+        if not any(s == scope and lvl == "section" for lvl, s in all_registered):
             errors.append(f"registry: scope {scope} has no section")
     for path, owner, span, where in inspector_roots(src):
         walk(src, path, owner, span, where, errors, set())
-    return errors, len(entries), len(used)
+    return errors, len(entries) + len(dynamic), len(used)
 
 
 # MARK: Self-test
@@ -357,6 +383,9 @@ MUTATIONS = [
      "export.queue is not in LuttySectionRegistry"),
     ("an unused registry id", "LuttySectionRegistry.swift", '.section("help.tutorials", .page(.help)),',
      '.section("help.tutorials", .page(.help)), .section("help.unused", .page(.help)),', "help.unused is registered"),
+    ("a missing dynamic prefix in registry", "LuttySectionRegistry.swift",
+     '        .dynamicSection(prefix: "updates.release.", .page(.updates)),\n', "",
+     "updates.release.empty is not in LuttySectionRegistry"),
     ("a bare control in an inspector", "MediaPanel.swift", '    var body: some View {\n',
      '    var body: some View {\n        Text("Loose")\n', "is outside any section"),
     ("a bare control in a member", "AudioPanel.swift", '    private var cleanup: some View {\n',

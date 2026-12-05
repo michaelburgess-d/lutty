@@ -172,6 +172,8 @@ struct WorkspaceState: Codable {
 
     struct ViewState: Codable {
         var page = "media"
+        /// Active subtab when `page == "record"` (`capture`, `composite`, or `stream`).
+        var recordSection: String?
         var previewMode: PreviewMode?
         var previewGallery: PreviewGallery?
         /// The layout preferences the CLI reports and tests set. Absent means the defaults, with the selector the
@@ -184,7 +186,7 @@ struct WorkspaceState: Codable {
         var pan = [0.0, 0.0]
 
         private enum CodingKeys: String, CodingKey {
-            case page, previewMode, previewGallery, layout, multiPage, zoom, zoomMode, pan
+            case page, recordSection, previewMode, previewGallery, layout, multiPage, zoom, zoomMode, pan
         }
 
         init() {}
@@ -192,6 +194,7 @@ struct WorkspaceState: Codable {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             page = Self.page(named: try values.decode(String.self, forKey: .page))
+            recordSection = try values.decodeIfPresent(String.self, forKey: .recordSection)
             previewMode = try values.decodeIfPresent(PreviewMode.self, forKey: .previewMode)
             previewGallery = try values.decodeIfPresent(PreviewGallery.self, forKey: .previewGallery)
             // Layout is a preference: an unreadable value falls back to the defaults rather than failing the workspace.
@@ -204,9 +207,10 @@ struct WorkspaceState: Codable {
 
         static let editorPages = WorkspaceSurface.stagePages
         static let pages = WorkspaceSurface.allPages
+        static let recordSections = ["capture", "composite", "stream"]
         /// Other names `view page` and `ui screenshot --page` accept: Styles is `looks`, and the former Workflows
         /// page is now part of the Workflows page named `automation`.
-        static let pageAliases = ["styles": "looks", "workflows": "automation"]
+        static let pageAliases = ["styles": "looks", "workflows": "automation", "changelog": "updates"]
 
         static func page(named name: String) -> String { pageAliases[name] ?? name }
 

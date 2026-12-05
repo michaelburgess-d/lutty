@@ -158,11 +158,14 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("unify ") {
             return try await UnifyCommands.run(command, workspace: workspace)
         }
-        if command.command.id.hasPrefix("record ") || command.command.id == "composite layouts" {
+        if command.command.id.hasPrefix("record ") {
             return try await RecordCommands.run(command)
         }
         if command.command.id.hasPrefix("settings ") {
             return try SettingsCommands.run(command)
+        }
+        if command.command.id.hasPrefix("composite ") {
+            return try await CompositeCommands.run(command, workspace: workspace)
         }
         switch command.command.id {
         case "text presets":
@@ -232,6 +235,7 @@ struct LuttyCLI {
         case "export presets": return try json(Preset.all)
         case "export preset": return try json(Preset.named(command.arguments[0]))
         case "tutorial list", "tutorial show", "tutorial verify": return try TutorialCommands.run(command)
+        case "updates list", "updates show": return try UpdatesCommands.run(command)
         case "ui screenshot": return try await Screenshot.capture(command)
         case "ui action":
             let state: WorkspaceState? = if let workspace { try await WorkspaceLock.acquire(workspace).load() } else { nil }

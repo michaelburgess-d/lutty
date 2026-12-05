@@ -153,7 +153,14 @@ struct RecordControlStripView: View {
                     .help(fault.message)
                     .accessibilityLabel(fault.message)
             }
-            if !record.marks.isEmpty {
+            if record.cueCount > 0 {
+                let badge = record.lastCueFeedback.map { "\($0) (\(record.cueCount))" }
+                    ?? "\(record.cueCount) \(record.cueCount == 1 ? "cue" : "cues")"
+                Text(badge)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.accent)
+                    .lineLimit(1)
+            } else if !record.marks.isEmpty {
                 Text("\(record.marks.count) \(record.marks.count == 1 ? "mark" : "marks")")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)

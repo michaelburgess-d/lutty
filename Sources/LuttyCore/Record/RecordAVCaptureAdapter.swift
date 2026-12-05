@@ -17,6 +17,7 @@ public protocol RecordCaptureSampleSink: AnyObject, Sendable {
     func enableStandaloneMicrophone(_ config: RecordCaptureAudioConfig) async throws
     func appendCue(_ cue: RecordCue) async throws
     func updateAttachments(_ attachments: [RecordSessionAttachment]) async throws
+    func setPointerLogFileName(_ fileName: String?) async throws
     func interruptStream(
         _ kind: RecordStreamKind,
         reason: RecordInterruptionReason,
@@ -57,6 +58,8 @@ public extension RecordCaptureSampleSink {
     func appendCue(_ cue: RecordCue) async throws {}
 
     func updateAttachments(_ attachments: [RecordSessionAttachment]) async throws {}
+
+    func setPointerLogFileName(_ fileName: String?) async throws {}
 
     func interruptStream(
         _ kind: RecordStreamKind,

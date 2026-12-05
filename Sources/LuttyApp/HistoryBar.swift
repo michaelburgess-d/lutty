@@ -7,6 +7,8 @@ struct HistoryBar: View {
     /// The Unify reel when the tab's Undo and Redo act on it. The arrows then show and change the reel's history,
     /// as the Edit menu and keyboard do there; the history panel still lists the media's edits.
     var reel: UnifyWorkspace? = nil
+    /// The Composite project when Record › Composite's Undo and Redo are active.
+    var composite: CompositeWorkspace? = nil
     @Binding var showHistory: Bool
     let canReset: Bool
     let reset: () -> Void
@@ -42,6 +44,8 @@ struct HistoryBar: View {
             HStack(spacing: 2) {
                 if let reel {
                     ReelHistoryArrows(unify: reel, apply: { apply($0, nil, nil) }, open: open)
+                } else if let composite {
+                    CompositeHistoryArrows(composite: composite, apply: { apply($0, nil, nil) }, open: open)
                 } else {
                     arrow(.undo, icon: "arrow.uturn.backward")
                     arrow(.redo, icon: "arrow.uturn.forward")
@@ -196,6 +200,26 @@ private struct ReelHistoryArrows: View {
         let detail = canApply
             ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs. Hold to view edit history."
             : "No Unify change to \(direction.title.lowercased()). Hold to view edit history."
+        return HistoryArrow(direction: direction, icon: icon, canApply: canApply, detail: detail,
+                            apply: { apply(direction) }, open: { open(direction) })
+    }
+}
+
+/// The rail arrows in Record › Composite, following the Composite project's own history.
+private struct CompositeHistoryArrows: View {
+    @ObservedObject var composite: CompositeWorkspace
+    let apply: (EditDirection) -> Void
+    let open: (EditDirection) -> Void
+
+    var body: some View {
+        arrow(.undo, icon: "arrow.uturn.backward", canApply: composite.canUndo, title: composite.undoTitle)
+        arrow(.redo, icon: "arrow.uturn.forward", canApply: composite.canRedo, title: composite.redoTitle)
+    }
+
+    private func arrow(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Composite Change"). Hold to view edit history."
+            : "No Composite change to \(direction.title.lowercased()). Hold to view edit history."
         return HistoryArrow(direction: direction, icon: icon, canApply: canApply, detail: detail,
                             apply: { apply(direction) }, open: { open(direction) })
     }

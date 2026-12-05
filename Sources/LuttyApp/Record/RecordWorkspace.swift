@@ -6,6 +6,7 @@ import Darwin
 import LuttyCore
 import os
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Record tab's subtabs (plan 82). Capture records; Composite (plan 80) and Stream (plan 83) arrive later.
 enum RecordSection: String, CaseIterable, Identifiable {
@@ -32,7 +33,7 @@ enum RecordSection: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .capture: "Choose a camera, microphone and screen, then record them as separate, synced files."
-        case .composite: "Arrange your recordings with layouts, switch between them and export one video. Coming soon."
+        case .composite: "Arrange your recordings with layouts, switch between them, add title cards and export one video."
         case .stream: "Show your composition live in a video call. Coming soon."
         }
     }
@@ -62,7 +63,7 @@ enum RecordScreenSelection: Hashable {
     case picker
     case display(UInt32)
     case window(UInt32)
-    case application(String)
+    case application(String, displayID: UInt32? = nil)
 
     init(saved: String?) {
         guard let saved, let colon = saved.firstIndex(of: ":") else {
@@ -74,7 +75,16 @@ enum RecordScreenSelection: Hashable {
         switch kind {
         case "display": self = UInt32(value).map(Self.display) ?? .none
         case "window": self = UInt32(value).map(Self.window) ?? .none
-        case "app": self = value.isEmpty ? .none : .application(value)
+        case "app":
+            if value.isEmpty {
+                self = .none
+            } else if let at = value.lastIndex(of: "@"),
+                      let parsedDisplay = UInt32(value[value.index(after: at)...]) {
+                let bundle = String(value[..<at])
+                self = bundle.isEmpty ? .none : .application(bundle, displayID: parsedDisplay)
+            } else {
+                self = .application(value, displayID: nil)
+            }
         default: self = .none
         }
     }
@@ -84,7 +94,8 @@ enum RecordScreenSelection: Hashable {
         case .none, .picker: RecordPreferences.none
         case .display(let id): "display:\(id)"
         case .window(let id): "window:\(id)"
-        case .application(let bundle): "app:\(bundle)"
+        case .application(let bundle, let displayID):
+            if let displayID { "app:\(bundle)@\(displayID)" } else { "app:\(bundle)" }
         }
     }
 
@@ -93,7 +104,8 @@ enum RecordScreenSelection: Hashable {
         case .none, .picker: nil
         case .display(let id): .display(id: id)
         case .window(let id): .window(id: id)
-        case .application(let bundle): .application(bundleIdentifier: bundle)
+        case .application(let bundle, let displayID):
+            .application(bundleIdentifier: bundle, displayID: displayID)
         }
     }
 }
@@ -215,6 +227,10 @@ struct RecordTakeSummary: Equatable {
     let files: [RecordTakeFile]
     let duration: TimeInterval
     let marks: [RecordMark]
+    let totalCueCount: Int
+    let layoutCueCount: Int
+    let redoCueCount: Int
+    let hasPointerLog: Bool
     /// The layout saved with the take, by name.
     let layoutName: String?
     let attachments: [RecordTakeAttachment]
@@ -259,7 +275,17 @@ final class RecordWorkspace: ObservableObject {
     /// The Record tab's model once it exists, so quitting can ask about a recording without creating it.
     private(set) static weak var loaded: RecordWorkspace?
 
-    @Published var section = RecordSection.capture { didSet { refreshMonitors() } }
+    /// Shared Composite project and Route A playback/export engine (plan 80).
+    let composite: CompositeWorkspace
+
+    @Published var section = RecordSection.capture {
+        didSet {
+            if oldValue == .composite && section != .composite {
+                composite.pause()
+            }
+            refreshMonitors()
+        }
+    }
     @Published private(set) var phase = RecordPhase.idle { didSet { refreshMonitors() } }
 
     // MARK: Setup
@@ -291,11 +317,20 @@ final class RecordWorkspace: ObservableObject {
     @Published var screenCodec = RecordVideoCodecChoice.hevc { didSet { setupChanged(screenCodec != oldValue) } }
     @Published var screenFrameRate = 30 { didSet { setupChanged(screenFrameRate != oldValue) } }
     @Published var screenFullRetina = false { didSet { setupChanged(screenFullRetina != oldValue) } }
+    @Published var showsCursor = true { didSet { setupChanged(showsCursor != oldValue) } }
+    @Published var recordPointerLog = false { didSet { setupChanged(recordPointerLog != oldValue) } }
     @Published var background: URL? { didSet { setupChanged(background != oldValue) } }
     @Published var content1: URL? { didSet { setupChanged(content1 != oldValue) } }
     @Published var content2: URL? { didSet { setupChanged(content2 != oldValue) } }
     @Published var copyAttachments = false { didSet { setupChanged(copyAttachments != oldValue) } }
-    @Published var layoutID = "presenter" { didSet { setupChanged(layoutID != oldValue) } }
+    @Published var layoutID = "presenter" {
+        didSet {
+            if layoutID != oldValue {
+                composite.syncLayoutFromCapture(layoutID)
+            }
+            setupChanged(layoutID != oldValue)
+        }
+    }
     @Published var sessionsFolder: URL {
         didSet {
             let changed = sessionsFolder != oldValue
@@ -346,6 +381,9 @@ final class RecordWorkspace: ObservableObject {
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var faults: [RecordFault] = []
     @Published private(set) var marks: [RecordMark] = []
+    @Published private(set) var cueCount = 0
+    @Published private(set) var lastCueFeedback: String?
+    @Published private(set) var globalHotKeyWarning: String?
     @Published private(set) var startError: String?
     @Published private(set) var diskWarning: String?
     @Published private(set) var review: RecordTakeSummary?
@@ -470,6 +508,7 @@ final class RecordWorkspace: ObservableObject {
     private let authorizer = SystemRecordCapturePermissionAuthorizer()
     private let discovery = SystemRecordCaptureDeviceDiscovery()
     private let screenSharingPicker = RecordScreenSharingPickerController()
+    private let globalHotKeys = RecordGlobalHotKeys()
     private let cleanupStorage = CleanupStorage()
     private var coordinator: RecordLiveCaptureCoordinator?
     private var activePlan: RecordPlan?
@@ -499,6 +538,8 @@ final class RecordWorkspace: ObservableObject {
     init(jobs: BackgroundJobs) {
         self.jobs = jobs
         let saved = LuttySettings.shared.record
+        let initialLayout = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
+        self.composite = CompositeWorkspace(jobs: jobs, initialLayoutID: initialLayout)
         sessionsFolder = saved.sessionsFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? Self.defaultSessionsFolder
         name = saved.name ?? "Talk"
@@ -508,10 +549,18 @@ final class RecordWorkspace: ObservableObject {
         screenCodec = saved.screenCodec.flatMap(RecordVideoCodecChoice.init(rawValue:)) ?? .hevc
         screenFrameRate = saved.screenFrameRate == 60 ? 60 : 30
         screenFullRetina = saved.screenFullRetina ?? false
+        showsCursor = saved.showsCursor ?? true
+        recordPointerLog = saved.recordPointerLog ?? false
         copyAttachments = saved.copyAttachments ?? false
-        layoutID = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
+        layoutID = initialLayout
         screen = RecordScreenSelection(saved: saved.screen)
         Self.loaded = self
+        composite.onLayoutSynced = { [weak self] syncedLayoutID in
+            guard let self, self.phase == .idle,
+                  Self.layoutOptions.contains(where: { $0.id == syncedLayoutID }),
+                  self.layoutID != syncedLayoutID else { return }
+            self.layoutID = syncedLayoutID
+        }
         refreshPermissions()
         refreshDevices(saved: saved)
         loadingSetup = false
@@ -711,10 +760,13 @@ final class RecordWorkspace: ObservableObject {
             screenCodec: screenCodec.rawValue,
             screenFrameRate: screenFrameRate,
             screenFullRetina: screenFullRetina,
+            showsCursor: showsCursor,
+            recordPointerLog: recordPointerLog,
             copyAttachments: copyAttachments,
             layoutID: layoutID,
             sessionsFolder: sessionsFolder.path,
-            name: name)
+            name: name,
+            globalCues: LuttySettings.shared.record.globalCues)
     }
 
     private func setupChanged(_ changed: Bool) {
@@ -795,6 +847,8 @@ final class RecordWorkspace: ObservableObject {
             screenCodec: screenCodec,
             screenFrameRate: screenFrameRate,
             screenFullRetina: screenFullRetina,
+            showsCursor: showsCursor,
+            recordPointerLog: recordPointerLog,
             backgroundPath: background?.path,
             contentPaths: [content1, content2].compactMap { $0?.path },
             copyAttachments: copyAttachments,
@@ -1168,8 +1222,33 @@ final class RecordWorkspace: ObservableObject {
         case .none, .picker: true
         case .display(let id): targets?.display(withID: id) != nil
         case .window(let id): targets?.window(withID: id) != nil
-        case .application(let bundle): targets?.application(bundleIdentifier: bundle) != nil
+        case .application(let bundle, _): targets?.application(bundleIdentifier: bundle) != nil
         }
+    }
+
+    /// Resolves the preferred display ID for an application target from its active/largest visible window,
+    /// falling back to the main display when the targets list includes displays.
+    func preferredDisplayID(forApplication bundleIdentifier: String) -> UInt32? {
+        guard let targets = screenTargets else { return nil }
+        let matchingWindows = targets.windows.filter { $0.ownerBundleIdentifier == bundleIdentifier }
+        let primaryWindow = matchingWindows.first(where: \.isActive)
+            ?? matchingWindows.max(by: { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) })
+        if let window = primaryWindow, !window.frame.isEmpty {
+            let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
+            if let hosting = targets.displays.first(where: { !$0.frame.isEmpty && $0.frame.contains(center) }) {
+                return UInt32(hosting.displayID)
+            }
+            if let overlapping = targets.displays
+                .filter({ !$0.frame.isEmpty && $0.frame.intersects(window.frame) })
+                .max(by: { lhs, rhs in
+                    let la = lhs.frame.intersection(window.frame)
+                    let ra = rhs.frame.intersection(window.frame)
+                    return (la.width * la.height) < (ra.width * ra.height)
+                }) {
+                return UInt32(overlapping.displayID)
+            }
+        }
+        return (targets.displays.first(where: \.isMain) ?? targets.displays.first).map { UInt32($0.displayID) }
     }
 
     private func receiveScreenTargets(_ found: RecordScreenShareableTargets, resetMissing: Bool = true) {
@@ -1188,8 +1267,14 @@ final class RecordWorkspace: ObservableObject {
         // running reads as None.
         if resetMissing, phase == .idle || phase == .review, !Self.contains(screen, in: screenTargets) {
             screen = .none
-        } else if phase == .idle {
-            refreshPlan()
+        } else {
+            if case .application(let bundle, displayID: let id) = screen,
+               let id, screenTargets?.display(withID: id) == nil {
+                screen = .application(bundle, displayID: preferredDisplayID(forApplication: bundle))
+            }
+            if phase == .idle {
+                refreshPlan()
+            }
         }
     }
 
@@ -1478,6 +1563,8 @@ final class RecordWorkspace: ObservableObject {
         flowTask = nil
         cleanupStorage.setTask(nil, forKey: "flow")
         restoreExcludedWindows()
+        globalHotKeys.stop()
+        globalHotKeyWarning = nil
         phase = .idle
         refreshMonitors()
     }
@@ -1517,6 +1604,9 @@ final class RecordWorkspace: ObservableObject {
         phase = .starting
         faults = []
         marks = []
+        cueCount = 0
+        lastCueFeedback = nil
+        globalHotKeyWarning = nil
         diskWriteSamples = []
         observedBytesPerMinute = nil
         let usedPickerScreen = screen == .picker
@@ -1571,7 +1661,8 @@ final class RecordWorkspace: ObservableObject {
                     staticScreenHeartbeatInterval: baseConfiguration.staticScreenHeartbeatInterval,
                     layoutID: baseConfiguration.layoutID,
                     attachments: baseConfiguration.attachments,
-                    copyAttachments: baseConfiguration.copyAttachments
+                    copyAttachments: baseConfiguration.copyAttachments,
+                    pointerLogConfiguration: baseConfiguration.pointerLogConfiguration
                 )
             } else {
                 configuration = baseConfiguration
@@ -1581,7 +1672,9 @@ final class RecordWorkspace: ObservableObject {
                 excludeLuttyWindowsForPickerCapture()
             }
 
-            let coordinator = RecordLiveCaptureCoordinator()
+            let coordinator = RecordLiveCaptureCoordinator(
+                pointerSampler: configuration.pointerLogConfiguration != nil ? SystemRecordPointerSampler() : nil
+            )
             self.coordinator = coordinator
             let meterThrottle = RecordAudioMeterThrottle()
             try await coordinator.start(
@@ -1604,8 +1697,20 @@ final class RecordWorkspace: ObservableObject {
             lastDiskCheckHostNS = nowHostNS
             elapsed = 0
             marks = []
+            cueCount = 0
+            lastCueFeedback = nil
             phase = .recording
             beginSleepGuard()
+            let cueProfile = LuttySettings.shared.record.globalCues ?? RecordGlobalCueProfile()
+            globalHotKeys.start(profile: cueProfile) { [weak self] action in
+                self?.handleGlobalCue(action)
+            }
+            if !globalHotKeys.failedActions.isEmpty {
+                let names = globalHotKeys.failedActions.map(\.shortLabel).joined(separator: ", ")
+                globalHotKeyWarning = "Some global cue keys couldn’t be registered (already in use by another app): \(names)."
+            } else {
+                globalHotKeyWarning = nil
+            }
             let job = jobs.start("Recording \(plan.name)", kind: .recording, detail: "\(activeTakeTitle) · 0:00")
             jobs.setCancellation(job, label: "Stop") { [weak self] in
                 Task { @MainActor [weak self] in await self?.stopRecording() }
@@ -1616,6 +1721,8 @@ final class RecordWorkspace: ObservableObject {
             // A stream that failed while the take was starting may have left nothing recording.
             if !faults.isEmpty { await checkLiveStreams() }
         } catch {
+            globalHotKeys.stop()
+            globalHotKeyWarning = nil
             restoreExcludedWindows()
             coordinator = nil
             activePlan = nil
@@ -1649,6 +1756,8 @@ final class RecordWorkspace: ObservableObject {
             return
         }
         guard phase == .recording, let coordinator else { return }
+        globalHotKeys.stop()
+        globalHotKeyWarning = nil
         phase = .finalising
         ticker?.cancel()
         ticker = nil
@@ -1727,6 +1836,8 @@ final class RecordWorkspace: ObservableObject {
             await activeStop.value
         }
         reviewPlayer?.pause()
+        composite.pause()
+        globalHotKeys.stop()
     }
 
     private func currentElapsedSeconds() -> TimeInterval {
@@ -1754,12 +1865,51 @@ final class RecordWorkspace: ObservableObject {
                     markElapsed = self.currentElapsedSeconds()
                 }
                 self.marks.append(RecordMark(elapsed: markElapsed))
+                self.cueCount += 1
+                self.lastCueFeedback = "Mark"
                 AccessibilityNotification.Announcement("Mark \(self.marks.count)").post()
                 self.controls.refresh()
             } catch {
                 // A Mark pressed as the take stops has nothing to be saved in.
                 guard let self, self.coordinator === coordinator, self.phase == .recording else { return }
                 self.faults.append(RecordFault(stream: nil, message: "Lutty couldn’t save the mark: \(Self.describe(error))",
+                                               elapsed: self.currentElapsedSeconds()))
+                self.controls.refresh()
+            }
+        }
+    }
+
+    /// Handles a Stage 4 global recording cue triggered via Carbon `RegisterEventHotKey` while recording.
+    func handleGlobalCue(_ action: RecordCueAction) {
+        guard phase == .recording else { return }
+        if action == .stop {
+            Task { @MainActor [weak self] in
+                await self?.stopRecording()
+            }
+            return
+        }
+        guard let cueKind = action.cueKind else { return }
+        if case .mark = cueKind {
+            addMark()
+            return
+        }
+        guard let coordinator else { return }
+        Task { [weak self] in
+            do {
+                _ = try await coordinator.addCue(cueKind)
+                guard let self, self.coordinator === coordinator else { return }
+                self.cueCount += 1
+                self.lastCueFeedback = action.shortLabel
+                if case let .layout(number) = cueKind,
+                   let layout = CompositeLayout.builtIn.first(where: { $0.number == number }) {
+                    self.lastCueFeedback = "\(number). \(layout.name)"
+                }
+                AccessibilityNotification.Announcement("Cue: \(action.shortLabel)").post()
+                self.controls.refresh()
+            } catch {
+                guard let self, self.coordinator === coordinator, self.phase == .recording else { return }
+                self.faults.append(RecordFault(stream: nil,
+                                               message: "Lutty couldn’t save the cue: \(Self.describe(error))",
                                                elapsed: self.currentElapsedSeconds()))
                 self.controls.refresh()
             }
@@ -1967,6 +2117,18 @@ final class RecordWorkspace: ObservableObject {
                 return RecordMark(elapsed: Self.takeSeconds(cue.clockNanoseconds, clock: session.clock))
             }
         }
+        let allCues = session?.cues ?? []
+        let totalCues = max(allCues.count, cueCount)
+        let layoutCues = allCues.count(where: {
+            if case .layout = $0.kind { return true }
+            if case .focusNext = $0.kind { return true }
+            return false
+        })
+        let redoCues = allCues.count(where: {
+            if case .redoFromHere = $0.kind { return true }
+            return false
+        })
+        let hasPointerLog = session?.pointerLogFileName != nil
         let layoutName = session?.layoutID.map { id in Self.layoutOptions.first { $0.id == id }?.name ?? id }
         let attachments = (session?.attachments ?? []).map { attachment in
             let original = URL(fileURLWithPath: attachment.originalPath)
@@ -1986,8 +2148,9 @@ final class RecordWorkspace: ObservableObject {
         return RecordTakeSummary(
             name: session?.name ?? activePlan?.name ?? name, takeNumber: session?.takeNumber ?? activeTakeNumber,
             takeDirectory: directory, sessionFolder: folder, files: files, duration: duration,
-            marks: savedMarks ?? marks, layoutName: layoutName, attachments: attachments,
-            faults: faults, status: status,
+            marks: savedMarks ?? marks, totalCueCount: totalCues, layoutCueCount: layoutCues,
+            redoCueCount: redoCues, hasPointerLog: hasPointerLog, layoutName: layoutName,
+            attachments: attachments, faults: faults, status: status,
             problem: problem ?? session?.interruption.map(Self.interruptionText) ?? embeddedAudioProblem)
     }
 
@@ -2017,6 +2180,52 @@ final class RecordWorkspace: ObservableObject {
     func recordAnotherTake() {
         guard phase == .review, !discardingTake else { return }
         closeReview()
+    }
+
+    /// Hands the finished take directly into Record › Composite via `CompositeProject.fromSession(at:)`.
+    func continueInComposite() {
+        guard phase == .review, !discardingTake, let directory = review?.takeDirectory else { return }
+        reviewPlayer?.pause()
+        section = .composite
+        Task { @MainActor [weak self] in
+            await self?.composite.openFromSession(at: directory)
+        }
+    }
+
+    /// Exports the finished take directly as a composed video via `CompositeRender.export` and `BackgroundJobs`.
+    func quickExportReviewTake() {
+        guard phase == .review, !discardingTake, !composite.isExporting,
+              let review, let directory = review.takeDirectory else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.directoryURL = review.sessionFolder
+        panel.nameFieldStringValue = "\(RecordTakeNaming.sanitizedSessionName(review.name)) - \(review.title).mp4"
+        panel.message = "Quick export the composed take with its layout and cues."
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        reviewError = nil
+        let title = "Quick Export \(review.name) · \(review.title)"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let project = try await CompositeProject.fromSession(at: directory)
+                let probes = try await CompositeRender.probeSourceMetadata(for: project, baseDirectory: directory)
+                var durations: [String: CMTime] = [:]
+                for (id, probe) in probes {
+                    if let d = probe.duration { durations[id] = d }
+                }
+                let edits = self.composite.sourceEditsProvider?(project.sources) ?? [:]
+                let plan = try CompositePlanner.plan(project, sourceDurations: durations, sourceEdits: edits)
+                self.composite.exportVideo(
+                    to: destination,
+                    planOverride: plan,
+                    titleOverride: title,
+                    baseDirectoryOverride: directory
+                )
+            } catch {
+                self.reviewError = "Could not start Quick Export: \(Self.describe(error))"
+            }
+        }
     }
 
     func revealTake() {
