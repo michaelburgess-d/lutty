@@ -2602,6 +2602,122 @@ def export_quick(cli, root):
     resaved_state = json.loads(cli.workspace.read_text())["state"]
     assert "lastExport" not in resaved_state, resaved_state
 
+def record_cli(cli, root):
+    # 1. composite layouts returns all 9 built-in layouts without a workspace
+    layouts_res = cli.call("composite", "layouts", without_workspace=True)
+    layouts = layouts_res["layouts"]
+    assert len(layouts) == 9, layouts_res
+    assert [layout["id"] for layout in layouts] == [
+        "presenter", "presenter-thumbnail", "side-by-side", "screen",
+        "picture-in-picture", "camera", "camera-panel", "two-up", "title-card",
+    ], layouts
+    assert [layout["number"] for layout in layouts] == list(range(1, 10)), layouts
+
+    # 2. record devices returns JSON with expected top-level keys without a workspace or hardware assertions
+    devices = cli.call("record", "devices", without_workspace=True)
+    assert {"permissions", "cameras", "microphones", "screen"} <= set(devices.keys()), devices
+    assert isinstance(devices["cameras"], list), devices
+    assert isinstance(devices["microphones"], list), devices
+    assert isinstance(devices["screen"], dict) and "available" in devices["screen"], devices
+
+    # 3. record plan writes nothing to disk, reports files, estimate, and missing-attachment warnings
+    sessions_root = root / "record-sessions"
+    sessions_root.mkdir()
+    missing_bg = root / "missing-bg.mp4"
+    existing_slide = root / "slides.mp4"
+    existing_slide.write_bytes(b"placeholder")
+    missing_demo = root / "missing-demo.mov"
+    plan = cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--microphone", "mic-test",
+        "--display", "1",
+        "--system-audio",
+        "--voice-wav",
+        "--background", missing_bg,
+        "--content", f"{existing_slide},{missing_demo}",
+        "--layout", "presenter",
+        "--screen-fps", "60",
+        "--folder", sessions_root,
+        "--name", "CLI Demo",
+        without_workspace=True,
+    )
+    assert list(sessions_root.iterdir()) == [], "record plan must not write any files or directories"
+    file_names = [entry["fileName"] for entry in plan["files"]]
+    assert file_names == ["camera.mov", "screen.mov", "voice.wav"], plan
+    assert plan["estimatedBytesPerMinute"] > 0, plan
+    assert plan["nextTakeNumber"] == 1 and plan["takeFolderName"] == "Take 1", plan
+    assert any(str(missing_bg) in warning for warning in plan["warnings"]), plan["warnings"]
+    assert any(str(missing_demo) in warning for warning in plan["warnings"]), plan["warnings"]
+    attachments_by_path = {item["path"]: item for item in plan["attachments"]}
+    assert attachments_by_path[str(missing_bg)]["exists"] is False, plan["attachments"]
+    assert attachments_by_path[str(existing_slide)]["exists"] is True, plan["attachments"]
+    assert attachments_by_path[str(missing_demo)]["exists"] is False, plan["attachments"]
+
+    # record plan with no sources fails with E_USAGE
+    cli.call("record", "plan", "--folder", sessions_root, expected=("E_USAGE", 2), without_workspace=True)
+
+    # 4. record session show validates a synthetic take folder and rejects bad/missing folders
+    take_dir = root / "Synthetic 2026-12-04" / "Take 1"
+    take_dir.mkdir(parents=True)
+    voice_file = take_dir / "voice.wav"
+    voice_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVE")
+    manifest = {
+        "version": 1,
+        "id": str(uuid4()),
+        "name": "Synthetic",
+        "takeNumber": 1,
+        "createdAt": "2026-12-04T15:30:00Z",
+        "status": "completed",
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+            "endNanoseconds": 3000000000,
+        },
+        "streams": {
+            "microphone": {
+                "kind": "microphone",
+                "status": "completed",
+                "writerOutcome": "finalized",
+                "fileName": "voice.wav",
+                "container": "wav",
+                "isFragmented": False,
+                "timing": {
+                    "firstSampleNanoseconds": 1005000000,
+                    "lastSampleNanoseconds": 2995000000,
+                    "startOffsetNanoseconds": 5000000,
+                    "durationNanoseconds": 1990000000,
+                    "isVariableFrameRate": False,
+                },
+                "audio": {
+                    "content": "microphone",
+                    "codec": "pcm",
+                    "sampleRate": 48000,
+                    "channels": 1,
+                },
+                "sourceDevice": {
+                    "deviceID": "mic-1",
+                    "displayName": "Test Mic",
+                },
+            }
+        },
+    }
+    (take_dir / "session.json").write_text(json.dumps(manifest))
+
+    shown = cli.call("record", "session", "show", take_dir, without_workspace=True)
+    assert shown["validation"]["valid"] is True, shown
+    assert shown["validation"]["streamCount"] == 1, shown
+    assert shown["validation"]["allDeclaredFilesReadable"] is True, shown
+    assert shown["manifest"]["name"] == "Synthetic", shown
+    assert shown["manifest"]["takeNumber"] == 1, shown
+
+    # Missing or invalid folder fails with E_INVALID
+    cli.call("record", "session", "show", root / "does-not-exist", expected=("E_INVALID", 1), without_workspace=True)
+    bad_dir = root / "bad-take"
+    bad_dir.mkdir()
+    (bad_dir / "session.json").write_text("{not valid json")
+    cli.call("record", "session", "show", bad_dir, expected=("E_INVALID", 1), without_workspace=True)
+
 
 def cull(cli, root):
     import zlib
@@ -2805,7 +2921,7 @@ PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places, cli_parity, export_quick,
-             cull]
+             cull, record_cli]
 
 
 def main():

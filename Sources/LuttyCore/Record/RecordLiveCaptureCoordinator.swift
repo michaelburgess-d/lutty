@@ -55,7 +55,8 @@ public struct RecordLiveCaptureDriftSnapshot: Equatable, Sendable {
 }
 
 /// Configuration for a synchronized live multi-stream capture take (any non-empty subset of
-/// camera, microphone, screen video, and optional embedded system audio on one `RecordClock`).
+/// camera with optional embedded microphone audio, standalone microphone, and screen video
+/// with optional embedded system audio on one `RecordClock`).
 public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
     public let sessionDirectory: URL
     public let name: String
@@ -116,14 +117,21 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
 
 // MARK: - Live Multi-Stream Capture Coordinator
 
-/// Coordinates synchronized multi-stream live capture across camera, microphone, screen video,
-/// and embedded system audio on a single monotonic `RecordClock`.
+/// Coordinates synchronized multi-stream live capture across camera (with optional embedded
+/// microphone audio), standalone microphone, screen video, and embedded system audio on a single
+/// monotonic `RecordClock`.
 public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
     public enum State: Equatable, Sendable {
         case idle
         case recording
         case finished
         case cancelled
+    }
+
+    private struct CameraEmbeddedAudioContext: Sendable {
+        let backend: any RecordCaptureStreamBackend
+        let eventGate: CoordinatorEventGate
+        let trimTracker: CoordinatorCameraAudioTrimTracker
     }
 
     private struct StreamPipeline {
@@ -253,9 +261,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
             let validated = try Self.validateConfiguration(configuration)
 
             var requiredStreams: [RecordStreamKind] = []
-            if configuration.camera != nil { requiredStreams.append(.camera) }
-            if configuration.microphone != nil { requiredStreams.append(.microphone) }
-            if configuration.screen != nil { requiredStreams.append(.screen) }
+            if validated.effectiveCameraConfig != nil { requiredStreams.append(.camera) }
+            if validated.microphoneBackendConfig != nil { requiredStreams.append(.microphone) }
+            if validated.effectiveScreenConfig != nil { requiredStreams.append(.screen) }
 
             // Two-pass pre-setup permission gate across ALL configured streams BEFORE any backend factory,
             // SCShareableContent lookup, or take directory creation.
@@ -274,7 +282,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
             var createdSink: (any RecordCaptureSampleSink)?
 
             do {
-                if let cameraConfig = configuration.camera {
+                if let cameraConfig = validated.effectiveCameraConfig {
                     let backend = try self.avBackendFactory.makeCameraBackend(
                         deviceID: configuration.cameraDeviceID,
                         config: cameraConfig
@@ -282,7 +290,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     cameraBackend = backend
                     createdBackends.append((.camera, backend))
                 }
-                if let micConfig = configuration.microphone {
+                if let micConfig = validated.microphoneBackendConfig {
                     let backend = try self.avBackendFactory.makeMicrophoneBackend(
                         deviceID: configuration.microphoneDeviceID,
                         config: micConfig
@@ -356,7 +364,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     }
                 }
 
-                let resolvedCameraConfig = configuration.camera.map { config -> RecordCaptureVideoConfig in
+                let resolvedCameraConfig = validated.effectiveCameraConfig.map { config -> RecordCaptureVideoConfig in
                     let metadata = cameraBackend?.resolvedDeviceMetadata ?? config.sourceDevice
                     return RecordCaptureVideoConfig(
                         width: config.width,
@@ -475,6 +483,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                     trackSystemAudio: screenBackend != nil && resolvedScreenConfig?.embeddedAudio != nil
                 )
                 let maxObservedSampleNS = CoordinatorAtomicMaxInt64()
+                let cameraTrimTracker: CoordinatorCameraAudioTrimTracker? =
+                    (resolvedCameraConfig?.embeddedAudio != nil) ? CoordinatorCameraAudioTrimTracker() : nil
                 var pipelines: [StreamPipeline] = []
 
                 if let backend = cameraBackend,
@@ -487,6 +497,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         sink: sink,
                         operationTimeout: configuration.operationTimeout,
                         maxObservedSampleNS: maxObservedSampleNS,
+                        trimTracker: cameraTrimTracker,
                         driftTracker: driftStore.camera,
                         onStreamFault: onStreamFault
                     )
@@ -500,13 +511,26 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
 
                 if let backend = micBackend,
                    let stream = micStream,
-                   let eventGate = micGate,
-                   let micConfig = resolvedMicConfig {
+                   let eventGate = micGate {
+                    let cameraEmbeddedContext: CameraEmbeddedAudioContext?
+                    if resolvedCameraConfig?.embeddedAudio != nil,
+                       let camBackend = cameraBackend,
+                       let camGate = cameraGate,
+                       let camTrimTracker = cameraTrimTracker {
+                        cameraEmbeddedContext = CameraEmbeddedAudioContext(
+                            backend: camBackend,
+                            eventGate: camGate,
+                            trimTracker: camTrimTracker
+                        )
+                    } else {
+                        cameraEmbeddedContext = nil
+                    }
                     let consumer = Self.launchMicrophoneConsumer(
                         stream: stream,
                         eventGate: eventGate,
                         backend: backend,
-                        audioConfig: micConfig,
+                        standaloneAudioConfig: resolvedMicConfig,
+                        cameraEmbeddedContext: cameraEmbeddedContext,
                         sink: sink,
                         operationTimeout: configuration.operationTimeout,
                         maxAudioGapNanoseconds: validated.maxAudioGapNS,
@@ -753,10 +777,12 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         sink: any RecordCaptureSampleSink,
         operationTimeout: Duration,
         maxObservedSampleNS: CoordinatorAtomicMaxInt64,
+        trimTracker: CoordinatorCameraAudioTrimTracker?,
         driftTracker: LockedDriftTracker?,
         onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?
     ) -> Task<Void, Never> {
         Task<Void, Never> {
+            var recordedFirstVideo = false
             var lastHostNS: Int64?
             var lastHostTime: CMTime?
 
@@ -799,38 +825,46 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         ),
                         to: .camera
                     )
+                    if !recordedFirstVideo {
+                        recordedFirstVideo = true
+                        if let trimBound = trimTracker?.recordCameraFirstVideo(originNS: hostNS) {
+                            maxObservedSampleNS.record(trimBound)
+                        }
+                    }
                     lastHostNS = hostNS
                     lastHostTime = hostTime
                     maxObservedSampleNS.record(hostNS)
                 } catch {
                     eventGate.closeNormally()
-                    eventGate.markFaultStopInitiated()
-                    await handleStreamFault(
-                        kind: .camera,
-                        reason: .writerFailed,
-                        hostTime: hostTime,
-                        detail: error.localizedDescription,
-                        backend: backend,
-                        sink: sink,
-                        operationTimeout: operationTimeout,
-                        onStreamFault: onStreamFault
-                    )
+                    if eventGate.tryClaimFaultStop() {
+                        await handleStreamFault(
+                            kind: .camera,
+                            reason: .writerFailed,
+                            hostTime: hostTime,
+                            detail: error.localizedDescription,
+                            backend: backend,
+                            sink: sink,
+                            operationTimeout: operationTimeout,
+                            onStreamFault: onStreamFault
+                        )
+                    }
                     return
                 }
             }
 
             if !Task.isCancelled, let fault = eventGate.takePendingFault() {
-                eventGate.markFaultStopInitiated()
-                await handleStreamFault(
-                    kind: .camera,
-                    reason: fault.reason,
-                    hostTime: fault.hostTime,
-                    detail: fault.detail,
-                    backend: backend,
-                    sink: sink,
-                    operationTimeout: operationTimeout,
-                    onStreamFault: onStreamFault
-                )
+                if eventGate.tryClaimFaultStop() {
+                    await handleStreamFault(
+                        kind: .camera,
+                        reason: fault.reason,
+                        hostTime: fault.hostTime,
+                        detail: fault.detail,
+                        backend: backend,
+                        sink: sink,
+                        operationTimeout: operationTimeout,
+                        onStreamFault: onStreamFault
+                    )
+                }
             }
         }
     }
@@ -839,7 +873,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         stream: AsyncStream<RecordCaptureStreamEvent>,
         eventGate: CoordinatorEventGate,
         backend: any RecordCaptureStreamBackend,
-        audioConfig: RecordCaptureAudioConfig,
+        standaloneAudioConfig: RecordCaptureAudioConfig?,
+        cameraEmbeddedContext: CameraEmbeddedAudioContext?,
         sink: any RecordCaptureSampleSink,
         operationTimeout: Duration,
         maxAudioGapNanoseconds: Int64,
@@ -850,10 +885,13 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
     ) -> Task<Void, Never> {
         Task<Void, Never> {
             let maxSilenceChunkFrames: Int64 = 16_384
-            var firstHostNS: Int64?
-            var lastHostNS: Int64?
-            var writtenFrames: Int64 = 0
-            var processingFormat: AVAudioFormat?
+            var lastIncomingHostNS: Int64?
+            var lastIncomingHostTime: CMTime?
+            var wavFirstHostNS: Int64?
+            var wavLastHostNS: Int64?
+            var wavWrittenFrames: Int64 = 0
+            var wavProcessingFormat: AVAudioFormat?
+            var cameraEmbeddedActive = cameraEmbeddedContext != nil
 
             for await event in stream {
                 if Task.isCancelled { break }
@@ -878,174 +916,239 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 guard buffer.frameLength > 0 else { continue }
                 let incomingFrames = Int64(buffer.frameLength)
 
-                if let prevNS = lastHostNS, hostNS <= prevNS {
-                    continue
+                if let prevNS = lastIncomingHostNS, let prevTime = lastIncomingHostTime {
+                    if hostNS <= prevNS || CMTimeCompare(hostTime, prevTime) <= 0 {
+                        continue
+                    }
                 }
 
                 driftTracker?.record(sourceTime: presentationTime, hostTime: hostTime)
 
-                if let startNS = firstHostNS, let prevNS = lastHostNS, let format = processingFormat {
-                    do {
-                        let observedSpan = try RecordClock.offsetNanoseconds(from: startNS, to: hostNS)
-                        let nextDurationNS = try exactAudioDurationNanoseconds(
-                            frameCount: writtenFrames + incomingFrames,
-                            sampleRate: audioConfig.sampleRate
-                        )
-
-                        if observedSpan > nextDurationNS {
-                            let writtenDurationNS = try exactAudioDurationNanoseconds(
-                                frameCount: writtenFrames,
+                if let audioConfig = standaloneAudioConfig {
+                    if let startNS = wavFirstHostNS, let prevNS = wavLastHostNS, let format = wavProcessingFormat {
+                        do {
+                            let observedSpan = try RecordClock.offsetNanoseconds(from: startNS, to: hostNS)
+                            let nextDurationNS = try exactAudioDurationNanoseconds(
+                                frameCount: wavWrittenFrames + incomingFrames,
                                 sampleRate: audioConfig.sampleRate
                             )
-                            let gapDurationNS = try RecordClock.offsetNanoseconds(
-                                from: writtenDurationNS,
-                                to: observedSpan
-                            )
-                            let availableSpanNS = try RecordClock.offsetNanoseconds(from: prevNS, to: hostNS)
 
-                            guard gapDurationNS <= maxAudioGapNanoseconds, availableSpanNS >= 2 else {
-                                eventGate.closeNormally()
-                                eventGate.markFaultStopInitiated()
-                                let detail = "Audio gap (\(gapDurationNS) ns) exceeded maximum allowed gap (\(maxAudioGapNanoseconds) ns)."
+                            if observedSpan > nextDurationNS {
+                                let writtenDurationNS = try exactAudioDurationNanoseconds(
+                                    frameCount: wavWrittenFrames,
+                                    sampleRate: audioConfig.sampleRate
+                                )
+                                let gapDurationNS = try RecordClock.offsetNanoseconds(
+                                    from: writtenDurationNS,
+                                    to: observedSpan
+                                )
+                                let availableSpanNS = try RecordClock.offsetNanoseconds(from: prevNS, to: hostNS)
+
+                                guard gapDurationNS <= maxAudioGapNanoseconds, availableSpanNS >= 2 else {
+                                    eventGate.closeNormally()
+                                    if eventGate.tryClaimFaultStop() {
+                                        let detail = "Audio gap (\(gapDurationNS) ns) exceeded maximum allowed gap (\(maxAudioGapNanoseconds) ns)."
+                                        await handleStreamFault(
+                                            kind: .microphone,
+                                            reason: .captureError,
+                                            hostTime: hostTime,
+                                            detail: detail,
+                                            backend: backend,
+                                            sink: sink,
+                                            operationTimeout: operationTimeout,
+                                            onStreamFault: onStreamFault
+                                        )
+                                    }
+                                    return
+                                }
+
+                                var targetFramesBeforeIncoming = try ceilFrameCount(
+                                    forNanoseconds: observedSpan,
+                                    sampleRate: audioConfig.sampleRate
+                                )
+                                while (try exactAudioDurationNanoseconds(
+                                    frameCount: targetFramesBeforeIncoming + incomingFrames,
+                                    sampleRate: audioConfig.sampleRate
+                                )) < observedSpan {
+                                    targetFramesBeforeIncoming += 1
+                                }
+
+                                var remainingSilenceFrames = max(1, targetFramesBeforeIncoming - wavWrittenFrames)
+                                var chunkSizeLimit = maxSilenceChunkFrames
+                                let maxChunkCount = Int64(max(1, availableSpanNS - 1))
+                                let requiredChunks = (remainingSilenceFrames + chunkSizeLimit - 1) / chunkSizeLimit
+                                if requiredChunks > maxChunkCount {
+                                    chunkSizeLimit = (remainingSilenceFrames + maxChunkCount - 1) / maxChunkCount
+                                }
+
+                                var currentLastNS = prevNS
+                                var remainingChunks = (remainingSilenceFrames + chunkSizeLimit - 1) / chunkSizeLimit
+                                while remainingSilenceFrames > 0 {
+                                    let chunkFrames = min(remainingSilenceFrames, chunkSizeLimit)
+                                    guard let frameCount = AVAudioFrameCount(exactly: chunkFrames),
+                                          let silenceBuffer = makeSilenceBuffer(format: format, frameCount: frameCount) else {
+                                        throw RecordCaptureAdapterError.invalidState(
+                                            "Failed to allocate PCM silence buffer (\(chunkFrames) frames)."
+                                        )
+                                    }
+                                    let prevDurationNS = try exactAudioDurationNanoseconds(
+                                        frameCount: wavWrittenFrames,
+                                        sampleRate: audioConfig.sampleRate
+                                    )
+                                    let idealSilenceNS = try RecordClock.addNanoseconds(startNS, prevDurationNS)
+                                    let minSilenceNS = try RecordClock.addNanoseconds(currentLastNS, 1)
+                                    let maxSilenceNS = try RecordClock.offsetNanoseconds(from: remainingChunks, to: hostNS)
+                                    let silenceNS = min(maxSilenceNS, max(minSilenceNS, idealSilenceNS))
+                                    let silenceSpan = try RecordClock.offsetNanoseconds(from: startNS, to: silenceNS)
+                                    let chunkEndDurationNS = try exactAudioDurationNanoseconds(
+                                        frameCount: wavWrittenFrames + chunkFrames,
+                                        sampleRate: audioConfig.sampleRate
+                                    )
+                                    guard silenceNS > currentLastNS,
+                                          silenceNS < hostNS,
+                                          chunkEndDurationNS >= silenceSpan else {
+                                        throw RecordCaptureAdapterError.invalidTimestamp(
+                                            "Unable to align silence fill timestamp for audio gap."
+                                        )
+                                    }
+                                    let silencePTS = CMTime(
+                                        value: silenceNS,
+                                        timescale: CMTimeScale(RecordClock.nanosecondsPerSecond)
+                                    )
+                                    try await sink.appendAudio(
+                                        RecordCaptureAudioSample(buffer: silenceBuffer, presentationTime: silencePTS)
+                                    )
+                                    wavWrittenFrames += chunkFrames
+                                    currentLastNS = silenceNS
+                                    wavLastHostNS = silenceNS
+                                    maxObservedSampleNS.record(silenceNS)
+                                    remainingSilenceFrames -= chunkFrames
+                                    remainingChunks -= 1
+                                }
+                            }
+
+                            try await sink.appendAudio(
+                                RecordCaptureAudioSample(buffer: buffer, presentationTime: hostTime)
+                            )
+                            wavWrittenFrames += incomingFrames
+                            wavLastHostNS = hostNS
+                            maxObservedSampleNS.record(hostNS)
+                        } catch {
+                            eventGate.closeNormally()
+                            if eventGate.tryClaimFaultStop() {
                                 await handleStreamFault(
                                     kind: .microphone,
-                                    reason: .captureError,
+                                    reason: .writerFailed,
                                     hostTime: hostTime,
-                                    detail: detail,
+                                    detail: error.localizedDescription,
                                     backend: backend,
                                     sink: sink,
                                     operationTimeout: operationTimeout,
                                     onStreamFault: onStreamFault
                                 )
-                                return
                             }
-
-                            var targetFramesBeforeIncoming = try ceilFrameCount(
-                                forNanoseconds: observedSpan,
-                                sampleRate: audioConfig.sampleRate
-                            )
-                            while (try exactAudioDurationNanoseconds(
-                                frameCount: targetFramesBeforeIncoming + incomingFrames,
-                                sampleRate: audioConfig.sampleRate
-                            )) < observedSpan {
-                                targetFramesBeforeIncoming += 1
-                            }
-
-                            var remainingSilenceFrames = max(1, targetFramesBeforeIncoming - writtenFrames)
-                            var chunkSizeLimit = maxSilenceChunkFrames
-                            let maxChunkCount = Int64(max(1, availableSpanNS - 1))
-                            let requiredChunks = (remainingSilenceFrames + chunkSizeLimit - 1) / chunkSizeLimit
-                            if requiredChunks > maxChunkCount {
-                                chunkSizeLimit = (remainingSilenceFrames + maxChunkCount - 1) / maxChunkCount
-                            }
-
-                            var currentLastNS = prevNS
-                            var remainingChunks = (remainingSilenceFrames + chunkSizeLimit - 1) / chunkSizeLimit
-                            while remainingSilenceFrames > 0 {
-                                let chunkFrames = min(remainingSilenceFrames, chunkSizeLimit)
-                                guard let frameCount = AVAudioFrameCount(exactly: chunkFrames),
-                                      let silenceBuffer = makeSilenceBuffer(format: format, frameCount: frameCount) else {
-                                    throw RecordCaptureAdapterError.invalidState(
-                                        "Failed to allocate PCM silence buffer (\(chunkFrames) frames)."
-                                    )
-                                }
-                                let prevDurationNS = try exactAudioDurationNanoseconds(
-                                    frameCount: writtenFrames,
-                                    sampleRate: audioConfig.sampleRate
-                                )
-                                let idealSilenceNS = try RecordClock.addNanoseconds(startNS, prevDurationNS)
-                                let minSilenceNS = try RecordClock.addNanoseconds(currentLastNS, 1)
-                                let maxSilenceNS = try RecordClock.offsetNanoseconds(from: remainingChunks, to: hostNS)
-                                let silenceNS = min(maxSilenceNS, max(minSilenceNS, idealSilenceNS))
-                                let silenceSpan = try RecordClock.offsetNanoseconds(from: startNS, to: silenceNS)
-                                let chunkEndDurationNS = try exactAudioDurationNanoseconds(
-                                    frameCount: writtenFrames + chunkFrames,
-                                    sampleRate: audioConfig.sampleRate
-                                )
-                                guard silenceNS > currentLastNS,
-                                      silenceNS < hostNS,
-                                      chunkEndDurationNS >= silenceSpan else {
-                                    throw RecordCaptureAdapterError.invalidTimestamp(
-                                        "Unable to align silence fill timestamp for audio gap."
-                                    )
-                                }
-                                let silencePTS = CMTime(
-                                    value: silenceNS,
-                                    timescale: CMTimeScale(RecordClock.nanosecondsPerSecond)
-                                )
-                                try await sink.appendAudio(
-                                    RecordCaptureAudioSample(buffer: silenceBuffer, presentationTime: silencePTS)
-                                )
-                                writtenFrames += chunkFrames
-                                currentLastNS = silenceNS
-                                lastHostNS = silenceNS
-                                maxObservedSampleNS.record(silenceNS)
-                                remainingSilenceFrames -= chunkFrames
-                                remainingChunks -= 1
-                            }
+                            return
                         }
-
-                        try await sink.appendAudio(
-                            RecordCaptureAudioSample(buffer: buffer, presentationTime: hostTime)
-                        )
-                        writtenFrames += incomingFrames
-                        lastHostNS = hostNS
-                        maxObservedSampleNS.record(hostNS)
-                    } catch {
-                        eventGate.closeNormally()
-                        eventGate.markFaultStopInitiated()
-                        await handleStreamFault(
-                            kind: .microphone,
-                            reason: .writerFailed,
-                            hostTime: hostTime,
-                            detail: error.localizedDescription,
-                            backend: backend,
-                            sink: sink,
-                            operationTimeout: operationTimeout,
-                            onStreamFault: onStreamFault
-                        )
-                        return
-                    }
-                } else {
-                    do {
-                        try await sink.appendAudio(
-                            RecordCaptureAudioSample(buffer: buffer, presentationTime: hostTime)
-                        )
-                        firstHostNS = hostNS
-                        lastHostNS = hostNS
-                        writtenFrames = incomingFrames
-                        processingFormat = buffer.format
-                        maxObservedSampleNS.record(hostNS)
-                    } catch {
-                        eventGate.closeNormally()
-                        eventGate.markFaultStopInitiated()
-                        await handleStreamFault(
-                            kind: .microphone,
-                            reason: .writerFailed,
-                            hostTime: hostTime,
-                            detail: error.localizedDescription,
-                            backend: backend,
-                            sink: sink,
-                            operationTimeout: operationTimeout,
-                            onStreamFault: onStreamFault
-                        )
-                        return
+                    } else {
+                        do {
+                            try await sink.appendAudio(
+                                RecordCaptureAudioSample(buffer: buffer, presentationTime: hostTime)
+                            )
+                            wavFirstHostNS = hostNS
+                            wavLastHostNS = hostNS
+                            wavWrittenFrames = incomingFrames
+                            wavProcessingFormat = buffer.format
+                            maxObservedSampleNS.record(hostNS)
+                        } catch {
+                            eventGate.closeNormally()
+                            if eventGate.tryClaimFaultStop() {
+                                await handleStreamFault(
+                                    kind: .microphone,
+                                    reason: .writerFailed,
+                                    hostTime: hostTime,
+                                    detail: error.localizedDescription,
+                                    backend: backend,
+                                    sink: sink,
+                                    operationTimeout: operationTimeout,
+                                    onStreamFault: onStreamFault
+                                )
+                            }
+                            return
+                        }
                     }
                 }
+
+                if cameraEmbeddedActive, let cameraCtx = cameraEmbeddedContext {
+                    do {
+                        try await sink.appendEmbeddedAudio(
+                            RecordCaptureAudioSample(buffer: buffer, presentationTime: hostTime),
+                            to: .camera
+                        )
+                        maxObservedSampleNS.record(hostNS)
+                        let sampleRate = buffer.format.sampleRate
+                        if sampleRate.isFinite, sampleRate > 0 {
+                            let oneFrameNS = max(
+                                Int64(1),
+                                Int64(ceil(Double(RecordClock.nanosecondsPerSecond) / sampleRate))
+                            )
+                            let bufferDurationNS = Int64(
+                                ceil(Double(buffer.frameLength) * Double(RecordClock.nanosecondsPerSecond) / sampleRate)
+                            )
+                            if let bufferEndNS = try? RecordClock.addNanoseconds(hostNS, bufferDurationNS),
+                               let trimBound = cameraCtx.trimTracker.recordMicEmbeddedAudio(
+                                   hostNS: hostNS,
+                                   bufferEndNS: bufferEndNS,
+                                   oneFrameNS: oneFrameNS
+                               ) {
+                                maxObservedSampleNS.record(trimBound)
+                            }
+                        }
+                    } catch {
+                        cameraEmbeddedActive = false
+                        let cameraAlreadyStopped: Bool
+                        switch error {
+                        case RecordCaptureWriterError.streamNotAcceptingSamples(stream: .camera, status: _),
+                             RecordCaptureWriterError.takeAlreadyClosed:
+                            cameraAlreadyStopped = true
+                        default:
+                            cameraAlreadyStopped = false
+                        }
+                        if !cameraAlreadyStopped {
+                            cameraCtx.eventGate.closeNormally()
+                            if cameraCtx.eventGate.tryClaimFaultStop() {
+                                await handleStreamFault(
+                                    kind: .camera,
+                                    reason: .writerFailed,
+                                    hostTime: hostTime,
+                                    detail: error.localizedDescription,
+                                    backend: cameraCtx.backend,
+                                    sink: sink,
+                                    operationTimeout: operationTimeout,
+                                    onStreamFault: onStreamFault
+                                )
+                            }
+                        }
+                    }
+                }
+
+                lastIncomingHostNS = hostNS
+                lastIncomingHostTime = hostTime
             }
 
             if !Task.isCancelled, let fault = eventGate.takePendingFault() {
-                eventGate.markFaultStopInitiated()
-                await handleStreamFault(
-                    kind: .microphone,
-                    reason: fault.reason,
-                    hostTime: fault.hostTime,
-                    detail: fault.detail,
-                    backend: backend,
-                    sink: sink,
-                    operationTimeout: operationTimeout,
-                    onStreamFault: onStreamFault
-                )
+                if eventGate.tryClaimFaultStop() {
+                    await handleStreamFault(
+                        kind: .microphone,
+                        reason: fault.reason,
+                        hostTime: fault.hostTime,
+                        detail: fault.detail,
+                        backend: backend,
+                        sink: sink,
+                        shouldInterruptSink: standaloneAudioConfig != nil,
+                        operationTimeout: operationTimeout,
+                        onStreamFault: onStreamFault
+                    )
+                }
             }
         }
     }
@@ -1234,6 +1337,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         detail: String?,
         backend: any RecordCaptureStreamBackend,
         sink: any RecordCaptureSampleSink,
+        shouldInterruptSink: Bool = true,
         operationTimeout: Duration,
         onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?
     ) async {
@@ -1248,7 +1352,9 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         }
 
         // Interrupt and checkpoint the faulted stream immediately while surviving streams continue.
-        try? await sink.interruptStream(kind, reason: reason, at: validHostTime, detail: detail)
+        if shouldInterruptSink {
+            try? await sink.interruptStream(kind, reason: reason, at: validHostTime, detail: detail)
+        }
 
         _ = await RecordAVCaptureController.runBoundedCleanup(
             operationTimeout,
@@ -1260,7 +1366,7 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
 
         let session = await sink.currentSession()
         let reportedInterruption: RecordInterruption
-        if let stored = session.streams[kind]?.interruption {
+        if shouldInterruptSink, let stored = session.streams[kind]?.interruption {
             reportedInterruption = stored
         } else if let validHostNS,
                   let built = try? RecordInterruption(
@@ -1321,6 +1427,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
 
     private struct ValidatedLiveConfig {
         let maxAudioGapNS: Int64
+        let effectiveCameraConfig: RecordCaptureVideoConfig?
+        let microphoneBackendConfig: RecordCaptureAudioConfig?
         let effectiveScreenConfig: RecordCaptureVideoConfig?
     }
 
@@ -1339,15 +1447,75 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
             )
         }
 
-        if let camera = configuration.camera {
-            try validateVideoConfig(camera, kind: .camera)
-        }
         if let microphone = configuration.microphone {
             guard microphone.sampleRate.isFinite, microphone.sampleRate > 0, microphone.channels > 0 else {
                 throw RecordCaptureAdapterError.invalidConfiguration(
                     "Microphone sampleRate and channels must be positive."
                 )
             }
+        }
+
+        var effectiveCameraConfig: RecordCaptureVideoConfig?
+        if let camera = configuration.camera {
+            try validateVideoConfig(camera, kind: .camera)
+            if let embedded = camera.embeddedAudio {
+                if let microphone = configuration.microphone {
+                    guard embedded.sampleRate == microphone.sampleRate,
+                          embedded.channels == microphone.channels else {
+                        throw RecordCaptureAdapterError.invalidConfiguration(
+                            "Camera embedded audio format (\(embedded.sampleRate) Hz, \(embedded.channels) ch) must match microphone format (\(microphone.sampleRate) Hz, \(microphone.channels) ch)."
+                        )
+                    }
+                    if let duplicateOf = embedded.duplicateOf, duplicateOf != .microphone {
+                        throw RecordCaptureAdapterError.invalidConfiguration(
+                            "Camera embedded microphone audio can only mark duplicateOf 'microphone', got '\(duplicateOf.rawValue)'."
+                        )
+                    }
+                    let normalizedEmbedded = RecordCaptureEmbeddedAudioConfig(
+                        content: embedded.content,
+                        codec: embedded.codec,
+                        sampleRate: embedded.sampleRate,
+                        channels: embedded.channels,
+                        bitRate: embedded.bitRate,
+                        duplicateOf: embedded.duplicateOf ?? .microphone,
+                        maxEarlyBufferSamples: embedded.maxEarlyBufferSamples
+                    )
+                    effectiveCameraConfig = RecordCaptureVideoConfig(
+                        width: camera.width,
+                        height: camera.height,
+                        codec: camera.codec,
+                        nominalFrameRate: camera.nominalFrameRate,
+                        colorSpace: camera.colorSpace,
+                        isVariableFrameRate: camera.isVariableFrameRate,
+                        rotationDegrees: camera.rotationDegrees,
+                        fileName: camera.fileName,
+                        fragmentInterval: camera.fragmentInterval,
+                        sourceDevice: camera.sourceDevice,
+                        embeddedAudio: normalizedEmbedded
+                    )
+                } else {
+                    if let duplicateOf = embedded.duplicateOf {
+                        throw RecordCaptureAdapterError.invalidConfiguration(
+                            "Camera embedded audio marks duplicateOf '\(duplicateOf.rawValue)', which is not configured in this capture."
+                        )
+                    }
+                    effectiveCameraConfig = camera
+                }
+            } else {
+                effectiveCameraConfig = camera
+            }
+        }
+
+        let microphoneBackendConfig: RecordCaptureAudioConfig?
+        if let microphone = configuration.microphone {
+            microphoneBackendConfig = microphone
+        } else if let cameraEmbedded = effectiveCameraConfig?.embeddedAudio {
+            microphoneBackendConfig = RecordCaptureAudioConfig(
+                sampleRate: cameraEmbedded.sampleRate,
+                channels: cameraEmbedded.channels
+            )
+        } else {
+            microphoneBackendConfig = nil
         }
 
         var effectiveScreenConfig: RecordCaptureVideoConfig?
@@ -1418,6 +1586,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
 
         return ValidatedLiveConfig(
             maxAudioGapNS: durationToNanoseconds(configuration.maxAudioGapDuration),
+            effectiveCameraConfig: effectiveCameraConfig,
+            microphoneBackendConfig: microphoneBackendConfig,
             effectiveScreenConfig: effectiveScreenConfig
         )
     }
@@ -1671,6 +1841,16 @@ private final class CoordinatorEventGate: @unchecked Sendable {
         lock.unlock()
     }
 
+    func tryClaimFaultStop() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if faultStopInitiated {
+            return false
+        }
+        faultStopInitiated = true
+        return true
+    }
+
     func handle(_ event: RecordCaptureStreamEvent) {
         let action: (() -> Void)?
         lock.lock()
@@ -1711,6 +1891,49 @@ private final class CoordinatorEventGate: @unchecked Sendable {
         let fault = pendingFault
         pendingFault = nil
         return fault
+    }
+}
+
+private final class CoordinatorCameraAudioTrimTracker: @unchecked Sendable {
+    private struct PendingBuffer {
+        let hostNS: Int64
+        let bufferEndNS: Int64
+        let oneFrameNS: Int64
+    }
+
+    private let lock = NSLock()
+    private var firstVideoOriginNS: Int64?
+    private var pendingPreVideoBuffers: [PendingBuffer] = []
+
+    func recordCameraFirstVideo(originNS: Int64) -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard firstVideoOriginNS == nil else { return nil }
+        firstVideoOriginNS = originNS
+        var maxTrimBound: Int64?
+        for entry in pendingPreVideoBuffers where entry.hostNS < originNS && entry.bufferEndNS > originNS {
+            if let rounded = try? RecordClock.addNanoseconds(originNS, entry.oneFrameNS) {
+                let bound = min(entry.bufferEndNS, rounded)
+                maxTrimBound = maxTrimBound.map { max($0, bound) } ?? bound
+            }
+        }
+        pendingPreVideoBuffers.removeAll()
+        return maxTrimBound
+    }
+
+    func recordMicEmbeddedAudio(hostNS: Int64, bufferEndNS: Int64, oneFrameNS: Int64) -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let originNS = firstVideoOriginNS {
+            guard hostNS < originNS, bufferEndNS > originNS else { return nil }
+            guard let rounded = try? RecordClock.addNanoseconds(originNS, oneFrameNS) else { return nil }
+            return min(bufferEndNS, rounded)
+        }
+        if pendingPreVideoBuffers.count >= 128 {
+            pendingPreVideoBuffers.removeFirst()
+        }
+        pendingPreVideoBuffers.append(PendingBuffer(hostNS: hostNS, bufferEndNS: bufferEndNS, oneFrameNS: oneFrameNS))
+        return nil
     }
 }
 

@@ -135,6 +135,8 @@ private enum LiveSyncTestSupport {
         private let lock = NSLock()
         private var _cameraMakeCount = 0
         private var _micMakeCount = 0
+        private var _lastCameraDeviceID: String?
+        private var _lastMicDeviceID: String?
         let cameraBackend: SyntheticStreamBackend
         let micBackend: SyntheticStreamBackend
 
@@ -153,14 +155,23 @@ private enum LiveSyncTestSupport {
         }
 
         var totalMakeCount: Int { lock.withLock { _cameraMakeCount + _micMakeCount } }
+        var micMakeCount: Int { lock.withLock { _micMakeCount } }
+        var lastCameraDeviceID: String? { lock.withLock { _lastCameraDeviceID } }
+        var lastMicDeviceID: String? { lock.withLock { _lastMicDeviceID } }
 
         func makeCameraBackend(deviceID: String?, config: RecordCaptureVideoConfig) throws -> any RecordCaptureStreamBackend {
-            lock.withLock { _cameraMakeCount += 1 }
+            lock.withLock {
+                _cameraMakeCount += 1
+                _lastCameraDeviceID = deviceID
+            }
             return cameraBackend
         }
 
         func makeMicrophoneBackend(deviceID: String?, config: RecordCaptureAudioConfig) throws -> any RecordCaptureStreamBackend {
-            lock.withLock { _micMakeCount += 1 }
+            lock.withLock {
+                _micMakeCount += 1
+                _lastMicDeviceID = deviceID
+            }
             return micBackend
         }
     }
@@ -278,7 +289,16 @@ private enum LiveSyncTestSupport {
                     container: .mov,
                     isFragmented: cfg.fragmentInterval != nil,
                     timing: .missingFirstSample(isVariableFrameRate: cfg.isVariableFrameRate),
-                    video: RecordVideoMetadata(width: cfg.width, height: cfg.height, codec: cfg.codec)
+                    video: RecordVideoMetadata(width: cfg.width, height: cfg.height, codec: cfg.codec),
+                    audio: cfg.embeddedAudio.map { emb in
+                        RecordAudioMetadata(
+                            content: emb.content,
+                            codec: emb.codec,
+                            sampleRate: emb.sampleRate,
+                            channels: emb.channels,
+                            duplicateOf: emb.duplicateOf
+                        )
+                    }
                 )
             }
             let mic = config.microphone.map { cfg in
@@ -301,7 +321,13 @@ private enum LiveSyncTestSupport {
                     timing: .missingFirstSample(isVariableFrameRate: cfg.isVariableFrameRate),
                     video: RecordVideoMetadata(width: cfg.width, height: cfg.height, codec: cfg.codec),
                     audio: cfg.embeddedAudio.map { emb in
-                        RecordAudioMetadata(content: emb.content, codec: emb.codec, sampleRate: emb.sampleRate, channels: emb.channels)
+                        RecordAudioMetadata(
+                            content: emb.content,
+                            codec: emb.codec,
+                            sampleRate: emb.sampleRate,
+                            channels: emb.channels,
+                            duplicateOf: emb.duplicateOf
+                        )
                     }
                 )
             }
@@ -1072,6 +1098,235 @@ struct RecordLiveCaptureSyncFastTests {
         #expect(screenOnlySession.streams.camera == nil)
         #expect(screenOnlySession.streams.microphone == nil)
     }
+
+    @Test func cameraEmbeddedMicPermissionValidationAndRecordPlanRoundTrip() async throws {
+        let scratch = try LiveSyncTestSupport.makeTempDirectory(prefix: "LiveSyncCamEmbeddedFast")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // 1. Permission gate checks .microphone even when standalone microphone == nil (embedded in camera only).
+        let deniedAuth = LiveSyncTestSupport.StubAuthorizer(camera: .authorized, microphone: .denied)
+        let deniedAVFactory = LiveSyncTestSupport.SyntheticAVFactory()
+        let deniedCoord = RecordLiveCaptureCoordinator(
+            authorizer: deniedAuth,
+            avBackendFactory: deniedAVFactory,
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: LiveSyncTestSupport.StubHostClock(CMTime(value: 10, timescale: 1)),
+            sinkFactory: { try LiveSyncTestSupport.RecordingStubSink(config: $0) }
+        )
+        let deniedPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                sessionsFolder: scratch.appendingPathComponent("Denied", isDirectory: true),
+                name: "DeniedMic"
+            )
+        )
+        let deniedConfig = try deniedPlan.liveCaptureConfiguration(clockKind: .syntheticMonotonic)
+        do {
+            try await deniedCoord.start(configuration: deniedConfig)
+            Issue.record("Expected denied microphone permission to reject camera+embedded mic capture.")
+        } catch let error as RecordCaptureAdapterError {
+            #expect(error == .permissionDenied(stream: .microphone, status: .denied))
+        }
+        #expect(deniedAuth.statusChecks == [.camera, .microphone])
+        #expect(deniedAVFactory.totalMakeCount == 0)
+
+        // 2. Validation rejects mismatched camera.embeddedAudio vs microphone format and dangling duplicateOf.
+        let valCoord = RecordLiveCaptureCoordinator(
+            authorizer: LiveSyncTestSupport.StubAuthorizer(),
+            avBackendFactory: LiveSyncTestSupport.SyntheticAVFactory(),
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: LiveSyncTestSupport.StubHostClock(CMTime(value: 10, timescale: 1)),
+            sinkFactory: { try LiveSyncTestSupport.RecordingStubSink(config: $0) }
+        )
+        do {
+            try await valCoord.start(configuration: RecordLiveCaptureConfiguration(
+                sessionDirectory: scratch.appendingPathComponent("FormatMismatch", isDirectory: true),
+                name: "Mismatch",
+                camera: RecordCaptureVideoConfig(
+                    width: 64,
+                    height: 36,
+                    embeddedAudio: RecordCaptureEmbeddedAudioConfig(
+                        content: .microphone,
+                        codec: .aac,
+                        sampleRate: 44_100,
+                        channels: 1
+                    )
+                ),
+                microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1)
+            ))
+            Issue.record("Expected sampleRate mismatch between camera.embeddedAudio and microphone to fail.")
+        } catch let error as RecordCaptureAdapterError {
+            if case .invalidConfiguration = error {} else {
+                Issue.record("Expected invalidConfiguration, got \(error).")
+            }
+        }
+        do {
+            try await valCoord.start(configuration: RecordLiveCaptureConfiguration(
+                sessionDirectory: scratch.appendingPathComponent("DanglingDup", isDirectory: true),
+                name: "DanglingDup",
+                camera: RecordCaptureVideoConfig(
+                    width: 64,
+                    height: 36,
+                    embeddedAudio: RecordCaptureEmbeddedAudioConfig(
+                        content: .microphone,
+                        codec: .aac,
+                        sampleRate: 48_000,
+                        channels: 1,
+                        duplicateOf: .microphone
+                    )
+                ),
+                microphone: nil
+            ))
+            Issue.record("Expected dangling duplicateOf without standalone microphone to fail.")
+        } catch let error as RecordCaptureAdapterError {
+            if case .invalidConfiguration = error {} else {
+                Issue.record("Expected invalidConfiguration, got \(error).")
+            }
+        }
+
+        // 3. RecordPlan -> liveCaptureConfiguration -> coordinator round-trip: camera+mic WITHOUT voice.wav.
+        let noWavPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                sessionsFolder: scratch.appendingPathComponent("PlanNoWAV", isDirectory: true),
+                name: "PlanCamMicNoWAV"
+            )
+        )
+        let noWavConfig = try noWavPlan.liveCaptureConfiguration(clockKind: .syntheticMonotonic)
+        let noWavAVFactory = LiveSyncTestSupport.SyntheticAVFactory()
+        let noWavClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 20, timescale: 1))
+        let noWavSinks = LiveSyncTestSupport.ThreadSafeRecorder<LiveSyncTestSupport.RecordingStubSink>()
+        let noWavMeters = LiveSyncTestSupport.ThreadSafeRecorder<(RecordAudioMeterSource, RecordAudioMeterReading)>()
+        let noWavCoord = RecordLiveCaptureCoordinator(
+            authorizer: LiveSyncTestSupport.StubAuthorizer(),
+            avBackendFactory: noWavAVFactory,
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: noWavClock,
+            sinkFactory: { cfg in
+                let sink = try LiveSyncTestSupport.RecordingStubSink(config: cfg)
+                noWavSinks.append(sink)
+                return sink
+            }
+        )
+        try await noWavCoord.start(
+            configuration: noWavConfig,
+            onAudioLevel: { source, reading in noWavMeters.append((source, reading)) }
+        )
+        #expect(noWavAVFactory.micMakeCount == 1)
+        #expect(noWavAVFactory.lastCameraDeviceID == "cam-1")
+        #expect(noWavAVFactory.lastMicDeviceID == "mic-1")
+
+        let pb = try LiveSyncTestSupport.makePixelBuffer()
+        noWavAVFactory.cameraBackend.emit(.videoFrame(
+            pixelBuffer: pb,
+            presentationTime: CMTime(value: 20_050, timescale: 1000)
+        ))
+        for i in 0..<3 {
+            noWavAVFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800, amplitude: 0.4),
+                presentationTime: CMTime(value: 20_050 + Int64(i * 100), timescale: 1000)
+            ))
+        }
+        noWavClock.set(CMTime(value: 20_500, timescale: 1000))
+        let noWavSession = try await noWavCoord.stop()
+        let noWavSink = try #require(noWavSinks.values.first)
+        #expect(noWavSink.videoCount(for: .camera) == 1)
+        #expect(noWavSink.embeddedAudioCount(for: .camera) == 3)
+        #expect(noWavSink.audioCount == 0)
+        #expect(noWavSession.streams.microphone == nil)
+        #expect(noWavSession.streams.camera?.audio?.content == .microphone)
+        #expect(noWavSession.streams.camera?.audio?.duplicateOf == nil)
+        #expect(noWavMeters.values.contains { $0.0 == .microphone })
+        let noWavDrift = await noWavCoord.clockDriftSnapshot()
+        #expect(noWavDrift.microphone?.sampleCount == 3)
+
+        // 4. RecordPlan -> liveCaptureConfiguration -> coordinator round-trip: camera+mic WITH voice.wav.
+        let withWavPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: true,
+                sessionsFolder: scratch.appendingPathComponent("PlanWithWAV", isDirectory: true),
+                name: "PlanCamMicWithWAV"
+            )
+        )
+        let withWavConfig = try withWavPlan.liveCaptureConfiguration(clockKind: .syntheticMonotonic)
+        let withWavAVFactory = LiveSyncTestSupport.SyntheticAVFactory()
+        let withWavClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 30, timescale: 1))
+        let withWavSinks = LiveSyncTestSupport.ThreadSafeRecorder<LiveSyncTestSupport.RecordingStubSink>()
+        let withWavCoord = RecordLiveCaptureCoordinator(
+            authorizer: LiveSyncTestSupport.StubAuthorizer(),
+            avBackendFactory: withWavAVFactory,
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: withWavClock,
+            sinkFactory: { cfg in
+                let sink = try LiveSyncTestSupport.RecordingStubSink(config: cfg)
+                withWavSinks.append(sink)
+                return sink
+            }
+        )
+        try await withWavCoord.start(configuration: withWavConfig)
+        withWavAVFactory.cameraBackend.emit(.videoFrame(
+            pixelBuffer: pb,
+            presentationTime: CMTime(value: 30_050, timescale: 1000)
+        ))
+        for i in 0..<3 {
+            withWavAVFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800, amplitude: 0.4),
+                presentationTime: CMTime(value: 30_050 + Int64(i * 100), timescale: 1000)
+            ))
+        }
+        withWavClock.set(CMTime(value: 30_500, timescale: 1000))
+        let withWavSession = try await withWavCoord.stop()
+        let withWavSink = try #require(withWavSinks.values.first)
+        #expect(withWavSink.videoCount(for: .camera) == 1)
+        #expect(withWavSink.embeddedAudioCount(for: .camera) == 3)
+        #expect(withWavSink.audioCount == 3)
+        #expect(withWavSession.streams.microphone != nil)
+        #expect(withWavSession.streams.camera?.audio?.duplicateOf == .microphone)
+
+        // 5. Screen + mic (separateVoiceFile: false) and mic-only still route mic to standalone voice.wav.
+        let screenMicPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                microphoneDeviceID: "mic-1",
+                screen: .display(id: 1),
+                separateVoiceFile: false,
+                sessionsFolder: scratch.appendingPathComponent("PlanScreenMic", isDirectory: true),
+                name: "PlanScreenMic"
+            ),
+            screenPixelSize: RecordScreenPixelSize(width: 64, height: 36)
+        )
+        let screenMicAVFactory = LiveSyncTestSupport.SyntheticAVFactory()
+        let screenMicSinks = LiveSyncTestSupport.ThreadSafeRecorder<LiveSyncTestSupport.RecordingStubSink>()
+        let screenMicCoord = RecordLiveCaptureCoordinator(
+            authorizer: LiveSyncTestSupport.StubAuthorizer(),
+            avBackendFactory: screenMicAVFactory,
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: LiveSyncTestSupport.StubHostClock(CMTime(value: 40, timescale: 1)),
+            sinkFactory: { cfg in
+                let sink = try LiveSyncTestSupport.RecordingStubSink(config: cfg)
+                screenMicSinks.append(sink)
+                return sink
+            }
+        )
+        try await screenMicCoord.start(configuration: try screenMicPlan.liveCaptureConfiguration(clockKind: .syntheticMonotonic))
+        for i in 0..<2 {
+            screenMicAVFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800),
+                presentationTime: CMTime(value: 40_050 + Int64(i * 100), timescale: 1000)
+            ))
+        }
+        let screenMicSession = try await screenMicCoord.stop()
+        let screenMicSink = try #require(screenMicSinks.values.first)
+        #expect(screenMicSink.audioCount == 2)
+        #expect(screenMicSink.embeddedAudioCount(for: .camera) == 0)
+        #expect(screenMicSession.streams.microphone != nil)
+        #expect(screenMicSession.streams.screen != nil)
+    }
 }
 
 // MARK: - Media Integration Tests (Real AVAssetWriter / AVAssetReader / AVAudioFile, Tiny 64x36 Synthetic Buffers)
@@ -1085,6 +1340,8 @@ struct RecordLiveCaptureSyncMediaTests {
         let videoPresentationSeconds: [Double]
         let audioSampleCount: Int
         let audioPeak: Float
+        let firstAudioSegmentStartSeconds: Double?
+        let firstNonSilentAudioSeconds: Double?
         let assetDurationSeconds: Double
     }
 
@@ -1113,7 +1370,15 @@ struct RecordLiveCaptureSyncMediaTests {
             reader.add(videoOutput)
 
             var audioOutput: AVAssetReaderTrackOutput?
+            var firstAudioSegmentStart: Double?
             if let audioTrack {
+                let segments = try await audioTrack.load(.segments)
+                if let nonEmpty = segments.first(where: { !$0.isEmpty }) {
+                    let start = nonEmpty.timeMapping.target.start
+                    if start.isNumeric {
+                        firstAudioSegmentStart = start.seconds
+                    }
+                }
                 let output = AVAssetReaderTrackOutput(
                     track: audioTrack,
                     outputSettings: [
@@ -1149,10 +1414,16 @@ struct RecordLiveCaptureSyncMediaTests {
 
             var audioSamples = 0
             var audioPeak: Float = 0
+            var firstNonSilentAudioSeconds: Double?
             if let audioOutput {
                 while let sample = audioOutput.copyNextSampleBuffer() {
                     try Task.checkCancellation()
                     let numSamples = CMSampleBufferGetNumSamples(sample)
+                    let bufferPTS = CMSampleBufferGetPresentationTimeStamp(sample)
+                    let asbd = CMSampleBufferGetFormatDescription(sample)
+                        .flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
+                    let sampleRate = asbd?.mSampleRate ?? 48_000.0
+                    let channels = max(1, Int(asbd?.mChannelsPerFrame ?? 1))
                     audioSamples += numSamples
                     if let block = CMSampleBufferGetDataBuffer(sample) {
                         var totalLength = 0
@@ -1169,8 +1440,14 @@ struct RecordLiveCaptureSyncMediaTests {
                             let raw = UnsafeRawBufferPointer(start: dataPointer, count: floatCount * MemoryLayout<Float>.size)
                             for i in 0..<floatCount {
                                 let v = abs(raw.loadUnaligned(fromByteOffset: i * MemoryLayout<Float>.size, as: Float.self))
-                                if v.isFinite, v > audioPeak {
-                                    audioPeak = v
+                                if v.isFinite {
+                                    if v > audioPeak {
+                                        audioPeak = v
+                                    }
+                                    if firstNonSilentAudioSeconds == nil, v > 0.01, bufferPTS.isNumeric, sampleRate > 0 {
+                                        let frameIndex = i / channels
+                                        firstNonSilentAudioSeconds = bufferPTS.seconds + Double(frameIndex) / sampleRate
+                                    }
                                 }
                             }
                         }
@@ -1185,6 +1462,8 @@ struct RecordLiveCaptureSyncMediaTests {
                 videoPresentationSeconds: videoPTS,
                 audioSampleCount: audioSamples,
                 audioPeak: audioPeak,
+                firstAudioSegmentStartSeconds: firstAudioSegmentStart,
+                firstNonSilentAudioSeconds: firstNonSilentAudioSeconds,
                 assetDurationSeconds: duration.seconds
             )
         }
@@ -1851,8 +2130,15 @@ struct RecordLiveCaptureSyncMediaTests {
             ))
         }
 
-        // Wait until all 3 streams have checkpointed as .recording and media files have non-zero bytes on disk.
+        // Wait until all 3 streams have checkpointed as .recording, ingested the full ~0.5 s burst,
+        // and flushed non-zero media bytes to disk.
         let readyForCrash = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+            let drift = await coordinator.clockDriftSnapshot()
+            guard (drift.camera?.sampleCount ?? 0) >= 15,
+                  (drift.screenVideo?.sampleCount ?? 0) >= 15,
+                  (drift.microphone?.sampleCount ?? 0) >= 5 else {
+                return false
+            }
             guard let session = try? RecordSession.load(fromTakeDirectory: takeDir),
                   session.streams.camera?.status == .recording,
                   session.streams.screen?.status == .recording,
@@ -1956,5 +2242,556 @@ struct RecordLiveCaptureSyncMediaTests {
 
         let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
         #expect(verified[.screen]?.isVerifiedPlayable == true)
+    }
+
+    /// Helper scaling a planned `RecordPlan`'s camera/screen dimensions to tiny 64×36 for fast media tests
+    /// while exercising `RecordPlanner.plan` -> `RecordPlan.liveCaptureConfiguration` end-to-end.
+    private func tinyMediaPlan(
+        from settings: RecordPlanSettings,
+        screenPixelSize: RecordScreenPixelSize? = nil
+    ) throws -> RecordPlan {
+        let planned = try RecordPlanner.plan(
+            settings,
+            camera: settings.cameraDeviceID != nil
+                ? RecordCaptureDeviceDescriptor(id: settings.cameraDeviceID!, name: "Synthetic Camera", kind: .camera, isDefault: true, isConnected: true)
+                : nil,
+            screenPixelSize: screenPixelSize
+        )
+        let tinyFiles = planned.files.map { file in
+            RecordPlannedFile(
+                fileName: file.fileName,
+                kind: file.kind,
+                codec: file.codec,
+                width: file.width != nil ? LiveSyncTestSupport.frameWidth : nil,
+                height: file.height != nil ? LiveSyncTestSupport.frameHeight : nil,
+                frameRate: file.frameRate,
+                audioDescription: file.audioDescription,
+                estimatedBytesPerMinute: file.estimatedBytesPerMinute
+            )
+        }
+        return RecordPlan(
+            name: planned.name,
+            sessionFolder: planned.sessionFolder,
+            nextTakeNumber: planned.nextTakeNumber,
+            takeFolderName: planned.takeFolderName,
+            files: tinyFiles,
+            estimatedBytesPerMinute: planned.estimatedBytesPerMinute,
+            attachments: planned.attachments,
+            layoutID: planned.layoutID,
+            warnings: planned.warnings,
+            settings: planned.settings
+        )
+    }
+
+    @Test func cameraAndMicWithoutVoiceWAVEmbedsSyncedNonSilentAudioInCameraMOV() async throws {
+        let scratch = try LiveSyncTestSupport.makeTempDirectory(prefix: "LiveSyncCamMicNoWAV")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let bufferDurationSeconds = 4800.0 / 48_000.0 // 0.100 s
+
+        // Subcase A: Camera video starts at +100 ms, microphone starts at +220 ms (post-video audio).
+        do {
+            let plan = try tinyMediaPlan(from: RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                cameraCodec: .h264,
+                sessionsFolder: scratch.appendingPathComponent("PostVideo", isDirectory: true),
+                name: "CamMic PostVideo"
+            ))
+            let config = try plan.liveCaptureConfiguration(
+                clockKind: .syntheticMonotonic,
+                operationTimeout: .seconds(15)
+            )
+            #expect(config.microphone == nil)
+            #expect(config.microphoneDeviceID == "mic-1")
+            #expect(config.camera?.embeddedAudio?.content == .microphone)
+            #expect(config.camera?.embeddedAudio?.duplicateOf == nil)
+
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 100, timescale: 1))
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+                hostClock: hostClock
+            )
+
+            try await coordinator.start(configuration: config)
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+            // Emit 10 camera frames starting at 100.100 s @ 30 fps.
+            let camStart = CMTime(value: 100_100, timescale: 1000)
+            for i in 0..<10 {
+                avFactory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(rgb: (UInt8(60 + i * 16), 110, 190)),
+                    presentationTime: camStart + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ))
+            }
+            // Emit 3 mono 48 kHz tone buffers starting at 100.220 s (+220 ms from origin).
+            let micStartOffsetsMs: [Int64] = [220, 320, 420]
+            for (idx, offsetMs) in micStartOffsetsMs.enumerated() {
+                avFactory.micBackend.emit(.audioBuffer(
+                    buffer: try LiveSyncTestSupport.makeToneBuffer(
+                        channels: 1,
+                        frameCount: 4800,
+                        startSampleIndex: idx * 4800,
+                        frequencyHz: 440,
+                        amplitude: 0.35
+                    ),
+                    presentationTime: CMTime(value: 100_000 + offsetMs, timescale: 1000)
+                ))
+            }
+
+            hostClock.set(CMTime(value: 100_600, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(finished.status == .completed)
+            #expect(finished.streams.microphone == nil)
+            #expect(!FileManager.default.fileExists(atPath: takeDir.appendingPathComponent("voice.wav").path))
+
+            let cameraStream = try #require(finished.streams.camera)
+            #expect(cameraStream.status == .completed)
+            #expect(cameraStream.timing.startOffsetNanoseconds == 100_000_000)
+            #expect(cameraStream.audio?.content == .microphone)
+            #expect(cameraStream.audio?.codec == .aac)
+            #expect(cameraStream.audio?.sampleRate == 48_000)
+            #expect(cameraStream.audio?.channels == 1)
+            #expect(cameraStream.audio?.duplicateOf == nil)
+
+            let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+            #expect(verified[.camera]?.isVerifiedPlayable == true)
+
+            let decoded = try await decodeMOV(at: takeDir.appendingPathComponent("camera.mov"), expectAudio: true)
+            #expect(decoded.videoFrameCount == 10)
+            #expect(decoded.audioSampleCount >= 12_000)
+            #expect(decoded.audioPeak > 0.1)
+
+            let cameraStartOffsetSeconds = Double(try #require(cameraStream.timing.startOffsetNanoseconds)) / 1e9
+            let firstSegmentStart = try #require(decoded.firstAudioSegmentStartSeconds)
+            let firstNonSilent = try #require(decoded.firstNonSilentAudioSeconds)
+            #expect(abs((cameraStartOffsetSeconds + firstSegmentStart) - 0.220) <= bufferDurationSeconds)
+            #expect(abs((cameraStartOffsetSeconds + firstNonSilent) - 0.220) <= bufferDurationSeconds)
+        }
+
+        // Subcase B: Early mic audio arrives at +50 ms BEFORE first camera video at +170 ms.
+        do {
+            let plan = try tinyMediaPlan(from: RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                cameraCodec: .h264,
+                sessionsFolder: scratch.appendingPathComponent("EarlyAudio", isDirectory: true),
+                name: "CamMic EarlyAudio"
+            ))
+            let config = try plan.liveCaptureConfiguration(
+                clockKind: .syntheticMonotonic,
+                operationTimeout: .seconds(15)
+            )
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 200, timescale: 1))
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+                hostClock: hostClock
+            )
+
+            try await coordinator.start(configuration: config)
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+            // Emit early mic audio at +50 ms and wait until mic consumer ingests it before camera video.
+            avFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(
+                    channels: 1,
+                    frameCount: 4800,
+                    startSampleIndex: 0,
+                    frequencyHz: 520,
+                    amplitude: 0.35
+                ),
+                presentationTime: CMTime(value: 200_050, timescale: 1000)
+            ))
+            let earlyIngested = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+                (await coordinator.clockDriftSnapshot().microphone?.sampleCount ?? 0) >= 1
+            }
+            #expect(earlyIngested)
+            // Brief yield so sink.appendEmbeddedAudio completes inside writer gate before video arrives.
+            try await Task.sleep(for: .milliseconds(25))
+
+            // Emit camera frames starting at +170 ms and subsequent mic buffers at +150 ms, +250 ms.
+            let camStart = CMTime(value: 200_170, timescale: 1000)
+            for i in 0..<8 {
+                avFactory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(rgb: (90, UInt8(70 + i * 18), 200)),
+                    presentationTime: camStart + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ))
+            }
+            for (idx, offsetMs) in [Int64(150), 250].enumerated() {
+                avFactory.micBackend.emit(.audioBuffer(
+                    buffer: try LiveSyncTestSupport.makeToneBuffer(
+                        channels: 1,
+                        frameCount: 4800,
+                        startSampleIndex: (idx + 1) * 4800,
+                        frequencyHz: 520,
+                        amplitude: 0.35
+                    ),
+                    presentationTime: CMTime(value: 200_000 + offsetMs, timescale: 1000)
+                ))
+            }
+
+            hostClock.set(CMTime(value: 200_500, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(finished.status == .completed)
+            #expect(finished.streams.microphone == nil)
+            #expect(!FileManager.default.fileExists(atPath: takeDir.appendingPathComponent("voice.wav").path))
+
+            let cameraStream = try #require(finished.streams.camera)
+            #expect(cameraStream.timing.startOffsetNanoseconds == 50_000_000)
+
+            let decoded = try await decodeMOV(at: takeDir.appendingPathComponent("camera.mov"), expectAudio: true)
+            #expect(decoded.audioSampleCount >= 12_000)
+            #expect(decoded.audioPeak > 0.1)
+
+            let cameraStartOffsetSeconds = Double(try #require(cameraStream.timing.startOffsetNanoseconds)) / 1e9
+            let firstSegmentStart = try #require(decoded.firstAudioSegmentStartSeconds)
+            let firstNonSilent = try #require(decoded.firstNonSilentAudioSeconds)
+            #expect(abs((cameraStartOffsetSeconds + firstSegmentStart) - 0.050) <= bufferDurationSeconds)
+            #expect(abs((cameraStartOffsetSeconds + firstNonSilent) - 0.050) <= bufferDurationSeconds)
+        }
+    }
+
+    @Test func cameraAndMicWithVoiceWAVWritesBothFilesAndRecordsDuplicateOf() async throws {
+        let scratch = try LiveSyncTestSupport.makeTempDirectory(prefix: "LiveSyncCamMicWithWAV")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let plan = try tinyMediaPlan(from: RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            microphoneDeviceID: "mic-1",
+            separateVoiceFile: true,
+            cameraCodec: .h264,
+            sessionsFolder: scratch,
+            name: "CamMic WithWAV"
+        ))
+        let config = try plan.liveCaptureConfiguration(
+            clockKind: .syntheticMonotonic,
+            operationTimeout: .seconds(15)
+        )
+        #expect(config.camera?.embeddedAudio?.duplicateOf == .microphone)
+        #expect(config.microphone?.fileName == "voice.wav")
+
+        let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+        let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 300, timescale: 1))
+        let coordinator = RecordLiveCaptureCoordinator(
+            authorizer: LiveSyncTestSupport.StubAuthorizer(),
+            avBackendFactory: avFactory,
+            screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+            hostClock: hostClock
+        )
+
+        try await coordinator.start(configuration: config)
+        let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+        // Camera starts at +100 ms, mic starts at +160 ms.
+        let camStart = CMTime(value: 300_100, timescale: 1000)
+        for i in 0..<10 {
+            avFactory.cameraBackend.emit(.videoFrame(
+                pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(rgb: (UInt8(40 + i * 20), 130, 90)),
+                presentationTime: camStart + CMTime(value: Int64(i), timescale: 30),
+                duration: CMTime(value: 1, timescale: 30)
+            ))
+        }
+        for idx in 0..<3 {
+            avFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(
+                    channels: 1,
+                    frameCount: 4800,
+                    startSampleIndex: idx * 4800,
+                    frequencyHz: 440,
+                    amplitude: 0.35
+                ),
+                presentationTime: CMTime(value: 300_160 + Int64(idx * 100), timescale: 1000)
+            ))
+        }
+
+        hostClock.set(CMTime(value: 300_600, timescale: 1000))
+        let finished = try await coordinator.stop()
+        let reloaded = try RecordSession.load(fromTakeDirectory: takeDir)
+        #expect(reloaded == finished)
+        #expect(finished.status == .completed)
+
+        let cameraStream = try #require(finished.streams.camera)
+        let micStream = try #require(finished.streams.microphone)
+        #expect(cameraStream.fileName == "camera.mov")
+        #expect(cameraStream.audio?.content == .microphone)
+        #expect(cameraStream.audio?.codec == .aac)
+        #expect(cameraStream.audio?.sampleRate == 48_000)
+        #expect(cameraStream.audio?.channels == 1)
+        #expect(cameraStream.audio?.duplicateOf == .microphone)
+        #expect(micStream.fileName == "voice.wav")
+        #expect(micStream.timing.startOffsetNanoseconds == 160_000_000)
+        #expect(micStream.audio?.duplicateOf == nil)
+
+        let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+        #expect(verified[.camera]?.isVerifiedPlayable == true)
+        #expect(verified[.microphone]?.isVerifiedPlayable == true)
+
+        // Verify camera.mov has non-silent embedded AAC audio aligned with injected mic timestamp.
+        let decodedCamera = try await decodeMOV(at: takeDir.appendingPathComponent("camera.mov"), expectAudio: true)
+        #expect(decodedCamera.videoFrameCount == 10)
+        #expect(decodedCamera.audioSampleCount >= 12_000)
+        #expect(decodedCamera.audioPeak > 0.1)
+        let cameraStartOffsetSeconds = Double(try #require(cameraStream.timing.startOffsetNanoseconds)) / 1e9
+        let firstSegmentStart = try #require(decodedCamera.firstAudioSegmentStartSeconds)
+        let firstNonSilent = try #require(decodedCamera.firstNonSilentAudioSeconds)
+        #expect(abs((cameraStartOffsetSeconds + firstSegmentStart) - 0.160) <= 0.100)
+        #expect(abs((cameraStartOffsetSeconds + firstNonSilent) - 0.160) <= 0.100)
+
+        // Verify voice.wav has non-silent 48 kHz mono PCM matching the 3 injected buffers.
+        let wavFile = try AVAudioFile(forReading: takeDir.appendingPathComponent("voice.wav"))
+        #expect(wavFile.fileFormat.sampleRate == 48_000)
+        #expect(wavFile.fileFormat.channelCount == 1)
+        #expect(wavFile.length == 14_400)
+        let readBuf = try #require(AVAudioPCMBuffer(
+            pcmFormat: wavFile.processingFormat,
+            frameCapacity: AVAudioFrameCount(wavFile.length)
+        ))
+        try wavFile.read(into: readBuf)
+        let wavReading = RecordAudioLevelMeter.measure(readBuf, at: 0)
+        #expect(wavReading.peakLinear > 0.25)
+    }
+
+    @Test func cameraEmbeddedMicFaultIsolationPreservesSurvivingStreams() async throws {
+        let scratch = try LiveSyncTestSupport.makeTempDirectory(prefix: "LiveSyncCamMicFault")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // Subcase A: Camera+mic WITH voice.wav; camera disconnects mid-take -> voice.wav survives and completes.
+        do {
+            let plan = try tinyMediaPlan(from: RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: true,
+                cameraCodec: .h264,
+                sessionsFolder: scratch.appendingPathComponent("CameraFaults", isDirectory: true),
+                name: "CamFault VoiceSurvives"
+            ))
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 400, timescale: 1))
+            let faults = LiveSyncTestSupport.ThreadSafeRecorder<(RecordStreamKind, RecordInterruption)>()
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+                hostClock: hostClock
+            )
+            try await coordinator.start(
+                configuration: try plan.liveCaptureConfiguration(clockKind: .syntheticMonotonic),
+                onStreamFault: { kind, interruption in faults.append((kind, interruption)) }
+            )
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+            for i in 0..<4 {
+                avFactory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(),
+                    presentationTime: CMTime(value: 400_050 + Int64(i * 33), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30)
+                ))
+            }
+            avFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800),
+                presentationTime: CMTime(value: 400_050, timescale: 1000)
+            ))
+            avFactory.cameraBackend.emit(.fault(
+                reason: .deviceDisconnected,
+                hostTime: CMTime(value: 400_180, timescale: 1000),
+                detail: "Camera unplugged"
+            ))
+
+            let camFaulted = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+                faults.values.contains { $0.0 == .camera }
+            }
+            #expect(camFaulted)
+
+            // Emit additional mic samples after camera died; voice.wav must keep recording cleanly.
+            for idx in 1..<3 {
+                avFactory.micBackend.emit(.audioBuffer(
+                    buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800, startSampleIndex: idx * 4800),
+                    presentationTime: CMTime(value: 400_050 + Int64(idx * 100), timescale: 1000)
+                ))
+            }
+
+            hostClock.set(CMTime(value: 400_400, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(finished.status == .interrupted)
+            #expect(finished.streams.camera?.status == .interrupted)
+            #expect(finished.streams.camera?.writerOutcome == .finalized)
+            #expect(finished.streams.microphone?.status == .completed)
+            #expect(finished.streams.microphone?.writerOutcome == .finalized)
+            #expect(!faults.values.contains { $0.0 == .microphone })
+
+            let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+            #expect(verified[.camera]?.isVerifiedPlayable == true)
+            #expect(verified[.microphone]?.isVerifiedPlayable == true)
+            let wavFile = try AVAudioFile(forReading: takeDir.appendingPathComponent("voice.wav"))
+            #expect(wavFile.length == 14_400)
+        }
+
+        // Subcase B: Camera+mic WITHOUT voice.wav; mic disconnects mid-take -> camera.mov survives and completes.
+        do {
+            let plan = try tinyMediaPlan(from: RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                cameraCodec: .h264,
+                sessionsFolder: scratch.appendingPathComponent("MicFaults", isDirectory: true),
+                name: "MicFault CamSurvives"
+            ))
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 500, timescale: 1))
+            let faults = LiveSyncTestSupport.ThreadSafeRecorder<(RecordStreamKind, RecordInterruption)>()
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+                hostClock: hostClock
+            )
+            try await coordinator.start(
+                configuration: try plan.liveCaptureConfiguration(clockKind: .syntheticMonotonic),
+                onStreamFault: { kind, interruption in faults.append((kind, interruption)) }
+            )
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+            for i in 0..<4 {
+                avFactory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(),
+                    presentationTime: CMTime(value: 500_050 + Int64(i * 33), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30)
+                ))
+            }
+            avFactory.micBackend.emit(.audioBuffer(
+                buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800),
+                presentationTime: CMTime(value: 500_050, timescale: 1000)
+            ))
+            avFactory.micBackend.emit(.fault(
+                reason: .deviceDisconnected,
+                hostTime: CMTime(value: 500_180, timescale: 1000),
+                detail: "Microphone unplugged"
+            ))
+
+            let micFaulted = await LiveSyncTestSupport.waitUntil(timeout: .seconds(5)) {
+                faults.values.contains { $0.0 == .microphone }
+            }
+            #expect(micFaulted)
+
+            // Camera continues receiving frames after mic disconnected.
+            for i in 4..<8 {
+                avFactory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(),
+                    presentationTime: CMTime(value: 500_050 + Int64(i * 33), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30)
+                ))
+            }
+
+            hostClock.set(CMTime(value: 500_400, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(finished.status == .completed)
+            #expect(finished.streams.camera?.status == .completed)
+            #expect(finished.streams.microphone == nil)
+
+            let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+            #expect(verified[.camera]?.isVerifiedPlayable == true)
+            let decoded = try await decodeMOV(at: takeDir.appendingPathComponent("camera.mov"), expectAudio: true)
+            #expect(decoded.videoFrameCount == 8)
+            #expect(decoded.audioPeak > 0.1)
+        }
+    }
+
+    @Test func micOnlyAndScreenPlusMicWriteVoiceWAVFromRecordPlan() async throws {
+        let scratch = try LiveSyncTestSupport.makeTempDirectory(prefix: "LiveSyncMicScreenWAV")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // 1. Mic-only from RecordPlan -> voice.wav.
+        do {
+            let plan = try tinyMediaPlan(from: RecordPlanSettings(
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                sessionsFolder: scratch.appendingPathComponent("MicOnly", isDirectory: true),
+                name: "Mic Only"
+            ))
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 600, timescale: 1))
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: LiveSyncTestSupport.SyntheticScreenFactory(),
+                hostClock: hostClock
+            )
+            try await coordinator.start(configuration: try plan.liveCaptureConfiguration(clockKind: .syntheticMonotonic))
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+            for idx in 0..<2 {
+                avFactory.micBackend.emit(.audioBuffer(
+                    buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800, startSampleIndex: idx * 4800),
+                    presentationTime: CMTime(value: 600_050 + Int64(idx * 100), timescale: 1000)
+                ))
+            }
+            hostClock.set(CMTime(value: 600_300, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(finished.status == .completed)
+            #expect(finished.streams.camera == nil)
+            #expect(finished.streams.screen == nil)
+            #expect(finished.streams.microphone?.fileName == "voice.wav")
+            let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+            #expect(verified[.microphone]?.isVerifiedPlayable == true)
+        }
+
+        // 2. Screen + mic (separateVoiceFile: false) from RecordPlan -> screen.mov + voice.wav.
+        do {
+            let plan = try tinyMediaPlan(
+                from: RecordPlanSettings(
+                    microphoneDeviceID: "mic-1",
+                    screen: .display(id: 1),
+                    systemAudio: false,
+                    separateVoiceFile: false,
+                    screenCodec: .h264,
+                    sessionsFolder: scratch.appendingPathComponent("ScreenMic", isDirectory: true),
+                    name: "Screen Plus Mic"
+                ),
+                screenPixelSize: RecordScreenPixelSize(width: 64, height: 36)
+            )
+            let avFactory = LiveSyncTestSupport.SyntheticAVFactory()
+            let screenFactory = LiveSyncTestSupport.SyntheticScreenFactory()
+            let hostClock = LiveSyncTestSupport.StubHostClock(CMTime(value: 700, timescale: 1))
+            let coordinator = RecordLiveCaptureCoordinator(
+                authorizer: LiveSyncTestSupport.StubAuthorizer(),
+                avBackendFactory: avFactory,
+                screenBackendFactory: screenFactory,
+                hostClock: hostClock
+            )
+            try await coordinator.start(configuration: try plan.liveCaptureConfiguration(clockKind: .syntheticMonotonic))
+            let takeDir = try #require(await coordinator.activeTakeDirectory())
+
+            for i in 0..<4 {
+                screenFactory.screenBackend.emit(.videoFrame(
+                    pixelBuffer: try LiveSyncTestSupport.makePixelBuffer(),
+                    presentationTime: CMTime(value: 700_050 + Int64(i * 50), timescale: 1000)
+                ))
+            }
+            for idx in 0..<2 {
+                avFactory.micBackend.emit(.audioBuffer(
+                    buffer: try LiveSyncTestSupport.makeToneBuffer(channels: 1, frameCount: 4800, startSampleIndex: idx * 4800),
+                    presentationTime: CMTime(value: 700_050 + Int64(idx * 100), timescale: 1000)
+                ))
+            }
+            hostClock.set(CMTime(value: 700_300, timescale: 1000))
+            let finished = try await coordinator.stop()
+            #expect(finished.status == .completed)
+            #expect(finished.streams.camera == nil)
+            #expect(finished.streams.screen?.fileName == "screen.mov")
+            #expect(finished.streams.microphone?.fileName == "voice.wav")
+            let verified = try await RecordCaptureWriter.verifyTakePlayability(at: takeDir)
+            #expect(verified[.screen]?.isVerifiedPlayable == true)
+            #expect(verified[.microphone]?.isVerifiedPlayable == true)
+        }
     }
 }

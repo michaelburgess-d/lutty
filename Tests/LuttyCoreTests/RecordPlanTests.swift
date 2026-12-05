@@ -1,0 +1,466 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import LuttyCore
+
+@Suite(.fastTest, .timeLimit(.minutes(1)))
+struct RecordPlanTests {
+    private let baseFolder = URL(fileURLWithPath: "/tmp/LuttyRecordPlanTests", isDirectory: true)
+    private let fixedDate = Date(timeIntervalSince1970: 1_796_398_200) // 2026-12-04T15:30:00Z
+    private let utc = TimeZone(secondsFromGMT: 0)!
+
+    private let connectedCamera = RecordCaptureDeviceDescriptor(
+        id: "cam-1",
+        name: "FaceTime HD Camera",
+        kind: .camera,
+        isDefault: true,
+        isConnected: true
+    )
+
+    @Test func cameraAndMicDefaultEmbedsAudioWithoutVoiceWAV() throws {
+        let settings = RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            microphoneDeviceID: "mic-1",
+            separateVoiceFile: false,
+            sessionsFolder: baseFolder,
+            name: "Keynote Talk"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: connectedCamera,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+
+        #expect(plan.files.count == 1)
+        let cameraFile = try #require(plan.files.first)
+        #expect(cameraFile.fileName == "camera.mov")
+        #expect(cameraFile.kind == .camera)
+        #expect(cameraFile.codec == "hevc")
+        #expect(cameraFile.width == 1920)
+        #expect(cameraFile.height == 1080)
+        #expect(cameraFile.frameRate == 30)
+        #expect(cameraFile.audioDescription != nil)
+        #expect(plan.estimatedBytesPerMinute == cameraFile.estimatedBytesPerMinute)
+        #expect(plan.warnings.isEmpty)
+    }
+
+    @Test func cameraMicAndSeparateVoiceWAVProducesBothFiles() throws {
+        let settings = RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            microphoneDeviceID: "mic-1",
+            separateVoiceFile: true,
+            sessionsFolder: baseFolder,
+            name: "Podcast"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: connectedCamera,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+
+        #expect(plan.files.map(\.fileName) == ["camera.mov", "voice.wav"])
+        let voice = try #require(plan.files.first { $0.kind == .microphone })
+        #expect(voice.codec == "pcm")
+        #expect(voice.width == nil && voice.height == nil && voice.frameRate == nil)
+        #expect(voice.audioDescription?.contains("48 kHz") == true)
+        #expect(plan.estimatedBytesPerMinute == plan.files.map(\.estimatedBytesPerMinute).reduce(0, +))
+    }
+
+    @Test func screenWithSystemAudio() throws {
+        let settings = RecordPlanSettings(
+            screen: .display(id: 1),
+            systemAudio: true,
+            screenCodec: .h264,
+            screenFrameRate: 60,
+            sessionsFolder: baseFolder,
+            name: "Demo"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: nil,
+            screenPixelSize: RecordScreenPixelSize(width: 2560, height: 1440),
+            date: fixedDate,
+            timeZone: utc
+        )
+
+        #expect(plan.files.count == 1)
+        let screenFile = try #require(plan.files.first)
+        #expect(screenFile.fileName == "screen.mov")
+        #expect(screenFile.kind == .screen)
+        #expect(screenFile.codec == "h264")
+        #expect(screenFile.width == 2560)
+        #expect(screenFile.height == 1440)
+        #expect(screenFile.frameRate == 60)
+        #expect(screenFile.audioDescription?.contains("system audio") == true)
+        #expect(plan.warnings.isEmpty)
+    }
+
+    @Test func microphoneOnlyProducesVoiceWAV() throws {
+        let settings = RecordPlanSettings(
+            microphoneDeviceID: "mic-1",
+            separateVoiceFile: false,
+            sessionsFolder: baseFolder,
+            name: "Voice Note"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: nil,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+
+        #expect(plan.files.count == 1)
+        #expect(plan.files[0].fileName == "voice.wav")
+        #expect(plan.files[0].kind == .microphone)
+        #expect(plan.files[0].codec == "pcm")
+        #expect(plan.estimatedBytesPerMinute == RecordPlanner.estimatedPCMBytesPerMinute())
+    }
+
+    @Test func noSourcesThrowsError() throws {
+        let settings = RecordPlanSettings(sessionsFolder: baseFolder, name: "Empty")
+        #expect(throws: RecordPlanError.noSourcesSelected) {
+            try RecordPlanner.plan(settings, camera: nil, screenPixelSize: nil, date: fixedDate, timeZone: utc)
+        }
+    }
+
+    @Test func invalidFrameRateAndEmptyBundleIDThrow() throws {
+        let badFPSSettings = RecordPlanSettings(
+            screen: .display(id: 1),
+            screenFrameRate: 45,
+            sessionsFolder: baseFolder,
+            name: "BadFPS"
+        )
+        #expect(throws: RecordPlanError.invalidScreenFrameRate(45)) {
+            try RecordPlanner.plan(badFPSSettings, camera: nil, screenPixelSize: nil, date: fixedDate, timeZone: utc)
+        }
+
+        let badAppSettings = RecordPlanSettings(
+            screen: .application(bundleIdentifier: "   "),
+            sessionsFolder: baseFolder,
+            name: "BadApp"
+        )
+        #expect(throws: RecordPlanError.self) {
+            try RecordPlanner.plan(badAppSettings, camera: nil, screenPixelSize: nil, date: fixedDate, timeZone: utc)
+        }
+    }
+
+    @Test func fourKCapAndFullRetinaWarning() throws {
+        let size5K = RecordScreenPixelSize(width: 5120, height: 2880)
+
+        let cappedSettings = RecordPlanSettings(
+            screen: .display(id: 1),
+            screenFullRetina: false,
+            sessionsFolder: baseFolder,
+            name: "5K Capped"
+        )
+        let cappedPlan = try RecordPlanner.plan(
+            cappedSettings,
+            camera: nil,
+            screenPixelSize: size5K,
+            date: fixedDate,
+            timeZone: utc
+        )
+        let cappedScreen = try #require(cappedPlan.files.first)
+        #expect(cappedScreen.width == 3840)
+        #expect(cappedScreen.height == 2160)
+        #expect(cappedPlan.warnings.isEmpty)
+
+        let fullSettings = RecordPlanSettings(
+            screen: .display(id: 1),
+            screenFullRetina: true,
+            sessionsFolder: baseFolder,
+            name: "5K Full"
+        )
+        let fullPlan = try RecordPlanner.plan(
+            fullSettings,
+            camera: nil,
+            screenPixelSize: size5K,
+            date: fixedDate,
+            timeZone: utc
+        )
+        let fullScreen = try #require(fullPlan.files.first)
+        #expect(fullScreen.width == 5120)
+        #expect(fullScreen.height == 2880)
+        #expect(fullPlan.estimatedBytesPerMinute > cappedPlan.estimatedBytesPerMinute)
+        #expect(fullPlan.warnings.contains(where: { $0.contains("5120×2880") || $0.lowercased().contains("full-retina") }))
+    }
+
+    @Test func estimateScalesLinearlyWithResolutionAndFrameRate() throws {
+        let s1080p30 = RecordPlanSettings(
+            screen: .display(id: 1),
+            screenCodec: .hevc,
+            screenFrameRate: 30,
+            screenFullRetina: true,
+            sessionsFolder: baseFolder,
+            name: "Scale"
+        )
+        let s1080p60 = RecordPlanSettings(
+            screen: .display(id: 1),
+            screenCodec: .hevc,
+            screenFrameRate: 60,
+            screenFullRetina: true,
+            sessionsFolder: baseFolder,
+            name: "Scale"
+        )
+        let s4K30 = s1080p30
+
+        let plan1080p30 = try RecordPlanner.plan(
+            s1080p30,
+            camera: nil,
+            screenPixelSize: RecordScreenPixelSize(width: 1920, height: 1080),
+            date: fixedDate,
+            timeZone: utc
+        )
+        let plan1080p60 = try RecordPlanner.plan(
+            s1080p60,
+            camera: nil,
+            screenPixelSize: RecordScreenPixelSize(width: 1920, height: 1080),
+            date: fixedDate,
+            timeZone: utc
+        )
+        let plan4K30 = try RecordPlanner.plan(
+            s4K30,
+            camera: nil,
+            screenPixelSize: RecordScreenPixelSize(width: 3840, height: 2160),
+            date: fixedDate,
+            timeZone: utc
+        )
+
+        #expect(plan1080p60.estimatedBytesPerMinute == plan1080p30.estimatedBytesPerMinute * 2)
+        #expect(plan4K30.estimatedBytesPerMinute == plan1080p30.estimatedBytesPerMinute * 4)
+
+        let hevc = RecordPlanner.estimatedVideoBytesPerMinute(width: 1920, height: 1080, frameRate: 30, codec: .hevc)
+        let h264 = RecordPlanner.estimatedVideoBytesPerMinute(width: 1920, height: 1080, frameRate: 30, codec: .h264)
+        let proRes = RecordPlanner.estimatedVideoBytesPerMinute(width: 1920, height: 1080, frameRate: 30, codec: .proRes)
+        #expect(hevc > 0 && h264 > hevc && proRes > h264)
+    }
+
+    @Test func takeNumberingAndSanitizedSessionFolder() throws {
+        let settings = RecordPlanSettings(
+            microphoneDeviceID: "mic-1",
+            sessionsFolder: baseFolder,
+            name: "Talk / Q&A: Final"
+        )
+
+        let first = try RecordPlanner.plan(
+            settings,
+            camera: nil,
+            screenPixelSize: nil,
+            existingTakeNumbers: [],
+            date: fixedDate,
+            timeZone: utc
+        )
+        #expect(first.sessionFolder.lastPathComponent == "Talk Q&A Final 2026-12-04")
+        #expect(first.nextTakeNumber == 1)
+        #expect(first.takeFolderName == "Take 1")
+
+        let next = try RecordPlanner.plan(
+            settings,
+            camera: nil,
+            screenPixelSize: nil,
+            existingTakeNumbers: [1, 4, 2],
+            date: fixedDate,
+            timeZone: utc
+        )
+        #expect(next.nextTakeNumber == 5)
+        #expect(next.takeFolderName == "Take 5")
+    }
+
+    @Test func minutesRemainingAndDiskSafetyThresholds() throws {
+        let settings = RecordPlanSettings(
+            microphoneDeviceID: "mic-1",
+            sessionsFolder: baseFolder,
+            name: "Disk"
+        )
+        let plan = try RecordPlanner.plan(settings, camera: nil, screenPixelSize: nil, date: fixedDate, timeZone: utc)
+        let bpm = plan.estimatedBytesPerMinute
+        #expect(bpm > 0)
+
+        #expect(plan.recordingMinutesRemaining(freeBytes: 0) == 0.0)
+        #expect(plan.recordingMinutesRemaining(freeBytes: -100) == 0.0)
+        #expect(abs(plan.recordingMinutesRemaining(freeBytes: bpm * 15) - 15.0) < 1e-9)
+
+        #expect(RecordDiskSafety.status(minutesRemaining: 15.0) == .ok)
+        #expect(RecordDiskSafety.status(minutesRemaining: 10.01) == .ok)
+        #expect(RecordDiskSafety.status(minutesRemaining: 10.0) == .warn)
+        #expect(RecordDiskSafety.status(minutesRemaining: 5.0) == .warn)
+        #expect(RecordDiskSafety.status(minutesRemaining: 1.01) == .warn)
+        #expect(RecordDiskSafety.status(minutesRemaining: 1.0) == .stop)
+        #expect(RecordDiskSafety.status(minutesRemaining: 0.5) == .stop)
+        #expect(RecordDiskSafety.status(minutesRemaining: 0.0) == .stop)
+        #expect(RecordDiskSafety.status(minutesRemaining: .nan) == .stop)
+        #expect(RecordDiskSafety.status(minutesRemaining: .infinity) == .ok)
+    }
+
+    @Test func missingAttachmentsUnknownLayoutAndNilDescriptorsProduceWarnings() throws {
+        let settings = RecordPlanSettings(
+            cameraDeviceID: "cam-unknown",
+            screen: .window(id: 77),
+            backgroundPath: "/nonexistent/bg.mp4",
+            contentPaths: ["/existing/slides.mp4", "/nonexistent/demo.mov"],
+            copyAttachments: true,
+            layoutID: "nonexistent-layout",
+            sessionsFolder: baseFolder,
+            name: "Warnings"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: nil,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc,
+            fileExists: { $0 == "/existing/slides.mp4" }
+        )
+
+        #expect(plan.attachments.count == 3)
+        #expect(plan.attachments[0] == RecordPlannedAttachment(role: .background, path: "/nonexistent/bg.mp4", exists: false, willCopy: true))
+        #expect(plan.attachments[1] == RecordPlannedAttachment(role: .content, path: "/existing/slides.mp4", exists: true, willCopy: true))
+        #expect(plan.attachments[2] == RecordPlannedAttachment(role: .content, path: "/nonexistent/demo.mov", exists: false, willCopy: true))
+
+        // Expect warnings for: nil camera, nil screen, unknown layout, missing background, missing content
+        #expect(plan.warnings.contains(where: { $0.contains("1920×1080") && $0.contains("Camera") }))
+        #expect(plan.warnings.contains(where: { $0.contains("1920×1080") && $0.contains("Screen") }))
+        #expect(plan.warnings.contains(where: { $0.contains("nonexistent-layout") }))
+        #expect(plan.warnings.contains(where: { $0.contains("/nonexistent/bg.mp4") }))
+        #expect(plan.warnings.contains(where: { $0.contains("/nonexistent/demo.mov") }))
+        #expect(!plan.warnings.contains(where: { $0.contains("/existing/slides.mp4") }))
+    }
+
+    @Test func liveCaptureConfigurationMappingAndCodableRoundTrip() throws {
+        let settings = RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            microphoneDeviceID: "mic-1",
+            screen: .application(bundleIdentifier: "com.apple.Keynote"),
+            systemAudio: true,
+            separateVoiceFile: true,
+            cameraCodec: .proRes,
+            screenCodec: .hevc,
+            screenFrameRate: 60,
+            screenFullRetina: false,
+            layoutID: "side-by-side",
+            sessionsFolder: baseFolder,
+            name: "Launch Demo"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: connectedCamera,
+            screenPixelSize: RecordScreenPixelSize(width: 5120, height: 2880),
+            existingTakeNumbers: [1],
+            date: fixedDate,
+            timeZone: utc
+        )
+
+        // Codable round-trip
+        let data = try JSONEncoder().encode(plan)
+        let decoded = try JSONDecoder().decode(RecordPlan.self, from: data)
+        #expect(decoded == plan)
+
+        // Live capture configuration mapping
+        let config = try plan.liveCaptureConfiguration(
+            createdAt: fixedDate,
+            permissionPolicy: .checkOnly,
+            operationTimeout: .seconds(10)
+        )
+        #expect(config.sessionDirectory == plan.sessionFolder)
+        #expect(config.name == "Launch Demo")
+        #expect(config.permissionPolicy == .checkOnly)
+        #expect(config.operationTimeout == .seconds(10))
+        #expect(config.cameraDeviceID == "cam-1")
+        #expect(config.microphoneDeviceID == "mic-1")
+
+        let cam = try #require(config.camera)
+        #expect(cam.codec == .proRes)
+        #expect(cam.width == 1920 && cam.height == 1080)
+        #expect(cam.embeddedAudio?.content == .microphone)
+        #expect(cam.embeddedAudio?.codec == .aac)
+        #expect(cam.embeddedAudio?.duplicateOf == .microphone)
+
+        let mic = try #require(config.microphone)
+        #expect(mic.sampleRate == 48_000 && mic.channels == 1 && mic.fileName == "voice.wav")
+
+        let scr = try #require(config.screen)
+        #expect(scr.width == 3840 && scr.height == 2160)
+        #expect(scr.codec == .hevc && scr.nominalFrameRate == 60)
+        #expect(scr.colorSpace == .sRGB && scr.isVariableFrameRate == true)
+        #expect(scr.embeddedAudio?.content == .systemAudio)
+
+        let opts = try #require(config.screenOptions)
+        #expect(opts.target == .application(bundleIdentifier: "com.apple.Keynote"))
+        #expect(opts.maxLongEdgePixels == 3840)
+        #expect(opts.frameRate == 60)
+        #expect(opts.capturesSystemAudio == true)
+    }
+
+    @Test func liveCaptureConfigurationPreservesMicDeviceForCameraEmbeddedAudioAndStandaloneCases() throws {
+        // 1. Camera + mic WITHOUT separateVoiceFile -> camera.embeddedAudio without duplicateOf,
+        //    microphone == nil, and microphoneDeviceID preserved for the coordinator's mic backend.
+        let camMicPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                cameraDeviceID: "cam-1",
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                sessionsFolder: baseFolder,
+                name: "CamMicNoWAV"
+            ),
+            camera: connectedCamera,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+        let camMicConfig = try camMicPlan.liveCaptureConfiguration(createdAt: fixedDate)
+        #expect(camMicConfig.cameraDeviceID == "cam-1")
+        #expect(camMicConfig.microphoneDeviceID == "mic-1")
+        #expect(camMicConfig.microphone == nil)
+        let embedded = try #require(camMicConfig.camera?.embeddedAudio)
+        #expect(embedded.content == .microphone)
+        #expect(embedded.codec == .aac)
+        #expect(embedded.sampleRate == 48_000)
+        #expect(embedded.channels == 1)
+        #expect(embedded.duplicateOf == nil)
+
+        // 2. Screen + mic with separateVoiceFile == false still configures standalone voice.wav.
+        let screenMicPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                microphoneDeviceID: "mic-1",
+                screen: .display(id: 2),
+                systemAudio: false,
+                separateVoiceFile: false,
+                sessionsFolder: baseFolder,
+                name: "ScreenMic"
+            ),
+            camera: nil,
+            screenPixelSize: RecordScreenPixelSize(width: 1920, height: 1080),
+            date: fixedDate,
+            timeZone: utc
+        )
+        let screenMicConfig = try screenMicPlan.liveCaptureConfiguration(createdAt: fixedDate)
+        #expect(screenMicConfig.camera == nil)
+        #expect(screenMicConfig.screen != nil)
+        #expect(screenMicConfig.microphone?.fileName == "voice.wav")
+        #expect(screenMicConfig.microphoneDeviceID == "mic-1")
+
+        // 3. Mic-only with separateVoiceFile == false still configures standalone voice.wav.
+        let micOnlyPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                microphoneDeviceID: "mic-1",
+                separateVoiceFile: false,
+                sessionsFolder: baseFolder,
+                name: "MicOnly"
+            ),
+            camera: nil,
+            screenPixelSize: nil,
+            date: fixedDate,
+            timeZone: utc
+        )
+        let micOnlyConfig = try micOnlyPlan.liveCaptureConfiguration(createdAt: fixedDate)
+        #expect(micOnlyConfig.camera == nil)
+        #expect(micOnlyConfig.screen == nil)
+        #expect(micOnlyConfig.microphone?.fileName == "voice.wav")
+        #expect(micOnlyConfig.microphoneDeviceID == "mic-1")
+    }
+}

@@ -31,6 +31,12 @@ struct Command {
 
     private static let unifyValues = ["files-from", "scope", "style", "options", "options-file", "workflow", "library"]
     private static let unifyWorkflow = "[--workflow WORKFLOW [--saved] [--library PATH]]"
+    private static let recordPlanValues = [
+        "camera", "microphone", "display", "window", "app", "background", "content",
+        "layout", "screen-fps", "camera-codec", "screen-codec", "folder", "name",
+    ]
+    private static let recordPlanFlags = ["system-audio", "voice-wav", "copy-attachments", "full-retina"]
+    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--display ID | --window ID | --app BUNDLEID] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
     static let all: [Command] = [
         .init("workspace init"),
@@ -253,6 +259,11 @@ struct Command {
               1...1, values: ["app", "file", "look", "page", "time", "backend", "tutorial", "generation-mode", "text-preset"],
               flags: ["preview-fullscreen", "cleanup"]),
         .init("ui action ACTION [--app BUNDLE] [--value VALUE] [--profile PATH]", 1...1, values: ["app", "value", "profile"]),
+        .init("record devices"),
+        .init("record plan \(recordPlanOptions)", values: recordPlanValues, flags: recordPlanFlags),
+        .init("record run \(recordPlanOptions) --duration SECONDS", values: recordPlanValues + ["duration"], flags: recordPlanFlags),
+        .init("record session show FOLDER", 1...1, nameWords: 3),
+        .init("composite layouts"),
     ]
 }
 

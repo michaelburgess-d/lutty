@@ -1,0 +1,703 @@
+import CoreGraphics
+import CoreMedia
+import Foundation
+
+/// Serializable screen target choice for Capture planning (maps directly onto `RecordScreenCaptureTarget`).
+public enum RecordScreenChoice: Codable, Hashable, Sendable {
+    case display(id: UInt32)
+    case window(id: UInt32)
+    case application(bundleIdentifier: String)
+
+    /// Equivalent ScreenCaptureKit capture target (always excludes Lutty's own windows for display capture).
+    public var captureTarget: RecordScreenCaptureTarget {
+        switch self {
+        case let .display(id):
+            return .display(displayID: CGDirectDisplayID(id), excludeCurrentProcess: true)
+        case let .window(id):
+            return .window(windowID: CGWindowID(id))
+        case let .application(bundleIdentifier):
+            return .application(bundleIdentifier: bundleIdentifier)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case id
+        case bundleIdentifier
+    }
+
+    private enum Kind: String, Codable {
+        case display
+        case window
+        case application
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .kind)
+        switch kind {
+        case .display:
+            self = .display(id: try container.decode(UInt32.self, forKey: .id))
+        case .window:
+            self = .window(id: try container.decode(UInt32.self, forKey: .id))
+        case .application:
+            self = .application(bundleIdentifier: try container.decode(String.self, forKey: .bundleIdentifier))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .display(id):
+            try container.encode(Kind.display, forKey: .kind)
+            try container.encode(id, forKey: .id)
+        case let .window(id):
+            try container.encode(Kind.window, forKey: .kind)
+            try container.encode(id, forKey: .id)
+        case let .application(bundleIdentifier):
+            try container.encode(Kind.application, forKey: .kind)
+            try container.encode(bundleIdentifier, forKey: .bundleIdentifier)
+        }
+    }
+}
+
+/// Video codec selection for Capture planning; reuses `RecordVideoCodec` (`hevc`, `h264`, `proRes`).
+public typealias RecordVideoCodecChoice = RecordVideoCodec
+
+/// Errors thrown while planning a Capture take or constructing a live capture configuration from a plan.
+public enum RecordPlanError: LocalizedError, Equatable, Sendable {
+    case noSourcesSelected
+    case invalidScreenFrameRate(Int)
+    case invalidScreenTarget(String)
+    case invalidDimensions(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .noSourcesSelected:
+            return "No capture sources selected: choose at least a camera, microphone, or screen."
+        case let .invalidScreenFrameRate(fps):
+            return "Unsupported screen frame rate \(fps) fps: supported values are 30 and 60."
+        case let .invalidScreenTarget(detail):
+            return "Invalid screen target: \(detail)"
+        case let .invalidDimensions(detail):
+            return "Invalid capture dimensions: \(detail)"
+        }
+    }
+}
+
+/// Pure, serializable setup choices for a Capture take, shared by the app UI and CLI.
+public struct RecordPlanSettings: Codable, Equatable, Sendable {
+    public var cameraDeviceID: String?
+    public var microphoneDeviceID: String?
+    public var screen: RecordScreenChoice?
+    public var systemAudio: Bool
+    public var separateVoiceFile: Bool
+    public var cameraCodec: RecordVideoCodecChoice
+    public var screenCodec: RecordVideoCodecChoice
+    public var screenFrameRate: Int
+    public var screenFullRetina: Bool
+    public var backgroundPath: String?
+    public var contentPaths: [String]
+    public var copyAttachments: Bool
+    public var layoutID: String
+    public var sessionsFolder: URL
+    public var name: String
+
+    public init(
+        cameraDeviceID: String? = nil,
+        microphoneDeviceID: String? = nil,
+        screen: RecordScreenChoice? = nil,
+        systemAudio: Bool = false,
+        separateVoiceFile: Bool = false,
+        cameraCodec: RecordVideoCodecChoice = .hevc,
+        screenCodec: RecordVideoCodecChoice = .hevc,
+        screenFrameRate: Int = 30,
+        screenFullRetina: Bool = false,
+        backgroundPath: String? = nil,
+        contentPaths: [String] = [],
+        copyAttachments: Bool = false,
+        layoutID: String = "presenter",
+        sessionsFolder: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Movies/Lutty", isDirectory: true),
+        name: String = RecordTakeNaming.defaultSessionName
+    ) {
+        self.cameraDeviceID = cameraDeviceID
+        self.microphoneDeviceID = microphoneDeviceID
+        self.screen = screen
+        self.systemAudio = systemAudio
+        self.separateVoiceFile = separateVoiceFile
+        self.cameraCodec = cameraCodec
+        self.screenCodec = screenCodec
+        self.screenFrameRate = screenFrameRate
+        self.screenFullRetina = screenFullRetina
+        self.backgroundPath = backgroundPath
+        self.contentPaths = contentPaths
+        self.copyAttachments = copyAttachments
+        self.layoutID = layoutID
+        self.sessionsFolder = sessionsFolder
+        self.name = name
+    }
+}
+
+/// Role of an external media attachment linked to a Capture session.
+public enum RecordAttachmentRole: String, Codable, CaseIterable, Hashable, Sendable {
+    case background
+    case content
+}
+
+/// Planned attachment file (background or content clip/image) with observed existence flag.
+public struct RecordPlannedAttachment: Codable, Equatable, Hashable, Sendable {
+    public let role: RecordAttachmentRole
+    public let path: String
+    public let exists: Bool
+    public let willCopy: Bool
+
+    public init(role: RecordAttachmentRole, path: String, exists: Bool, willCopy: Bool = false) {
+        self.role = role
+        self.path = path
+        self.exists = exists
+        self.willCopy = willCopy
+    }
+}
+
+/// One media file that a Capture take is planned to write.
+public struct RecordPlannedFile: Codable, Equatable, Sendable {
+    public let fileName: String
+    public let kind: RecordStreamKind
+    public let codec: String
+    public let width: Int?
+    public let height: Int?
+    public let frameRate: Double?
+    public let audioDescription: String?
+    public let estimatedBytesPerMinute: Int64
+
+    public init(
+        fileName: String,
+        kind: RecordStreamKind,
+        codec: String,
+        width: Int? = nil,
+        height: Int? = nil,
+        frameRate: Double? = nil,
+        audioDescription: String? = nil,
+        estimatedBytesPerMinute: Int64
+    ) {
+        self.fileName = fileName
+        self.kind = kind
+        self.codec = codec
+        self.width = width
+        self.height = height
+        self.frameRate = frameRate
+        self.audioDescription = audioDescription
+        self.estimatedBytesPerMinute = estimatedBytesPerMinute
+    }
+}
+
+/// Disk space safety thresholds for active Capture recordings (warn at 10 min, stop cleanly at 1 min).
+public enum RecordDiskSafety {
+    public static let warnMinutes: Double = 10.0
+    public static let stopMinutes: Double = 1.0
+
+    public enum Status: String, Codable, CaseIterable, Hashable, Sendable {
+        case ok
+        case warn
+        case stop
+    }
+
+    public static func status(minutesRemaining: Double) -> Status {
+        guard minutesRemaining.isFinite else {
+            return minutesRemaining > 0 ? .ok : .stop
+        }
+        if minutesRemaining <= stopMinutes {
+            return .stop
+        }
+        if minutesRemaining <= warnMinutes {
+            return .warn
+        }
+        return .ok
+    }
+}
+
+/// Resolved Capture plan describing the session folder, next take, files, bitrate estimate, attachments, and warnings.
+public struct RecordPlan: Codable, Equatable, Sendable {
+    public let name: String
+    public let sessionFolder: URL
+    public let nextTakeNumber: Int
+    public let takeFolderName: String
+    public let files: [RecordPlannedFile]
+    public let estimatedBytesPerMinute: Int64
+    public let attachments: [RecordPlannedAttachment]
+    public let layoutID: String
+    public let warnings: [String]
+    public let settings: RecordPlanSettings
+
+    public init(
+        name: String,
+        sessionFolder: URL,
+        nextTakeNumber: Int,
+        takeFolderName: String,
+        files: [RecordPlannedFile],
+        estimatedBytesPerMinute: Int64,
+        attachments: [RecordPlannedAttachment],
+        layoutID: String,
+        warnings: [String],
+        settings: RecordPlanSettings
+    ) {
+        self.name = name
+        self.sessionFolder = sessionFolder
+        self.nextTakeNumber = nextTakeNumber
+        self.takeFolderName = takeFolderName
+        self.files = files
+        self.estimatedBytesPerMinute = estimatedBytesPerMinute
+        self.attachments = attachments
+        self.layoutID = layoutID
+        self.warnings = warnings
+        self.settings = settings
+    }
+
+    /// Estimated recording time remaining in minutes given free disk space in bytes.
+    public func recordingMinutesRemaining(freeBytes: Int64) -> Double {
+        guard freeBytes > 0 else { return 0.0 }
+        guard estimatedBytesPerMinute > 0 else { return .infinity }
+        return Double(freeBytes) / Double(estimatedBytesPerMinute)
+    }
+
+    /// Builds a `RecordLiveCaptureConfiguration` matching this plan for `RecordLiveCaptureCoordinator`.
+    public func liveCaptureConfiguration(
+        id: UUID = UUID(),
+        createdAt: Date? = Date(),
+        clockKind: RecordClock.Kind = .hostMonotonic,
+        createSessionDirectory: Bool = true,
+        permissionPolicy: RecordCapturePermissionPolicy = .checkOnly,
+        operationTimeout: Duration = .seconds(15),
+        cameraSourceDevice: RecordDeviceMetadata? = nil,
+        microphoneSourceDevice: RecordDeviceMetadata? = nil,
+        screenSourceDevice: RecordDeviceMetadata? = nil
+    ) throws -> RecordLiveCaptureConfiguration {
+        guard !files.isEmpty else {
+            throw RecordPlanError.noSourcesSelected
+        }
+
+        let cameraFile = files.first { $0.kind == .camera }
+        let micFile = files.first { $0.kind == .microphone }
+        let screenFile = files.first { $0.kind == .screen }
+
+        let micID = RecordPlanner.trimmedNonEmpty(settings.microphoneDeviceID)
+        let cameraID = RecordPlanner.trimmedNonEmpty(settings.cameraDeviceID)
+
+        let cameraConfig: RecordCaptureVideoConfig?
+        if let cameraFile {
+            guard let width = cameraFile.width, let height = cameraFile.height, width > 0, height > 0 else {
+                throw RecordPlanError.invalidDimensions("Planned camera stream is missing positive dimensions.")
+            }
+            let embeddedMic: RecordCaptureEmbeddedAudioConfig?
+            if micID != nil {
+                embeddedMic = RecordCaptureEmbeddedAudioConfig(
+                    content: .microphone,
+                    codec: .aac,
+                    sampleRate: RecordPlanner.audioSampleRate,
+                    channels: RecordPlanner.microphoneChannels,
+                    bitRate: RecordPlanner.microphoneAACBitRate,
+                    duplicateOf: micFile != nil ? .microphone : nil
+                )
+            } else {
+                embeddedMic = nil
+            }
+            cameraConfig = RecordCaptureVideoConfig(
+                width: width,
+                height: height,
+                codec: settings.cameraCodec,
+                nominalFrameRate: cameraFile.frameRate,
+                colorSpace: .deviceNative,
+                isVariableFrameRate: false,
+                fileName: cameraFile.fileName,
+                sourceDevice: cameraSourceDevice,
+                embeddedAudio: embeddedMic
+            )
+        } else {
+            cameraConfig = nil
+        }
+
+        let microphoneConfig: RecordCaptureAudioConfig?
+        if let micFile {
+            microphoneConfig = RecordCaptureAudioConfig(
+                sampleRate: RecordPlanner.audioSampleRate,
+                channels: RecordPlanner.microphoneChannels,
+                fileName: micFile.fileName,
+                sourceDevice: microphoneSourceDevice
+            )
+        } else {
+            microphoneConfig = nil
+        }
+
+        let screenConfig: RecordCaptureVideoConfig?
+        let screenOptions: RecordScreenCaptureOptions?
+        if let screenFile, let screenChoice = settings.screen {
+            guard let width = screenFile.width, let height = screenFile.height, width > 0, height > 0 else {
+                throw RecordPlanError.invalidDimensions("Planned screen stream is missing positive dimensions.")
+            }
+            let embeddedSystemAudio: RecordCaptureEmbeddedAudioConfig? = settings.systemAudio
+                ? RecordCaptureEmbeddedAudioConfig(
+                    content: .systemAudio,
+                    codec: .aac,
+                    sampleRate: RecordPlanner.audioSampleRate,
+                    channels: RecordPlanner.systemAudioChannels,
+                    bitRate: RecordPlanner.systemAudioAACBitRate
+                )
+                : nil
+            screenConfig = RecordCaptureVideoConfig(
+                width: width,
+                height: height,
+                codec: settings.screenCodec,
+                nominalFrameRate: screenFile.frameRate,
+                colorSpace: .sRGB,
+                isVariableFrameRate: true,
+                fileName: screenFile.fileName,
+                sourceDevice: screenSourceDevice ?? screenChoice.captureTarget.fallbackDeviceMetadata,
+                embeddedAudio: embeddedSystemAudio
+            )
+            screenOptions = RecordScreenCaptureOptions(
+                target: screenChoice.captureTarget,
+                maxLongEdgePixels: settings.screenFullRetina ? nil : RecordPlanner.maxCappedScreenLongEdge,
+                frameRate: Double(settings.screenFrameRate),
+                showsCursor: true,
+                capturesSystemAudio: settings.systemAudio,
+                excludesCurrentProcessAudio: true,
+                audioSampleRate: RecordPlanner.audioSampleRate,
+                audioChannels: RecordPlanner.systemAudioChannels,
+                colorSpace: .sRGB,
+                operationTimeout: operationTimeout
+            )
+        } else {
+            screenConfig = nil
+            screenOptions = nil
+        }
+
+        return RecordLiveCaptureConfiguration(
+            sessionDirectory: sessionFolder,
+            name: name,
+            id: id,
+            createdAt: createdAt,
+            clockKind: clockKind,
+            createSessionDirectory: createSessionDirectory,
+            camera: cameraConfig,
+            cameraDeviceID: cameraConfig != nil ? cameraID : nil,
+            microphone: microphoneConfig,
+            microphoneDeviceID: (microphoneConfig != nil || cameraConfig?.embeddedAudio != nil) ? micID : nil,
+            screen: screenConfig,
+            screenOptions: screenOptions,
+            permissionPolicy: permissionPolicy,
+            operationTimeout: operationTimeout
+        )
+    }
+}
+
+/// Pure Capture planner: turns `RecordPlanSettings` and optional device metadata into a `RecordPlan`.
+///
+/// Bitrate model (linear in `width × height × fps`):
+/// - HEVC:   `0.10` bits per pixel per frame (~6.2 Mbps at 1080p30, ~24.9 Mbps at 4K30)
+/// - H.264:  `0.15` bits per pixel per frame (~9.3 Mbps at 1080p30, ~37.3 Mbps at 4K30)
+/// - ProRes: `1.60` bits per pixel per frame (~99.5 Mbps at 1080p30, ~398 Mbps at 4K30)
+/// - Embedded microphone AAC: 128 kbps (48 kHz mono)
+/// - Embedded system audio AAC: 192 kbps (48 kHz stereo)
+/// - Standalone `voice.wav`: 48 kHz mono 32-bit float PCM (matching `RecordCaptureWriter`)
+public enum RecordPlanner {
+    /// Default assumed camera capture width when device metadata is unavailable.
+    public static let defaultCameraWidth = 1920
+    /// Default assumed camera capture height when device metadata is unavailable.
+    public static let defaultCameraHeight = 1080
+    /// Default assumed camera capture frame rate when device metadata is unavailable.
+    public static let defaultCameraFrameRate: Double = 30
+    /// Default assumed screen capture width when screen target pixel dimensions are unavailable.
+    public static let defaultScreenWidth = 1920
+    /// Default assumed screen capture height when screen target pixel dimensions are unavailable.
+    public static let defaultScreenHeight = 1080
+    /// Maximum long-edge pixels when `screenFullRetina` is `false` (4K cap).
+    public static let maxCappedScreenLongEdge = 3840
+
+    public static let audioSampleRate: Double = 48_000
+    public static let microphoneChannels = 1
+    public static let systemAudioChannels = 2
+    public static let microphoneAACBitRate = 128_000
+    public static let systemAudioAACBitRate = 192_000
+    public static let voiceWAVBytesPerSample = 4 // 32-bit float linear PCM (AVAudioFormat standard)
+
+    /// Bits per pixel per frame used by the linear video bitrate model.
+    public static func bitsPerPixelPerFrame(for codec: RecordVideoCodecChoice) -> Double {
+        switch codec {
+        case .hevc:
+            return 0.10
+        case .h264:
+            return 0.15
+        case .proRes:
+            return 1.60
+        }
+    }
+
+    /// Video-only storage estimate in bytes per minute, scaling linearly with `width × height × frameRate`.
+    public static func estimatedVideoBytesPerMinute(
+        width: Int,
+        height: Int,
+        frameRate: Double,
+        codec: RecordVideoCodecChoice
+    ) -> Int64 {
+        guard width > 0, height > 0, frameRate.isFinite, frameRate > 0 else { return 0 }
+        let bitsPerSecond = Double(width) * Double(height) * frameRate * bitsPerPixelPerFrame(for: codec)
+        let bytesPerMinute = (bitsPerSecond * 60.0 / 8.0).rounded()
+        guard bytesPerMinute.isFinite, bytesPerMinute > 0 else { return 0 }
+        return Int64(min(bytesPerMinute, Double(Int64.max)))
+    }
+
+    /// Compressed audio estimate in bytes per minute for a given bitrate in bits per second.
+    public static func estimatedCompressedAudioBytesPerMinute(bitRate: Int) -> Int64 {
+        guard bitRate > 0 else { return 0 }
+        return Int64(bitRate) * 60 / 8
+    }
+
+    /// Uncompressed linear PCM WAV estimate in bytes per minute.
+    public static func estimatedPCMBytesPerMinute(
+        sampleRate: Double = audioSampleRate,
+        channels: Int = microphoneChannels,
+        bytesPerSample: Int = voiceWAVBytesPerSample
+    ) -> Int64 {
+        guard sampleRate.isFinite, sampleRate > 0, channels > 0, bytesPerSample > 0 else { return 0 }
+        let bytesPerMinute = (sampleRate * Double(channels) * Double(bytesPerSample) * 60.0).rounded()
+        guard bytesPerMinute.isFinite, bytesPerMinute > 0 else { return 0 }
+        return Int64(min(bytesPerMinute, Double(Int64.max)))
+    }
+
+    /// Purely computes the Capture plan for the given settings and optional discovered device info.
+    public static func plan(
+        _ settings: RecordPlanSettings,
+        camera: RecordCaptureDeviceDescriptor? = nil,
+        screenPixelSize: RecordScreenPixelSize? = nil,
+        existingTakeNumbers: [Int] = [],
+        date: Date = Date(),
+        timeZone: TimeZone = .current,
+        fileExists: ((String) -> Bool)? = nil
+    ) throws -> RecordPlan {
+        let cameraID = trimmedNonEmpty(settings.cameraDeviceID)
+        let micID = trimmedNonEmpty(settings.microphoneDeviceID)
+        let screenChoice = settings.screen
+
+        guard cameraID != nil || micID != nil || screenChoice != nil else {
+            throw RecordPlanError.noSourcesSelected
+        }
+
+        guard settings.screenFrameRate == 30 || settings.screenFrameRate == 60 else {
+            throw RecordPlanError.invalidScreenFrameRate(settings.screenFrameRate)
+        }
+
+        if case let .application(bundleIdentifier) = screenChoice {
+            guard trimmedNonEmpty(bundleIdentifier) != nil else {
+                throw RecordPlanError.invalidScreenTarget("Application target requires a non-empty bundleIdentifier.")
+            }
+        }
+
+        var warnings: [String] = []
+        var files: [RecordPlannedFile] = []
+
+        let sanitizedName = RecordTakeNaming.sanitizedSessionName(settings.name)
+        let sessionFolderName = RecordTakeNaming.sessionFolderName(
+            name: settings.name,
+            date: date,
+            timeZone: timeZone
+        )
+        let sessionFolder = settings.sessionsFolder.appendingPathComponent(sessionFolderName, isDirectory: true)
+        let highestExistingTake = existingTakeNumbers.filter { $0 >= 1 }.max() ?? 0
+        let nextTakeNumber = highestExistingTake + 1
+        let takeFolderName = try RecordTakeNaming.takeFolderName(for: nextTakeNumber)
+
+        // Camera stream (carries embedded microphone AAC when a microphone is also selected).
+        if cameraID != nil {
+            let width = defaultCameraWidth
+            let height = defaultCameraHeight
+            let fps = defaultCameraFrameRate
+            if camera == nil {
+                warnings.append(
+                    "Camera device metadata unavailable; using default \(width)×\(height) at \(Int(fps)) fps for estimates."
+                )
+            } else if let camera, !camera.isConnected {
+                warnings.append("Camera '\(camera.name)' is currently disconnected.")
+            }
+
+            let videoBytes = estimatedVideoBytesPerMinute(
+                width: width,
+                height: height,
+                frameRate: fps,
+                codec: settings.cameraCodec
+            )
+            let audioBytes: Int64
+            let audioDesc: String?
+            if micID != nil {
+                audioBytes = estimatedCompressedAudioBytesPerMinute(bitRate: microphoneAACBitRate)
+                if settings.separateVoiceFile {
+                    audioDesc = "AAC 48 kHz mono (duplicate of voice.wav)"
+                } else {
+                    audioDesc = "AAC 48 kHz mono (microphone)"
+                }
+            } else {
+                audioBytes = 0
+                audioDesc = nil
+            }
+            files.append(
+                RecordPlannedFile(
+                    fileName: RecordStreamKind.camera.defaultFileName,
+                    kind: .camera,
+                    codec: settings.cameraCodec.rawValue,
+                    width: width,
+                    height: height,
+                    frameRate: fps,
+                    audioDescription: audioDesc,
+                    estimatedBytesPerMinute: videoBytes + audioBytes
+                )
+            )
+        }
+
+        // Screen stream (carries embedded system audio AAC when systemAudio is enabled).
+        if screenChoice != nil {
+            let resolvedSize: RecordScreenPixelSize
+            if let screenPixelSize {
+                guard screenPixelSize.width > 0, screenPixelSize.height > 0 else {
+                    throw RecordPlanError.invalidDimensions(
+                        "Screen pixel size must be positive, got \(screenPixelSize.width)×\(screenPixelSize.height)."
+                    )
+                }
+                let maxEdge = settings.screenFullRetina ? nil : maxCappedScreenLongEdge
+                resolvedSize = try RecordScreenCaptureSizing.resolvedPixelSize(
+                    sourceWidthPoints: Double(screenPixelSize.width),
+                    sourceHeightPoints: Double(screenPixelSize.height),
+                    pointPixelScale: 1.0,
+                    maxLongEdgePixels: maxEdge
+                )
+                if settings.screenFullRetina, max(resolvedSize.width, resolvedSize.height) > maxCappedScreenLongEdge {
+                    warnings.append(
+                        "Full-Retina screen capture at \(resolvedSize.width)×\(resolvedSize.height) produces significantly larger files than the 4K cap."
+                    )
+                }
+            } else {
+                resolvedSize = RecordScreenPixelSize(width: defaultScreenWidth, height: defaultScreenHeight)
+                warnings.append(
+                    "Screen resolution unavailable; using default \(defaultScreenWidth)×\(defaultScreenHeight) for estimates."
+                )
+            }
+
+            let fps = Double(settings.screenFrameRate)
+            let videoBytes = estimatedVideoBytesPerMinute(
+                width: resolvedSize.width,
+                height: resolvedSize.height,
+                frameRate: fps,
+                codec: settings.screenCodec
+            )
+            let audioBytes: Int64
+            let audioDesc: String?
+            if settings.systemAudio {
+                audioBytes = estimatedCompressedAudioBytesPerMinute(bitRate: systemAudioAACBitRate)
+                audioDesc = "AAC 48 kHz stereo (system audio)"
+            } else {
+                audioBytes = 0
+                audioDesc = nil
+            }
+            files.append(
+                RecordPlannedFile(
+                    fileName: RecordStreamKind.screen.defaultFileName,
+                    kind: .screen,
+                    codec: settings.screenCodec.rawValue,
+                    width: resolvedSize.width,
+                    height: resolvedSize.height,
+                    frameRate: fps,
+                    audioDescription: audioDesc,
+                    estimatedBytesPerMinute: videoBytes + audioBytes
+                )
+            )
+        } else if settings.systemAudio {
+            warnings.append("System audio requires a screen source and will not be recorded.")
+        }
+
+        // Standalone microphone file (`voice.wav`):
+        // Written when `separateVoiceFile` is true, OR whenever microphone is selected without a camera
+        // (since `RecordCaptureWriter` writes standalone microphone audio as linear-PCM `voice.wav`).
+        if micID != nil {
+            if settings.separateVoiceFile || cameraID == nil {
+                let pcmBytes = estimatedPCMBytesPerMinute()
+                files.append(
+                    RecordPlannedFile(
+                        fileName: RecordStreamKind.microphone.defaultFileName,
+                        kind: .microphone,
+                        codec: RecordAudioCodec.pcm.rawValue,
+                        width: nil,
+                        height: nil,
+                        frameRate: nil,
+                        audioDescription: "PCM 48 kHz mono 32-bit float (voice.wav)",
+                        estimatedBytesPerMinute: pcmBytes
+                    )
+                )
+            }
+        } else if settings.separateVoiceFile {
+            warnings.append("Separate voice.wav requested without a microphone; no voice file will be written.")
+        }
+
+        // Validate layout against the built-in Composite layouts.
+        if CompositeLayout.builtIn(id: settings.layoutID) == nil {
+            let known = CompositeLayout.builtIn.map(\.id).joined(separator: ", ")
+            warnings.append("Unknown layout '\(settings.layoutID)'; built-in layouts are: \(known).")
+        }
+
+        // Check attachments (pure via injected predicate, defaulting to FileManager).
+        let checkExists = fileExists ?? { path in FileManager.default.fileExists(atPath: path) }
+        var attachments: [RecordPlannedAttachment] = []
+        if let background = trimmedNonEmpty(settings.backgroundPath) {
+            let exists = checkExists(background)
+            attachments.append(
+                RecordPlannedAttachment(
+                    role: .background,
+                    path: background,
+                    exists: exists,
+                    willCopy: settings.copyAttachments
+                )
+            )
+            if !exists {
+                warnings.append("Background attachment file not found: \(background)")
+            }
+        }
+        for rawPath in settings.contentPaths {
+            guard let contentPath = trimmedNonEmpty(rawPath) else { continue }
+            let exists = checkExists(contentPath)
+            attachments.append(
+                RecordPlannedAttachment(
+                    role: .content,
+                    path: contentPath,
+                    exists: exists,
+                    willCopy: settings.copyAttachments
+                )
+            )
+            if !exists {
+                warnings.append("Content attachment file not found: \(contentPath)")
+            }
+        }
+
+        let totalBytesPerMinute = files.reduce(Int64(0)) { partial, file in
+            let (sum, overflow) = partial.addingReportingOverflow(file.estimatedBytesPerMinute)
+            return overflow ? Int64.max : sum
+        }
+
+        return RecordPlan(
+            name: sanitizedName,
+            sessionFolder: sessionFolder,
+            nextTakeNumber: nextTakeNumber,
+            takeFolderName: takeFolderName,
+            files: files,
+            estimatedBytesPerMinute: totalBytesPerMinute,
+            attachments: attachments,
+            layoutID: settings.layoutID,
+            warnings: warnings,
+            settings: settings
+        )
+    }
+
+    internal static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}

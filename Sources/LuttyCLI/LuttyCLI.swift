@@ -150,6 +150,9 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("unify ") {
             return try await UnifyCommands.run(command, workspace: workspace)
         }
+        if command.command.id.hasPrefix("record ") || command.command.id == "composite layouts" {
+            return try await RecordCommands.run(command)
+        }
         switch command.command.id {
         case "text presets":
             return TextPreset.allCases.map { ["id": $0.rawValue, "name": $0.title, "kind": $0.kind.rawValue] }
