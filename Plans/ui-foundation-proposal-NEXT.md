@@ -1,6 +1,6 @@
 # UI Foundation Proposal
 
-**Approved by the owner on 5 Dec 2026 (all slices A–G), to proceed as recommended. In progress in workstream F (`ws/f-ui-foundation`), in the order A and B, G, D, C, E, then F.** Slices A, B, G, D and C are implemented and verified headlessly; [Open issues](../OPEN_ISSUES.md#ui-foundation-review) lists their hands-on checks. The read-only review used `a53e5bd`, the baseline that put the picture on the transport and moved tray recovery to fixed status-line toggles. The review traced the source and ran no builds, tests or GUI checks.
+**Approved by the owner on 5 Dec 2026 (all slices A–G), to proceed as recommended. In progress in workstream F (`ws/f-ui-foundation`), in the order A and B, G, D, C, E, then F.** Slices A, B, G, D, C and E are implemented and verified headlessly; [Open issues](../OPEN_ISSUES.md#ui-foundation-review) lists their hands-on checks. The read-only review used `a53e5bd`, the baseline that put the picture on the transport and moved tray recovery to fixed status-line toggles. The review traced the source and ran no builds, tests or GUI checks.
 
 [Plan 57](57-sections-reset-and-layout-fixes-NEXT.md) is the approved sections and layout batch. It draws on the placement and component findings below. Plan 57 slice E (AI Generation and Workflows in the inspector) was approved on the same date and follows slice E of this proposal, using its components.
 
