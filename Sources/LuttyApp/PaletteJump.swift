@@ -45,6 +45,9 @@ extension PaletteDestination {
         case .cropPresets, .autoFrame: "picture.crop"
         case .audioGain, .normalizeLoudness: "audio.level"
         case .mediaSort, .mediaGroup: "media.filter"
+        case .generationJobs: "generation.jobs"
+        case .workflowSteps: "workflows.workflow"
+        case .workflowLastRun: "workflows.lastRun"
         // Enhance's settings, which Enhance's own link opens through this jump.
         case .toolSettings: "settings.editing.enhance"
         default: Self.styleSliders.contains(self) ? "styles.controls" : nil

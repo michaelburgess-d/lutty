@@ -13,7 +13,9 @@ final class GenerationWorkspace: ObservableObject {
     @Published private(set) var activeDraft: GenerationDraft
     /// The output mode shown by the composer. Clean Up drafts do not change it.
     @Published private(set) var mode: GenerationKind
-    @Published private(set) var jobs: [GenerationJob] = []
+    @Published private(set) var jobs: [GenerationJob] = [] {
+        didSet { syncPreviewJob() }
+    }
     @Published private(set) var hasCredential = false
     @Published private(set) var credentialSource: CredentialSource
     @Published private(set) var keyUsage: GenerationKeyUsage?
@@ -24,8 +26,19 @@ final class GenerationWorkspace: ObservableObject {
     @Published var quote: GenerationQuote?
     /// The models chosen in Settings ▸ AI for each group.
     @Published private(set) var shelves: GenerationShelfChoices
-    /// The job whose output the main column previews. Nil shows the newest job.
-    @Published var selectedJobID: UUID?
+    /// The job selected in the Jobs section. Nil resolves to the newest job when previewing jobs.
+    @Published var selectedJobID: UUID? {
+        didSet { if oldValue != selectedJobID { syncPreviewJob() } }
+    }
+    /// Whether the shared preview stage shows the selected generation job rather than the selected library media.
+    @Published var showingJobPreview = true {
+        didSet { if oldValue != showingJobPreview { syncPreviewJob() } }
+    }
+    /// The file index within `selectedJob.resultFiles` shown on the stage and in the Jobs summary.
+    @Published var selectedJobFileIndex = 0
+    /// Notifies `Workspace` whenever `activePreviewJob` changes so `WorkspaceStage` updates without observing all of
+    /// `GenerationWorkspace`.
+    var onPreviewJobChanged: ((GenerationJob?) -> Void)?
 
     private let jobMonitor: BackgroundJobs
     private let defaults: UserDefaults
@@ -35,6 +48,8 @@ final class GenerationWorkspace: ObservableObject {
     private var reviewTask: Task<Void, Never>?
     private var submission: Task<Void, Never>?
     private var pending: [UUID: Task<Void, Never>] = [:]
+    private var lastSelectedJobID: UUID?
+    private var lastSelectedJobFileCount = 0
 
     /// Composer output order. The app no longer creates SVG; the CLI and core still do, and saved SVG jobs stay
     /// listed with their files.
@@ -102,9 +117,53 @@ final class GenerationWorkspace: ObservableObject {
     /// Every draft the page can show: the composer's outputs, then the Clean Up image and clip editors.
     var allDrafts: [GenerationDraft] { Self.modes.map(draft) + [cleanupImage, cleanupVideo] }
 
-    /// The job the main column previews: the selected one, or the newest.
+    /// The job selected in Jobs: the chosen one, or the newest.
     var selectedJob: GenerationJob? {
         selectedJobID.flatMap { id in jobs.first { $0.id == id } } ?? jobs.first
+    }
+
+    /// The job currently shown on the shared preview stage, or nil when showing library media / Clean Up's source.
+    var activePreviewJob: GenerationJob? { showingJobPreview ? selectedJob : nil }
+
+    /// SVG, WebP and GIF results are published with a sanitised `result-preview.png`; show it first.
+    static func preferredFileIndex(for job: GenerationJob) -> Int {
+        guard let first = job.resultFiles.first, ["svg", "webp", "gif"].contains(first.pathExtension.lowercased())
+        else { return 0 }
+        return job.resultFiles.firstIndex { $0.lastPathComponent == "result-preview.png" } ?? 0
+    }
+
+    func selectJobForPreview(_ id: UUID) {
+        let sameJob = selectedJob?.id == id
+        selectedJobID = id
+        showingJobPreview = true
+        if let job = jobs.first(where: { $0.id == id }) {
+            if !sameJob || !job.resultFiles.indices.contains(selectedJobFileIndex) {
+                selectedJobFileIndex = Self.preferredFileIndex(for: job)
+            }
+        } else {
+            selectedJobFileIndex = 0
+        }
+        syncPreviewJob()
+    }
+
+    func clearJobPreview() {
+        showingJobPreview = false
+    }
+
+    private func syncPreviewJob() {
+        let selected = selectedJob
+        let selectedID = selected?.id
+        let fileCount = selected?.resultFiles.count ?? 0
+        if let selected {
+            if selectedID != lastSelectedJobID
+                || (lastSelectedJobFileCount == 0 && fileCount > 0)
+                || !selected.resultFiles.indices.contains(selectedJobFileIndex) {
+                selectedJobFileIndex = Self.preferredFileIndex(for: selected)
+            }
+        }
+        lastSelectedJobID = selectedID
+        lastSelectedJobFileCount = fileCount
+        onPreviewJobChanged?(activePreviewJob)
     }
 
     var canReview: Bool { canReview(activeDraft) }
@@ -116,6 +175,7 @@ final class GenerationWorkspace: ObservableObject {
     /// Makes a draft the one Review Cost and the shortcuts act on. Leaving a draft cancels a cost review still
     /// being prepared for it and drops its quote, so a sheet never opens for a request that is no longer shown.
     func activate(_ draft: GenerationDraft) {
+        if draft.cleanup { clearJobPreview() }
         guard activeDraft !== draft else { return }
         reviewTask?.cancel()
         if reviewingDraft !== draft { quote = nil }
@@ -132,6 +192,7 @@ final class GenerationWorkspace: ObservableObject {
     /// Switches the composer to another output. The prompt text moves with the switch so the single prompt box
     /// keeps showing what was typed; model, options and references stay with each mode.
     func selectMode(_ kind: GenerationKind, persist: Bool = true) {
+        let wasCleanup = activeDraft.cleanup
         let kind = Self.composerKind(kind)
         let previous = draft(mode)
         let next = draft(kind)
@@ -139,6 +200,7 @@ final class GenerationWorkspace: ObservableObject {
         if mode != kind { mode = kind }
         if persist { defaults.set(kind.rawValue, forKey: Self.modePreference) }
         activate(next)
+        if wasCleanup { showingJobPreview = true }
     }
 
     func consumePromptFocus(for draft: GenerationDraft) -> Bool {
@@ -163,6 +225,7 @@ final class GenerationWorkspace: ObservableObject {
         }
         let selected = CleanupSource(file: source, frame: frame)
         cleanupSource = selected
+        clearJobPreview()
         if selected.isVideo {
             selectCleanupTarget(frame == nil && selected.isMP4 ? .clip : .frame)
         } else {
@@ -465,8 +528,11 @@ final class GenerationWorkspace: ObservableObject {
                 let job = try await service.submit(reviewed, maxCostUSD: approved)
                 jobMonitor.useID(job.id, inPlaceOf: background)
                 await refreshJobs()
-                // The main column follows the new job, so its progress and then its output are what it shows.
-                if jobs.contains(where: { $0.id == job.id }) { selectedJobID = job.id }
+                // The preview follows the new job, so its progress and then its output are shown immediately.
+                if jobs.contains(where: { $0.id == job.id }) {
+                    selectJobForPreview(job.id)
+                    LuttySectionRegistry.open("generation.jobs")
+                }
                 guard self.service === service, !Task.isCancelled else {
                     finishMonitoring(job)
                     return
@@ -574,9 +640,11 @@ final class GenerationWorkspace: ObservableObject {
                     pending.removeValue(forKey: id)
                 }
             }
+            var completedJobID: UUID?
             do {
                 let job = try await action(service)
                 if self.service === service || pending[id] == nil { finishMonitoring(job) }
+                if job.state == .completed { completedJobID = job.id }
             }
             catch {
                 let cancelled = Task.isCancelled || error is CancellationError
@@ -587,6 +655,9 @@ final class GenerationWorkspace: ObservableObject {
                 if !cancelled, self.service === service { report(error) }
             }
             await refreshJobs()
+            if let completedJobID, self.service === service, jobs.contains(where: { $0.id == completedJobID }) {
+                selectJobForPreview(completedJobID)
+            }
         }
     }
 

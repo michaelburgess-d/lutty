@@ -40,7 +40,7 @@ public enum PreviewMediaKind: String, Codable, CaseIterable, Sendable {
 
 /// Where the shared preview's controls (Single | Multi, Enhance, Clean Up, Expand Preview and Full Screen) sit.
 public enum PreviewControlsPlacement: String, Codable, CaseIterable, Sendable {
-    /// Not shown (storyboard and full-page tabs).
+    /// Not shown (storyboard and legacy non-stage surfaces).
     case none
     /// In a row of their own directly below the canvas (`PreviewLayout.controlsRowHeight`), for a still or no media.
     case standaloneRow

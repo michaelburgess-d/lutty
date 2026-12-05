@@ -2,10 +2,10 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// The shared preview canvas: the primary content of every editing tab, Batch, Settings and Help. It sits inside
-/// `WorkspaceColumnHost` above any standalone controls row, the Media photo style shelf, and the shared tray
-/// (`WorkspaceTray`). Because those tabs share this one view in the same place, switching between them keeps the
-/// Viewer, selection and playhead.
+/// The shared preview canvas: the primary content of every editing tab, Batch, AI Generation, Workflows, Settings
+/// and Help. It sits inside `WorkspaceColumnHost` above any standalone controls row, the Media photo style shelf,
+/// and the shared tray (`WorkspaceTray`). Because those tabs share this one view in the same place, switching
+/// between them keeps the Viewer, selection and playhead.
 ///
 /// Batch shows the same full preview as the editing tabs: its files are chosen in the tray's media selector, which
 /// grows into a grid with the library filter in its header (`MediaSelector`). `WorkspaceSurface` lists which tabs
@@ -22,12 +22,17 @@ struct WorkspaceStage: View {
 
     private var previewCanvas: some View {
         let multi = workspace.multiPreviewEffective
+        let generationJob = multi ? nil : workspace.activeGenerationPreviewJob
         return ZStack {
             Color.black
             if multi {
                 // Multi replaces the Viewer, which is rebuilt when Single returns (plan 56, MultiPreview.swift).
                 MultiPreview(workspace: workspace)
                     .devLabel("MultiPreview", row: 1)
+            } else if let generationJob {
+                GenerationStagePreview(workspace: workspace, model: workspace.generation, job: generationJob)
+                    .id(generationJob.id)
+                    .devLabel("GenerationStagePreview", row: 1)
             } else if workspace.selection != nil {
                 // A content capture keeps the live Viewer: it paints the rendered frame inside the canvas, under
                 // the AppKit text selection, so the capture shows the same outline and handles as the window.
@@ -46,7 +51,7 @@ struct WorkspaceStage: View {
                 }
                 emptyStage
             }
-            if !multi, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
+            if !multi, generationJob == nil, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
             if workspace.cropEditing { CropOverlay(workspace: workspace) }
             if workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
                 RetouchCanvas(workspace: workspace)

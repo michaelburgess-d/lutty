@@ -355,8 +355,8 @@ extension Workspace {
             self.page = page
             tutorials.perform(.tab(page))
         case .style(let look):
-            // Styles change the selected media; show it on a tab with the shared canvas.
-            if page.surface != .stage { page = .looks }
+            // Styles change the selected media; show it on a tab whose stage displays that media.
+            if page.surface != .stage || showingGenerationJobPreview { page = .looks }
             activateStyleTile(look, mode: .only)
         case .recipe(let id):
             guard let recipe = workflow.recipes.first(where: { $0.id == id }), let selection else {

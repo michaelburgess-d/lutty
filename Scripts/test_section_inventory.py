@@ -7,10 +7,10 @@ No build needed. It reads Sources/LuttyApp and checks that:
     expanded from the enums they come from, so a new enum case needs no edit here;
   * each id's prefix matches its scope, every tab and Settings subsection has a section, and no disclosure opts out
     of the collapsed default with `defaultExpanded: true`;
-  * every inspector's top-level views are sections: it walks `WorkspaceView.editorControls` and the full pages'
-    `inspector:` closures through if/switch/ForEach/VStack/Group and into the members and View types they name, and
-    reports anything else, such as a bare control or note, or a group-level disclosure, at the top. A statement
-    marked `// section-inventory: header` above it is a deliberate exception.
+  * every inspector's top-level views are sections: it walks `WorkspaceView.editorControls` through
+    if/switch/ForEach/VStack/Group and into the members and View types they name, and reports anything else,
+    such as a bare control or note, or a group-level disclosure, at the top. A statement marked
+    `// section-inventory: header` above it is a deliberate exception.
 
   python3 Scripts/test_section_inventory.py            # check this checkout
   python3 Scripts/test_section_inventory.py --self-test   # also prove it catches seeded mistakes, on a temp copy
@@ -309,19 +309,10 @@ def walk(src, path, owner, span, where, errors, seen):
 
 
 def inspector_roots(src):
-    roots = []
     view = src.file("WorkspaceView.swift")
     owner = src.types["WorkspaceView"]
     owner = (owner[1], match(src.masked[view], owner[1]))
-    roots.append((view, owner, src.member(view, owner, "editorControls"), "the tab inspectors"))
-    for type_name in ("GenerationPanel", "AutomationPanel"):
-        path, brace = src.types[type_name]
-        m = src.masked[path]
-        owner = (brace, match(m, brace))
-        found = re.search(r"\}\s*inspector:\s*\{", m[owner[0]:owner[1]])
-        start = owner[0] + found.end() - 1
-        roots.append((path, owner, (start, match(m, start)), f"{type_name}'s inspector"))
-    return roots
+    return [(view, owner, src.member(view, owner, "editorControls"), "the tab inspectors")]
 
 
 def case_names(src, file, enum):
@@ -376,6 +367,10 @@ MUTATIONS = [
      'id: "text.presets", systemImage: "textformat", defaultExpanded: true', "defaultExpanded: true"),
     ("a computed id without an expansion", "LuttySettingsPanel.swift", '"settings.shortcuts.\\(group.rawValue)"',
      '"settings.keys.\\(group.rawValue)"', "has no known expansion"),
+    ("a bare control in AI Generation", "GenerationPanel.swift",
+     '        Group {\n            LuttyDisclosure("Task", id: "generation.task") {',
+     '        Group {\n            Text("Loose")\n            LuttyDisclosure("Task", id: "generation.task") {',
+     "is outside any section"),
 ]
 
 

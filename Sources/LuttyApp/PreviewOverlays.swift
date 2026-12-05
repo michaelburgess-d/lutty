@@ -39,7 +39,7 @@ struct PreviewOverlays: ViewModifier {
     private func isVisible(_ overlay: PreviewOverlay) -> Bool {
         guard !workspace.layout.placement(for: overlay).hidden, !workspace.cropEditing else { return false }
         switch overlay {
-        case .info: return workspace.selection != nil
+        case .info: return workspace.selection != nil && !workspace.showingGenerationJobPreview
         }
     }
 

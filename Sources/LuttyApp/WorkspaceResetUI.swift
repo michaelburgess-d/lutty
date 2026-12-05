@@ -41,6 +41,7 @@ extension Workspace {
     }
 
     private func setDraftOptions(expanded: Bool) {
+        if !expanded, !generationLoaded { return }
         for draft in generation.allDrafts where draft.optionsExpanded != expanded {
             draft.optionsExpanded = expanded
         }

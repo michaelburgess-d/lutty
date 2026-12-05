@@ -4,7 +4,7 @@ Every inspector tab becomes a stack of collapsible sections with a Collapse All 
 
 Owner feedback, 2026-12-05, after v0.6.0 and `a53e5bd`. Builds on [plan 56](56-one-preview-area-and-custom-layout.md) and the 2026-12-04 pass recorded in `OPEN_ISSUES.md` ("Inspector, preview controls and hide/show pass").
 
-The picture placement, chrome, sections and Help slices are implemented. The app and CLI built, the fast Swift tier passed, and all 143 full CLI scenarios passed. [Open issues](../OPEN_ISSUES.md#sections-reset-ui-and-help) records the hands-on checks. Slice E, moving AI Generation and Workflows into the inspector with the preview and inspector design below, was approved by the owner on 5 Dec 2026 to proceed as recommended. Workstream F implements it after the [UI foundation proposal](ui-foundation-proposal-NEXT.md)'s region-host slice.
+The picture placement, chrome, sections, Help, and Slice E (AI Generation and Workflows in the shared preview + inspector, retiring `WorkspaceSurface.fullPages` and `LuttyWorkspacePage`, merged **Jobs** and **Workflow** / **Last Run** sections, palette destinations, and capture readiness) are now implemented and verified headlessly on `ws2/f-ui-inspector-gen`. [Open issues](../OPEN_ISSUES.md#sections-reset-ui-and-help) records the hands-on GUI checks. Slice E was approved by the owner on 5 Dec 2026 to proceed as recommended after the [UI foundation proposal](ui-foundation-proposal-NEXT.md)'s region-host slice.
 
 ## Owner requests
 

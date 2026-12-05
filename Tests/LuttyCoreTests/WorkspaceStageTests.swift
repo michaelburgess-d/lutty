@@ -10,16 +10,23 @@ struct WorkspaceStageTests {
         #expect(Set(pages).count == pages.count)
         #expect(pages.count == 13)
         // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
-        #expect(WorkspaceSurface.fullPages == ["generation", "automation"])
+        #expect(WorkspaceSurface.previewPages.contains("generation"))
+        #expect(WorkspaceSurface.previewPages.contains("automation"))
+        #expect(Set(WorkspaceSurface.previewPages + WorkspaceSurface.storyboardPages) == Set(pages))
+        #expect(WorkspaceSurface.previewPages.count + WorkspaceSurface.storyboardPages.count == pages.count)
         #expect(WorkspaceSurface(page: "workflows") == nil)
         #expect(WorkspaceSurface.stagePages == ["media", "looks", "picture", "audio", "text", "export"])
         for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
         #expect(WorkspaceSurface(page: "batch") == .stage)
+        #expect(WorkspaceSurface(page: "generation") == .stage)
+        #expect(WorkspaceSurface(page: "automation") == .stage)
         #expect(WorkspaceSurface(page: "settings") == .stage)
+        #expect(WorkspaceSurface(page: "help") == .stage)
         #expect(WorkspaceSurface(page: "record") == .stage)
         #expect(WorkspaceSurface(page: "unify") == .storyboard)
-        for page in WorkspaceSurface.fullPages { #expect(WorkspaceSurface(page: page) == .page) }
         #expect(WorkspaceSurface(page: "styles") == nil)
+        #expect(WorkspaceSurface.resolved(page: "styles") == .page)
+        #expect(WorkspaceSurface.resolved(page: "workflows") == .page)
         for surface in WorkspaceSurface.allCases { #expect(surface.showsTray) }
         #expect(WorkspaceSurface.stage.keepsPlayback && WorkspaceSurface.page.keepsPlayback)
         #expect(!WorkspaceSurface.storyboard.keepsPlayback)
@@ -181,8 +188,8 @@ struct WorkspaceStageTests {
             ("record", .stage, .choose, .clip, .none, false, true),
             ("unify", .storyboard, .storyboardMembership, .storyboard, .storyboard, false, false),
             ("batch", .stage, .choose, .clip, .none, false, true),
-            ("generation", .page, .choose, .clip, .none, false, false),
-            ("automation", .page, .choose, .clip, .none, false, false),
+            ("generation", .stage, .choose, .clip, .none, false, true),
+            ("automation", .stage, .choose, .clip, .none, false, true),
             ("settings", .stage, .choose, .clip, .none, false, true),
             ("help", .stage, .choose, .clip, .none, false, true),
             ("unknown", .page, .choose, .clip, .none, false, false),

@@ -182,11 +182,13 @@ enum LuttySectionRegistry {
     ]
 
     private static let workflows: [LuttySectionEntry] = [
+        .section("workflows.workflow", .page(.automation)),
+        .section("workflows.lastRun", .page(.automation)),
         .section("workflows.library", .page(.automation)),
         .section("workflows.record", .page(.automation)),
         .section("workflows.save", .page(.automation)),
         .section("workflows.run", .page(.automation)),
-        // Also shown in Batch's Apply section when it applies a workflow.
+        // Shown in Batch's Apply section when it applies a workflow.
         .group("workflows.results", .page(.automation)),
     ]
 

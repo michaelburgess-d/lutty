@@ -142,6 +142,21 @@ struct PaletteIndexTests {
         #expect(PaletteDestination.modelsSettings.pageName == "settings")
         #expect(!PaletteDestination.normalizeLoudness.entry(hasSelection: true, isVideo: false).isEnabled)
         #expect(PaletteDestination.normalizeLoudness.entry(hasSelection: true, isVideo: true).isEnabled)
+
+        let genJobs = index.search("ai generation jobs", limit: 1).first
+        #expect(genJobs?.id == "control:generationJobs")
+        #expect(genJobs?.kind == .control && genJobs?.isEnabled == true)
+        #expect(PaletteDestination.generationJobs.pageName == "generation")
+
+        let wfSteps = index.search("workflow steps", limit: 1).first
+        #expect(wfSteps?.id == "control:workflowSteps")
+        #expect(wfSteps?.kind == .control && wfSteps?.isEnabled == true)
+        #expect(PaletteDestination.workflowSteps.pageName == "automation")
+
+        let wfLastRun = index.search("workflow last run", limit: 1).first
+        #expect(wfLastRun?.id == "control:workflowLastRun")
+        #expect(wfLastRun?.kind == .control && wfLastRun?.isEnabled == true)
+        #expect(PaletteDestination.workflowLastRun.pageName == "automation")
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {
