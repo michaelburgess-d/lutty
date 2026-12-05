@@ -223,24 +223,62 @@ struct ViewerParityTests {
         }
     }
 
-    /// Lanczos downscaling in `ViewerRenderFrame` places a translated source extent identically to its zero-origin copy
-    /// at both anchors.
+    /// Lanczos downscaling via `ViewerRenderFrame.placeDownscaled` places a translated `CIImage` extent onto
+    /// `fit.frame` rather than double-applying `fit.transform.tx/ty` after `PreviewMedia.downscale` re-aligns to zero.
     @Test(.fastTest) func lanczosDownscaledViewerPlacesTranslatedExtentLikeZeroOriginCopy() throws {
         let engine = GradeEngine()
-        let zero = Self.chart()
-        let translated = zero.transformed(by: CGAffineTransform(translationX: 12, y: 18))
+        func swatch(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, in rect: CGRect) -> CIImage {
+            CIImage(color: CIColor(red: r, green: g, blue: b, colorSpace: GradeEngine.rec709)!).cropped(to: rect)
+        }
+        // 64×36 four-quadrant image at (0, 0), and the same pixels translated to (13, -7).
+        let zero = swatch(0.85, 0.15, 0.15, in: CGRect(x: 0, y: 0, width: 32, height: 18))
+            .composited(over: swatch(0.15, 0.80, 0.20, in: CGRect(x: 32, y: 0, width: 32, height: 18)))
+            .composited(over: swatch(0.15, 0.25, 0.85, in: CGRect(x: 0, y: 18, width: 32, height: 18)))
+            .composited(over: swatch(0.90, 0.85, 0.15, in: CGRect(x: 32, y: 18, width: 32, height: 18)))
+        let translated = zero.transformed(by: CGAffineTransform(translationX: 13, y: -7))
+        #expect(translated.extent == CGRect(x: 13, y: -7, width: 64, height: 36))
         let bounds = CGRect(x: 0, y: 0, width: 32, height: 36)
-        for anchor in PictureAnchor.allCases {
+        let black = CIImage(color: .black).cropped(to: bounds)
+        for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 9)] {
             let fit = try #require(PictureFit(extent: translated.extent, in: bounds.size, zoom: 1, pan: .zero,
                                               anchor: anchor))
-            #expect(fit.frame == CGRect(x: 0, y: anchor == .bottom ? 0 : 9, width: 32, height: 18), "\(anchor)")
-            #expect(fit.flippedFrame == CGRect(x: 0, y: anchor == .bottom ? 18 : 9, width: 32, height: 18), "\(anchor)")
-            let a = ViewerRenderFrame(source: translated, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
-                                      pan: .zero, usesLanczos: true, exportPlan: nil, pictureAnchor: anchor)
-                .image(using: engine)
-            let b = ViewerRenderFrame(source: zero, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
-                                      usesLanczos: true, exportPlan: nil, pictureAnchor: anchor).image(using: engine)
-            #expect(Self.maximumDifference(a, b, in: bounds, engine: engine) <= 0.002, "\(anchor)")
+            let expectedFrame = CGRect(x: 0, y: expectedMinY, width: 32, height: 18)
+            #expect(fit.scale == 0.5 && fit.frame == expectedFrame, "\(anchor)")
+            // Precondition: `transform.tx/ty` differs from `frame.minX/minY` because `translated` has non-zero origin.
+            #expect(fit.transform.tx == -6.5 && fit.transform.ty == expectedMinY + 3.5, "\(anchor)")
+
+            let placed = ViewerRenderFrame.placeDownscaled(translated, fit: fit)
+            #expect(placed.extent == expectedFrame, "\(anchor): got \(placed.extent)")
+            let composited = placed.composited(over: black).cropped(to: bounds)
+
+            let zeroFit = try #require(PictureFit(extent: zero.extent, in: bounds.size, zoom: 1, pan: .zero,
+                                                  anchor: anchor))
+            let zeroComposited = ViewerRenderFrame.placeDownscaled(zero, fit: zeroFit)
+                .composited(over: black).cropped(to: bounds)
+            #expect(Self.maximumDifference(composited, zeroComposited, in: bounds, engine: engine) <= 0.002,
+                    "\(anchor)")
+
+            // Compare outer corners, quadrant interiors and letterbox against `engine.viewport`.
+            let viewport = engine.viewport(translated, size: bounds.size, zoom: 1, pan: .zero, anchor: anchor)
+            let probes = [
+                CGPoint(x: 0, y: expectedMinY), CGPoint(x: 31, y: expectedMinY),
+                CGPoint(x: 0, y: expectedMinY + 17), CGPoint(x: 31, y: expectedMinY + 17),
+                CGPoint(x: 7, y: expectedMinY + 4), CGPoint(x: 24, y: expectedMinY + 4),
+                CGPoint(x: 7, y: expectedMinY + 13), CGPoint(x: 24, y: expectedMinY + 13),
+            ]
+            for point in probes {
+                let sample = CGRect(origin: point, size: CGSize(width: 1, height: 1))
+                let diff = Self.maximumDifference(composited, viewport, in: sample, engine: engine)
+                #expect(diff <= 0.002, "\(anchor) probe \(point): diff \(diff)")
+            }
+            let above = CGRect(x: 0, y: expectedFrame.maxY, width: 32, height: bounds.height - expectedFrame.maxY)
+            #expect(Self.pixels(composited, in: above, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 },
+                    "\(anchor): non-black above frame")
+            if anchor == .center {
+                let below = CGRect(x: 0, y: 0, width: 32, height: expectedFrame.minY)
+                #expect(Self.pixels(composited, in: below, engine: engine).allSatisfy { $0.x + $0.y + $0.z < 0.01 },
+                        "non-black below frame")
+            }
         }
     }
 

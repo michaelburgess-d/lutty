@@ -367,16 +367,40 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
     #expect(portrait.flippedFrame == CGRect(x: 110, y: 0, width: 180, height: 320))
     #expect(portrait == PictureFit(extent: translatedPortrait,
                                    in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero, anchor: .center))
-    // Non-integer scale with a translated extent: `frame` is derived directly from `extent.applying(transform)`.
+    func closeRect(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 1e-9) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.width - b.width) <= tolerance && abs(a.height - b.height) <= tolerance
+    }
+    // Non-integer scale (100/64 = 1.5625) with a translated extent: literal hand-computed frame, flippedFrame and
+    // transform at both anchors.
     let oddExtent = CGRect(x: 7, y: 13, width: 64, height: 36)
     let oddView = CGSize(width: 100, height: 100)
-    for anchor in PictureAnchor.allCases {
+    let oddCases: [(PictureAnchor, CGRect, CGRect, CGFloat)] = [
+        (.bottom, CGRect(x: 0, y: 0, width: 100, height: 56.25), CGRect(x: 0, y: 43.75, width: 100, height: 56.25), -20.3125),
+        (.center, CGRect(x: 0, y: 21.875, width: 100, height: 56.25), CGRect(x: 0, y: 21.875, width: 100, height: 56.25), 1.5625),
+    ]
+    for (anchor, expectedFrame, expectedFlipped, expectedTy) in oddCases {
         let odd = try #require(PictureFit(extent: oddExtent, in: oddView, zoom: 1, pan: .zero, anchor: anchor))
-        #expect(odd.frame == oddExtent.applying(odd.transform), "\(anchor)")
-        #expect(odd.transform == GradeEngine.viewportTransform(for: oddExtent, in: oddView, zoom: 1, pan: .zero,
-                                                             anchor: anchor), "\(anchor)")
-        #expect(PictureFit.flipped(odd.flippedFrame, height: oddView.height) == odd.frame, "\(anchor)")
+        #expect(abs(odd.scale - 1.5625) <= 1e-9, "\(anchor)")
+        #expect(closeRect(odd.frame, expectedFrame), "\(anchor): \(odd.frame) vs \(expectedFrame)")
+        #expect(closeRect(odd.flippedFrame, expectedFlipped), "\(anchor): \(odd.flippedFrame) vs \(expectedFlipped)")
+        #expect(abs(odd.transform.a - 1.5625) <= 1e-9 && abs(odd.transform.d - 1.5625) <= 1e-9, "\(anchor)")
+        #expect(abs(odd.transform.tx - (-10.9375)) <= 1e-9 && abs(odd.transform.ty - expectedTy) <= 1e-9, "\(anchor)")
     }
+    // Repeating-binary non-integer scale (100/60 = 5/3) with a translated extent: 60×36 scales to 100×60.
+    let thirdExtent = CGRect(x: 7, y: 13, width: 60, height: 36)
+    for (anchor, expectedFrame, expectedFlipped) in [
+        (PictureAnchor.bottom, CGRect(x: 0, y: 0, width: 100, height: 60), CGRect(x: 0, y: 40, width: 100, height: 60)),
+        (.center, CGRect(x: 0, y: 20, width: 100, height: 60), CGRect(x: 0, y: 20, width: 100, height: 60)),
+    ] {
+        let fit = try #require(PictureFit(extent: thirdExtent, in: oddView, zoom: 1, pan: .zero, anchor: anchor))
+        #expect(closeRect(fit.frame, expectedFrame), "\(anchor): \(fit.frame) vs \(expectedFrame)")
+        #expect(closeRect(fit.flippedFrame, expectedFlipped), "\(anchor): \(fit.flippedFrame) vs \(expectedFlipped)")
+    }
+    // Entry-point contract: `GradeEngine.viewportTransform` forwards to `PictureFit.transform`.
+    let forwardedFit = try #require(PictureFit(extent: oddExtent, in: oddView, zoom: 1, pan: .zero, anchor: .center))
+    #expect(GradeEngine.viewportTransform(for: oddExtent, in: oddView, zoom: 1, pan: .zero, anchor: .center)
+            == forwardedFit.transform)
     // Pan is clamped so a zoomed picture still covers the view, at both signs and unclamped in between, whatever the
     // anchor. When zoomed horizontally past the view while still shorter than it, X pans and Y keeps its anchor.
     for anchor in PictureAnchor.allCases {
@@ -410,14 +434,39 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
     let samplePoint = CGPoint(x: 12, y: 70)
     #expect(PictureFit.flipped(samplePoint, height: view.height) == CGPoint(x: 12, y: 330))
     #expect(PictureFit.flipped(PictureFit.flipped(samplePoint, height: view.height), height: view.height) == samplePoint)
-    // Delivery frames delegate to `PictureFit` at unit zoom and zero pan for distinct aspects and both anchors.
-    for (w, h) in [(64, 24), (24, 32), (32, 32)] {
-        for anchor in PictureAnchor.allCases {
-            let delivery = PictureFit.deliveryFrame(width: w, height: h, in: view, anchor: anchor)
-            let direct = PictureFit(extent: CGRect(x: 0, y: 0, width: w, height: h), in: view, zoom: 1, pan: .zero,
-                                    anchor: anchor)?.frame
-            #expect(delivery == direct && delivery != nil, "\(w)x\(h) \(anchor)")
+    // Delivery frames for distinct aspects at both anchors, verified against hand-computed rects.
+    let deliveryCases: [(Int, Int, CGSize, PictureAnchor, CGRect)] = [
+        (1920, 1080, CGSize(width: 100, height: 80), .bottom, CGRect(x: 0, y: 0, width: 100, height: 56.25)),
+        (1920, 1080, CGSize(width: 100, height: 80), .center, CGRect(x: 0, y: 11.875, width: 100, height: 56.25)),
+        (64, 24, view, .bottom, CGRect(x: 0, y: 0, width: 320, height: 120)),
+        (64, 24, view, .center, CGRect(x: 0, y: 140, width: 320, height: 120)),
+        (24, 32, view, .bottom, CGRect(x: 10, y: 0, width: 300, height: 400)),
+        (24, 32, view, .center, CGRect(x: 10, y: 0, width: 300, height: 400)),
+        (32, 32, view, .bottom, CGRect(x: 0, y: 0, width: 320, height: 320)),
+        (32, 32, view, .center, CGRect(x: 0, y: 40, width: 320, height: 320)),
+    ]
+    for (w, h, targetView, anchor, expected) in deliveryCases {
+        let delivery = try #require(PictureFit.deliveryFrame(width: w, height: h, in: targetView, anchor: anchor))
+        #expect(closeRect(delivery, expected), "\(w)x\(h) in \(targetView) \(anchor): \(delivery) vs \(expected)")
+    }
+    // Limiting side stays exact on views where `width * (size.width / width)` rounds up by 1 ulp (e.g. 977.5).
+    for (anchor, expectedMinY) in [(PictureAnchor.bottom, CGFloat(0)), (.center, 125.078125)] {
+        let wide = try #require(PictureFit.deliveryFrame(width: 1920, height: 1080,
+                                                         in: CGSize(width: 977.5, height: 800), anchor: anchor))
+        #expect(wide.width == 977.5, "\(anchor): \(wide.width)")
+        #expect(wide.minX == 0, "\(anchor): \(wide.minX)")
+        #expect(abs(wide.height - 549.84375) <= 1e-9, "\(anchor): \(wide.height)")
+        if anchor == .bottom {
+            #expect(wide.minY == 0)
+        } else {
+            #expect(abs(wide.minY - expectedMinY) <= 1e-9, "\(anchor): \(wide.minY)")
         }
+        let tall = try #require(PictureFit.deliveryFrame(width: 1080, height: 1920,
+                                                         in: CGSize(width: 800, height: 977.5), anchor: anchor))
+        #expect(tall.height == 977.5, "\(anchor): \(tall.height)")
+        #expect(tall.minY == 0, "\(anchor): \(tall.minY)")
+        #expect(abs(tall.width - 549.84375) <= 1e-9, "\(anchor): \(tall.width)")
+        #expect(abs(tall.minX - 125.078125) <= 1e-9, "\(anchor): \(tall.minX)")
     }
     // Empty, null, infinite or non-finite bounds/extents, or unusable zooms, have no fit.
     let extent = CGRect(x: 0, y: 0, width: 16, height: 9)

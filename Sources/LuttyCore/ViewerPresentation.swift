@@ -334,10 +334,7 @@ public struct ViewerRenderFrame: Sendable {
                   fit.scale < 1 else {
                 return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan, anchor: pictureAnchor)
             }
-            let scaled = PreviewMedia.downscale(graded, scaleX: fit.scale, scaleY: fit.scale,
-                                                targetSize: fit.frame.size)
-            let positioned = scaled.transformed(by: CGAffineTransform(translationX: fit.frame.minX,
-                                                                      y: fit.frame.minY))
+            let positioned = Self.placeDownscaled(graded, fit: fit)
             return positioned.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
         }
         guard let frame = exportFrame else { return CIImage(color: .black).cropped(to: bounds) }
@@ -354,6 +351,13 @@ public struct ViewerRenderFrame: Sendable {
         return preview.transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
             .composited(over: backing)
             .cropped(to: bounds)
+    }
+
+    /// Downscales `image` with Lanczos and places its zero-origin output at `fit.frame.origin`.
+    static func placeDownscaled(_ image: CIImage, fit: PictureFit) -> CIImage {
+        let scaled = PreviewMedia.downscale(image, scaleX: fit.scale, scaleY: fit.scale,
+                                            targetSize: fit.frame.size)
+        return scaled.transformed(by: CGAffineTransform(translationX: fit.frame.minX, y: fit.frame.minY))
     }
 
     private static let transparencyPattern = CIFilter(name: "CICheckerboardGenerator", parameters: [

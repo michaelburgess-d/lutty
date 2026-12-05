@@ -262,9 +262,17 @@ public struct PictureFit: Equatable, Sendable {
     /// The Export frame: the delivery's `width` × `height` aspect at its largest in `size` (zoom 1, no pan), placed
     /// by `anchor`, y up. Nil for an empty delivery or view.
     public static func deliveryFrame(width: Int, height: Int, in size: CGSize, anchor: PictureAnchor) -> CGRect? {
-        guard width > 0, height > 0 else { return nil }
-        return PictureFit(extent: CGRect(x: 0, y: 0, width: width, height: height), in: size, zoom: 1, pan: .zero,
-                          anchor: anchor)?.frame
+        guard width > 0, height > 0,
+              let fit = PictureFit(extent: CGRect(x: 0, y: 0, width: width, height: height), in: size,
+                                   zoom: 1, pan: .zero, anchor: anchor) else { return nil }
+        // Snap the limiting side(s) to the view and clamp the other so rounding cannot overshoot the view by 1 ulp.
+        let widthScale = size.width / CGFloat(width)
+        let heightScale = size.height / CGFloat(height)
+        let fitted = CGSize(
+            width: widthScale <= heightScale ? size.width : min(size.width, fit.frame.width),
+            height: heightScale <= widthScale ? size.height : min(size.height, fit.frame.height)
+        )
+        return CGRect(origin: origin(of: fitted, in: size, anchor: anchor), size: fitted)
     }
 
     /// Converts a rect between lower-left and top-left origins in a view `height` tall. It is its own inverse.
