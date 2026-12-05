@@ -2,6 +2,13 @@
 
 This file tracks the v0.3.0 backlog and its verification. The numbered sections preserve the original requests and acceptance criteria. The execution record identifies measured results and outstanding release checks.
 
+## v0.7.0 development handoff
+
+- Live interface checks still cover preview overlays, rail alignment and fullscreen chrome, collapsing and revealing inspector sections, tutorial Feedback and Reset UI. AI Generation and Workflows layout and the wider UI refactor await owner approval. See [Sections, Reset UI and Help](#sections-reset-ui-and-help).
+- Place names still need Media, Settings and CLI wiring, followed by live Apple lookups on supported macOS versions and saved names after restart. Personal Auto still needs camera-tagged CLI coverage and live Styles and Settings checks. Per-shot activation is unfinished and needs live Single and Multi preview, exact-frame stepping and retimed export checks after wiring.
+- Audio Match still needs Batch and CLI wiring, set-level Automation, real-footage listening and non-unit-speed subrange checks. Capture still needs device adapters and permission, drift and abrupt-termination recovery checks with real hardware.
+- Continue on the Mac mini using the [development handoff](Plans/development-resume.md). Its CLT 27.2 setup covers debug builds and tests. Releases remain on the pinned CLT 27.0 host.
+
 ## After the v0.3.0 release
 
 Published `main` and tag `v0.3.0` both point to `e428d24fa39149f317099e8e03dbdf7568bbfaa7`. The archived release receipts in `v030-after-0210.Av7Kfv/release-v030.mGUvAZ/` record a passing serial Swift run with 660 tests reported across 42 suites, seven skipped, and 432.961 seconds of test time. The packaged CLI passed 124 scenarios, including the native content captures. The downloaded app passed strict signature verification and the archive passed its checksum. See `refs.txt`, `swift-full.log`, `cli-full.log`, `package.log` and `public-verification.log`. [Public v0.3.0 release](https://github.com/michaelburgess-d/lutty/releases/tag/v0.3.0)
