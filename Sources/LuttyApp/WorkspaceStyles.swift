@@ -144,6 +144,7 @@ extension Workspace {
         }
         guard let target = updateStyleLayer(id, "Set Mask to " + title, { layer in
             if layer.mask != mask { layer.mask = mask }
+            if mask != .smart { layer.smartMask = nil }
         }) else { return }
         styleBrush.erases = false
         if mask.usesBrush {

@@ -425,6 +425,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let retouch: [RetouchSpot]
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
+        let mattes: SmartMatteSet
+        let maskOverlay: StyleMaskOverlay?
         let overlays: [TextOverlay]
         let fullResolution: Bool
         let viewing: ViewingTransform
@@ -706,6 +708,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 } else { canvasView.textInteraction.clear() }
             } else { canvasView.textInteraction.clear() }
         }
+        let maskOverlay = exportPlan == nil && workspace.compareMode == nil ? workspace.viewerMaskOverlay : nil
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
@@ -724,7 +727,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             retouch: grade.retouch,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
-                            }, overlays: overlays, fullResolution: fullResolution,
+                            }, mattes: grade.smartMattes, maskOverlay: maskOverlay,
+                            overlays: overlays, fullResolution: fullResolution,
                             viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
                             anchor: anchor, backingScale: backingScale)
         lastOverlayTime = time
@@ -771,7 +775,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       sourceScale: workspace.isVideo || fullResolution ? 1 : workspace.stillSourceScale,
                                       pictureAnchor: anchor,
                                       pictureOwner: pictureOwner,
-                                      backingScale: backingScale)
+                                      backingScale: backingScale,
+                                      maskOverlay: maskOverlay)
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {

@@ -18,6 +18,7 @@ struct LuttyApp: App {
                 if workspace.loadedExamples {
                     WorkspaceView(workspace: workspace)
                         .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
+                        .task(id: workspace.smartMaskTaskKey) { await workspace.refreshSmartMattes() }
                         .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
                 } else {
                     Color.clear

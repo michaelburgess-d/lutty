@@ -24,6 +24,7 @@ struct StyleLayerControls: View {
     var onBrushIn: ((StyleLayerChoice) -> Void)?
     /// The context menu for a layer's row: the same adjustments its library tile offers.
     var rowMenu: ((StyleLayerDecision) -> AnyView)?
+    var smartMasks: SmartMaskRowContext? = nil
 
     /// Whether the selected layer's settings are open. They also open while its brush is active, which needs them.
     @AppStorage(StyleLayerMenu.settingsExpandedKey) private var settingsExpanded = false
@@ -175,9 +176,13 @@ struct StyleLayerControls: View {
                 }
             }
 
-            LuttyPicker("Mask", selection: maskBinding(layer),
-                        choices: [.init(.whole, "Whole Frame"), .init(.brush, "Brush"),
-                                  .init(.inverseBrush, "Inverse Brush")])
+            if let smartMasks {
+                StyleLayerMaskRow(layer: layer, context: smartMasks, onEditingChanged: onEditingChanged)
+            } else {
+                LuttyPicker("Mask", selection: maskBinding(layer),
+                            choices: [.init(.whole, "Whole Frame"), .init(.brush, "Brush"),
+                                      .init(.inverseBrush, "Inverse Brush")])
+            }
 
             if layer.mask.usesBrush {
                 let inverse = layer.mask == .inverseBrush

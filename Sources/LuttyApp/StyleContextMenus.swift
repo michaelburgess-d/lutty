@@ -43,8 +43,25 @@ struct StyleLayerMenu: View {
             }
         }
         Menu("Mask") {
-            ForEach(StyleMaskMode.allCases, id: \.self) { mask in
-                checked(mask.title, layer.mask == mask) { workspace.setStyleLayerMask(layer.id, to: mask) }
+            ForEach(StyleMaskChoice.allCases) { choice in
+                if let reason = choice.unavailableReason {
+                    Button {} label: {
+                        Text(choice.title)
+                        Text(reason)
+                    }
+                    .disabled(true)
+                    .help(reason)
+                } else {
+                    checked(choice.title, layer.maskChoice == choice) {
+                        workspace.setStyleLayerMaskChoice(layer.id, to: choice)
+                    }
+                }
+            }
+            if layer.mask != .whole {
+                Divider()
+                checked("Invert Mask", layer.maskInverted) {
+                    workspace.setStyleLayerMaskInverted(layer.id, !layer.maskInverted)
+                }
             }
         }
         if layer.mask.usesBrush {

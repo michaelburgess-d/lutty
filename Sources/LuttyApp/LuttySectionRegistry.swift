@@ -98,6 +98,7 @@ enum LuttySectionRegistry {
         .section("styles.source", .page(.looks)),
         .group("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
         .group("styles.layer.texture", .page(.looks)),
+        .group("styles.layer.maskRefine", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),
     ]
 

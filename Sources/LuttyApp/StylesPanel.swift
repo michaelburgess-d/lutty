@@ -26,7 +26,8 @@ struct StylesPanel: View {
                                brush: $workspace.styleBrush, choices: workspace.styleLayerChoices,
                                onEditingChanged: workspace.sliderEditing,
                                onBrushIn: { workspace.brushInStyle(key: $0.id, title: $0.title) },
-                               rowMenu: { AnyView(StyleLayerMenu(workspace: workspace, layer: $0)) })
+                               rowMenu: { AnyView(StyleLayerMenu(workspace: workspace, layer: $0)) },
+                               smartMasks: workspace.smartMaskRowContext)
                 .disabled(workspace.selection == nil)
         }
 

@@ -655,7 +655,8 @@ extension Workspace {
         styleBrush.enabled = false
         frameRevision += 1
         loadedAutoKey = nil
-        if let selection { decisions[selection] = grade }
+        if let selection { decisions[selection] = gradeWithoutSmartMattes() }
+        smartMaskSelectionChanged()
         loadTask?.cancel()
         loadTask = nil
         resetAudioPreview()
