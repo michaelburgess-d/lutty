@@ -860,4 +860,132 @@ struct SettingsRegistryTests {
         }
         return bytes
     }
+
+    // MARK: - 9. UI Pilot Metadata Helpers (Plan UI Foundation Slice F)
+
+    @Test func uiPilotMetadataHelpersMatchRegistryKeys() throws {
+        let pilotKeys = [
+            "appearance.theme",
+            "appearance.showArt",
+            "appearance.tooltips.visibility",
+            "appearance.tooltips.delay",
+            "appearance.tooltips.duration",
+            "appearance.layout.selector",
+            "appearance.layout.gridFraction",
+            "appearance.layout.showLanes",
+            "appearance.layout.showInspector",
+            "appearance.layout.previewArrangement",
+            "appearance.layout.multiPerPage",
+            "appearance.layout.infoOverlayAnchor",
+            "appearance.layout.infoOverlayHidden",
+            "editing.stylePreviewDelay",
+            "media.placeNames.enabled",
+            "tools.developerMode",
+        ]
+
+        for key in pilotKeys {
+            let descriptor = try #require(SettingsRegistry.descriptor(for: key), "Missing pilot key \(key)")
+            #expect(!descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            #expect(!descriptor.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            switch descriptor.kind {
+            case .double:
+                #expect(descriptor.doubleSliderSpec != nil, "Expected doubleSliderSpec for \(key)")
+                #expect(descriptor.allowedIntChoices == nil)
+                #expect(descriptor.choices == nil)
+            case .int(_, _, let allowed, _):
+                #expect(descriptor.allowedIntChoices == allowed, "Expected allowedIntChoices for \(key)")
+                #expect(descriptor.doubleSliderSpec == nil)
+                #expect(descriptor.choices == nil)
+            case .choice(let expectedChoices):
+                #expect(descriptor.choices == expectedChoices, "Expected choices for \(key)")
+                #expect(descriptor.doubleSliderSpec == nil)
+                #expect(descriptor.allowedIntChoices == nil)
+            case .bool, .string, .optionalString, .stringList:
+                #expect(descriptor.doubleSliderSpec == nil)
+                #expect(descriptor.allowedIntChoices == nil)
+                #expect(descriptor.choices == nil)
+            }
+        }
+
+        let hoverDelay = try #require(SettingsRegistry.descriptor(for: "appearance.tooltips.delay")?.doubleSliderSpec)
+        #expect(hoverDelay == SettingDescriptor.DoubleSliderSpec(range: 0...2, step: 0.1, unit: "s", defaultValue: 0.3))
+
+        let duration = try #require(SettingsRegistry.descriptor(for: "appearance.tooltips.duration")?.doubleSliderSpec)
+        #expect(duration == SettingDescriptor.DoubleSliderSpec(range: 0.5...5, step: 0.1, unit: "s", defaultValue: 1.0))
+
+        let gridShare = try #require(SettingsRegistry.descriptor(for: "appearance.layout.gridFraction")?.doubleSliderSpec)
+        #expect(gridShare == SettingDescriptor.DoubleSliderSpec(
+            range: LayoutPreferences.gridFractionRange,
+            step: 0.05,
+            unit: nil,
+            defaultValue: LayoutPreferences.defaultGridFraction
+        ))
+
+        let styleDelay = try #require(SettingsRegistry.descriptor(for: "editing.stylePreviewDelay")?.doubleSliderSpec)
+        #expect(styleDelay == SettingDescriptor.DoubleSliderSpec(range: 0...2, step: 0.1, unit: "s", defaultValue: 0.5))
+
+        let multiPerPage = SettingsRegistry.descriptor(for: "appearance.layout.multiPerPage")?.allowedIntChoices
+        #expect(multiPerPage == LayoutPreferences.multiPerPageChoices)
+
+        let themeChoices = SettingsRegistry.descriptor(for: "appearance.theme")?.choices?.map(\.value)
+        #expect(themeChoices == ["nearBlack", "graphite"])
+
+        let anchorChoices = SettingsRegistry.descriptor(for: "appearance.layout.infoOverlayAnchor")?.choices?.map(\.value)
+        #expect(anchorChoices == OverlayAnchor.allCases.map(\.rawValue))
+    }
+
+    @Test func allDoubleDescriptorsHaveValidSliderSpecs() throws {
+        for descriptor in SettingsRegistry.all {
+            guard case .double = descriptor.kind else { continue }
+            let spec = try #require(descriptor.doubleSliderSpec, "Invalid doubleSliderSpec on \(descriptor.key)")
+            #expect(spec.range.contains(spec.defaultValue), "Default outside range on \(descriptor.key)")
+            if let step = spec.step {
+                #expect(step.isFinite && step > 0, "Non-positive or non-finite step on \(descriptor.key)")
+            }
+        }
+    }
+
+    @Test func uiMetadataHelperEdgeCases() {
+        func makeDescriptor(kind: SettingValueKind, defaultValue: SettingValue) -> SettingDescriptor {
+            SettingDescriptor(
+                key: "test.synthetic",
+                section: .appearance,
+                order: 0,
+                title: "Synthetic",
+                summary: "Synthetic test descriptor.",
+                searchTerms: [],
+                kind: kind,
+                defaultValue: defaultValue
+            )
+        }
+
+        // Inverted, zero-width, and non-finite bounds or defaults must be rejected.
+        #expect(makeDescriptor(kind: .double(min: 2, max: 1, step: 0.1, unit: nil), defaultValue: .double(1)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 1, max: 1, step: 0.1, unit: nil), defaultValue: .double(1)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: .nan, max: 1, step: 0.1, unit: nil), defaultValue: .double(0)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 0, max: .infinity, step: 0.1, unit: nil), defaultValue: .double(0)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 0, max: 1, step: 0.1, unit: nil), defaultValue: .double(.nan)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 0, max: 1, step: 0.1, unit: nil), defaultValue: .double(-.infinity)).doubleSliderSpec == nil)
+
+        // Non-positive or non-finite steps must be rejected (SwiftUI Slider(value:in:step:) traps otherwise).
+        #expect(makeDescriptor(kind: .double(min: 0, max: 1, step: 0, unit: nil), defaultValue: .double(0.5)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 0, max: 1, step: -0.1, unit: nil), defaultValue: .double(0.5)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 0, max: 1, step: .nan, unit: nil), defaultValue: .double(0.5)).doubleSliderSpec == nil)
+        #expect(makeDescriptor(kind: .double(min: 0, max: 1, step: .infinity, unit: nil), defaultValue: .double(0.5)).doubleSliderSpec == nil)
+
+        // Non-numeric defaults must be rejected; integer defaults on `.double` are coerced cleanly.
+        #expect(makeDescriptor(kind: .double(min: 0, max: 10, step: nil, unit: nil), defaultValue: .string("1")).doubleSliderSpec == nil)
+        let coerced = makeDescriptor(kind: .double(min: 0, max: 10, step: nil, unit: "px"), defaultValue: .int(4)).doubleSliderSpec
+        #expect(coerced == SettingDescriptor.DoubleSliderSpec(range: 0...10, step: nil, unit: "px", defaultValue: 4))
+
+        // `allowedIntChoices` treats empty or nil `allowed` as unconstrained (`nil`), and returns non-empty lists verbatim.
+        #expect(makeDescriptor(kind: .int(min: 1, max: 9, allowed: [], unit: nil), defaultValue: .int(2)).allowedIntChoices == nil)
+        #expect(makeDescriptor(kind: .int(min: 1, max: 9, allowed: nil, unit: nil), defaultValue: .int(2)).allowedIntChoices == nil)
+        #expect(makeDescriptor(kind: .bool, defaultValue: .bool(true)).allowedIntChoices == nil)
+        #expect(makeDescriptor(kind: .int(min: 1, max: 4, allowed: [1, 2, 4], unit: nil), defaultValue: .int(2)).allowedIntChoices == [1, 2, 4])
+
+        // `choices` only extracts `.choice` descriptors.
+        #expect(makeDescriptor(kind: .int(min: 1, max: 4, allowed: [1, 2, 4], unit: nil), defaultValue: .int(2)).choices == nil)
+    }
 }

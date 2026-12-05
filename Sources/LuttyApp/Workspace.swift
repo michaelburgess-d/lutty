@@ -138,15 +138,27 @@ final class Workspace: ObservableObject {
     let commandPalette = CommandPaletteModel()
     /// The palette's jump to a control or Settings section in progress (PaletteJump.swift).
     let paletteJump = PaletteJumpModel()
-    @Published private(set) var nativeFullscreen = false
-    @Published var previewMode = PreviewMode.editor
-    /// The left column's layout preferences (plan 56), stored per user in `LuttySettings`. Changes republish
-    /// through `layoutObserver`, so views that observe the workspace follow them.
+    let layoutStore = LayoutStore(
+        captureLayout: CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
+    )
+    let enhanceStore = EnhanceStore()
+    let stylePreviewStore = StylePreviewStore()
+
+    private(set) var nativeFullscreen: Bool {
+        get { layoutStore.nativeFullscreen }
+        set { layoutStore.nativeFullscreen = newValue }
+    }
+    var previewMode: PreviewMode {
+        get { layoutStore.previewMode }
+        set { layoutStore.previewMode = newValue }
+    }
+    /// The left column's layout preferences (plan 56), stored per user in `LuttySettings` and tracked in
+    /// `layoutStore` so layout mutations do not invalidate unrelated workspace views.
     ///
     /// An automation capture uses its own in-memory copy of the defaults (`captureLayout`), so a capture neither
     /// shows the person's saved layout nor saves the changes a capture's tutorial makes. Read-only: every change
     /// goes through `changeLayout` (WorkspaceLayout.swift has the named operations).
-    var layout: LayoutPreferences { captureLayout ?? LuttySettings.shared.layout }
+    var layout: LayoutPreferences { layoutStore.current }
 
     /// The app's one writer of the layout preferences (UI foundation slice D). Every control, menu, shortcut,
     /// Settings row, overlay and accessibility action applies a `LayoutPreferences` operation here, so there is no
@@ -154,29 +166,20 @@ final class Workspace: ObservableObject {
     /// `LuttySettings.layout`. The value is normalized and written once, only when it changed. Layout is a setting,
     /// not an edit, so nothing here touches grade history or Automation.
     func changeLayout(_ change: (inout LayoutPreferences) -> Void) {
-        let current = layout
-        var next = current
-        change(&next)
-        next = next.normalized()
-        guard next != current else { return }
-        if captureLayout != nil {
-            objectWillChange.send()
-            captureLayout = next
-        } else {
-            LuttySettings.shared.layout = next
-        }
+        _ = layoutStore.change(change)
     }
-    /// The capture session's layout, nil outside captures. Set from the launch arguments before any view reads the
-    /// layout, since `captureReceipt` is read later, while the library loads.
-    private var captureLayout: LayoutPreferences? =
-        CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
-    private var layoutObserver: AnyCancellable?
     private var cropGuideObserver: AnyCancellable?
     var recordSectionObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
-    @Published var multiPreviewPage = 0
+    var multiPreviewPage: Int {
+        get { layoutStore.multiPreviewPage }
+        set { layoutStore.multiPreviewPage = newValue }
+    }
     /// Incremented by the pinned Styles target header's Library button to scroll Style Library to the top.
-    @Published var styleLibraryScrollRequest = 0
+    var styleLibraryScrollRequest: Int {
+        get { stylePreviewStore.libraryScrollRequest }
+        set { stylePreviewStore.libraryScrollRequest = newValue }
+    }
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
@@ -561,12 +564,10 @@ final class Workspace: ObservableObject {
     @Published var unsupportedStyles: [URL: String] = [:]
     let stockStyles = StockLook.allCases.filter { $0 != .natural }.map { Cube(stock: $0) }
     let originalStyleID = UUID()
-    private struct StyleHoverPreview {
-        let id: UUID
-        let look: Cube?
+    var styleHoverPreview: StyleHoverPreview? {
+        get { stylePreviewStore.hover }
+        set { stylePreviewStore.hover = newValue }
     }
-
-    @Published private var styleHoverPreview: StyleHoverPreview?
     private var pendingStylePreviewID: UUID?
     private var styleHoverTask: Task<Void, Never>?
     @Published var selectedStyleLayer: UUID?
@@ -1297,8 +1298,8 @@ final class Workspace: ObservableObject {
     }
 
     init() {
-        layoutObserver = LuttySettings.shared.$layout.dropFirst().removeDuplicates()
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.objectWillChange.send() } }
+        layoutStore.onLayoutChanged = { [weak self] in self?.requestViewerRedraw() }
+        stylePreviewStore.onHoverChanged = { [weak self] in self?.requestViewerRedraw() }
         cropGuideObserver = LuttySettings.shared.$cropGuide.dropFirst().removeDuplicates()
             .sink { [weak self] next in
                 MainActor.assumeIsolated {
@@ -1306,7 +1307,7 @@ final class Workspace: ObservableObject {
                     self.cropGuide = next
                 }
             }
-        let launchedForCapture = captureLayout != nil
+        let launchedForCapture = layoutStore.captureLayout != nil
         placeNames.onPersist = { [weak self] dictionary in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
             self.persistPlaceNames(dictionary)
@@ -1390,26 +1391,47 @@ final class Workspace: ObservableObject {
     // MARK: Enhance storage (WorkspaceEnhance.swift)
     /// Session-only results per file, read by the Enhance control's chips. Never saved. Saved Frame and Audio opt-outs
     /// live in `snapshot.enhanceByFile`; this revision redraws the bar when one changes without an edit.
-    @Published var enhanceReceipts: [URL: EnhanceReceipt] = [:]
-    @Published var enhancePreferenceRevision = 0
+    var enhanceReceipts: [URL: EnhanceReceipt] {
+        get { enhanceStore.receipts }
+        set { enhanceStore.receipts = newValue }
+    }
+    var enhancePreferenceRevision: Int {
+        get { enhanceStore.preferenceRevision }
+        set { enhanceStore.preferenceRevision = newValue }
+    }
     /// A failure or "nothing to change" note, shown in the bar only for the file it belongs to.
-    @Published var enhanceNotice: (asset: URL, text: String)?
+    var enhanceNotice: (asset: URL, text: String)? {
+        get { enhanceStore.notice }
+        set { enhanceStore.notice = newValue }
+    }
     /// The file a run is analysing, from the press until its result lands or is dropped.
-    @Published var enhancingAsset: URL?
+    var enhancingAsset: URL? {
+        get { enhanceStore.enhancingAsset }
+        set { enhanceStore.enhancingAsset = newValue }
+    }
     /// True once a run has taken over 500 ms, so quick runs never flash a spinner.
-    @Published var enhanceSpinner = false
+    var enhanceSpinner: Bool {
+        get { enhanceStore.spinner }
+        set { enhanceStore.spinner = newValue }
+    }
     var enhanceTask: Task<Void, Never>?
     var enhanceSpinnerTask: Task<Void, Never>?
     /// Bumped by every run and cancel, so a superseded result can tell it belongs to nobody.
     var enhanceRequest = 0
     /// Batch Enhance (WorkspaceBatchEnhance.swift): progress and the last run's summary, then its run and request.
-    @Published var batchEnhance = BatchEnhanceState()
+    var batchEnhance: BatchEnhanceState {
+        get { enhanceStore.batch }
+        set { enhanceStore.batch = newValue }
+    }
     var batchEnhanceTask: Task<Void, Never>?
     var batchEnhanceRequest = 0
     /// Enhance on Open (WorkspaceFolderEnhance.swift): the open folder's setting, its one serial run and request,
     /// the run's Jobs row, a re-check for files added mid-run, the pause while other work runs, and per-session
     /// analysis failures by path and revision.
-    @Published var folderEnhanceEnabled = false
+    var folderEnhanceEnabled: Bool {
+        get { enhanceStore.folderEnabled }
+        set { enhanceStore.folderEnabled = newValue }
+    }
     var folderEnhanceTask: Task<Void, Never>?
     var folderEnhanceRequest = 0
     var folderEnhanceJob: UUID?

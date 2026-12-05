@@ -9,16 +9,16 @@ struct TransportView: View {
     /// the preview's controls keep their room.
     var compact = false
 
-    static let playWidth: CGFloat = 26
+    static let playWidth: CGFloat = LuttyTheme.playButtonSize.width
 
     var body: some View {
         HStack(spacing: 6) {
-            Button(workspace.playing ? "Pause" : "Play",
-                   systemImage: workspace.playing ? "pause.fill" : "play.fill", action: workspace.togglePlayback)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .frame(width: Self.playWidth, height: 26)
-                .help(workspace.playing ? "Pause" : "Play")
+            TrayIconButton(title: workspace.playing ? "Pause" : "Play",
+                           systemImage: workspace.playing ? "pause.fill" : "play.fill",
+                           detail: workspace.playing ? "Pause playback." : "Play the current clip.",
+                           shortcut: .playPause,
+                           size: LuttyTheme.playButtonSize,
+                           action: workspace.togglePlayback)
                 .tutorialTarget(.play)
             if !compact && workspace.columnRegions.selectorCollapsed, let file = workspace.selection {
                 MaxWidthLayout(maxWidth: 130) {

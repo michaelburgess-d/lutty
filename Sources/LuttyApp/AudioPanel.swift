@@ -180,13 +180,10 @@ struct AudioPanel: View {
                                 return LuttyChoice(setting, setting == .automatic
                                     ? "Automatic · \(target.title) · \(lufs)" : "\(target.title) · \(lufs)")
                             })
-                Text(loudnessDetail(automatic: automatic))
-                    .font(.system(size: 11))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyRowNote(loudnessDetail(automatic: automatic), font: LuttyTheme.captionFont)
                 if let reading = loudnessReading {
                     Text(reading)
-                        .font(.system(size: 11).monospacedDigit())
+                        .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
                         .accessibilityLabel("Loudness. " + reading)
                 }
@@ -255,19 +252,17 @@ struct AudioPanel: View {
             if let highPassHz = workspace.grade.audio.highPassHz { rumbleFilter(highPassHz) }
             if let engines {
                 Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
-                    .font(.system(size: 11))
+                    .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityLabel("Denoise uses \(engines.denoiseTitle). Voice uses \(engines.voiceTitle).")
             } else {
                 Text("Checking cleanup engines…")
-                    .font(.system(size: 11))
+                    .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
             if let latency = workspace.audioPlaybackSession?.latencySeconds, latency >= 0.005 {
-                Text("Cleanup delays sound by \(Int((latency * 1_000).rounded())) ms. Preview processes it ahead of playback, so it stays in sync.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyRowNote("Cleanup delays sound by \(Int((latency * 1_000).rounded())) ms. Preview processes it ahead of playback, so it stays in sync.",
+                             font: LuttyTheme.captionFont)
             }
         }
     }
@@ -309,10 +304,8 @@ struct AudioPanel: View {
         let hasOtherVideo = workspace.media.contains { $0 != current && GradeEngine.isVideo($0) }
         let reason: String? = current.map(GradeEngine.isVideo) != true ? "Show a video in the preview first."
             : !hasOtherVideo ? "Add another video to the library to use as the reference." : nil
-        Text("Match this clip’s level and tone to another clip in the library. The reference clip is not changed.")
-            .font(.system(size: 11))
-            .foregroundStyle(LuttyTheme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        LuttyRowNote("Match this clip’s level and tone to another clip in the library. The reference clip is not changed.",
+                     font: LuttyTheme.captionFont)
         LuttyIconButton(title: "Match to…", systemImage: "waveform",
                         detail: reason ?? "Choose a reference clip and preview the change before applying it.",
                         showsTitle: true) {
@@ -321,45 +314,27 @@ struct AudioPanel: View {
         .disabled(reason != nil)
         .accessibilityIdentifier("lutty.audio.matchTo")
         if let reason {
-            Text(reason)
-                .font(.system(size: 11))
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyRowNote(reason, font: LuttyTheme.captionFont)
         }
     }
 
     private func adjustment(_ title: String, subtitle: String? = nil, value: Binding<Double>,
                             range: ClosedRange<Double>, percent: Bool = false, mixed: Bool = false) -> some View {
-        let rounded = Binding(get: { value.wrappedValue }, set: { next in
-            let precision = percent ? 100.0 : 2.0
-            let gain = (next * precision).rounded() / precision
-            if mixed || gain != value.wrappedValue { value.wrappedValue = gain }
-        })
-        let reading = if mixed { "Mixed" } else if percent {
-            value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
-        } else { value.wrappedValue.formatted(.number.precision(.fractionLength(1))) + " dB" }
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(LuttyTheme.secondaryFont.weight(.medium))
-                if let subtitle {
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(LuttyTheme.secondary)
-                }
+        let precision = percent ? 100.0 : 2.0
+        return LuttyInlineSliderRow(
+            title: title,
+            subtitle: subtitle,
+            value: value,
+            range: range,
+            resetTo: 0,
+            quantize: { ($0 * precision).rounded() / precision },
+            mixed: mixed,
+            readout: { current in
+                if mixed { return "Mixed" }
+                if percent { return current.formatted(.percent.precision(.fractionLength(0))) }
+                return current.formatted(.number.precision(.fractionLength(1))) + " dB"
             }
-            .frame(width: 65, alignment: .leading)
-            .accessibilityHidden(true)
-            HStack(spacing: 6) {
-                Slider(value: rounded, in: range) { Text(title) }
-                    .labelsHidden()
-                    .accessibilityValue(reading)
-                Text(reading)
-                    .monospacedDigit()
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(mixed ? LuttyTheme.accent : LuttyTheme.secondary)
-                    .frame(width: 60, alignment: .trailing)
-                    .accessibilityHidden(true)
-            }
-            .sliderReset(title, value: value, to: 0, isAtDefault: !mixed && value.wrappedValue == 0)
-        }
+        )
     }
 
     private struct CurveGlyph: Shape {

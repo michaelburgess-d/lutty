@@ -38,11 +38,12 @@ struct LuttyButtonStyle: ButtonStyle {
             .foregroundStyle(configuration.role == .destructive ? Color.red :
                              prominent ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 8)
-            .frame(minWidth: 32, minHeight: 32)
+            .frame(minWidth: LuttyTheme.actionMinSize, minHeight: LuttyTheme.actionMinSize)
             .background {
                 ZStack {
                     if configuration.isPressed {
-                        RoundedRectangle(cornerRadius: 8).fill(LuttyTheme.primary.opacity(0.1))
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                            .fill(LuttyTheme.primary.opacity(0.1))
                     }
                     LuttyTheme.optionSurface(selected: prominent)
                 }
@@ -64,7 +65,7 @@ struct LuttyIconMenu<Content: View>: View {
         Menu(content: content) {
             Image(systemName: systemImage)
                 .foregroundStyle(LuttyTheme.primary)
-                .frame(width: 32, height: 32)
+                .frame(width: LuttyTheme.actionMinSize, height: LuttyTheme.actionMinSize)
                 .background { LuttyTheme.optionSurface(selected: false) }
                 .contentShape(Rectangle())
         }
@@ -248,12 +249,20 @@ struct LuttyPicker<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [LuttyChoice<Value>]
     let showsTitle: Bool
+    let accessibilityTitle: String?
 
-    init(_ title: String, selection: Binding<Value>, choices: [LuttyChoice<Value>], showsTitle: Bool = true) {
+    init(
+        _ title: String,
+        selection: Binding<Value>,
+        choices: [LuttyChoice<Value>],
+        showsTitle: Bool = true,
+        accessibilityTitle: String? = nil
+    ) {
         self.title = title
         _selection = selection
         self.choices = choices
         self.showsTitle = showsTitle
+        self.accessibilityTitle = accessibilityTitle
     }
 
     var body: some View {
@@ -286,13 +295,13 @@ struct LuttyPicker<Value: Hashable>: View {
             .foregroundStyle(LuttyTheme.primary)
             .padding(.horizontal, 9)
             .frame(maxWidth: fills ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
             .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(current)
         .disabled(choices.isEmpty)
     }
@@ -316,8 +325,12 @@ struct LuttySegments<Value: Hashable>: View {
                     Image(systemName: symbol(choice.id))
                         .font(LuttyTheme.bodyFont.weight(selected ? .semibold : .regular))
                         .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                        .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: 6) } }
+                        .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
+                        .background {
+                            if selected {
+                                LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -338,7 +351,7 @@ struct LuttyTextFieldStyle: TextFieldStyle {
     let stroke: Color
 
     func _body(configuration: TextField<_Label>) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6)
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
         return configuration
             .textFieldStyle(.plain)
             .padding(.horizontal, 9)
@@ -370,7 +383,7 @@ struct LuttyToggleStyle: ToggleStyle {
 
 extension View {
     func luttyInputSurface() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6)
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
         return background(LuttyTheme.canvas, in: shape)
             .overlay { shape.strokeBorder(LuttyTheme.divider).allowsHitTesting(false) }
     }
@@ -379,5 +392,253 @@ extension View {
         textFieldStyle(LuttyTextFieldStyle(fill: LuttyTheme.canvas, stroke: LuttyTheme.divider))
             .buttonStyle(LuttyButtonStyle())
             .toggleStyle(LuttyToggleStyle())
+    }
+}
+
+/// Shared icon label used by plain tray buttons and menus so glyph size, tint, and hit area stay identical.
+struct TrayIconGlyph: View {
+    let systemImage: String
+    var active = false
+    var size = LuttyTheme.trayControlSize
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: LuttyTheme.trayGlyphSize, weight: .medium))
+            .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
+            .frame(width: size.width, height: size.height)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A plain icon button for the tray's rows and edge columns: a glyph with no surface behind it, like the
+/// transport's Play button. `active` draws it in the accent colour, for the current choice of a toggle.
+struct TrayIconButton: View {
+    /// The cell in a row: as tall as the Play button.
+    static let rowSize = LuttyTheme.trayControlSize
+    /// The glyph size, as large as Play and Grab Frame so each icon reads at a glance.
+    static let glyphSize: CGFloat = LuttyTheme.trayGlyphSize
+
+    let title: String
+    let systemImage: String
+    var detail = ""
+    var shortcut: ShortcutAction?
+    var active = false
+    var size = TrayIconButton.rowSize
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            TrayIconGlyph(systemImage: systemImage, active: active, size: size)
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: detail, action: shortcut)
+    }
+}
+
+/// A plain icon menu sharing `TrayIconGlyph` metrics, tooltip, and accessibility semantics with `TrayIconButton`.
+/// Uses `.menuStyle(.button).buttonStyle(.plain)` so disabled opacity applies once without template-rendering tint loss.
+struct TrayIconMenu<Content: View>: View {
+    let title: String
+    let systemImage: String
+    var detail = ""
+    var shortcut: ShortcutAction?
+    var active = false
+    var size = TrayIconButton.rowSize
+    @ViewBuilder let content: () -> Content
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Menu(content: content) {
+            TrayIconGlyph(systemImage: systemImage, active: active, size: size)
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: detail, action: shortcut)
+    }
+}
+
+/// Shared secondary/caption description text under an inspector control.
+struct LuttyRowNote: View {
+    let text: String
+    var font: Font = LuttyTheme.secondaryFont
+
+    init(_ text: String, font: Font = LuttyTheme.secondaryFont) {
+        self.text = text
+        self.font = font
+    }
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(LuttyTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Reusable toggle row with optional tooltip detail and optional caption note below.
+/// When `caption` is non-empty, `body` wraps the `Toggle` and `LuttyRowNote` in a `VStack`; callers that need
+/// view modifiers (such as `.accessibilityIdentifier`) applied directly to the `Toggle` should omit `caption`
+/// and place `LuttyRowNote` separately below.
+struct LuttyToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    var tooltipTitle: String? = nil
+    var detail: String? = nil
+    var caption: String? = nil
+
+    var body: some View {
+        if let caption, !caption.isEmpty {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                toggleControl
+                LuttyRowNote(caption)
+            }
+        } else {
+            toggleControl
+        }
+    }
+
+    @ViewBuilder private var toggleControl: some View {
+        if let detail, !detail.isEmpty {
+            Toggle(title, isOn: $isOn)
+                .optionTooltip(tooltipTitle ?? title, detail: detail)
+        } else {
+            Toggle(title, isOn: $isOn)
+        }
+    }
+}
+
+/// Compact inline slider row used where multiple tightly spaced controls share a column (such as Audio EQ/Gain/Denoise),
+/// preserving mixed-state readout highlighting, custom write quantization, and single-step reset.
+struct LuttyInlineSliderRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let resetTo: Double
+    var quantize: ((Double) -> Double)? = nil
+    var mixed = false
+    let readout: (Double) -> String
+    var isAtDefault: ((Double) -> Bool)? = nil
+    var labelWidth: CGFloat = 65
+    var readoutWidth: CGFloat = 60
+
+    var body: some View {
+        let quantizedBinding = Binding<Double>(
+            get: { value },
+            set: { next in
+                let target = quantize?(next) ?? next
+                if mixed || target != value { value = target }
+            }
+        )
+        let reading = readout(value)
+        HStack(spacing: LuttyTheme.rowSpacing) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(LuttyTheme.secondaryFont.weight(.medium))
+                if let subtitle {
+                    Text(subtitle).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+            .frame(width: labelWidth, alignment: .leading)
+            .accessibilityHidden(true)
+            HStack(spacing: 6) {
+                Slider(value: quantizedBinding, in: range) { Text(title) }
+                    .labelsHidden()
+                    .accessibilityValue(reading)
+                Text(reading)
+                    .monospacedDigit()
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(mixed ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .frame(width: readoutWidth, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
+            .sliderReset(title, value: $value, to: resetTo,
+                         isAtDefault: !mixed && (isAtDefault?(value) ?? (value == resetTo)))
+        }
+    }
+}
+
+/// Toggle row backed by `SettingsRegistry` metadata (`title` and `summary`).
+struct LuttySettingToggleRow: View {
+    let key: String
+    @Binding var isOn: Bool
+    var title: String? = nil
+    var tooltipTitle: String? = nil
+    var detail: String? = nil
+    var caption: String? = nil
+
+    var body: some View {
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let resolvedTitle = title ?? descriptor?.title ?? key
+        let resolvedDetail = detail ?? descriptor?.summary
+        LuttyToggleRow(
+            title: resolvedTitle,
+            isOn: $isOn,
+            tooltipTitle: tooltipTitle ?? resolvedTitle,
+            detail: resolvedDetail,
+            caption: caption
+        )
+    }
+}
+
+/// Picker row backed by `SettingsRegistry` metadata (`title` and `summary`).
+struct LuttySettingPickerRow<Value: Hashable>: View {
+    let key: String
+    @Binding var selection: Value
+    let choices: [LuttyChoice<Value>]
+    var title: String? = nil
+    var detail: String? = nil
+    var showsTitle = true
+
+    var body: some View {
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let resolvedTitle = title ?? descriptor?.title ?? key
+        let resolvedDetail = detail ?? descriptor?.summary
+        let picker = LuttyPicker(resolvedTitle, selection: $selection, choices: choices, showsTitle: showsTitle)
+        if let resolvedDetail, !resolvedDetail.isEmpty {
+            picker.optionTooltip(resolvedTitle, detail: resolvedDetail)
+        } else {
+            picker
+        }
+    }
+}
+
+/// Slider row backed by `SettingsRegistry` metadata (`doubleSliderSpec`, `title`, and `summary`).
+struct LuttySettingSliderRow: View {
+    let key: String
+    @Binding var value: Double
+    var fallbackRange: ClosedRange<Double> = 0...1
+    var fallbackStep: Double? = nil
+    var fallbackResetTo: Double? = nil
+    var title: String? = nil
+    var detail: String? = nil
+    var accessibilityTitle: String? = nil
+    let readout: (Double) -> String
+
+    var body: some View {
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let spec = descriptor?.doubleSliderSpec
+        let resolvedTitle = title ?? descriptor?.title ?? key
+        let resolvedDetail = detail ?? descriptor?.summary
+        let slider = LuttySlider(
+            title: resolvedTitle,
+            value: $value,
+            range: spec?.range ?? fallbackRange,
+            step: spec?.step ?? fallbackStep,
+            readout: readout(value),
+            resetTo: spec?.defaultValue ?? fallbackResetTo,
+            accessibilityTitle: accessibilityTitle
+        )
+        if let resolvedDetail, !resolvedDetail.isEmpty {
+            slider.optionTooltip(resolvedTitle, detail: resolvedDetail)
+        } else {
+            slider
+        }
     }
 }

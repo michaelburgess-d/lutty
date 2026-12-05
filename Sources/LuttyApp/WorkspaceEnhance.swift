@@ -170,7 +170,8 @@ extension Workspace {
 
     /// Frame and Audio steps the user switched off for this file. Saved, and read with no disk access.
     func enhanceDeclined(for asset: URL) -> Set<EnhanceStep> {
-        enhanceRecord(for: asset)?.declined ?? []
+        _ = enhancePreferenceRevision
+        return enhanceRecord(for: asset)?.declined ?? []
     }
 
     /// The bar's chips for the selected file, read against the current edit so Undo and hand edits show truthfully.

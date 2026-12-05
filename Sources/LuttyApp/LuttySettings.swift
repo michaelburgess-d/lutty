@@ -150,7 +150,7 @@ final class LuttySettings: ObservableObject {
     @Published var record: RecordPreferences { didSet { guard !syncingFromStore else { return }; if record != oldValue { save() } } }
     /// The left column's layout (plan 56). A setting, not an edit: it is not undoable and Automation does not
     /// record it. The CLI keeps its own copy in its view state.
-    @Published var layout: LayoutPreferences {
+    @Published private(set) var layout: LayoutPreferences {
         didSet {
             let normalized = layout.normalized()
             if normalized != layout { layout = normalized; return }
@@ -158,6 +158,13 @@ final class LuttySettings: ObservableObject {
             writeLayoutSettings(layout)
             save()
         }
+    }
+
+    /// Controlled writer for saved layout preferences (`Workspace.changeLayout`).
+    func setLayout(_ next: LayoutPreferences) {
+        let normalized = next.normalized()
+        guard normalized != layout else { return }
+        layout = normalized
     }
 
     // MARK: Bridged standalone settings (Plan 96 Stage 2)
@@ -652,15 +659,29 @@ final class LuttySettings: ObservableObject {
 
 @MainActor
 enum LuttyTheme {
-    static let railWidth: CGFloat = 48
-    static let paneInset: CGFloat = 18
+    nonisolated static let railWidth: CGFloat = 48
+    nonisolated static let paneInset: CGFloat = 18
+    nonisolated static let inspectorMinWidth: CGFloat = 340
+    nonisolated static let inspectorMaxWidth: CGFloat = 378
     static let bodyFont: Font = .system(size: 15)
     static let secondaryFont: Font = .system(size: 13)
+    static let captionFont: Font = .system(size: 11)
     static let sectionFont: Font = .system(size: 16, weight: .semibold)
     static let titleFont: Font = .system(size: 23, weight: .semibold)
+    nonisolated static let actionMinSize: CGFloat = 32
+    nonisolated static let segmentMinHeight: CGFloat = 28
+    nonisolated static let trayControlSize = CGSize(width: 30, height: 28)
+    nonisolated static let trayGlyphSize: CGFloat = 15
+    nonisolated static let playButtonSize = CGSize(width: 26, height: 26)
+    nonisolated static let controlCornerRadius: CGFloat = 8
+    nonisolated static let fieldCornerRadius: CGFloat = 6
+    nonisolated static let badgeCornerRadius: CGFloat = 5
+    nonisolated static let sectionSpacing: CGFloat = 14
+    nonisolated static let controlSpacing: CGFloat = 12
+    nonisolated static let rowSpacing: CGFloat = 8
 
     static func inspectorWidth(windowWidth: CGFloat) -> CGFloat {
-        min(378, max(340, windowWidth - 480))
+        min(inspectorMaxWidth, max(inspectorMinWidth, windowWidth - 480))
     }
     static var canvas: Color { color(0x040405, 0x121315) }
     static var rail: Color { color(0x080809, 0x181A1D) }
@@ -675,16 +696,16 @@ enum LuttyTheme {
     static let accent = rgb(0x72A6FF)
 
     /// Height of a labelled control row and of the control in it, so every form row in the inspector is the same.
-    static let formRowHeight: CGFloat = 30
-    static let formControlHeight: CGFloat = 30
+    nonisolated static let formRowHeight: CGFloat = 30
+    nonisolated static let formControlHeight: CGFloat = 30
     /// Least width of the value control in a labelled row. The controls end at the pane's trailing edge and most
     /// are this wide, so their leading edges line up too; a long value grows toward the label.
-    static let formFieldWidth: CGFloat = 150
+    nonisolated static let formFieldWidth: CGFloat = 150
 
     /// The surface behind an option, a button or a row. It is flat and dark: an unselected surface is a hairline
     /// on the pane's own background, and a selected one is an accent outline over a faint tint. `raised` is for
     /// surfaces that float over other content, such as tooltips, and is not used for controls.
-    static func optionSurface(selected: Bool, cornerRadius: CGFloat = 8) -> some View {
+    static func optionSurface(selected: Bool, cornerRadius: CGFloat = controlCornerRadius) -> some View {
         LuttyOptionSurface(selected: selected, cornerRadius: cornerRadius)
     }
 
@@ -702,7 +723,7 @@ enum LuttyTheme {
 /// a heavier outline in the text colour, so it does not rely on the accent hue.
 struct LuttyOptionSurface: View {
     let selected: Bool
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = LuttyTheme.controlCornerRadius
 
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorSchemeContrast) private var contrast
