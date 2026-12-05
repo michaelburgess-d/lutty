@@ -14,13 +14,14 @@ public enum TextOverlayHitTest {
     /// The reachable overlays, bottom to top. An opaque title card hides every overlay listed before it,
     /// because those are drawn underneath and cannot be seen.
     public static func targets(for overlays: [TextOverlay], canvas: CGRect,
-                               transform: CGAffineTransform) -> [TextOverlayHitTarget] {
+                               transform: CGAffineTransform,
+                               context: TextTokenContext? = nil) -> [TextOverlayHitTarget] {
         var targets: [TextOverlayHitTarget] = []
         for overlay in overlays {
             if overlay.kind == .title, let background = overlay.background, background.alpha >= 1 {
                 targets.removeAll(keepingCapacity: true)
             }
-            if let layout = overlay.layout(in: canvas) {
+            if let layout = overlay.layout(in: canvas, context: context) {
                 targets.append(TextOverlayHitTarget(overlay: overlay, layout: layout,
                                                     bounds: layout.rect.applying(transform)))
             }

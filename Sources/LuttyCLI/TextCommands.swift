@@ -61,6 +61,17 @@ enum TextCommands {
         }
 
         var result: [String: Any] = ["file": file, "overlays": try json(overlays)]
+        if command.command.id == "text list" {
+            let context = await tokenContext(for: file, in: state, overlays: overlays, readOnly: true)
+            result["resolved"] = try overlays.map { overlay -> [String: Any] in
+                let resolution = TextTokens.resolve(overlay.content, in: context)
+                return [
+                    "id": overlay.id.uuidString,
+                    "text": resolution.text,
+                    "issues": try json(resolution.issues),
+                ]
+            }
+        }
         if let changedOverlay { result["overlay"] = try json(changedOverlay) }
         guard overlays != before else { return (result, nil) }
         decision.textOverlays = overlays.isEmpty ? nil : overlays
@@ -97,5 +108,77 @@ enum TextCommands {
                 throw CLIError.usage("Use a nonnegative start and an end after the start.")
             }
         }
+    }
+
+    static func tokenIndex(for file: String, in state: WorkspaceState, fallbackOrder: [String]? = nil) -> Int? {
+        if let index = state.filtered().firstIndex(of: file) { return index + 1 }
+        if let index = state.files.firstIndex(of: file) { return index + 1 }
+        if let index = fallbackOrder?.firstIndex(of: file) { return index + 1 }
+        return nil
+    }
+
+    static func tokenContext(
+        for file: String,
+        in state: WorkspaceState,
+        overlays: [TextOverlay],
+        fallbackOrder: [String]? = nil,
+        readOnly: Bool = false
+    ) async -> TextTokenContext? {
+        guard overlays.contains(where: { TextTokens.containsTokens($0.content) }) else { return nil }
+        let url = URL(fileURLWithPath: file)
+        let metadata: MediaMetadata?
+        if let catalog = try? await MediaMetadataReader.readCatalog([url], cache: readOnly ? nil : .shared),
+           let entry = catalog[url] {
+            metadata = entry
+        } else {
+            metadata = try? await MediaMetadataReader.read(url)
+        }
+        return TextTokenContext(
+            source: url,
+            metadata: metadata,
+            savedPlaces: state.savedPlaceNames,
+            index: tokenIndex(for: file, in: state, fallbackOrder: fallbackOrder)
+        )
+    }
+
+    static func tokenContexts(
+        for files: [String],
+        in state: WorkspaceState,
+        fallbackOrder: [String]? = nil,
+        readOnly: Bool = false
+    ) async -> [String: TextTokenContext] {
+        guard !files.isEmpty else { return [:] }
+        var seen = Set<String>()
+        let unique = files.filter { seen.insert($0).inserted }
+        let urls = unique.map { URL(fileURLWithPath: $0) }
+        var catalog: [URL: MediaMetadata] = [:]
+        if let loaded = try? await MediaMetadataReader.readCatalog(urls, cache: readOnly ? nil : .shared) {
+            catalog = loaded
+        } else {
+            for url in urls {
+                if let entry = try? await MediaMetadataReader.read(url) {
+                    catalog[url] = entry
+                }
+            }
+        }
+        let filteredMap = Dictionary(uniqueKeysWithValues: state.filtered().enumerated().map { ($0.element, $0.offset + 1) })
+        let allMap = Dictionary(uniqueKeysWithValues: state.files.enumerated().map { ($0.element, $0.offset + 1) })
+        let fallbackMap = fallbackOrder.map {
+            Dictionary(uniqueKeysWithValues: $0.enumerated().map { ($0.element, $0.offset + 1) })
+        } ?? [:]
+        let savedPlaces = state.savedPlaceNames
+        var contexts: [String: TextTokenContext] = [:]
+        contexts.reserveCapacity(unique.count)
+        for file in unique {
+            let url = URL(fileURLWithPath: file)
+            let index = filteredMap[file] ?? allMap[file] ?? fallbackMap[file]
+            contexts[file] = TextTokenContext(
+                source: url,
+                metadata: catalog[url],
+                savedPlaces: savedPlaces,
+                index: index
+            )
+        }
+        return contexts
     }
 }

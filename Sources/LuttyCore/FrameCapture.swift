@@ -26,6 +26,13 @@ public extension GradeEngine {
             gap.customCropRatio = grade.customCropRatio
             gap.geometry = grade.geometry
             gap.textOverlays = grade.textOverlays
+            gap.textTokenContext = grade.textTokenContext
+            if gap.textTokenContext == nil,
+               gap.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                let metadata = try? await MediaMetadataReader.read(source)
+                try Task.checkCancellation()
+                gap.textTokenContext = TextTokenContext(source: source, metadata: metadata)
+            }
             decision = gap
         } else {
             decision = try await preparedGrade(for: source, with: grade)

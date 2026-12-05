@@ -286,6 +286,7 @@ final class Workspace: ObservableObject {
                 enhanceSelectionChanged()
                 retouchSelectionChanged()
                 shotSelectionChanged()
+                if let selection { ensureTextTokenMetadata(for: selection) }
             }
         }
     }
@@ -324,6 +325,8 @@ final class Workspace: ObservableObject {
     @Published var mediaFilter = MediaFilterState() { didSet { mediaOrderChanged(oldValue != mediaFilter) } }
     /// Capture metadata for the catalog-backed sorts, groups and filters, loaded only while one is chosen.
     let mediaCatalog = MediaCatalog()
+    /// On-demand capture metadata for text token overlays when `mediaCatalog` has not read an item yet.
+    let textTokenMetadata = TextTokenMetadataStore()
     /// Saved place names and opt-in serial reverse-geocoding for rounded media coordinates (plan 53).
     let placeNames = PlaceNameStore()
     private var placeNameSettingsObserver: AnyCancellable?
@@ -946,6 +949,9 @@ final class Workspace: ObservableObject {
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }
+            if oldValue.textOverlays != grade.textOverlays, let selection {
+                ensureTextTokenMetadata(for: selection)
+            }
             if oldValue.audio != grade.audio, !switchingMedia, isVideo { refreshAudioMix() }
             if !switchingMedia, isRawStill, let selection {
                 if oldValue.geometry.rawLensCorrection != grade.geometry.rawLensCorrection,
@@ -1184,6 +1190,7 @@ final class Workspace: ObservableObject {
                         self.refreshMediaCatalog()
                     }
                     self.objectWillChange.send()
+                    self.requestViewerRedraw()
                 }
             }
         // Workflows' "Use in Batch" sets the Batch workflow, so Batch's Apply picker shows Workflow.

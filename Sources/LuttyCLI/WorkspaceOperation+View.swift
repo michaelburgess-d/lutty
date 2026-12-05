@@ -26,6 +26,7 @@ extension WorkspaceOperation {
         }
         let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
             ?? (GradeEngine.isVideo(URL(fileURLWithPath: file)) ? state.transport.time : nil)
+        grade.textTokenContext = await TextCommands.tokenContext(for: file, in: state, overlays: grade.textOverlays)
         grade = try await render.prepare(grade, source: file)
         let frame = try await render.frame(file, at: time, grade: grade)
         var image = render.graded(frame, with: grade)
@@ -288,7 +289,11 @@ extension WorkspaceOperation {
             var status: [String: Any] = ["time": state.transport.time, "duration": duration, "speed": state.transport.speed]
             if id == "transport scrub", args.count == 2 {
                 let output = WorkspaceState.path(args[1])
-                let readyGrade = try await render.prepare(grade, source: file.path)
+                var scrubbedGrade = grade
+                scrubbedGrade.textTokenContext = await TextCommands.tokenContext(
+                    for: file.path, in: state, overlays: scrubbedGrade.textOverlays
+                )
+                let readyGrade = try await render.prepare(scrubbedGrade, source: file.path)
                 let graded = render.graded(frame, with: readyGrade)
                 try render.write(graded, to: output)
                 status["output"] = output

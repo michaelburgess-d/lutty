@@ -3428,12 +3428,188 @@ def models_store(cli, root):
              expected=("E_MODEL_NOT_FOUND", 1))
 
 
+def write_jpeg_with_exif(path, width=160, height=90, date_original=None, offset_original=None,
+                         latitude=None, longitude=None):
+    """Write a minimal valid solid-gray JPEG with optional EXIF DateTimeOriginal, OffsetTimeOriginal and GPS."""
+    mcus = ((width + 7) // 8) * ((height + 7) // 8)
+    scan_bits = mcus * 2
+    scan_bytes = (scan_bits + 7) // 8
+    scan = bytearray(scan_bytes)
+    pad_bits = scan_bytes * 8 - scan_bits
+    if pad_bits:
+        scan[-1] = (1 << pad_bits) - 1
+    body = (
+        bytes.fromhex("ffdb004300" + "08" * 64)
+        + bytes.fromhex("ffc0000b08") + struct.pack(">HH", height, width) + bytes.fromhex("01011100")
+        + bytes.fromhex("ffc40014000100000000000000000000000000000000")
+        + bytes.fromhex("ffc40014100100000000000000000000000000000000")
+        + bytes.fromhex("ffda0008010100003f00") + bytes(scan) + bytes.fromhex("ffd9")
+    )
+    ifd0_tags = []
+    if date_original is not None or offset_original is not None:
+        ifd0_tags.append("exif")
+    if latitude is not None and longitude is not None:
+        ifd0_tags.append("gps")
+    app1 = b""
+    if ifd0_tags:
+        header = b"MM\x00\x2a" + struct.pack(">I", 8)
+        ifd0_size = 2 + 12 * len(ifd0_tags) + 4
+        cursor = 8 + ifd0_size
+        ifd0_entries = bytearray()
+        sub_blocks = bytearray()
+
+        if "exif" in ifd0_tags:
+            exif_offset = cursor
+            ifd0_entries += struct.pack(">HHII", 0x8769, 4, 1, exif_offset)
+            exif_items = []
+            if date_original is not None:
+                exif_items.append((0x9003, date_original.encode("ascii") + b"\x00"))
+            if offset_original is not None:
+                exif_items.append((0x9011, offset_original.encode("ascii") + b"\x00"))
+            exif_data_offset = exif_offset + 2 + 12 * len(exif_items) + 4
+            exif_entries = bytearray()
+            exif_extra = bytearray()
+            for tag_id, raw in exif_items:
+                if len(raw) <= 4:
+                    exif_entries += struct.pack(">HHI", tag_id, 2, len(raw)) + raw.ljust(4, b"\x00")
+                else:
+                    exif_entries += struct.pack(">HHII", tag_id, 2, len(raw), exif_data_offset + len(exif_extra))
+                    exif_extra += raw
+                    if len(exif_extra) % 2 == 1:
+                        exif_extra += b"\x00"
+            block = struct.pack(">H", len(exif_items)) + bytes(exif_entries) + struct.pack(">I", 0) + bytes(exif_extra)
+            sub_blocks += block
+            cursor += len(block)
+
+        if "gps" in ifd0_tags:
+            gps_offset = cursor
+            ifd0_entries += struct.pack(">HHII", 0x8825, 4, 1, gps_offset)
+
+            def dms_rationals(degrees):
+                total_micro_sec = round(abs(degrees) * 3600 * 1_000_000)
+                deg, rem = divmod(total_micro_sec, 3600 * 1_000_000)
+                minutes, micro_sec = divmod(rem, 60 * 1_000_000)
+                return struct.pack(">IIIIII", deg, 1, minutes, 1, micro_sec, 1_000_000)
+
+            lat_ref = b"S\x00\x00\x00" if latitude < 0 else b"N\x00\x00\x00"
+            lon_ref = b"W\x00\x00\x00" if longitude < 0 else b"E\x00\x00\x00"
+            gps_data_offset = gps_offset + 2 + 12 * 4 + 4
+            block = (
+                struct.pack(">H", 4)
+                + struct.pack(">HHI", 0x0001, 2, 2) + lat_ref
+                + struct.pack(">HHII", 0x0002, 5, 3, gps_data_offset)
+                + struct.pack(">HHI", 0x0003, 2, 2) + lon_ref
+                + struct.pack(">HHII", 0x0004, 5, 3, gps_data_offset + 24)
+                + struct.pack(">I", 0)
+                + dms_rationals(latitude)
+                + dms_rationals(longitude)
+            )
+            sub_blocks += block
+            cursor += len(block)
+
+        tiff = header + struct.pack(">H", len(ifd0_tags)) + bytes(ifd0_entries) + struct.pack(">I", 0) + bytes(sub_blocks)
+        payload = b"Exif\x00\x00" + tiff
+        app1 = b"\xff\xe1" + struct.pack(">H", len(payload) + 2) + payload
+    path.write_bytes(b"\xff\xd8" + app1 + body)
+
+
+def decode_rgba_pixels(path, width, height):
+    raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
+        timeout=30,
+    )
+    assert len(raw) == width * height * 4, (len(raw), width, height)
+    return raw
+
+
+def text_tokens(cli, root):
+    folder = root / "tokens"
+    folder.mkdir()
+    tokyo = folder / "01-tokyo.jpg"
+    plain = folder / "02-plain.jpg"
+    write_jpeg_with_exif(
+        tokyo, width=160, height=90,
+        date_original="2026:07:14 01:15:00", offset_original="+09:00",
+        latitude=35.6762, longitude=139.6503,
+    )
+    write_jpeg_with_exif(
+        plain, width=160, height=90,
+        date_original="2026:08:20 09:30:00", offset_original="+00:00",
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "open", folder)
+
+    fixture_path = root / "places-fixture.json"
+    fixture_path.write_text(json.dumps({"35.676,139.650": {"locality": "Tokyo"}}))
+    env_overrides = {"LUTTY_PLACES_RESOLVER_FIXTURE": str(fixture_path)}
+    places = cli.call("media", "places", "--resolve", env_overrides=env_overrides)
+    assert places["savedCount"] == 1 and places["places"][0]["savedName"] == "Tokyo", places
+
+    # Add token overlay to first still (with saved place and +09:00 capture offset).
+    template = "{date} {place} {index}"
+    added = cli.call("text", "add", "--content", template)
+    overlay_id = added["overlay"]["id"]
+    assert added["overlay"]["content"] == template, added
+
+    # `text list` is read-only (does not modify workspace or create analysis cache) and returns raw + resolved.
+    before = digest(cli.workspace)
+    listed = cli.call("text", "list")
+    assert digest(cli.workspace) == before
+    assert not (root / "analysis").exists()
+    assert len(listed["overlays"]) == 1 and listed["overlays"][0]["content"] == template, listed
+    assert listed["resolved"] == [{"id": overlay_id, "text": "2026-07-14 Tokyo 1", "issues": []}], listed
+
+    # Render via `view render` and `export run` (custom PNG), verify pixel parity and frozen recipe context.
+    viewer_png = root / "viewer-tokens.png"
+    cli.call("view", "render", viewer_png, "--width", 160, "--height", 90)
+    export_dir = root / "export-tokens"
+    exported = cli.call(
+        "export", "run", export_dir, "--preset", "custom",
+        "--settings", json.dumps({"format": "png"}),
+    )
+    job = exported["jobs"][0]
+    assert job["status"] == "done", job
+    recipe_ctx = job["recipe"]["tokenContext"]
+    assert recipe_ctx["fileName"] == "01-tokyo", recipe_ctx
+    assert recipe_ctx["savedPlaceName"] == "Tokyo", recipe_ctx
+    assert recipe_ctx["index"] == 1, recipe_ctx
+    assert recipe_ctx["captureUTCOffsetSeconds"] == 9 * 3600, recipe_ctx
+
+    export_png = Path(job["output"])
+    assert export_png.is_file(), export_png
+    viewer_pixels = decode_rgba_pixels(viewer_png, 160, 90)
+    export_pixels = decode_rgba_pixels(export_png, 160, 90)
+    max_diff = max(abs(a - b) for a, b in zip(viewer_pixels, export_pixels))
+    assert max_diff <= 2, f"viewer and export differ by {max_diff}/255"
+
+    # Verify the rendered pixels match a literal "2026-07-14 Tokyo 1" overlay byte-for-byte.
+    cli.call("text", "set", overlay_id, json.dumps({"content": "2026-07-14 Tokyo 1"}))
+    literal_png = root / "viewer-literal.png"
+    cli.call("view", "render", literal_png, "--width", 160, "--height", 90)
+    assert digest(viewer_png) == digest(literal_png)
+
+    # Second still has no GPS/saved place: {place} and unknown token resolve empty and report issues.
+    cli.call("media", "select", plain)
+    added2 = cli.call("text", "add", "--content", "{date} {place} {index} {bogus}")
+    id2 = added2["overlay"]["id"]
+    listed2 = cli.call("text", "list")
+    assert listed2["overlays"][0]["content"] == "{date} {place} {index} {bogus}", listed2
+    assert len(listed2["resolved"]) == 1, listed2
+    res2 = listed2["resolved"][0]
+    assert res2["id"] == id2 and res2["text"] == "2026-08-20  2 ", res2
+    assert res2["issues"] == [
+        {"kind": "empty", "token": "place", "raw": "{place}"},
+        {"kind": "unknown", "raw": "{bogus}"},
+    ], res2
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, cli_parity, export_quick,
-             cull, record_cli, models_store]
+             cull, record_cli, models_store, text_tokens]
 
 
 def main():

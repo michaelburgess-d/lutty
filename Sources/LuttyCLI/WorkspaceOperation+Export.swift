@@ -44,7 +44,9 @@ extension WorkspaceOperation {
         let file = URL(fileURLWithPath: try state.item())
         let preset = try Preset.named(command["preset"])
         let render = Render()
-        let grade = try await render.prepare(state.decision(file.path).grade(library: state.styleURLs), source: file.path)
+        var grade = try state.decision(file.path).grade(library: state.styleURLs)
+        grade.textTokenContext = await TextCommands.tokenContext(for: file.path, in: state, overlays: grade.textOverlays)
+        grade = try await render.prepare(grade, source: file.path)
         let time = GradeEngine.isVideo(file) ? state.transport.time : nil
         let frame = try await render.frame(file.path, at: time, grade: grade)
         let output = WorkspaceState.path(args[0])
@@ -63,6 +65,7 @@ extension WorkspaceOperation {
             padding = plan.padsPicture
             var previewGrade = frame.isGap ? Grade() : grade
             previewGrade.textOverlays = grade.textOverlays
+            previewGrade.textTokenContext = grade.textTokenContext
             frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
                                                        engine: render.engine, time: frame.time)
         }
@@ -251,13 +254,22 @@ extension WorkspaceOperation {
                 "unmatchedTargets": outcome.unmatchedTargets.map(\.path),
             ]
         }
+        let tokenFiles = preparedItems.compactMap { item -> String? in
+            let overlays = item.decision.textOverlays ?? []
+            return overlays.contains(where: { TextTokens.containsTokens($0.content) }) ? item.file : nil
+        }
+        let tokenContexts = await TextCommands.tokenContexts(
+            for: tokenFiles, in: state, fallbackOrder: manifestFiles, readOnly: planning
+        )
         for item in preparedItems {
             for ext in item.formats {
                 let stem = item.input.deletingPathExtension().lastPathComponent + "__" + preset.id
                 let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
                 jobs.append(.init(file: item.file, output: output.path, status: "waiting",
                                   recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
-                                                       settings: item.settings, decision: item.decision, library: libraryPaths)))
+                                                       settings: item.settings, decision: item.decision,
+                                                       library: libraryPaths,
+                                                       tokenContext: tokenContexts[item.file])))
             }
         }
         if planning {

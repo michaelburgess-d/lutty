@@ -363,14 +363,29 @@ final class MultiPreviewModel: ObservableObject {
             // The viewer renders the current file with the workspace's Auto result; use the same one.
             if url == workspace.selection { grade.autoAdjustment = workspace.currentAutoAdjustment }
             if let auto = grade.autoAdjustment, let data = try? encoder.encode(auto) { fingerprint += data }
+            let needsTokens = grade.textOverlays.contains { TextTokens.containsTokens($0.content) }
+            let tokenIndex = needsTokens ? workspace.textTokenIndex(for: url) : nil
+            let savedPlaces = needsTokens ? workspace.placeNames.savedNames : nil
+            if needsTokens {
+                if let cachedMetadata = workspace.cachedTextTokenMetadata(for: url) {
+                    let context = TextTokenContext(source: url, metadata: cachedMetadata,
+                                                   savedPlaces: savedPlaces, index: tokenIndex)
+                    grade.textTokenContext = context
+                    if let data = try? encoder.encode(context) { fingerprint += data }
+                } else {
+                    if let tokenIndex { fingerprint += Data("|tokIdx:\(tokenIndex)".utf8) }
+                    if let savedPlaces, let data = try? encoder.encode(savedPlaces) { fingerprint += data }
+                }
+            }
             guard cell.requestedFingerprint != fingerprint else { continue }
             cell.requestedFingerprint = fingerprint
-            prepare(cell, grade: grade, fingerprint: fingerprint)
+            prepare(cell, grade: grade, fingerprint: fingerprint, savedPlaces: savedPlaces, tokenIndex: tokenIndex)
         }
     }
 
     /// Resolves defaults and Auto analysis once, as preview and export do (`GradeEngine.preparedGrade`).
-    private func prepare(_ cell: MultiPreviewCellModel, grade: Grade, fingerprint: Data) {
+    private func prepare(_ cell: MultiPreviewCellModel, grade: Grade, fingerprint: Data,
+                         savedPlaces: MediaPlaces.SavedNames?, tokenIndex: Int?) {
         cell.prepareTask?.cancel()
         let url = cell.url
         if let known = preparedGrades[url], known.fingerprint == fingerprint {
@@ -379,8 +394,22 @@ final class MultiPreviewModel: ObservableObject {
         }
         let engine = engine
         cell.prepareTask = Task { [weak self, weak cell] in
-            let request = Task.detached(priority: .userInitiated) {
-                try await engine.preparedGrade(for: url, with: grade)
+            let request = Task.detached(priority: .userInitiated) { () async throws -> Grade in
+                var ready = grade
+                if ready.textTokenContext == nil,
+                   ready.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                    let metadata: MediaMetadata?
+                    if let catalog = try? await MediaMetadataReader.readCatalog([url]),
+                       let entry = catalog[url] {
+                        metadata = entry
+                    } else {
+                        metadata = try? await MediaMetadataReader.read(url)
+                    }
+                    try Task.checkCancellation()
+                    ready.textTokenContext = TextTokenContext(source: url, metadata: metadata,
+                                                              savedPlaces: savedPlaces, index: tokenIndex)
+                }
+                return try await engine.preparedGrade(for: url, with: ready)
             }
             let prepared: Grade
             do {
@@ -393,6 +422,11 @@ final class MultiPreviewModel: ObservableObject {
                 fallback.input = grade.input.supported(for: url)
                 if !GradeEngine.isVideo(url) { fallback.technicalLook = nil }
                 fallback.autoAdjustment = nil
+                if fallback.textTokenContext == nil,
+                   fallback.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                    fallback.textTokenContext = TextTokenContext(source: url, metadata: nil,
+                                                                 savedPlaces: savedPlaces, index: tokenIndex)
+                }
                 prepared = fallback
             }
             guard !Task.isCancelled, let self, let cell, self.cells[url] === cell,
@@ -772,6 +806,9 @@ final class MultiPreviewModel: ObservableObject {
             }
             if cell.inGap {
                 stamp += Data("|gap".utf8)
+            }
+            if let tokenContext = grade.textTokenContext, let data = try? JSONEncoder().encode(tokenContext) {
+                stamp += data
             }
             let frameKey = MultiPreviewFrameKey(file: cell.url, fingerprint: stamp,
                                                 time: cell.isVideo ? (cell.frameTime ?? 0) : nil, size: cell.renderSize)

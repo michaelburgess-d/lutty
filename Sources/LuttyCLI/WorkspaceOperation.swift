@@ -269,7 +269,8 @@ struct WorkspaceOperation {
             let output = URL(fileURLWithPath: WorkspaceState.path(args[0]))
             try Render.requireNewFile(output)
             let render = Render()
-            let grade = try state.decision(source.path).grade(library: state.styleURLs)
+            var grade = try state.decision(source.path).grade(library: state.styleURLs)
+            grade.textTokenContext = await TextCommands.tokenContext(for: source.path, in: state, overlays: grade.textOverlays)
             let captured = try await render.engine.captureVideoFrame(from: source, at: cursor, with: grade)
             try Render.withNewOutput(output) { try render.engine.writeCapturedFrame(captured.image, to: output) }
             return (render.stillResult(captured.image, file: output.path, time: captured.time), nil)

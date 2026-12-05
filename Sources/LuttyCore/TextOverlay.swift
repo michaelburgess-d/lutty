@@ -113,15 +113,17 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
         return CTFontCreateWithName(name as CFString, size, nil)
     }
 
-    public func layout(in bounds: CGRect) -> TextOverlayLayout? {
-        glyphLayout(in: bounds)?.layout
+    public func layout(in bounds: CGRect, context: TextTokenContext? = nil) -> TextOverlayLayout? {
+        glyphLayout(in: bounds, context: context)?.layout
     }
 
-    fileprivate func glyphLayout(in bounds: CGRect) -> (image: CGImage, layout: TextOverlayLayout)? {
+    fileprivate func glyphLayout(in bounds: CGRect, context: TextTokenContext? = nil) -> (image: CGImage, layout: TextOverlayLayout)? {
         guard enabled, !content.isEmpty, opacity.isFinite, opacity > 0,
               position.x.isFinite, position.y.isFinite, fontScale.isFinite,
-              !bounds.isEmpty, !bounds.isInfinite,
-              let glyphs = OverlayGlyphs.image(self, bounds: bounds) else { return nil }
+              !bounds.isEmpty, !bounds.isInfinite else { return nil }
+        let resolved = TextTokens.resolve(content, in: context).text
+        guard !resolved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let glyphs = OverlayGlyphs.image(self, text: resolved, bounds: bounds) else { return nil }
         let rasterScale = max(1, max(bounds.width, bounds.height) / 4096)
         let naturalSize = CGSize(width: CGFloat(glyphs.width) * rasterScale, height: CGFloat(glyphs.height) * rasterScale)
         return (glyphs, TextOverlayLayout(overlay: self, canvas: bounds, naturalSize: naturalSize))
@@ -130,7 +132,7 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
 
 public extension GradeEngine {
     func compositeText(over image: CIImage, overlays: [TextOverlay], at time: Double? = nil,
-                       layoutSize: CGSize? = nil) -> CIImage {
+                       layoutSize: CGSize? = nil, context: TextTokenContext? = nil) -> CIImage {
         let bounds = image.extent
         guard !bounds.isEmpty, !bounds.isInfinite else { return image }
         let layoutBounds = layoutSize.map { CGRect(origin: .zero, size: $0) } ?? bounds
@@ -143,7 +145,7 @@ public extension GradeEngine {
                 result = CIImage(color: CIColor(cgColor: background.cgColor)).cropped(to: bounds)
                     .composited(over: result)
             }
-            guard let (glyphs, layout) = overlay.glyphLayout(in: layoutBounds) else { continue }
+            guard let (glyphs, layout) = overlay.glyphLayout(in: layoutBounds, context: context) else { continue }
             let rect = layout.rect
             let transform = CGAffineTransform(a: rect.width * scaleX / CGFloat(glyphs.width), b: 0,
                                               c: 0, d: rect.height * scaleY / CGFloat(glyphs.height),
@@ -181,7 +183,7 @@ enum OverlayGlyphs {
         return (CGSize(width: 0, height: -scale), 2 * scale)
     }
 
-    static func image(_ overlay: TextOverlay, bounds: CGRect) -> CGImage? {
+    static func image(_ overlay: TextOverlay, text rawText: String? = nil, bounds: CGRect) -> CGImage? {
         let scale = max(1, max(bounds.width, bounds.height) / 4096)
         let maximumWidth = max(1, floor(bounds.width * 0.9 / scale))
         let maximumHeight = max(1, floor(bounds.height * 0.95 / scale))
@@ -189,7 +191,7 @@ enum OverlayGlyphs {
         let shadow = shadowMetrics(fontSize: fontSize)
         var color = overlay.color
         color.alpha *= min(1, overlay.opacity)
-        let text = String(overlay.content.prefix(2000))
+        let text = String((rawText ?? overlay.content).prefix(2000))
         let lookup = RasterKey(text: text, font: overlay.fontName, alignment: overlay.alignment,
                                color: color, fontSize: fontSize, width: maximumWidth, height: maximumHeight) as AnyObject
         if let image = cache.object(forKey: lookup) { return image }

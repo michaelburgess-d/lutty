@@ -148,6 +148,10 @@ extension Workspace {
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
                                  tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
         }) else { return true }
+        guard whenTextTokenMetadataKnown(sources, { [weak self] in
+            self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
+                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
+        }) else { return true }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
         var pending: [AppExportJob] = []
         var skipped: [String] = []
@@ -170,6 +174,9 @@ extension Workspace {
                 }
                 var decision = resolvedGrade(for: source)
                 if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
+                if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                    decision.textTokenContext = textTokenContext(for: source)
+                }
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
