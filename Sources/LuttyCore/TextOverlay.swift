@@ -131,8 +131,8 @@ public struct TextOverlay: Codable, Equatable, Identifiable, Sendable {
 }
 
 public extension GradeEngine {
-    func compositeText(over image: CIImage, overlays: [TextOverlay], at time: Double? = nil,
-                       layoutSize: CGSize? = nil, context: TextTokenContext? = nil) -> CIImage {
+    static func compositeText(over image: CIImage, overlays: [TextOverlay], at time: Double? = nil,
+                              layoutSize: CGSize? = nil, context: TextTokenContext? = nil) -> CIImage {
         let bounds = image.extent
         guard !bounds.isEmpty, !bounds.isInfinite else { return image }
         let layoutBounds = layoutSize.map { CGRect(origin: .zero, size: $0) } ?? bounds
@@ -155,6 +155,11 @@ public extension GradeEngine {
                 .composited(over: result).cropped(to: bounds)
         }
         return result
+    }
+
+    func compositeText(over image: CIImage, overlays: [TextOverlay], at time: Double? = nil,
+                       layoutSize: CGSize? = nil, context: TextTokenContext? = nil) -> CIImage {
+        Self.compositeText(over: image, overlays: overlays, at: time, layoutSize: layoutSize, context: context)
     }
 
 }

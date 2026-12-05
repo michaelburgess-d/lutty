@@ -152,14 +152,17 @@ struct UnifyWorkflowControls: View {
     }
 }
 
-/// The Edit menu's history items. On the Unify tab they undo and redo the reel, as ⌘Z and ⇧⌘Z do there.
+/// The Edit menu's history items. On Unify and Record › Composite they undo and redo that document, as ⌘Z and ⇧⌘Z do.
 struct HistoryMenuCommands: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        if workspace.historyDocument == .reel {
+        switch workspace.historyDocument {
+        case .reel:
             UnifyHistoryMenuItems(unify: workspace.unify)
-        } else {
+        case .composite:
+            CompositeHistoryMenuItems(composite: workspace.record.composite)
+        case .edits:
             Button("Undo Edit") { workspace.performHistory(.undo) }
                 .disabled(!workspace.editHistory.availability(.undo).canApply)
             Button("Redo Edit") { workspace.performHistory(.redo) }
@@ -177,5 +180,16 @@ private struct UnifyHistoryMenuItems: View {
             .disabled(!unify.canUndo)
         Button(unify.redoTitle ?? "Redo Unify Change", action: unify.redo)
             .disabled(!unify.canRedo)
+    }
+}
+
+private struct CompositeHistoryMenuItems: View {
+    @ObservedObject var composite: CompositeWorkspace
+
+    var body: some View {
+        Button(composite.undoTitle ?? "Undo Composite Change", action: composite.undo)
+            .disabled(!composite.canUndo)
+        Button(composite.redoTitle ?? "Redo Composite Change", action: composite.redo)
+            .disabled(!composite.canRedo)
     }
 }

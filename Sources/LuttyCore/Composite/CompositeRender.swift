@@ -1,0 +1,530 @@
+@preconcurrency import AVFoundation
+import CoreGraphics
+@preconcurrency import CoreImage
+import CoreMedia
+import Foundation
+import ImageIO
+
+/// Probed media metadata for one `CompositeSource`.
+public struct CompositeSourceProbe: Equatable, Sendable {
+    public let sourceID: String
+    public let url: URL
+    public let isStillImage: Bool
+    public let duration: CMTime?
+    public let naturalSize: CGSize?
+    public let hasVideo: Bool
+    public let hasAudio: Bool
+    public let nominalFrameRate: Double?
+    public let transfer: VideoTransfer?
+
+    public init(
+        sourceID: String,
+        url: URL,
+        isStillImage: Bool,
+        duration: CMTime? = nil,
+        naturalSize: CGSize? = nil,
+        hasVideo: Bool = false,
+        hasAudio: Bool = false,
+        nominalFrameRate: Double? = nil,
+        transfer: VideoTransfer? = nil
+    ) {
+        self.sourceID = sourceID
+        self.url = url
+        self.isStillImage = isStillImage
+        self.duration = duration
+        self.naturalSize = naturalSize
+        self.hasVideo = hasVideo
+        self.hasAudio = hasAudio
+        self.nominalFrameRate = nominalFrameRate
+        self.transfer = transfer
+    }
+}
+
+/// Offline frame rendering and multi-source export engine for `CompositePlan`,
+/// built directly on `CompositionSourceReaderPool`, `CompositionAudioMixer`, `CompositionExportPipeline`,
+/// and `CompositeRenderer`.
+public enum CompositeRender {
+    /// Inspects a single `CompositeSource` on disk for duration, still-image classification,
+    /// dimensions, audio tracks, frame rate, and video transfer metadata.
+    public static func probeSource(
+        _ source: CompositeSource,
+        baseDirectory: URL? = nil
+    ) async throws -> CompositeSourceProbe {
+        try Task.checkCancellation()
+        let url = source.resolvedURL(relativeTo: baseDirectory)
+        let isStill = source.isStillImage || MediaFormats.isStill(url)
+        if isStill {
+            let imageSize = probeStillSize(at: url)
+            return CompositeSourceProbe(
+                sourceID: source.id,
+                url: url,
+                isStillImage: true,
+                duration: source.durationSeconds.map { TimelineEdits.roundedTime($0) },
+                naturalSize: imageSize,
+                hasVideo: imageSize != nil,
+                hasAudio: false,
+                nominalFrameRate: nil,
+                transfer: nil
+            )
+        }
+
+        let asset: AVURLAsset
+        if MediaFormats.isVideo(url) {
+            let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
+            asset = prepared.makeAsset(preciseTiming: true)
+        } else {
+            asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        }
+
+        let duration = try await asset.load(.duration)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+
+        var naturalSize: CGSize?
+        var nominalFPS: Double?
+        var transfer: VideoTransfer?
+
+        if let videoTrack = videoTracks.first {
+            let (size, transform, descriptions, rate) = try await videoTrack.load(
+                .naturalSize, .preferredTransform, .formatDescriptions, .nominalFrameRate
+            )
+            let geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
+            naturalSize = geometry.bounds.size
+            nominalFPS = (rate.isFinite && rate > 0) ? Double(rate) : nil
+            transfer = VideoTransfer.of(descriptions)
+        }
+
+        let validDuration = (duration.isNumeric && duration > .zero) ? duration : nil
+        return CompositeSourceProbe(
+            sourceID: source.id,
+            url: url,
+            isStillImage: false,
+            duration: validDuration,
+            naturalSize: naturalSize,
+            hasVideo: !videoTracks.isEmpty,
+            hasAudio: !audioTracks.isEmpty,
+            nominalFrameRate: nominalFPS,
+            transfer: transfer
+        )
+    }
+
+    /// Inspects every source in `project` on disk for duration, still-image classification,
+    /// dimensions, audio tracks, frame rate, and video transfer metadata.
+    public static func probeSourceMetadata(
+        for project: CompositeProject,
+        baseDirectory: URL? = nil
+    ) async throws -> [String: CompositeSourceProbe] {
+        let effectiveBase = effectiveBaseDirectory(for: project, override: baseDirectory)
+        var probes: [String: CompositeSourceProbe] = [:]
+        probes.reserveCapacity(project.sources.count)
+
+        for source in project.sources {
+            try Task.checkCancellation()
+            probes[source.id] = try await probeSource(source, baseDirectory: effectiveBase)
+        }
+
+        return probes
+    }
+
+    /// Inspects every source in `project` individually so a missing or corrupt file does not discard
+    /// probed metadata for valid sibling sources.
+    public static func probeSourceMetadataResilient(
+        for project: CompositeProject,
+        baseDirectory: URL? = nil
+    ) async -> (probes: [String: CompositeSourceProbe], failures: [(sourceID: String, errorDescription: String)]) {
+        let effectiveBase = effectiveBaseDirectory(for: project, override: baseDirectory)
+        var probes: [String: CompositeSourceProbe] = [:]
+        probes.reserveCapacity(project.sources.count)
+        var failures: [(sourceID: String, errorDescription: String)] = []
+
+        for source in project.sources {
+            if Task.isCancelled { break }
+            do {
+                probes[source.id] = try await probeSource(source, baseDirectory: effectiveBase)
+            } catch is CancellationError {
+                break
+            } catch {
+                failures.append((source.id, error.localizedDescription))
+            }
+        }
+
+        return (probes, failures)
+    }
+
+    /// Renders a single composited frame of `plan` at `masterTime` in `GradeEngine.rec709` working space.
+    public static func renderFrame(
+        plan: CompositePlan,
+        at masterTime: CMTime,
+        baseDirectory: URL? = nil,
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        tokenContext: TextTokenContext? = nil,
+        engine: GradeEngine = GradeEngine()
+    ) async throws -> CIImage {
+        let canvas = CGRect(origin: .zero, size: plan.canvasSize)
+        guard let state = plan.frameState(at: masterTime) else {
+            return CIImage(color: .black).cropped(to: canvas)
+        }
+
+        let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
+        var neededSourceIDs: Set<String> = []
+        for sample in state.slotSamples.values {
+            neededSourceIDs.insert(sample.sourceID)
+        }
+        for sample in state.outgoingSlotSamples.values {
+            neededSourceIDs.insert(sample.sourceID)
+        }
+        if case let .blurredSource(id) = state.scene.titleCard?.background {
+            neededSourceIDs.insert(id)
+        }
+        if case let .blurredSource(id) = state.outgoingScene?.titleCard?.background {
+            neededSourceIDs.insert(id)
+        }
+
+        var descriptors: [CompositionSourceDescriptor] = []
+        var stillImages: [String: CIImage] = [:]
+
+        for sourceID in neededSourceIDs.sorted() {
+            guard let source = plan.project.source(forID: sourceID) else { continue }
+            let url = source.resolvedURL(relativeTo: effectiveBase)
+            let profile = sourceEdits[sourceID]?.inputProfile ?? source.inputProfile ?? .display
+            if source.isStillImage || MediaFormats.isStill(url) {
+                guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
+                    throw LuttyError.message("Could not decode \(url.lastPathComponent).")
+                }
+                stillImages[sourceID] = image
+            } else if source.role.isVisual {
+                descriptors.append(CompositionSourceDescriptor(
+                    slotID: SourceSlotID(sourceID),
+                    url: url,
+                    inputProfile: profile,
+                    prefer422PixelFormat: plan.project.output.codec.isProRes
+                ))
+            }
+        }
+
+        let preloadedCardImages = preloadTitleCardImages(
+            for: [state.scene, state.outgoingScene].compactMap { $0 },
+            baseDirectory: effectiveBase,
+            engine: engine
+        )
+
+        let pool: CompositionSourceReaderPool? = descriptors.isEmpty
+            ? nil
+            : try await CompositionSourceReaderPool.open(sources: descriptors, engine: engine)
+        defer { pool?.close() }
+
+        let renderer = CompositePlanFrameRenderer(
+            plan: plan,
+            pool: pool,
+            stillImages: stillImages,
+            preloadedCardImages: preloadedCardImages,
+            sourceEdits: sourceEdits,
+            tokenContext: tokenContext,
+            baseDirectory: effectiveBase,
+            engine: engine
+        )
+        return try renderer.renderFrame(at: masterTime, frameIndex: 0)
+    }
+
+    /// Exports `plan` atomically to `destination` using `CompositionSourceReaderPool`, `CompositeRenderer`,
+    /// `CompositionAudioMixer`, and `CompositionExportPipeline`.
+    public static func export(
+        plan: CompositePlan,
+        to destination: URL,
+        baseDirectory: URL? = nil,
+        sourceEdits: [String: CompositeSourceEditOverrides] = [:],
+        tokenContext: TextTokenContext? = nil,
+        progress: (@Sendable (Double) async -> Void)? = nil
+    ) async throws -> CompositionExportResult {
+        try Task.checkCancellation()
+        let effectiveBase = effectiveBaseDirectory(for: plan.project, override: baseDirectory)
+        let engine = GradeEngine()
+
+        // 1. Open one shared reader pool for all visual video sources and preload still images.
+        var descriptors: [CompositionSourceDescriptor] = []
+        var stillImages: [String: CIImage] = [:]
+
+        for source in plan.project.sources where source.role.isVisual {
+            try Task.checkCancellation()
+            let url = source.resolvedURL(relativeTo: effectiveBase)
+            let profile = sourceEdits[source.id]?.inputProfile ?? source.inputProfile ?? .display
+            if source.isStillImage || MediaFormats.isStill(url) {
+                guard let image = loadNormalizedStill(url: url, inputProfile: profile, engine: engine) else {
+                    throw LuttyError.message("Could not decode \(url.lastPathComponent).")
+                }
+                stillImages[source.id] = image
+            } else {
+                descriptors.append(CompositionSourceDescriptor(
+                    slotID: SourceSlotID(source.id),
+                    url: url,
+                    inputProfile: profile,
+                    prefer422PixelFormat: plan.project.output.codec.isProRes
+                ))
+            }
+        }
+
+        let preloadedCardImages = preloadTitleCardImages(
+            for: plan.scenes,
+            baseDirectory: effectiveBase,
+            engine: engine
+        )
+
+        let pool: CompositionSourceReaderPool? = descriptors.isEmpty
+            ? nil
+            : try await CompositionSourceReaderPool.open(sources: descriptors, engine: engine)
+        defer { pool?.close() }
+
+        // 2. Open `CompositionAudioMixer` when active audio voices exist.
+        let audioVoices: [CompositionAudioVoice] = plan.audioVoices.compactMap { planned in
+            guard let source = plan.project.source(forID: planned.sourceID) else { return nil }
+            let url = source.resolvedURL(relativeTo: effectiveBase)
+            return CompositionAudioVoice(
+                id: SourceSlotID(planned.sourceID),
+                url: url,
+                timeMap: planned.timeMap,
+                masterOffset: planned.masterOffset,
+                audioEdits: planned.audioEdits,
+                gainEnvelope: planned.gainEnvelope,
+                baseGain: planned.baseGain,
+                fadeInDuration: planned.fadeInDuration,
+                fadeOutDuration: planned.fadeOutDuration
+            )
+        }
+
+        let mixer: CompositionAudioMixer? = audioVoices.isEmpty
+            ? nil
+            : try await CompositionAudioMixer.open(
+                voices: audioVoices,
+                duration: plan.duration,
+                ceilingDB: plan.ceilingDB
+            )
+        defer { mixer?.close() }
+
+        // 3. Export via `CompositionExportPipeline` driving `CompositeRenderer.compose(...)`.
+        let frameRenderer = CompositePlanFrameRenderer(
+            plan: plan,
+            pool: pool,
+            stillImages: stillImages,
+            preloadedCardImages: preloadedCardImages,
+            sourceEdits: sourceEdits,
+            tokenContext: tokenContext,
+            baseDirectory: effectiveBase,
+            engine: engine
+        )
+
+        return try await CompositionExportPipeline.export(
+            duration: plan.duration,
+            frameRate: plan.frameRate,
+            canvasSize: plan.canvasSize,
+            delivery: plan.project.output.deliverySettings,
+            video: frameRenderer,
+            audio: mixer,
+            to: destination,
+            progress: progress
+        )
+    }
+
+    // MARK: - Private Helpers
+
+    private static func effectiveBaseDirectory(for project: CompositeProject, override: URL?) -> URL? {
+        if let override {
+            return override.standardizedFileURL
+        }
+        if let sessionDir = project.sourceSessionDirectory,
+           !sessionDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return URL(fileURLWithPath: sessionDir, isDirectory: true).standardizedFileURL
+        }
+        return nil
+    }
+
+    private static func probeStillSize(at url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = props[kCGImagePropertyPixelHeight] as? CGFloat,
+              width > 0, height > 0 else {
+            return nil
+        }
+        if let orientationRaw = props[kCGImagePropertyOrientation] as? UInt32,
+           [5, 6, 7, 8].contains(orientationRaw) {
+            return CGSize(width: height, height: width)
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    /// Loads a still image from `url`, translates its extent origin to `(0, 0)`, and normalizes untagged
+    /// images from sRGB into `GradeEngine.rec709` working space so live preview and offline export match.
+    public static func loadNormalizedStill(
+        url: URL,
+        inputProfile: InputProfile = .display,
+        engine: GradeEngine = GradeEngine()
+    ) -> CIImage? {
+        let supportedProfile = inputProfile.supported(for: url)
+        guard var image = try? engine.openStill(url, preview: false, input: supportedProfile),
+              !image.extent.isEmpty else {
+            return nil
+        }
+        if image.extent.origin != .zero, !image.extent.isInfinite {
+            image = image.transformed(
+                by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
+            )
+        }
+        // Normalize untagged still images as sRGB into the working `GradeEngine.rec709` space;
+        // tagged sRGB/P3 images color-match directly into `GradeEngine.rec709` through `engine.context`.
+        if image.colorSpace == nil {
+            image = image.matchedToWorkingSpace(from: GradeEngine.sRGB) ?? image
+        }
+        return image
+    }
+
+    /// Preloads `.image(path)` title-card backgrounds once per render/export pass using `loadNormalizedStill`.
+    public static func preloadTitleCardImages(
+        for scenes: [CompositePlannedScene],
+        baseDirectory: URL?,
+        engine: GradeEngine
+    ) -> [String: CIImage] {
+        var result: [String: CIImage] = [:]
+        for scene in scenes {
+            guard case let .image(path) = scene.titleCard?.background else { continue }
+            if result[path] != nil { continue }
+            let url = CompositeSource.resolveFilePath(path, relativeTo: baseDirectory)
+            if let existing = result[url.path] {
+                result[path] = existing
+                continue
+            }
+            if let loaded = loadNormalizedStill(url: url, inputProfile: .display, engine: engine) {
+                result[path] = loaded
+                result[url.path] = loaded
+            }
+        }
+        return result
+    }
+
+    /// `CompositionFrameRenderer` adapter pulling frames from `CompositionSourceReaderPool` + still cache
+    /// and composing through `CompositeRenderer.compose(...)` (and `crossfade` during transitions).
+    private final class CompositePlanFrameRenderer: CompositionFrameRenderer, @unchecked Sendable {
+        let plan: CompositePlan
+        let pool: CompositionSourceReaderPool?
+        let stillImages: [String: CIImage]
+        let preloadedCardImages: [String: CIImage]
+        let sourceEdits: [String: CompositeSourceEditOverrides]
+        let tokenContext: TextTokenContext?
+        let baseDirectory: URL?
+        let engine: GradeEngine
+
+        init(
+            plan: CompositePlan,
+            pool: CompositionSourceReaderPool?,
+            stillImages: [String: CIImage],
+            preloadedCardImages: [String: CIImage],
+            sourceEdits: [String: CompositeSourceEditOverrides],
+            tokenContext: TextTokenContext?,
+            baseDirectory: URL?,
+            engine: GradeEngine
+        ) {
+            self.plan = plan
+            self.pool = pool
+            self.stillImages = stillImages
+            self.preloadedCardImages = preloadedCardImages
+            self.sourceEdits = sourceEdits
+            self.tokenContext = tokenContext
+            self.baseDirectory = baseDirectory
+            self.engine = engine
+        }
+
+        func renderFrame(at masterTime: CMTime, frameIndex: Int) throws -> CIImage {
+            let canvas = CGRect(origin: .zero, size: plan.canvasSize)
+            guard let state = plan.frameState(at: masterTime) else {
+                return CIImage(color: .black).cropped(to: canvas)
+            }
+
+            let incomingImage = try renderScene(
+                state.scene,
+                slotSamples: state.slotSamples,
+                masterTime: masterTime,
+                canvas: canvas
+            )
+
+            if let outgoingScene = state.outgoingScene, state.transitionProgress < 1.0 {
+                let outgoingImage = try renderScene(
+                    outgoingScene,
+                    slotSamples: state.outgoingSlotSamples,
+                    masterTime: masterTime,
+                    canvas: canvas
+                )
+                return CompositeRenderer.crossfade(
+                    from: outgoingImage,
+                    to: incomingImage,
+                    progress: state.transitionProgress,
+                    canvas: canvas
+                )
+            }
+
+            return incomingImage
+        }
+
+        private func renderScene(
+            _ scene: CompositePlannedScene,
+            slotSamples: [CompositeSlotRole: CompositeSlotSample],
+            masterTime: CMTime,
+            canvas: CGRect
+        ) throws -> CIImage {
+            var slotImages: [CompositeSlotRole: CIImage] = [:]
+            slotImages.reserveCapacity(slotSamples.count)
+
+            for (role, sample) in slotSamples {
+                if let image = try fetchSourceImage(
+                    sourceID: sample.sourceID,
+                    at: sample.sampleTime.sourceTime
+                ) {
+                    slotImages[role] = image
+                }
+            }
+
+            var blurredSources: [String: CIImage] = [:]
+            if case let .blurredSource(blurredID) = scene.titleCard?.background {
+                let sampleTime = plan.clock.sampleTime(for: SourceSlotID(blurredID), at: masterTime)?.sourceTime ?? .zero
+                if let image = try fetchSourceImage(sourceID: blurredID, at: sampleTime) {
+                    blurredSources[blurredID] = image
+                }
+            }
+
+            return CompositeRenderer.compose(
+                layout: scene.layout,
+                sources: slotImages,
+                canvas: canvas,
+                focusRegions: scene.focusRegionsByRole,
+                titleCard: scene.titleCard,
+                tokenContext: tokenContext,
+                blurredBackgroundSources: blurredSources,
+                preloadedCardImages: preloadedCardImages,
+                baseDirectory: baseDirectory,
+                drawShadows: true,
+                engine: engine
+            )
+        }
+
+        private func fetchSourceImage(sourceID: String, at sourceTime: CMTime) throws -> CIImage? {
+            let rawImage: CIImage?
+            if let still = stillImages[sourceID] {
+                rawImage = still
+            } else if let pool {
+                rawImage = try pool.frame(for: SourceSlotID(sourceID), at: sourceTime)
+            } else {
+                rawImage = nil
+            }
+            guard var image = rawImage else { return nil }
+
+            if let overrides = sourceEdits[sourceID], let grade = overrides.effectiveVisualGrade() {
+                let timeSeconds = sourceTime.isNumeric ? sourceTime.seconds : nil
+                image = engine.render(image, with: grade, at: timeSeconds)
+                if image.extent.origin != .zero, !image.extent.isInfinite {
+                    image = image.transformed(
+                        by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
+                    )
+                }
+            }
+            return image
+        }
+    }
+}

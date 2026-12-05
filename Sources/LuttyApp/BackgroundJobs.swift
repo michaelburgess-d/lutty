@@ -11,6 +11,8 @@ struct BackgroundJob: Identifiable, Equatable {
         case unify = "Unify"
         /// A Record tab capture in progress (plan 82). It runs until stopped; Stop is its cancellation.
         case recording = "Record"
+        /// A Record › Composite export in progress (plan 80).
+        case composite = "Composite"
         case modelDownload = "Model Download"
         /// On-device media analysis, such as Cull mode's quality scoring (plan 51, plan 00's `.analysis`).
         case analysis = "Analysis"
@@ -24,6 +26,7 @@ struct BackgroundJob: Identifiable, Equatable {
             case .media: "film"
             case .unify: "film.stack"
             case .recording: "record.circle"
+            case .composite: "rectangle.3.group"
             case .modelDownload: "arrow.down.circle"
             case .analysis: "wand.and.stars"
             }
@@ -40,6 +43,7 @@ struct BackgroundJob: Identifiable, Equatable {
             case .media: .media
             case .unify: .unify
             case .recording: .recording
+            case .composite: .composite
             case .modelDownload: nil
             case .analysis: .media
             }
@@ -48,7 +52,7 @@ struct BackgroundJob: Identifiable, Equatable {
 
     /// The tabs a finished job can open.
     enum OpenTarget {
-        case export, generation, photos, automation, media, unify, recording
+        case export, generation, photos, automation, media, unify, recording, composite
     }
 
     enum State: String {

@@ -24,12 +24,7 @@ struct RecordStage: View {
                         RecordSetupStage(record: record)
                     }
                 case .composite:
-                    RecordComingSoon(
-                        symbol: "rectangle.3.group",
-                        title: "Composite",
-                        message: "Arrange your recordings with layouts, switch between them, add title cards and "
-                            + "export one finished video. Coming soon.",
-                        take: record.review)
+                    CompositeStage(workspace: workspace, record: record, composite: record.composite)
                 case .stream:
                     RecordComingSoon(
                         symbol: "dot.radiowaves.left.and.right",
@@ -259,7 +254,12 @@ private struct RecordingStatusStage: View {
                     .foregroundStyle(.yellow)
                     .font(LuttyTheme.secondaryFont)
             }
-            if !record.marks.isEmpty {
+            if record.cueCount > 0 {
+                let detail = record.lastCueFeedback.map { " · Last: \($0)" } ?? ""
+                Text("\(record.cueCount) \(record.cueCount == 1 ? "cue" : "cues")\(detail)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            } else if !record.marks.isEmpty {
                 Text("\(record.marks.count) \(record.marks.count == 1 ? "mark" : "marks")")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)

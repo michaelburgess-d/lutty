@@ -140,7 +140,7 @@ public struct CompositionAudioVoice: Equatable, Sendable {
         )
     }
 
-    static func evaluateEffectiveGain(
+    public static func evaluateEffectiveGain(
         atMasterTime masterTimeSeconds: Double,
         voiceStartSeconds: Double,
         editedDurationSeconds: Double,

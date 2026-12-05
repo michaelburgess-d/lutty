@@ -293,6 +293,7 @@ struct NavigationRail: View {
             Divider().padding(.horizontal, 5)
             HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
                        reel: workspace.historyDocument == .reel ? workspace.unify : nil,
+                       composite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
                        showHistory: $workspace.showEditHistory,
                        canReset: workspace.selection != nil, reset: workspace.resetCurrentEdits) { direction, scope, target in
                 // The arrows pass no scope or target: they follow the tab, as the Edit menu and keyboard do.
@@ -320,6 +321,9 @@ struct NavigationRail: View {
             case .automation: workspace.page = .automation
             case .unify: workspace.page = .unify
             case .recording: workspace.page = .record
+            case .composite:
+                workspace.page = .record
+                workspace.record.section = .composite
             }
         }
     }

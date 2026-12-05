@@ -52,7 +52,13 @@ extension Workspace {
             if isVideo { scopes.insert(.video) }
             return scopes
         case .record:
-            // ⌘Return records and ⌃1–⌃3 switch subtabs; the shared tray's keys work as on the other non-editing tabs.
+            // ⌘Return records and ⌃1–⌃3 switch subtabs. In Composite, `.composite` owns `1`–`9`, `n`, and `b`
+            // without `.video` or `.asset` overlapping them; Space routes to Composite playback in `handleKey`.
+            if record.section == .composite {
+                scopes.formUnion([.record, .composite, .browser])
+                return scopes
+            }
+            // Otherwise, the shared tray's keys work as on the other non-editing tabs.
             scopes.formUnion([.record, .browser])
             if isVideo { scopes.insert(.video) }
             return scopes
@@ -111,6 +117,30 @@ extension Workspace {
                 return true
             }
         }
+        // Composite live vision-mixer keys: plain Tab cycles focus ONLY while playing (preserving keyboard
+        // focus navigation when paused), and Play/Pause (`Space`) drives Composite playback without `.video` scope.
+        if event.type == .keyDown, !event.isARepeat, isCompositeActive,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
+           window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText {
+                let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 48, mods.isEmpty, record.composite.isPlaying {
+                    record.composite.cycleFocus()
+                    return true
+                }
+                if !(window.firstResponder is NSControl),
+                   let logical = ShortcutRouter.chord(event, physical: false),
+                   LuttySettings.shared.shortcuts.bindings(for: .playPause).contains(logical),
+                   record.composite.canTogglePlayback {
+                    record.composite.togglePlayback()
+                    return true
+                }
+            }
+        }
         guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
         if match.phase == .suppressedRepeat { return true }
         if match.phase == .released {
@@ -141,10 +171,19 @@ extension Workspace {
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
              .resetGeometry, .autoFrame, .resetPicture, .resetEdits:
             selection != nil
-        // On Unify, Undo and Redo apply to the reel's selection, order and options; grades are undone on their tabs.
-        case .undo: historyDocument == .reel ? unify.canUndo
-            : editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
-        case .redo: historyDocument == .reel ? unify.canRedo : editHistory.availability(.redo).canApply
+        // On Unify, Undo and Redo apply to the reel; in Record › Composite they apply to the Composite project.
+        case .undo:
+            switch historyDocument {
+            case .reel: unify.canUndo
+            case .composite: record.composite.canUndo
+            case .edits: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
+            }
+        case .redo:
+            switch historyDocument {
+            case .reel: unify.canRedo
+            case .composite: record.composite.canRedo
+            case .edits: editHistory.availability(.redo).canApply
+            }
         case .revealOutput: exportJobs.contains { $0.status == .done }
         case .addGenerationReference: selection.map(GradeEngine.isStill) == true
         case .reviewGeneration: generation.canReview
@@ -158,6 +197,11 @@ extension Workspace {
         case .nextRetouchSource: selectedRetouchSpotValue != nil
         case .smallerRetouchBrush, .largerRetouchBrush: canRetouch
         case .startRecording: record.canToggleRecording
+        case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
+            isCompositeActive
+        case .compositeNextFocus: isCompositeActive && !record.composite.project.sources.isEmpty
+        case .compositeCutScene: isCompositeActive && record.composite.duration > 0
         // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift);
         // G also toggles clip-version stacks on Media, Batch, or when the Grid selector is open.
         case .toggleGroupStacks:
@@ -200,6 +244,10 @@ extension Workspace {
         case .recordCaptureTab: record.section = .capture
         case .recordCompositeTab: record.section = .composite
         case .recordStreamTab: record.section = .stream
+        case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+             .compositeNextFocus, .compositeCutScene:
+            performCompositeShortcut(action)
         case .focusGenerationPrompt: generation.focusPrompt()
         case .addGenerationReference:
             if let selection { generation.addReferences([selection]) }
@@ -230,7 +278,10 @@ extension Workspace {
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
-        case .playPause: if page == .unify { unify.togglePlayback() } else { togglePlayback() }
+        case .playPause:
+            if page == .unify { unify.togglePlayback() }
+            else if isCompositeActive { record.composite.togglePlayback() }
+            else { togglePlayback() }
         case .stop: stopTransport(); invalidateNavigation()
         case .previousFrame: step(-1)
         case .nextFrame: step(1)
@@ -360,6 +411,7 @@ extension Workspace {
             case .momentSelection: "Needs a selected moment"
             case .generation: "Only on AI Generation"
             case .record: "Only on the Record tab"
+            case .composite: "Only in Record › Composite"
             case .global: nil
             }
         }
@@ -390,6 +442,11 @@ extension Workspace {
         case .nextRetouchSource: "Select a retouch spot"
         case .smallerRetouchBrush, .largerRetouchBrush: retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
+        case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
+            "Only in Record › Composite"
+        case .compositeNextFocus: "Add a source in Composite first"
+        case .compositeCutScene: "Needs a Composite timeline with duration"
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty

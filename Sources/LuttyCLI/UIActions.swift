@@ -154,6 +154,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
 
     let folder: String?
     let page: String
+    let recordSection: String?
     let mediaCount: Int
     let current: String?
     let mark: MediaMark?
@@ -272,7 +273,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let preferences = state.view.layoutPreferences
         let multi = multiPreview
         return WorkspaceInteractionSnapshot(
-            folder: state.folder, page: state.view.page, mediaCount: state.files.count,
+            folder: state.folder, page: state.view.page, recordSection: state.view.recordSection, mediaCount: state.files.count,
             current: state.current, mark: source.map { edits.mark(for: $0, in: state) },
             marks: edits.marks(in: state), selected: state.selected,
             previewLook: previewLook, committedLook: committedLook,
@@ -666,6 +667,12 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             toggleMatchReference()
         case .toggleSafeZoneGuide:
             state.view.updateLayout { $0.cycleSafeZoneGuide() }
+        case .recordCaptureTab:
+            if state.view.page == "record" { state.view.recordSection = "capture" }
+        case .recordCompositeTab:
+            if state.view.page == "record" { state.view.recordSection = "composite" }
+        case .recordStreamTab:
+            if state.view.page == "record" { state.view.recordSection = "stream" }
         default: break
         }
     }
@@ -1050,6 +1057,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         if page == "unify" { return scopes }
         // Record (plan 82) shows its own stage and holds no media edits, like the utility pages.
         if ["settings", "generation", "automation", "help", "record"].contains(page) {
+            if page == "record", state.view.recordSection == "composite" {
+                scopes.insert(.composite)
+                return scopes
+            }
             if (try? state.video()) != nil { scopes.insert(.video) }
             return scopes
         }

@@ -146,7 +146,12 @@ enum LuttySectionRegistry {
         .section("record.formats", .page(.record)),
         .section("record.permissions", .page(.record)),
         .section("record.review", .page(.record)),
-        .section("record.composite", .page(.record)),
+        .section("record.composite.layouts", .page(.record)),
+        .section("record.composite.scene", .page(.record)),
+        .section("record.composite.sources", .page(.record)),
+        .section("record.composite.titles", .page(.record)),
+        .section("record.composite.audio", .page(.record)),
+        .section("record.composite.output", .page(.record)),
         .section("record.stream", .page(.record)),
     ]
 
@@ -206,6 +211,7 @@ enum LuttySectionRegistry {
             LuttySectionEntry.section("settings.shortcuts.\($0.rawValue)", .settings(.shortcuts))
         }
         entries += [
+            .section("settings.keys.recordCues", .settings(.shortcuts)),
             .section("settings.ui.appearance", .settings(.interface)),
             .section("settings.ui.tooltips", .settings(.interface)),
             .section("settings.ui.layout", .settings(.interface)),

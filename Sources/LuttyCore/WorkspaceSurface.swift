@@ -71,6 +71,8 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
     case edits
     /// The Unify reel: its media, order and options. Grade edits are undone on their own tabs.
     case reel
+    /// Record › Composite: scenes, layouts, sources, titles, audio and output settings.
+    case composite
 }
 
 /// What the shared tray's transport slot controls.

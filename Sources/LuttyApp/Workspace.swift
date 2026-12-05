@@ -128,7 +128,11 @@ final class Workspace: ObservableObject {
     /// Set once `unify` exists, so quitting can ask about its work without creating it.
     var unifyLoaded = false
     /// The Record tab (plan 82), created when first opened. Quitting reads `RecordWorkspace.loaded` instead.
-    private(set) lazy var record = RecordWorkspace(jobs: jobs)
+    private(set) lazy var record: RecordWorkspace = {
+        let model = RecordWorkspace(jobs: jobs)
+        configureCompositeBridge(model)
+        return model
+    }()
     let tutorials = GuidedTutorials()
     /// The ⌘K palette's search, results and local usage counts (CommandPalette.swift).
     let commandPalette = CommandPaletteModel()
@@ -168,6 +172,7 @@ final class Workspace: ObservableObject {
         CommandLine.arguments.contains("--capture-receipt") ? LayoutPreferences.defaults : nil
     private var layoutObserver: AnyCancellable?
     private var cropGuideObserver: AnyCancellable?
+    var recordSectionObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     @Published var multiPreviewPage = 0
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }

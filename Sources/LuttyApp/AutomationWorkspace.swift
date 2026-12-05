@@ -28,6 +28,8 @@ final class AutomationWorkspace: ObservableObject {
     @Published private(set) var recordingAsset: URL?
     /// Changes on the Unify tab are being recorded as Unify steps.
     @Published private(set) var recordingUnify = false
+    /// Changes on Record › Composite are being recorded as Composite steps.
+    @Published private(set) var recordingComposite = false
     @Published private(set) var processingSteps = false
     @Published private(set) var unsaved = false
     @Published private(set) var message: String?
@@ -63,12 +65,13 @@ final class AutomationWorkspace: ObservableObject {
     private var pendingUnify: UnifyCapture?
     private var unifyTimer: Task<Void, Never>?
     private var unifyInsertAt = 0
+    private var compositeInsertAt = 0
 
     init(library: URL = URL.applicationSupportDirectory.appending(path: "Lutty/Automations/workflows.json")) {
         self.library = library
     }
 
-    var canEdit: Bool { loaded && recordingAsset == nil && !recordingUnify && !processingSteps && !saving }
+    var canEdit: Bool { loaded && recordingAsset == nil && !recordingUnify && !recordingComposite && !processingSteps && !saving }
     var batchWorkflow: AutomationWorkflow? { saved.first { $0.id == batchWorkflowID } }
 
     func load() async {
@@ -137,12 +140,45 @@ final class AutomationWorkspace: ObservableObject {
             recordingUnify = false
             flushUnify()
         }
+        if recordingComposite {
+            wasRecording = true
+            recordingComposite = false
+        }
         if recordingAsset != nil {
             wasRecording = true
             recordingAsset = nil
             flushPending()
         }
         if wasRecording { LuttySectionRegistry.open("workflows.workflow") }
+    }
+
+    /// Record committed Composite layout, audio, output, and title card changes as Composite steps.
+    func beginComposite(at index: Int? = nil) {
+        guard canEdit, !running else { return }
+        compositeInsertAt = min(draft.composite.count, max(0, index ?? draft.composite.count))
+        recordingComposite = true
+        report = []
+        message = nil
+    }
+
+    /// Records a committed Composite step while Composite or workflow recording is active.
+    func captureComposite(_ step: AutomationCompositeStep) {
+        guard recordingComposite || recordingAsset != nil else { return }
+        guard draft.stepCount < AutomationWorkflow.stepLimit else {
+            message = "This workflow has reached its step limit."
+            recordingComposite = false
+            return
+        }
+        do {
+            try step.validate()
+        } catch {
+            message = error.localizedDescription
+            return
+        }
+        let at = recordingComposite ? min(compositeInsertAt, draft.composite.count) : draft.composite.count
+        draft.composite.insert(step, at: at)
+        if recordingComposite { compositeInsertAt = at + 1 }
+        unsaved = true
     }
 
     /// Record changes to the Unify reel's media, order, style and options as Unify steps, inserted at `index`
@@ -363,6 +399,9 @@ final class AutomationWorkspace: ObservableObject {
         } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
             guard draft.audioMatch.indices.contains(index + offset) else { return }
             draft.audioMatch.swapAt(index, index + offset)
+        } else if let index = draft.composite.firstIndex(where: { $0.id == id }) {
+            guard draft.composite.indices.contains(index + offset) else { return }
+            draft.composite.swapAt(index, index + offset)
         } else {
             return
         }
@@ -377,6 +416,8 @@ final class AutomationWorkspace: ObservableObject {
             draft.unify.remove(at: index)
         } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
             draft.audioMatch.remove(at: index)
+        } else if let index = draft.composite.firstIndex(where: { $0.id == id }) {
+            draft.composite.remove(at: index)
         } else {
             return
         }
@@ -423,7 +464,7 @@ final class AutomationWorkspace: ObservableObject {
         do {
             let imported = try AutomationWorkflow.load(from: url)
             draft = AutomationWorkflow(name: imported.name, steps: imported.steps, unify: imported.unify,
-                                       audioMatch: imported.audioMatch)
+                                       audioMatch: imported.audioMatch, composite: imported.composite)
             unsaved = true
             save()
         } catch { showStatus(error.localizedDescription) }
@@ -523,24 +564,34 @@ enum WorkflowRecordingCommand: Equatable, Sendable {
     case recordCurrentFile
     /// Unify is open: record changes to the Unify reel.
     case recordUnify
+    /// Record › Composite is open: record changes to the Composite project.
+    case recordComposite
 
     var menuTitle: String {
         switch self {
         case .pause: "Pause Workflow Recording"
         case .recordCurrentFile: "Record Workflow"
         case .recordUnify: "Record Unify Changes"
+        case .recordComposite: "Record Composite Changes"
         }
     }
 
     /// The command for a recording state and the current page.
-    static func current(recording: Bool, onUnify: Bool) -> Self {
-        recording ? .pause : onUnify ? .recordUnify : .recordCurrentFile
+    static func current(recording: Bool, onUnify: Bool, onComposite: Bool = false) -> Self {
+        if recording { return .pause }
+        if onUnify { return .recordUnify }
+        if onComposite { return .recordComposite }
+        return .recordCurrentFile
     }
 }
 
 extension Workspace {
     var workflowRecordingCommand: WorkflowRecordingCommand {
-        .current(recording: automation.recordingAsset != nil || automation.recordingUnify, onUnify: page == .unify)
+        .current(
+            recording: automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite,
+            onUnify: page == .unify,
+            onComposite: isCompositeActive
+        )
     }
 
     /// Why the record command cannot run now, or nil when it can.
@@ -554,13 +605,14 @@ extension Workspace {
         return nil
     }
 
-    /// Starts recording on the current file, or on the Unify reel when Unify is open, or pauses the recording.
+    /// Starts recording on the current file, on the Unify reel, or on Composite, or pauses the recording.
     /// New steps go at the end of the workflow open in Workflows.
     func performWorkflowRecordingCommand() {
         guard workflowRecordingUnavailableReason == nil else { return }
         switch workflowRecordingCommand {
         case .pause: pauseWorkflowRecording()
         case .recordUnify: automation.beginUnify()
+        case .recordComposite: automation.beginComposite()
         case .recordCurrentFile: if let selection { beginWorkflowRecording(on: selection) }
         }
     }
@@ -581,7 +633,7 @@ extension Workspace {
     /// Pauses the recording in progress. The Workflows page and the Lutty Tools command pause here; the recording
     /// badge, which has only the automation workspace, reports its pause to the tutorial itself.
     func pauseWorkflowRecording() {
-        let recording = automation.recordingAsset != nil || automation.recordingUnify
+        let recording = automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite
         automation.pause()
         if recording { tutorials.perform(.pause) }
     }

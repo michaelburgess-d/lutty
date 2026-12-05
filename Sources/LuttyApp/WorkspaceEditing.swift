@@ -111,15 +111,23 @@ extension Workspace {
         }
     }
 
-    /// What Undo and Redo change on the current tab: the reel on Unify, the selected media's edits elsewhere.
+    /// What Undo and Redo change on the current tab: the reel on Unify, the Composite project in
+    /// Record › Composite, and the selected media's edits elsewhere.
     /// The rail arrows, the Edit menu and the keyboard shortcuts all route through this.
-    var historyDocument: HistoryDocument { page.surface.historyDocument }
+    var historyDocument: HistoryDocument {
+        if page == .record, RecordWorkspace.loaded?.section == .composite {
+            return .composite
+        }
+        return page.surface.historyDocument
+    }
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.
     func performHistory(_ direction: EditDirection) {
         switch historyDocument {
         case .reel:
             if direction == .undo { unify.undo() } else { unify.redo() }
+        case .composite:
+            if direction == .undo { record.composite.undo() } else { record.composite.redo() }
         case .edits:
             applyHistory(direction)
         }

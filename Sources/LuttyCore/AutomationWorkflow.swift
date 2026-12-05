@@ -18,11 +18,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
     /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
     /// Version 11 adds smart masks on style layers and Shot Match steps (clip-level and per-shot).
-    public static let currentVersion = 11
+    /// Version 12 adds Composite steps.
+    public static let currentVersion = 12
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if !composite.isEmpty { return 12 }
         if steps.contains(where: { $0.usesSmartMasks || $0.changesShotMatch }) { return 11 }
         if !audioMatch.isEmpty { return 10 }
         if steps.contains(where: \.changesShotGrades) { return 9 }
@@ -48,6 +50,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledAudioMatchSteps: Bool
     private let mislabelledSmartMaskSteps: Bool
     private let mislabelledShotMatchSteps: Bool
+    private let mislabelledCompositeSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -55,9 +58,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var unify: [AutomationUnifyStep]
     /// Set-level Match Audio steps replayed across clips (see AutomationAudioMatch.swift).
     public var audioMatch: [AutomationAudioMatchStep]
+    /// Composite project settings and scene steps replayed on a Composite project (see AutomationComposite.swift).
+    public var composite: [AutomationCompositeStep]
 
     public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = [],
-                unify: [AutomationUnifyStep] = [], audioMatch: [AutomationAudioMatchStep] = []) {
+                unify: [AutomationUnifyStep] = [], audioMatch: [AutomationAudioMatchStep] = [],
+                composite: [AutomationCompositeStep] = []) {
         self.id = id
         self.declaredVersion = Self.currentVersion
         self.mislabelledLUTRecords = false
@@ -70,14 +76,16 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledAudioMatchSteps = false
         self.mislabelledSmartMaskSteps = false
         self.mislabelledShotMatchSteps = false
+        self.mislabelledCompositeSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
         self.audioMatch = audioMatch
+        self.composite = composite
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, version, name, steps, unify, audioMatch
+        case id, version, name, steps, unify, audioMatch, composite
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +98,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             steps = []
             unify = []
             audioMatch = []
+            composite = []
             mislabelledLUTRecords = false
             mislabelledMomentSteps = false
             mislabelledAutoBiasChanges = false
@@ -100,6 +109,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledAudioMatchSteps = false
             mislabelledSmartMaskSteps = false
             mislabelledShotMatchSteps = false
+            mislabelledCompositeSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -122,6 +132,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         steps = try container.decode([AutomationStep].self, forKey: .steps)
         unify = try container.decodeIfPresent([AutomationUnifyStep].self, forKey: .unify) ?? []
         audioMatch = try container.decodeIfPresent([AutomationAudioMatchStep].self, forKey: .audioMatch) ?? []
+        composite = try container.decodeIfPresent([AutomationCompositeStep].self, forKey: .composite) ?? []
         mislabelledLUTRecords = declaredVersion < 3 && steps.contains(where: \.recordsLUTs)
         mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: \.hasMomentOperations)
         mislabelledAutoBiasChanges = declaredVersion < 5 && steps.contains(where: \.changesAutoBias)
@@ -132,6 +143,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledAudioMatchSteps = declaredVersion < 10 && !audioMatch.isEmpty
         mislabelledSmartMaskSteps = declaredVersion < 11 && steps.contains(where: \.usesSmartMasks)
         mislabelledShotMatchSteps = declaredVersion < 11 && steps.contains(where: \.changesShotMatch)
+        mislabelledCompositeSteps = declaredVersion < 12 && !composite.isEmpty
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -143,6 +155,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         try container.encode(steps, forKey: .steps)
         if !unify.isEmpty { try container.encode(unify, forKey: .unify) }
         if !audioMatch.isEmpty { try container.encode(audioMatch, forKey: .audioMatch) }
+        if !composite.isEmpty { try container.encode(composite, forKey: .composite) }
     }
 
     public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) || !audioMatch.isEmpty }
@@ -211,12 +224,15 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         guard !mislabelledShotMatchSteps else {
             throw LuttyError.message("Shot Match steps need a version 11 workflow.")
         }
+        guard !mislabelledCompositeSteps else {
+            throw LuttyError.message("Composite steps need a version 12 workflow.")
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
         }
-        let count = steps.count + unify.count + audioMatch.count
+        let count = steps.count + unify.count + audioMatch.count + composite.count
         guard (1...Self.stepLimit).contains(count),
-              Set(steps.map(\.id) + unify.map(\.id) + audioMatch.map(\.id)).count == count else {
+              Set(steps.map(\.id) + unify.map(\.id) + audioMatch.map(\.id) + composite.map(\.id)).count == count else {
             throw LuttyError.message("A workflow needs one to \(Self.stepLimit) steps with distinct identifiers.")
         }
         for step in steps {
@@ -229,6 +245,10 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             try step.validate()
         }
         for step in audioMatch {
+            try Task.checkCancellation()
+            try step.validate()
+        }
+        for step in composite {
             try Task.checkCancellation()
             try step.validate()
         }

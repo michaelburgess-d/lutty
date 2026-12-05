@@ -32,8 +32,8 @@ struct RecordPreferences: Codable, Equatable {
 
     var camera: String?
     var microphone: String?
-    /// "display:ID", "window:ID", "app:BUNDLE" or `none`. Window ids do not survive a relaunch; a missing one reads
-    /// as None.
+    /// "display:ID", "window:ID", "app:BUNDLE", "app:BUNDLE@DISPLAYID", or `none`. Window ids do not survive
+    /// a relaunch; a missing one reads as None.
     var screen: String?
     var systemAudio: Bool?
     var separateVoiceFile: Bool?
@@ -41,10 +41,13 @@ struct RecordPreferences: Codable, Equatable {
     var screenCodec: String?
     var screenFrameRate: Int?
     var screenFullRetina: Bool?
+    var showsCursor: Bool?
+    var recordPointerLog: Bool?
     var copyAttachments: Bool?
     var layoutID: String?
     var sessionsFolder: String?
     var name: String?
+    var globalCues: RecordGlobalCueProfile?
 }
 
 enum LuttyAppearance: String, CaseIterable, Codable, Identifiable {
