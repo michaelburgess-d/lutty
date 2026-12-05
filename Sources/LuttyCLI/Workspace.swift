@@ -121,6 +121,7 @@ struct WorkspaceState: Codable {
     var selected: [String] = []
     var current: String?
     var looks: [Look] = []
+    var customStyles: [CustomAdjustmentStyle]? = nil
     var decisions: [String: Decision] = [:]
     var history: WorkspaceHistory?
     var momentsByFile: [String: ClipMoments]?
@@ -139,7 +140,7 @@ struct WorkspaceState: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case folder, files, dropped, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
+        case folder, files, dropped, selected, current, looks, customStyles, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
         case storedLastExport = "lastExport"
     }

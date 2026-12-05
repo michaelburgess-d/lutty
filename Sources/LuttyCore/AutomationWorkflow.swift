@@ -18,11 +18,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
     /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
     /// Version 11 adds smart masks on style layers and Shot Match steps (clip-level and per-shot).
-    public static let currentVersion = 11
+    /// Version 12 adds adjustment brush layers and tonal-range RGB controls.
+    public static let currentVersion = 12
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: { $0.usesAdjustmentLayers || $0.usesTonalRGB }) { return 12 }
         if steps.contains(where: { $0.usesSmartMasks || $0.changesShotMatch }) { return 11 }
         if !audioMatch.isEmpty { return 10 }
         if steps.contains(where: \.changesShotGrades) { return 9 }
@@ -48,6 +50,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledAudioMatchSteps: Bool
     private let mislabelledSmartMaskSteps: Bool
     private let mislabelledShotMatchSteps: Bool
+    private let mislabelledAdjustmentLayers: Bool
+    private let mislabelledTonalRGB: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -70,6 +74,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledAudioMatchSteps = false
         self.mislabelledSmartMaskSteps = false
         self.mislabelledShotMatchSteps = false
+        self.mislabelledAdjustmentLayers = false
+        self.mislabelledTonalRGB = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -100,6 +106,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledAudioMatchSteps = false
             mislabelledSmartMaskSteps = false
             mislabelledShotMatchSteps = false
+            mislabelledAdjustmentLayers = false
+            mislabelledTonalRGB = false
             return
         }
         if declaredVersion >= 6 {
@@ -132,6 +140,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledAudioMatchSteps = declaredVersion < 10 && !audioMatch.isEmpty
         mislabelledSmartMaskSteps = declaredVersion < 11 && steps.contains(where: \.usesSmartMasks)
         mislabelledShotMatchSteps = declaredVersion < 11 && steps.contains(where: \.changesShotMatch)
+        mislabelledAdjustmentLayers = declaredVersion < 12 && steps.contains(where: \.usesAdjustmentLayers)
+        mislabelledTonalRGB = declaredVersion < 12 && steps.contains(where: \.usesTonalRGB)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -210,6 +220,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledShotMatchSteps else {
             throw LuttyError.message("Shot Match steps need a version 11 workflow.")
+        }
+        guard !mislabelledAdjustmentLayers else {
+            throw LuttyError.message("Adjustment layers need a version 12 workflow.")
+        }
+        guard !mislabelledTonalRGB else {
+            throw LuttyError.message("Tonal RGB adjustments need a version 12 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -566,6 +582,16 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if styles.upserts.contains(where: { $0.mask == .smart || $0.smartMask != nil }) { return true }
         return styles.changedFields?.values.contains(where: { $0.contains("smartMask") }) == true
     }
+    fileprivate var usesAdjustmentLayers: Bool {
+        guard let styles else { return false }
+        if styles.upserts.contains(where: \.isAdjustmentLayer) { return true }
+        return styles.changedFields?.values.contains(where: { $0.contains("adjustments") }) == true
+    }
+    fileprivate var usesTonalRGB: Bool {
+        if picture?.keys.contains(where: { $0.hasPrefix("rgb.") }) == true { return true }
+        if styles?.upserts.contains(where: { $0.adjustments?.rgb.isIdentity == false }) == true { return true }
+        return false
+    }
     fileprivate var changesShotMatch: Bool { shotMatch != nil || shotGrades?.changesShotMatch == true }
     fileprivate var shotGradesForReplay: ShotGrades.AutomationChange? { shotGrades }
 
@@ -882,6 +908,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
             for layer in styles.upserts {
                 try SmartMaskEditing.validate(layer)
+                try layer.validateAdjustmentLayer()
                 if layer.mask == .smart,
                    let changed = styles.changedFields?[layer.id.uuidString],
                    changed.contains("mask"), !changed.contains("smartMask") {
@@ -946,6 +973,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
             grade.styleLayers = layers.applying(to: grade.styleLayers, fields: Self.styleFields)
             for index in grade.styleLayers.indices {
+                try grade.styleLayers[index].validateAdjustmentLayer()
                 if grade.styleLayers[index].mask != .smart {
                     grade.styleLayers[index].smartMask = nil
                 } else if grade.styleLayers[index].smartMask == nil {
@@ -1012,6 +1040,10 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             (overlay.end.map { $0.isFinite && $0 > (overlay.start ?? 0) } ?? true)
     }
 
+    private static func validLayerAdjustments(_ adjustments: PictureAdjustments) -> Bool {
+        adjustments.hasValidBounds && adjustments.vignette == 0
+    }
+
     private static var pictureFields: [(name: String, keyPath: WritableKeyPath<PictureAdjustments, Double>, range: ClosedRange<Double>)] {
         [
             ("exposure", \.exposure, -4...4), ("contrast", \.contrast, -1...1),
@@ -1021,6 +1053,18 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             ("warmth", \.warmth, -1...1), ("tint", \.tint, -1...1),
             ("definition", \.definition, 0...1), ("noiseReduction", \.noiseReduction, 0...1),
             ("sharpness", \.sharpness, 0...1), ("vignette", \.vignette, 0...1),
+            ("rgb.all.red", \.rgb.all.red, -1...1),
+            ("rgb.all.green", \.rgb.all.green, -1...1),
+            ("rgb.all.blue", \.rgb.all.blue, -1...1),
+            ("rgb.shadows.red", \.rgb.shadows.red, -1...1),
+            ("rgb.shadows.green", \.rgb.shadows.green, -1...1),
+            ("rgb.shadows.blue", \.rgb.shadows.blue, -1...1),
+            ("rgb.midtones.red", \.rgb.midtones.red, -1...1),
+            ("rgb.midtones.green", \.rgb.midtones.green, -1...1),
+            ("rgb.midtones.blue", \.rgb.midtones.blue, -1...1),
+            ("rgb.highlights.red", \.rgb.highlights.red, -1...1),
+            ("rgb.highlights.green", \.rgb.highlights.green, -1...1),
+            ("rgb.highlights.blue", \.rgb.highlights.blue, -1...1),
         ]
     }
 
@@ -1028,7 +1072,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         [
             .init("name", \.name), .init("style", \.styleKey), .init("strength", \.strength),
             .init("enabled", \.enabled), .init("mask", \.mask), .init("strokes", \.strokes),
-            .init("smartMask", \.smartMask),
+            .init("smartMask", \.smartMask), .init("adjustments", \.adjustments),
             .init("glow", \.automationGlow), .init("grain", \.automationGrain),
             .init("halation", \.automationHalation),
         ]

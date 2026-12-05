@@ -54,6 +54,16 @@ extension PaletteDestination {
         }
     }
 
+    /// The `LuttySectionRegistry` nested group inside `sectionID`, if any. Opened alongside `sectionID` on a jump.
+    var groupID: String? {
+        switch self {
+        case .exposure, .brilliance, .contrast, .highlights, .shadows, .blackPoint: "styles.controls.light"
+        case .saturation, .vibrance, .warmth, .tint: "styles.controls.color"
+        case .definition, .noiseReduction, .sharpness, .vignette: "styles.controls.detail"
+        default: nil
+        }
+    }
+
     /// A non-lazy view around a lazily mounted control, and the point of it that brings the control on screen.
     /// Scrolling there first mounts the control so the exact scroll and the highlight can find it.
     var scrollContainer: (id: PaletteScrollID, anchor: UnitPoint)? {
@@ -150,6 +160,7 @@ final class PaletteJumpModel: ObservableObject {
         request = Request(id: serial, destination: destination, page: page,
                           selection: destination.followsSelection ? selection : nil)
         if let section = destination.sectionID { LuttySectionRegistry.open(section) }
+        if let group = destination.groupID { LuttySectionRegistry.open(group) }
         expire(serial, after: Self.findTimeout, found: false)
     }
 

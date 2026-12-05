@@ -276,11 +276,18 @@ extension Workspace {
         case .flipVertical: flipPicture(horizontal: false)
         case .resetGeometry: resetGeometry()
         case .autoFrame: runAutoFrame()
-        case .resetPicture: grade.picture = PictureAdjustments()
+        case .resetPicture:
+            if let layer = selectedAdjustmentLayer {
+                resetAdjustmentLayer(layer.id)
+            } else if isEditingShotPicture {
+                resetActiveShotPicture()
+            } else {
+                grade.picture = PictureAdjustments()
+            }
         case .disableStyle: changeSelectedLayer { $0.enabled = false }; styleBrush.enabled = false
         case .toggleBrush:
             if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
-               layer.enabled && layer.styleKey != nil {
+               layer.enabled && layer.hasActiveContent {
                 if !layer.mask.usesBrush {
                     changeSelectedLayer { $0.mask = .brush }
                     styleBrush.erases = false

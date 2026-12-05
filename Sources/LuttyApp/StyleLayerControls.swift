@@ -22,6 +22,14 @@ struct StyleLayerControls: View {
     var onEditingChanged: (Bool) -> Void = { _ in }
     /// Adds a brush layer for a style above the stack and starts painting. Nil hides the menu.
     var onBrushIn: ((StyleLayerChoice) -> Void)?
+    /// Creates a new neutral adjustment brush layer and starts painting.
+    var onNewAdjustmentBrush: (() -> Void)? = nil
+    /// Opens Move Adjustments to Brush… when Whole Image has eligible adjustments.
+    var onMoveAdjustments: (() -> Void)? = nil
+    /// Opens Save as Custom Style… for an adjustment layer.
+    var onSaveCustomStyle: ((StyleLayerDecision) -> Void)? = nil
+    /// Fills a brush layer's mask so it covers the whole frame ready to brush out.
+    var onFillMask: ((UUID) -> Void)? = nil
     /// The context menu for a layer's row: the same adjustments its library tile offers.
     var rowMenu: ((StyleLayerDecision) -> AnyView)?
     var smartMasks: SmartMaskRowContext? = nil
@@ -31,13 +39,27 @@ struct StyleLayerControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(layers.isEmpty ? "No layers" : layers.count == 1 ? "1 layer" : "\(layers.count) layers, top applies last")
+            HStack(spacing: 4) {
+                Text(layers.isEmpty ? "No layers" : layers.count == 1 ? "1 layer" : "\(layers.count) layers")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
+                    .optionTooltip(
+                        layers.isEmpty ? "No Layers" : layers.count == 1 ? "1 Layer" : "\(layers.count) Layers",
+                        detail: "Top layer applies last."
+                    )
                     .accessibilityIdentifier("lutty.styleLayers.summary")
                 Spacer()
+                if let onNewAdjustmentBrush {
+                    LuttyIconButton(title: "New Adjustment Brush", systemImage: "slider.horizontal.below.rectangle",
+                                    detail: "Create a neutral adjustment brush layer and start painting.",
+                                    action: onNewAdjustmentBrush)
+                }
+                if let onMoveAdjustments {
+                    LuttyIconButton(title: "Move Adjustments to Brush…", systemImage: "arrow.turn.down.right",
+                                    detail: "Move eligible Whole Image adjustments into a brush layer below creative styles.",
+                                    action: onMoveAdjustments)
+                }
                 if let onBrushIn {
                     LuttyIconMenu(title: "Brush In a Style", systemImage: "paintbrush.pointed",
                                   detail: "Paint another style onto part of the picture. The layers below stay as they are.") {
@@ -99,6 +121,12 @@ struct StyleLayerControls: View {
             // surface as a style tile, which passes secondary and Control-clicks on to the menu attached here.
             // Keyboard focus, Return and Space, and the VoiceOver button and actions are kept.
             HStack(spacing: 6) {
+                if layer.isAdjustmentLayer {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                }
                 Text(layer.name).lineLimit(1)
                     .foregroundStyle(selected ? LuttyTheme.accent : layer.enabled ? LuttyTheme.primary : LuttyTheme.secondary)
                     .fontWeight(selected ? .semibold : .regular)
@@ -161,14 +189,33 @@ struct StyleLayerControls: View {
                     .disabled(layers.first?.id == layer.id)
             }
 
-            LuttyPicker("Style", selection: styleBinding(layer), choices: styleChoices(for: layer))
+            if layer.isAdjustmentLayer {
+                HStack(spacing: 6) {
+                    Label("Adjustment Layer", systemImage: "slider.horizontal.3")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let onSaveCustomStyle {
+                        LuttyIconButton(title: "Save as Custom Style…",
+                                        systemImage: "square.and.arrow.down.on.square",
+                                        detail: "Save this layer’s adjustment values and RGB ranges to Style Library.",
+                                        showsTitle: true) {
+                            onSaveCustomStyle(layer)
+                        }
+                        .disabled(!layer.hasEffectiveAdjustments)
+                    }
+                }
+            } else {
+                LuttyPicker("Style", selection: styleBinding(layer), choices: styleChoices(for: layer))
+            }
 
             LuttySlider(title: "Strength", value: binding(layer, \.strength), range: 0...1,
                         readout: layer.strength.formatted(.percent.precision(.fractionLength(0))),
                         resetTo: StyleLayerDecision().strength, accessibilityTitle: "Layer Strength",
                         onEditingChanged: onEditingChanged)
 
-            if layer.styleKey != nil {
+            if layer.styleKey != nil && !layer.isAdjustmentLayer {
                 LuttyDisclosure("Texture", id: "styles.layer.texture", level: .group, defaultExpanded: false) {
                     brushSlider("Glow", value: texture(layer, \.glow), range: 0...1)
                     brushSlider("Halation", value: texture(layer, \.halation), range: 0...1)
@@ -186,24 +233,51 @@ struct StyleLayerControls: View {
 
             if layer.mask.usesBrush {
                 let inverse = layer.mask == .inverseBrush
-                Toggle(inverse ? "Brush Out Style" : "Paint on Picture", isOn: $brush.enabled)
-                    .disabled(!layer.enabled || layer.styleKey == nil)
+                let paintTitle = inverse
+                    ? (layer.isAdjustmentLayer ? "Brush Out Adjustment" : "Brush Out Style")
+                    : "Paint on Picture"
+                Toggle(paintTitle, isOn: $brush.enabled)
+                    .disabled(!layer.enabled || !layer.hasActiveContent)
                 if brush.enabled {
-                    brushSlider("Brush Size", value: $brush.radius, range: 0.005...0.2,
-                                defaultValue: StyleBrushSettings().radius)
-                    brushSlider("Hardness", value: $brush.hardness, range: 0...1,
-                                defaultValue: StyleBrushSettings().hardness)
+                    HStack(spacing: 10) {
+                        brushSlider("Brush Size", value: $brush.radius, range: 0.005...0.2,
+                                    defaultValue: StyleBrushSettings().radius)
+                        brushSlider("Hardness", value: $brush.hardness, range: 0...1,
+                                    defaultValue: StyleBrushSettings().hardness)
+                    }
                     brushSlider("Feather", value: $brush.feather, range: 0...1)
                         .optionTooltip("Feather", detail: "Extend new strokes past the brush size with a soft edge.")
-                    Toggle(inverse ? "Restore Style" : "Erase", isOn: $brush.erases)
+                    Toggle(inverse ? (layer.isAdjustmentLayer ? "Restore Adjustment" : "Restore Style") : "Erase",
+                           isOn: $brush.erases)
                 }
-                HStack {
+                HStack(spacing: 6) {
                     LuttyIconButton(title: "Undo Stroke", systemImage: "arrow.uturn.backward", shortcut: .undoStroke) {
                         update(layer.id) { _ = $0.strokes.popLast() }
                     }
-                    LuttyIconButton(title: "Clear Mask", systemImage: "eraser") { update(layer.id) { $0.strokes.removeAll() } }
+                    .disabled(layer.strokes.isEmpty)
+                    LuttyIconButton(title: "Clear Mask", systemImage: "eraser") {
+                        update(layer.id) {
+                            $0.strokes.removeAll()
+                            if $0.mask == .inverseBrush { $0.mask = .brush }
+                        }
+                    }
+                    .disabled(layer.strokes.isEmpty && layer.mask != .inverseBrush)
+                    LuttyIconButton(title: "Fill Mask", systemImage: "square.fill",
+                                    detail: "Fill the entire frame with this layer so you can brush it out.",
+                                    showsTitle: true) {
+                        if let onFillMask {
+                            onFillMask(layer.id)
+                        } else {
+                            update(layer.id) {
+                                $0.mask = .inverseBrush
+                                $0.strokes.removeAll()
+                            }
+                            brush.erases = false
+                            if layer.enabled && layer.hasActiveContent { brush.enabled = true }
+                        }
+                    }
+                    .disabled(!layer.enabled || !layer.hasActiveContent)
                 }
-                .disabled(layer.strokes.isEmpty)
             }
         }
     }
@@ -292,7 +366,7 @@ struct StyleLayerControls: View {
             layers.first(where: { $0.id == layer.id })?.mask ?? layer.mask
         } set: { new in
             if new != layer.mask { brush.erases = false }
-            brush.enabled = new.usesBrush && layer.enabled && layer.styleKey != nil
+            brush.enabled = new.usesBrush && layer.enabled && layer.hasActiveContent
             update(layer.id) { $0.mask = new }
         }
     }

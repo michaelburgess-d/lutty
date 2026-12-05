@@ -21,7 +21,7 @@ struct WorkspaceOperation {
         if id == "text list" {
             return try await TextCommands.run(command, state: state)
         }
-        if id == "style layers list" {
+        if id == "style layers list" || id == "style custom list" {
             return try StyleLayerCommands.run(command, state: state)
         }
         if id == "mask status" {
@@ -77,7 +77,9 @@ struct WorkspaceOperation {
             return try PictureCommands.run(command, state: state)
         case "text add", "text set", "text remove":
             return try await TextCommands.run(command, state: state)
-        case "style layers add", "style layers set", "style layers move", "style layers remove":
+        case "style layers add", "style layers add-adjustment", "style layers move-adjustments",
+             "style layers set", "style layers move", "style layers remove",
+             "style custom save", "style custom apply", "style custom rename", "style custom delete":
             return try StyleLayerCommands.run(command, state: state)
         case "mask set", "mask clear", "mask export":
             return try await MaskCommands.run(command, state: state)

@@ -188,7 +188,7 @@ public actor SmartMaskResolver {
         let active = Set(SmartMatteSet.activeIdentities(in: resolved.styleLayers))
         guard !active.isEmpty else { return resolved }
         var resolvedIdentities: Set<SmartMaskConfig.Identity> = []
-        for layer in resolved.styleLayers where layer.enabled && layer.mask == .smart && layer.styleKey != nil {
+        for layer in resolved.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
             let identity = config.identity

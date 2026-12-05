@@ -265,12 +265,24 @@ struct GenerationPanel: View {
     /// The photo, frame or clip to clean up, or what to do when there is none.
     @ViewBuilder private var cleanupSourceControls: some View {
         if let source = model.cleanupSource {
+            let sourceTitle: String = if source.isVideo, let frame = source.frame {
+                "\(source.file.lastPathComponent) · \(Self.formatFrameTime(frame.seconds))"
+            } else {
+                source.file.lastPathComponent
+            }
             VStack(alignment: .leading, spacing: 8) {
-                Label(source.file.lastPathComponent, systemImage: source.isVideo ? "film" : "photo")
+                Label(sourceTitle, systemImage: source.isVideo ? "film" : "photo")
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
                     .help(source.file.path)
-                if workspace.selection != source.file { useSelection }
+                if workspace.selection != source.file || workspace.columnRegions.selectorCollapsed {
+                    HStack(spacing: 6) {
+                        if workspace.selection != source.file { useSelection }
+                        if workspace.columnRegions.selectorCollapsed {
+                            chooseMediaButton
+                        }
+                    }
+                }
                 if source.isVideo {
                     HStack(spacing: 6) {
                         cleanupTarget(.frame, symbol: "viewfinder", available: source.frame != nil)
@@ -300,8 +312,29 @@ struct GenerationPanel: View {
             Text("Choose a photo or video in Media to clean up with an OpenRouter model.")
                 .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            useSelection
+            HStack(spacing: 6) {
+                useSelection
+                if workspace.columnRegions.selectorCollapsed {
+                    chooseMediaButton
+                }
+            }
         }
+    }
+
+    private var chooseMediaButton: some View {
+        LuttyIconButton(
+            title: "Choose Media…",
+            systemImage: "photo.on.rectangle",
+            detail: "Open the shared media tray in place to pick a photo or video.",
+            showsTitle: true
+        ) {
+            workspace.showLayoutRegion(.selector)
+        }
+    }
+
+    private static func formatFrameTime(_ seconds: Double) -> String {
+        let tenths = Int((max(0, seconds) * 10).rounded(.down))
+        return "\(tenths / 600):" + String(format: "%02d.%d", tenths / 10 % 60, tenths % 10)
     }
 
     private var cleanupPresets: some View {

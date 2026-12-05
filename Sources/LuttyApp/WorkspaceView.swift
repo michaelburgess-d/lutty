@@ -351,9 +351,32 @@ struct StatusToggle: Identifiable {
     let shown: Bool
     /// False where the region has nothing to show, such as the lanes for a still. The toggle keeps its place.
     var enabled = true
+    /// Optional SF Symbol override; defaults to "eye" / "eye.slash" when nil.
+    var symbol: String? = nil
+    /// Optional VoiceOver value override; defaults to "Shown" / "Hidden" for toggle items.
+    var value: String? = nil
+    /// Optional tooltip title override when the toggle acts as an add/open prompt (e.g. "Add Media").
+    var tooltipTitle: String? = nil
     let detail: String
-    let shortcut: ShortcutAction
+    let shortcut: ShortcutAction?
     let toggle: () -> Void
+
+    init(id: String, title: String, note: String = "", shown: Bool, enabled: Bool = true,
+         symbol: String? = nil, value: String? = nil, usesToggleValue: Bool = true,
+         tooltipTitle: String? = nil, detail: String, shortcut: ShortcutAction?,
+         toggle: @escaping () -> Void) {
+        self.id = id
+        self.title = title
+        self.note = note
+        self.shown = shown
+        self.enabled = enabled
+        self.symbol = symbol
+        self.value = value ?? (usesToggleValue ? (shown ? "Shown" : "Hidden") : nil)
+        self.tooltipTitle = tooltipTitle
+        self.detail = detail
+        self.shortcut = shortcut
+        self.toggle = toggle
+    }
 }
 
 extension Workspace {
@@ -376,17 +399,43 @@ extension Workspace {
         let selectorShown = regions.selector != .hidden
         let count = trayMedia.count
         let files = count == 1 ? "1 file" : "\(count.formatted()) files"
-        toggles.append(StatusToggle(
-            id: "media", title: "Media",
-            note: regions.selectorEligible ? files + (libraryFiltersActive ? ", filtered" : "") : "",
-            shown: regions.showsSelector, enabled: regions.selectorEligible,
-            detail: selectorShown ? "Hide the media selector on every tab, so the preview grows."
-                : "Show the media selector again, as one row of thumbnails. Its icon column also offers two rows "
-                    + "or a grid.",
-            shortcut: .toggleMediaSelector) { [weak self] in
-                // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
-                self?.toggleLayoutRegion(.selector)
-            })
+        let mediaNote: String
+        if !regions.selectorEligible {
+            mediaNote = "Add"
+        } else if regions.selectorCollapsed && page == .batch {
+            mediaNote = "\(batchSelection.count) selected · \(files)"
+        } else if regions.selectorCollapsed && page == .unify {
+            let reelCount = unifyLoaded ? unify.selection.count : 0
+            mediaNote = "\(reelCount) in reel · \(files)"
+        } else {
+            mediaNote = files + (libraryFiltersActive ? ", filtered" : "")
+        }
+        if !regions.selectorEligible {
+            toggles.append(StatusToggle(
+                id: "media", title: "Media",
+                note: mediaNote,
+                shown: false, enabled: true,
+                symbol: "folder.badge.plus",
+                value: nil,
+                usesToggleValue: false,
+                tooltipTitle: "Add Media",
+                detail: "Open a folder of photos or videos to show the media selector.",
+                shortcut: .openFolder) { [weak self] in
+                    self?.openFolder()
+                })
+        } else {
+            toggles.append(StatusToggle(
+                id: "media", title: "Media",
+                note: mediaNote,
+                shown: regions.showsSelector, enabled: true,
+                detail: selectorShown ? "Hide the media selector on every tab, so the preview grows."
+                    : "Show the media selector again, as one row of thumbnails. Its icon column also offers two rows "
+                        + "or a grid.",
+                shortcut: .toggleMediaSelector) { [weak self] in
+                    // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
+                    self?.toggleLayoutRegion(.selector)
+                })
+        }
         if !regions.surface.showsStage {
             let inspector = regions.preferences.inspector
             toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
@@ -416,10 +465,11 @@ struct StatusLine: View {
                            tooltip: "Reset UI", detail: Workspace.resetUIDetail, shortcut: .resetUI, action: resetUI)
             }
             ForEach(toggles) { toggle in
-                StatusItem(id: toggle.id, symbol: toggle.shown ? "eye" : "eye.slash", title: toggle.title,
+                StatusItem(id: toggle.id, symbol: toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash"), title: toggle.title,
                            note: toggle.note, active: toggle.shown, enabled: toggle.enabled,
-                           tooltip: (toggle.shown ? "Hide " : "Show ") + toggle.title, detail: toggle.detail,
-                           shortcut: toggle.shortcut, value: toggle.shown ? "Shown" : "Hidden", action: toggle.toggle)
+                           tooltip: toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title),
+                           detail: toggle.detail,
+                           shortcut: toggle.shortcut, value: toggle.value, action: toggle.toggle)
             }
             // The information takes the rest of the line and sits at its right end. The items keep their size, so
             // at a narrow width the status text wraps to its two lines and then truncates.

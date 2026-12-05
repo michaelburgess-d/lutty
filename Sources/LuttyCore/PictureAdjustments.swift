@@ -16,12 +16,14 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
     public var noiseReduction = 0.0
     public var sharpness = 0.0
     public var vignette = 0.0
+    public var rgb = TonalRGBAdjustments()
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
         case exposure, contrast, brilliance, blackPoint, saturation, vibrance
         case highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette
+        case rgb
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +42,58 @@ public struct PictureAdjustments: Codable, Equatable, Sendable {
         noiseReduction = try values.decodeIfPresent(Double.self, forKey: .noiseReduction) ?? 0
         sharpness = try values.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0
         vignette = try values.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
+        rgb = try values.decodeIfPresent(TonalRGBAdjustments.self, forKey: .rgb) ?? TonalRGBAdjustments()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(exposure, forKey: .exposure)
+        try values.encode(contrast, forKey: .contrast)
+        try values.encode(brilliance, forKey: .brilliance)
+        try values.encode(blackPoint, forKey: .blackPoint)
+        try values.encode(saturation, forKey: .saturation)
+        try values.encode(vibrance, forKey: .vibrance)
+        try values.encode(highlights, forKey: .highlights)
+        try values.encode(shadows, forKey: .shadows)
+        try values.encode(warmth, forKey: .warmth)
+        try values.encode(tint, forKey: .tint)
+        try values.encode(definition, forKey: .definition)
+        try values.encode(noiseReduction, forKey: .noiseReduction)
+        try values.encode(sharpness, forKey: .sharpness)
+        try values.encode(vignette, forKey: .vignette)
+        if !rgb.isIdentity {
+            try values.encode(rgb, forKey: .rgb)
+        }
+    }
+
+    public var isValid: Bool {
+        [exposure, contrast, brilliance, blackPoint, saturation, vibrance,
+         highlights, shadows, warmth, tint, definition, noiseReduction, sharpness, vignette]
+            .allSatisfy(\.isFinite) && rgb.isValid
+    }
+
+    public var hasValidBounds: Bool {
+        exposure.isFinite && (-4...4).contains(exposure)
+            && contrast.isFinite && (-1...1).contains(contrast)
+            && brilliance.isFinite && (-1...1).contains(brilliance)
+            && blackPoint.isFinite && (-1...1).contains(blackPoint)
+            && saturation.isFinite && (-1...1).contains(saturation)
+            && vibrance.isFinite && (-1...1).contains(vibrance)
+            && highlights.isFinite && (-1...1).contains(highlights)
+            && shadows.isFinite && (-1...1).contains(shadows)
+            && warmth.isFinite && (-1...1).contains(warmth)
+            && tint.isFinite && (-1...1).contains(tint)
+            && definition.isFinite && (0...1).contains(definition)
+            && noiseReduction.isFinite && (0...1).contains(noiseReduction)
+            && sharpness.isFinite && (0...1).contains(sharpness)
+            && vignette.isFinite && (0...1).contains(vignette)
+            && rgb.isValid
+    }
+
+    public var withoutVignette: PictureAdjustments {
+        var copy = self
+        copy.vignette = 0
+        return copy
     }
 
     public var isoEquivalent: Int {
@@ -95,6 +149,9 @@ extension GradeEngine {
                 CIVector(x: contrast, y: brilliance, z: saturation, w: blackPoint),
                 CIVector(x: highlights, y: shadows, z: vibrance, w: 0)
             ])
+        }
+        if !adjustments.rgb.isIdentity {
+            image = applyTonalRGB(image, with: adjustments.rgb)
         }
         let definition = PictureAdjustments.clamp(adjustments.definition, to: 0...1)
         if definition > 0, !extent.isInfinite, !extent.isEmpty, let kernel = Self.definitionKernel {

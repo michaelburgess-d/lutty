@@ -94,12 +94,16 @@ enum LuttySectionRegistry {
 
     private static let styles: [LuttySectionEntry] = [
         .section("styles.layers", .page(.looks)),
-        .section("styles.library", .page(.looks)),
         .section("styles.controls", .page(.looks)),
+        .section("styles.library", .page(.looks)),
         .section("styles.source", .page(.looks)),
         .group("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
         .group("styles.layer.texture", .page(.looks)),
         .group("styles.layer.maskRefine", .page(.looks)),
+        .group("styles.controls.light", .page(.looks)),
+        .group("styles.controls.color", .page(.looks)),
+        .group("styles.controls.rgb", .page(.looks)),
+        .group("styles.controls.detail", .page(.looks)),
         .group("styles.autoNotes", .page(.looks)),
         .group("styles.matchFineTune", .page(.looks)),
     ]

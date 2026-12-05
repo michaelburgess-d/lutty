@@ -170,6 +170,8 @@ final class Workspace: ObservableObject {
     private var cropGuideObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     @Published var multiPreviewPage = 0
+    /// Incremented by the pinned Styles target header's Library button to scroll Style Library to the top.
+    @Published var styleLibraryScrollRequest = 0
     var previewFullscreen: Bool { !previewMode.showsEditorChrome }
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
@@ -539,6 +541,7 @@ final class Workspace: ObservableObject {
     }
 
     @Published var looks: [Cube] = []
+    @Published var customStyles: [CustomAdjustmentStyle] = []
     @Published var unsupportedStyles: [URL: String] = [:]
     let stockStyles = StockLook.allCases.filter { $0 != .natural }.map { Cube(stock: $0) }
     let originalStyleID = UUID()
@@ -582,7 +585,7 @@ final class Workspace: ObservableObject {
     var activeBrushMask: StyleMaskMode? {
         guard page == .looks, styleBrush.enabled, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         return grade.styleLayers.first {
-            $0.id == selectedStyleLayer && $0.mask.usesBrush && $0.enabled && $0.styleKey != nil
+            $0.id == selectedStyleLayer && $0.mask.usesBrush && $0.enabled && $0.hasActiveContent
         }?.mask
     }
 
@@ -695,7 +698,7 @@ final class Workspace: ObservableObject {
     var personalAutoPreferenceRequest = 0
     @Published var compareMode: String?
     var applyingCreativeStyles: Bool {
-        grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.styleKey != nil }
+        grade.look != nil || grade.styleLayers.contains { $0.enabled && $0.hasActiveContent }
     }
 
     func tileStyle(_ look: Cube) -> StyleLayerDecision? {
@@ -713,8 +716,9 @@ final class Workspace: ObservableObject {
 
     func activateStyleTile(_ look: Cube?, mode: StyleTileSelection = .only) {
         cancelStylePreview()
-        // While a brush layer is being painted, clicking a style paints with it instead of replacing the stack.
-        if mode == .only, let look, brushEditing, let target = selectedStyleLayer {
+        // While a LUT brush layer is being painted, clicking a style paints with it instead of replacing the stack.
+        if mode == .only, let look, brushEditing, let target = selectedStyleLayer,
+           grade.styleLayers.first(where: { $0.id == target })?.isAdjustmentLayer != true {
             guard let key = styleToken(look) else { return }
             var settings = grade
             StyleStackEditing.assign(key: key, name: look.title, toLayer: target, in: &settings.styleLayers)
@@ -1402,7 +1406,14 @@ final class Workspace: ObservableObject {
             if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
             return ("Adjust Shot Style Controls", .styles)
         }
-        if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
+        if original.picture != grade.picture {
+            var probe = original.picture
+            probe.rgb = grade.picture.rgb
+            if probe == grade.picture && original.picture.rgb != grade.picture.rgb {
+                return ("Adjust RGB", .styles)
+            }
+            return ("Adjust Style Controls", .styles)
+        }
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
             return ("Change RAW Rendering", .styles)
         }
@@ -1415,6 +1426,10 @@ final class Workspace: ObservableObject {
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
         if isSmartMaskRefinementEdit(from: original) { return ("Refine Mask", .styles) }
+        let inferred = EditHistoryChange(media: selection ?? URL(fileURLWithPath: "/"), before: original, after: grade).inferredLabel
+        if inferred != "Edit Media" && inferred != "Adjust Style" {
+            return (inferred, .styles)
+        }
         return ("Edit Style Layers", .styles)
     }
 
@@ -1449,15 +1464,7 @@ final class Workspace: ObservableObject {
             if changed.count == 1, let band = changed.first { return "audio.eq.\(band.rawValue)" }
         }
         if grade.onlyClipPictureChanged(from: original) {
-            let controls: [(String, KeyPath<PictureAdjustments, Double>)] = [
-                ("exposure", \.exposure), ("contrast", \.contrast), ("brilliance", \.brilliance),
-                ("blackPoint", \.blackPoint), ("saturation", \.saturation), ("vibrance", \.vibrance),
-                ("highlights", \.highlights), ("shadows", \.shadows), ("warmth", \.warmth),
-                ("tint", \.tint), ("definition", \.definition), ("noise", \.noiseReduction),
-                ("sharpness", \.sharpness), ("vignette", \.vignette),
-            ]
-            let changed = controls.filter { original.picture[keyPath: $0.1] != grade.picture[keyPath: $0.1] }
-            return changed.count == 1 ? "picture." + changed[0].0 : nil
+            return pictureContinuousEditKey(from: original.picture, to: grade.picture, prefix: "picture")
         }
         if let key = StyleStackEditing.slotStrengthEditKey(from: original, to: grade) { return key }
         if original.styleLayers != grade.styleLayers,
@@ -1467,6 +1474,11 @@ final class Workspace: ObservableObject {
             var comparable = old
             comparable.strength = next.strength
             if comparable == next { return "strength." + next.id.uuidString }
+            comparable = old
+            comparable.adjustments = next.adjustments
+            if comparable == next {
+                return adjustmentLayerContinuousEditKey(id: next.id, from: old.adjustments, to: next.adjustments)
+            }
             comparable = old
             comparable.texture = next.texture
             if comparable == next {

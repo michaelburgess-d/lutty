@@ -5309,12 +5309,325 @@ def instagram_workflow(cli, root):
     assert layout_reset["safeZoneGuide"] == "off" and layout_reset["safeZoneActive"] is False
 
 
+def adjustment_brushes(cli, root):
+    def write_solid_png(path, width, height, rgb):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    folder = root / "brushes"
+    folder.mkdir()
+    first = folder / "01-plate.png"
+    second = folder / "02-target.png"
+    write_solid_png(first, 128, 72, (118, 114, 110))
+    write_solid_png(second, 128, 72, (118, 114, 110))
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", first, second, CHART)
+    cli.call("media", "select", first)
+    cli.call("grade", "auto", "off")
+
+    # 1. style layers add-adjustment & style layers set with tonal RGB + brush strokes.
+    added = cli.call(
+        "style", "layers", "add-adjustment",
+        "--name", "Face Lift",
+        "--mask", "brush",
+        "--strength", "0.85",
+        "--adjustments", json.dumps({"exposure": 0.5, "rgb": {"shadows": {"red": 0.4}}}),
+    )
+    layer_id = added["layer"]["id"]
+    assert added["layer"]["name"] == "Face Lift"
+    assert added["layer"]["mask"] == "brush"
+    assert abs(added["layer"]["adjustments"]["exposure"] - 0.5) < 1e-9
+    assert abs(added["layer"]["adjustments"]["rgb"]["shadows"]["red"] - 0.4) < 1e-9
+
+    # Reject vignette on adjustment layer.
+    cli.call(
+        "style", "layers", "set", layer_id,
+        json.dumps({"adjustments": {"vignette": 0.3}}),
+        expected=("E_USAGE", 2),
+    )
+
+    # Partial RGB update preserves shadows.red while setting highlights.blue and adding a stroke.
+    updated = cli.call(
+        "style", "layers", "set", layer_id,
+        json.dumps({
+            "adjustments": {"rgb": {"highlights": {"blue": -0.25}}},
+            "strokes": [{"points": [{"x": 0.25, "y": 0.25}], "radius": 0.22, "hardness": 1.0, "erases": False}],
+        }),
+    )
+    assert abs(updated["layer"]["adjustments"]["rgb"]["shadows"]["red"] - 0.4) < 1e-9
+    assert abs(updated["layer"]["adjustments"]["rgb"]["highlights"]["blue"] + 0.25) < 1e-9
+    assert len(updated["layer"]["strokes"]) == 1
+
+    # 2. Preview vs Export parity inside and outside partial brush mask.
+    viewer_png = root / "brush-viewer.png"
+    cli.call("view", "render", viewer_png, "--width", 128, "--height", 72)
+    export_dir = root / "brush-export"
+    exported = cli.call(
+        "export", "run", export_dir, "--preset", "custom",
+        "--settings", json.dumps({"format": "png"}),
+    )
+    job = exported["jobs"][0]
+    assert job["status"] == "done", job
+    export_png = Path(job["output"])
+    viewer_pixels = decode_rgba_pixels(viewer_png, 128, 72)
+    export_pixels = decode_rgba_pixels(export_png, 128, 72)
+    max_diff = max(abs(a - b) for a, b in zip(viewer_pixels, export_pixels))
+    assert max_diff <= 3, f"viewer and export differ by {max_diff}/255"
+
+    # Inside stroke (bottom-left -> y=54 in top-down PNG) is visibly brighter than outside (top-right -> y=18).
+    def px(buf, x, y):
+        off = (y * 128 + x) * 4
+        return buf[off], buf[off + 1], buf[off + 2]
+    inside_r = px(viewer_pixels, 32, 54)[0]
+    outside_r = px(viewer_pixels, 96, 18)[0]
+    assert abs(outside_r - 118) <= 2, outside_r
+    assert inside_r >= outside_r + 18, (inside_r, outside_r)
+
+    # 3. style layers move-adjustments --fill + history undo/redo restoring global picture + stack + look.
+    cli.call("media", "select", second)
+    cli.call("grade", "auto", "off")
+    cli.call("look", "select", "warm", "--strength", "0.6")
+    cli.call("picture", "set", json.dumps({
+        "exposure": 0.4,
+        "contrast": 0.2,
+        "vignette": 0.25,
+        "rgb": {"shadows": {"red": 0.35}},
+    }))
+    moved = cli.call("style", "layers", "move-adjustments", "--fill", "--name", "Moved Glow")
+    assert set(moved["moved"]) == {"exposure", "contrast", "rgb"}, moved
+    assert moved["keptGlobal"] == ["vignette"], moved
+    assert moved["layers"][0]["name"] == "Moved Glow"
+    assert moved["layers"][0]["mask"] == "inverseBrush"
+    assert moved["layers"][1]["styleKey"] == "warm"
+    assert abs(moved["picture"]["exposure"]) < 1e-9
+    assert abs(moved["picture"]["vignette"] - 0.25) < 1e-9
+
+    # Single-step undo restores global picture, stack, and legacy look; redo brings move back.
+    cli.call("history", "undo")
+    after_undo = cli.call("grade", "show")
+    assert after_undo["look"] == "warm" and abs(after_undo["strength"] - 0.6) < 1e-9
+    assert abs(after_undo["picture"]["exposure"] - 0.4) < 1e-9
+    assert abs(after_undo["picture"]["rgb"]["shadows"]["red"] - 0.35) < 1e-9
+    assert not after_undo.get("styleLayers"), after_undo
+
+    cli.call("history", "redo")
+    after_redo = cli.call("grade", "show")
+    assert after_redo.get("look") is None
+    assert len(after_redo["styleLayers"]) == 2
+    assert after_redo["styleLayers"][0]["name"] == "Moved Glow"
+
+    # 4. style custom save / list / apply / delete & independence after delete.
+    saved = cli.call("style", "custom", "save", "Warm Lift", "--layer", layer_id, "--file", first)
+    custom_id = saved["style"]["id"]
+    assert saved["style"]["name"] == "Warm Lift"
+    assert abs(saved["style"]["adjustments"]["exposure"] - 0.5) < 1e-9
+    assert abs(saved["style"]["adjustments"]["rgb"]["shadows"]["red"] - 0.4) < 1e-9
+
+    listed = cli.call("style", "custom", "list")
+    assert [s["id"] for s in listed["styles"]] == [custom_id]
+
+    applied = cli.call("style", "custom", "apply", "Warm Lift", "--mode", "brush", "--file", second)
+    applied_layer_id = applied["layer"]["id"]
+    assert applied["layer"]["mask"] == "brush" and applied["layer"]["strokes"] == []
+    assert abs(applied["layer"]["adjustments"]["exposure"] - 0.5) < 1e-9
+
+    cli.call("style", "custom", "delete", custom_id)
+    assert cli.call("style", "custom", "list")["styles"] == []
+    still_there = cli.call("style", "layers", "list", "--file", second)["layers"]
+    matching = [l for l in still_there if l["id"] == applied_layer_id]
+    assert len(matching) == 1 and abs(matching[0]["adjustments"]["exposure"] - 0.5) < 1e-9
+
+    # 5. edit recipe with partial rgb & null reset.
+    cli.call("edit", "recipe", json.dumps({"picture": {"rgb": {"midtones": {"green": 0.2}}}}))
+    pic = cli.call("picture", "show")["picture"]
+    assert abs(pic["rgb"]["midtones"]["green"] - 0.2) < 1e-9
+    cli.call("edit", "recipe", json.dumps({"picture": {"rgb": None}}))
+    pic_reset = cli.call("picture", "show")["picture"]
+    assert "rgb" not in pic_reset
+
+    # 6. Automation v12 workflow replay with adjustment layer & tonal RGB.
+    wf_layer_id = str(uuid4()).upper()
+    workflow = {
+        "id": str(uuid4()),
+        "version": 12,
+        "name": "Tonal Brush Workflow",
+        "steps": [
+            {
+                "id": str(uuid4()),
+                "title": "Apply Tonal RGB and Brush",
+                "dependencyNames": {},
+                "picture": {"rgb.highlights.red": -0.3},
+                "styles": {
+                    "upserts": [{
+                        "id": wf_layer_id,
+                        "name": "Auto Brush",
+                        "strength": 0.75,
+                        "enabled": True,
+                        "mask": "whole",
+                        "strokes": [],
+                        "adjustments": {
+                            "exposure": 0.35, "contrast": 0, "brilliance": 0, "blackPoint": 0,
+                            "saturation": 0, "vibrance": 0, "highlights": 0, "shadows": 0,
+                            "warmth": 0, "tint": 0, "definition": 0, "noiseReduction": 0,
+                            "sharpness": 0, "vignette": 0,
+                            "rgb": {"shadows": {"red": 0.25, "green": 0, "blue": 0}},
+                        },
+                    }],
+                    "removes": [],
+                },
+            }
+        ],
+    }
+    wf_path = root / "tonal-brush.luttyworkflow.json"
+    wf_path.write_text(json.dumps(workflow))
+    cli.call("automation", "validate", wf_path)
+    cli.call("automation", "apply", wf_path, "--file", second)
+    replayed = cli.call("grade", "show", "--file", second)
+    assert abs(replayed["picture"]["rgb"]["highlights"]["red"] + 0.3) < 1e-9
+    wf_layers = [l for l in replayed["styleLayers"] if l["id"] == wf_layer_id]
+    assert len(wf_layers) == 1 and abs(wf_layers[0]["adjustments"]["exposure"] - 0.35) < 1e-9
+
+    # 7. view selector hidden/strip preserves selection and nonzero video playhead.
+    cli.call("media", "select", CHART)
+    cli.call("transport", "seek", "0.5")
+    cli.call("view", "selector", "hidden")
+    hidden_status = cli.call("workspace", "status")
+    assert hidden_status["current"] == str(CHART.resolve())
+    assert abs(hidden_status["transport"]["time"] - 0.5) < 1e-6
+    cli.call("view", "selector", "strip")
+    strip_status = cli.call("workspace", "status")
+    assert strip_status["current"] == str(CHART.resolve())
+    assert abs(strip_status["transport"]["time"] - 0.5) < 1e-6
+
+    # 8. --controls valid & invalid subsets (non-commuting, coupled stage-3 splits) and rendersScene (slog3-cine).
+    third = folder / "03-controls.png"
+    write_solid_png(third, 128, 72, (118, 114, 110))
+    cli.call("media", "add", third)
+    cli.call("media", "select", third)
+    cli.call("grade", "auto", "off")
+    cli.call("picture", "set", json.dumps({
+        "exposure": 0.4,
+        "highlights": -0.3,
+        "shadows": 0.25,
+        "contrast": 0.2,
+        "saturation": 0.15,
+    }))
+    # Non-commuting subset (exposure runs before contrast) -> rejected.
+    cli.call("style", "layers", "move-adjustments", "--controls", "exposure", expected=("E_OPERATION", 1))
+    # Coupled stage-3 split (highlights without shadows) -> rejected.
+    cli.call("style", "layers", "move-adjustments", "--controls", "highlights,contrast,saturation", expected=("E_OPERATION", 1))
+    # Valid tail subset (saturation only) -> succeeds.
+    tail_moved = cli.call("style", "layers", "move-adjustments", "--controls", "saturation", "--name", "Sat Only")
+    assert tail_moved["moved"] == ["saturation"], tail_moved
+    assert set(tail_moved["keptGlobal"]) == {"exposure", "highlights", "shadows", "contrast"}, tail_moved
+
+    # rendersScene (slog3-cine) keeps 6 scene controls global and moves post-render controls.
+    cli.call("media", "select", CHART)
+    cli.call("grade", "auto", "off")
+    cli.call("grade", "input", "slog3-cine")
+    cli.call("picture", "set", json.dumps({
+        "exposure": 0.3, "warmth": 0.2, "tint": -0.1, "contrast": 0.2, "highlights": -0.2, "shadows": 0.2,
+        "brilliance": 0.25, "saturation": 0.15,
+    }))
+    slog_moved = cli.call("style", "layers", "move-adjustments", "--fill")
+    assert set(slog_moved["moved"]) == {"brilliance", "saturation"}, slog_moved
+    assert set(slog_moved["keptGlobal"]) == {"exposure", "warmth", "tint", "contrast", "highlights", "shadows"}, slog_moved
+
+    # 9. style custom save neutral rejection, case-insensitive in-place update, rename, and all apply modes.
+    neutral_still = folder / "04-neutral.png"
+    write_solid_png(neutral_still, 64, 36, (120, 120, 120))
+    cli.call("media", "add", neutral_still)
+    cli.call("media", "select", neutral_still)
+    cli.call("grade", "auto", "off")
+    cli.call("style", "custom", "save", "Neutral Reject", expected=("E_USAGE", 2))
+
+    cli.call("picture", "set", json.dumps({"exposure": 0.3, "rgb": {"shadows": {"red": 0.2}}}))
+    first_save = cli.call("style", "custom", "save", "Golden Hour")
+    saved_id = first_save["style"]["id"]
+    saved_created = first_save["style"]["createdAt"]
+    cli.call("picture", "set", json.dumps({"exposure": 0.6}))
+    # Case-insensitive duplicate updates in place, preserving id and createdAt.
+    updated_save = cli.call("style", "custom", "save", "golden hour")
+    assert updated_save["style"]["id"] == saved_id
+    assert updated_save["style"]["createdAt"] == saved_created
+    assert updated_save["style"]["name"] == "golden hour"
+    assert abs(updated_save["style"]["adjustments"]["exposure"] - 0.6) < 1e-9
+    assert len(updated_save["styles"]) == 1
+
+    # Save a second custom style to test duplicate-name rename rejection.
+    cli.call("picture", "set", json.dumps({"contrast": 0.25}))
+    cli.call("style", "custom", "save", "Crisp")
+    cli.call("style", "custom", "rename", "GOLDEN HOUR", "crisp", expected=("E_OPERATION", 1))
+    renamed = cli.call("style", "custom", "rename", "GOLDEN HOUR", "Sunset Lift")
+    assert renamed["style"]["id"] == saved_id and renamed["style"]["name"] == "Sunset Lift"
+
+    # Apply modes: only, stack, brush-out (and verify rename/delete leaves applied layers intact).
+    only_applied = cli.call("style", "custom", "apply", "sunset lift", "--mode", "only")
+    assert len(only_applied["layers"]) == 1 and only_applied["layer"]["mask"] == "whole"
+    stack_applied = cli.call("style", "custom", "apply", "Crisp", "--mode", "stack")
+    assert len(stack_applied["layers"]) == 2 and stack_applied["layer"]["mask"] == "whole"
+    brush_out_applied = cli.call("style", "custom", "apply", "Sunset Lift", "--mode", "brush-out")
+    assert len(brush_out_applied["layers"]) == 3 and brush_out_applied["layer"]["mask"] == "inverseBrush"
+
+    # 10. Out-of-range/bool/string/unknown-key tonal RGB & scalar rejection, hybrid layer rejection, add-adjustment undo/redo.
+    cli.call("picture", "set", json.dumps({"exposure": 5.5}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"contrast": -1.5}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"definition": -0.2}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"rgb": {"shadows": {"red": 1.5}}}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"rgb": {"shadows": {"red": True}}}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"rgb": {"shadows": {"red": "0.2"}}}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"rgb": {"unknown": {"red": 0.1}}}), expected=("E_USAGE", 2))
+    cli.call("picture", "set", json.dumps({"rgb": {"all": {"cyan": 0.1}}}), expected=("E_USAGE", 2))
+    cli.call(
+        "style", "layers", "add-adjustment",
+        "--adjustments", json.dumps({"exposure": 6.0}),
+        expected=("E_USAGE", 2),
+    )
+
+    # Hybrid layer rejection: LUT layer cannot receive adjustments; adjustment layer cannot receive styleKey or texture.
+    lut_added = cli.call("style", "layers", "add", "warm")
+    lut_layer_id = lut_added["layer"]["id"]
+    cli.call(
+        "style", "layers", "set", lut_layer_id,
+        json.dumps({"adjustments": {"exposure": 0.2}}),
+        expected=("E_USAGE", 2),
+    )
+    adj_added = cli.call(
+        "style", "layers", "add-adjustment",
+        "--name", "Undoable Adj",
+        "--adjustments", json.dumps({"exposure": 0.3}),
+    )
+    adj_layer_id = adj_added["layer"]["id"]
+    cli.call(
+        "style", "layers", "set", adj_layer_id,
+        json.dumps({"styleKey": "warm"}),
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "style", "layers", "set", adj_layer_id,
+        json.dumps({"texture": {"glow": 0.3}}),
+        expected=("E_USAGE", 2),
+    )
+
+    # add-adjustment undo/redo.
+    cli.call("history", "undo")
+    after_adj_undo = cli.call("style", "layers", "list")["layers"]
+    assert all(l["id"] != adj_layer_id for l in after_adj_undo)
+    cli.call("history", "redo")
+    after_adj_redo = cli.call("style", "layers", "list")["layers"]
+    assert any(l["id"] == adj_layer_id for l in after_adj_redo)
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick,
-             cull, record_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow]
+             cull, record_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow, adjustment_brushes]
 
 
 def main():

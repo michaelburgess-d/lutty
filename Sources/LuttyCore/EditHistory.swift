@@ -59,7 +59,13 @@ public struct EditHistoryChange: Sendable {
             return onlyRendering ? "Change Log Rendering" : "Change Input Profile"
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
-        case .picture: return "Adjust Style Controls"
+        case .picture:
+            var probe = before.picture
+            probe.rgb = after.picture.rgb
+            if probe == after.picture && before.picture.rgb != after.picture.rgb {
+                return "Adjust RGB"
+            }
+            return "Adjust Style Controls"
         case .shotGrades:
             let changedSections = before.shotGrades.sectionIDs.union(after.shotGrades.sectionIDs).filter {
                 before.shotGrades[$0] != after.shotGrades[$0]
@@ -112,7 +118,14 @@ public struct EditHistoryChange: Sendable {
             if after.textOverlays.count < before.textOverlays.count { return "Delete Text Overlay" }
             return "Edit Text Overlay"
         case .styles:
-            if after.styleLayers.count > before.styleLayers.count { return "Add Style Layer" }
+            if after.styleLayers.count > before.styleLayers.count {
+                let existingIDs = Set(before.styleLayers.map(\.id))
+                let added = after.styleLayers.filter { !existingIDs.contains($0.id) }
+                if added.count == 1, added[0].isAdjustmentLayer {
+                    return "New Adjustment Brush"
+                }
+                return "Add Style Layer"
+            }
             if after.styleLayers.count < before.styleLayers.count { return "Remove Style Layer" }
             if let changed = zip(before.styleLayers, after.styleLayers).first(where: { pair in
                 pair.0.id == pair.1.id && pair.0.enabled != pair.1.enabled
@@ -147,6 +160,9 @@ public struct EditHistoryChange: Sendable {
                             return "Mask \(newConfig.kind.title)"
                         }
                     }
+                }
+                if old.adjustments != new.adjustments {
+                    return "Adjust \(new.name)"
                 }
             }
             return "Adjust Style"

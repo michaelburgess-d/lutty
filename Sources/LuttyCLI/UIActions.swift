@@ -268,7 +268,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let grade = source.flatMap(edits.editedGrade)
         let layers = grade?.styleLayers ?? original?.styleLayers ?? []
         let legacy = grade.map { $0.look != nil ? original?.look : nil } ?? original?.look
-        let committedLook = layers.last(where: \.enabled)?.styleKey ?? legacy
+        let committedLook = layers.last(where: { $0.enabled && $0.styleKey != nil })?.styleKey ?? legacy
         let preferences = state.view.layoutPreferences
         let multi = multiPreview
         return WorkspaceInteractionSnapshot(

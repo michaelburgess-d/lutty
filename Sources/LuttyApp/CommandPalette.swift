@@ -398,6 +398,9 @@ extension Workspace {
     /// (a capture's own copy during a capture); otherwise the control never mounts. Tab-only jumps don't come here.
     func beginPaletteJump(_ destination: PaletteDestination, page target: Page) {
         OptionTooltips.dismissAll()
+        if destination == .vignette && isEditingAdjustmentLayer {
+            selectWholeImageTarget()
+        }
         if page != target { page = target } else { leavePreviewFullscreen() }
         showLayoutRegion(.inspector)
         paletteJump.begin(destination, page: target, selection: selection)

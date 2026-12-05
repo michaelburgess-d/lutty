@@ -213,6 +213,16 @@ struct GenerationReferences: View {
                         .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if details.maximumReferences > 0, workspace.columnRegions.selectorCollapsed {
+                    LuttyIconButton(
+                        title: "Choose Media…",
+                        systemImage: "photo.on.rectangle",
+                        detail: "Open the shared media tray in place to choose a reference photo.",
+                        showsTitle: true
+                    ) {
+                        workspace.showLayoutRegion(.selector)
+                    }
+                }
                 if !draft.references.isEmpty {
                     // One row however many files there are; it scrolls sideways and keyboard focus scrolls with it.
                     ScrollView(.horizontal) {
