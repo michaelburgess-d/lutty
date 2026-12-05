@@ -565,9 +565,10 @@ public enum ProductionExport {
     }
 
     public static func renderPreview(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
-                                     time: Double? = nil, size: CGSize? = nil, sourceScale: CGFloat = 1) -> CIImage {
+                                     time: Double? = nil, size: CGSize? = nil, sourceScale: CGFloat = 1,
+                                     pictureOwner: UUID? = nil) -> CIImage {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha,
-               time: time, size: size, sourceScale: sourceScale)
+               time: time, size: size, sourceScale: sourceScale, pictureOwner: pictureOwner)
     }
 
     /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.
@@ -595,7 +596,8 @@ public enum ProductionExport {
 
     static func render(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
                        opaque: Bool, time: Double? = nil, pictureUnavailable: Bool = false,
-                       size: CGSize? = nil, sourceScale: CGFloat = 1) -> CIImage {
+                       size: CGSize? = nil, sourceScale: CGFloat = 1,
+                       pictureOwner: UUID? = nil) -> CIImage {
         let outputSize = CGSize(width: plan.width, height: plan.height)
         let size = size ?? outputSize
         let bounds = CGRect(origin: .zero, size: size)
@@ -606,7 +608,8 @@ public enum ProductionExport {
             var adjusted = grade
             adjusted.crop = .original
             adjusted.cropRectangle = plan.normalizedCrop
-            let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale)
+            let rendered = engine.renderPicture(image, with: adjusted, at: time, sourceScale: sourceScale,
+                                                pictureOwner: pictureOwner)
             let graded = rendered.picture
             let background = opaque ? jpegBackground(plan.jpegBackground) : .clear
             // The cover rule is measured in output pixels, so a scaled preview makes the same choice.

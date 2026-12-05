@@ -64,7 +64,8 @@ enum ShotCommands {
             times = try await analyze(url, command: command).boundaries.map(\.sourceTime)
         }
         var decision = state.decision(file)
-        var timeline = decision.timeline ?? TimelineEdits()
+        let beforeTimeline = decision.timeline ?? TimelineEdits()
+        var timeline = beforeTimeline
         let splits = try await timeline.applySplits(atSourceTimes: times, using: frames)
         guard SourceFingerprint(url) == fingerprint else {
             throw CLIError.failed("E_MEDIA", "The source video changed during shot analysis. Run the command again.")
@@ -82,6 +83,10 @@ enum ShotCommands {
         ]
         guard splits.contains(where: { $0.sectionID != nil }) else { return (result, nil) }
         decision.timeline = timeline
+        if var shotGrades = decision.shotGrades, !shotGrades.isEmpty {
+            TimelineEdits.syncShotGrades(&shotGrades, from: beforeTimeline, to: timeline)
+            decision.shotGrades = shotGrades.isEmpty ? nil : shotGrades
+        }
         var updated = state
         updated.decisions[file] = decision
         return (result, updated)

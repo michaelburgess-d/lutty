@@ -29,6 +29,7 @@ struct LibrarySnapshot: Codable, Sendable {
         var styleLayers: [StyleLayerDecision]? = nil
         var textOverlays: [TextOverlay]? = nil
         var timeline: TimelineEdits? = nil
+        var shotGrades: ShotGrades? = nil
         var moments: ClipMoments? = nil
         var audio: AudioEdits? = nil
         var rendering: String? = nil

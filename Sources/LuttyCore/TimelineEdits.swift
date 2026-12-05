@@ -15,7 +15,7 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
     public let endTime: CMTime
     public let sourceStartTime: CMTime
     public let sourceEndTime: CMTime
-    let sectionID: UUID
+    public let sectionID: UUID
     let kind: Kind
     public let rationalRate: RationalRate?
     private let usesRetimeMath: Bool
@@ -243,6 +243,19 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
     public var hasEdits: Bool { sections.count > 1 || hasRetimeEdits }
 
     public var changesPlayback: Bool { sections.contains { $0.disposition != .keep || $0.isRetimed } }
+
+    package var keptSectionIDs: Set<UUID> {
+        Set(sections.compactMap { $0.disposition == .keep ? $0.id : nil })
+    }
+
+    package var keptSectionSpans: [(id: UUID, start: CMTime, end: CMTime?)] {
+        sections.enumerated().compactMap { index, section in
+            guard section.disposition == .keep else { return nil }
+            let next = index + 1
+            let end = sections.indices.contains(next) ? sections[next].time() : nil
+            return (section.id, section.time(), end)
+        }
+    }
 
     package func requireUnretimedPlayback() throws {
         guard !hasRetimeEdits else {
@@ -854,6 +867,8 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         fileprivate let removedBoundaries: [Double]
         fileprivate let dispositions: [DispositionChange]
         fileprivate let retime: RetimeEdits?
+
+        var resetsCuts: Bool { reset }
 
         var usesExactTimes: Bool { retime != nil }
 

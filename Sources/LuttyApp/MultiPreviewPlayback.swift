@@ -92,6 +92,7 @@ final class MultiPreviewCellModel: ObservableObject {
     fileprivate var endObservation: NSObjectProtocol?
     fileprivate var lastPixels: CVPixelBuffer?
     fileprivate var frameTime: Double?
+    fileprivate var frameCMTime: CMTime?
     fileprivate var inGap = false
     fileprivate var awaitingFrame = false
     fileprivate var awaitingSince: CFTimeInterval = 0
@@ -147,6 +148,7 @@ final class MultiPreviewCellModel: ObservableObject {
         segments = []
         lastPixels = nil
         frameTime = nil
+        frameCMTime = nil
         inGap = false
         awaitingFrame = false
         seekInFlight = false
@@ -473,7 +475,18 @@ final class MultiPreviewModel: ObservableObject {
                 let transform = try await track.load(.preferredTransform)
                 let size = try await track.load(.naturalSize)
                 let descriptions = try await track.load(.formatDescriptions)
-                let sourceLength = try await asset.load(.duration).seconds
+                let sourceLengthTime = try await asset.load(.duration)
+                let sourceLength = sourceLengthTime.seconds
+                let sourceDuration = sourceLength.isFinite ? max(0, sourceLength) : 0
+                let snappedSegments: [TimelineSegment]
+                if let frames = try? await VideoFrameTimeline.load(from: url),
+                   let snapped = try? await frames.snappedSegments(for: timeline) {
+                    snappedSegments = snapped
+                } else {
+                    try Task.checkCancellation()
+                    snappedSegments = timeline.segments(sourceDuration: sourceDuration)
+                }
+                try Task.checkCancellation()
                 let edited = try await timeline.asset(from: asset)
                 try Task.checkCancellation()
                 guard let self, let cell, self.cells[url] === cell, cell.timeline == timeline else { return }
@@ -484,11 +497,10 @@ final class MultiPreviewModel: ObservableObject {
                 let player = AVPlayer(playerItem: item)
                 player.isMuted = true
                 player.actionAtItemEnd = .pause
-                let sourceDuration = sourceLength.isFinite ? max(0, sourceLength) : 0
                 cell.prepared = prepared
                 cell.geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
-                cell.duration = timeline.duration(sourceDuration: sourceDuration)
-                cell.segments = timeline.segments(sourceDuration: sourceDuration)
+                cell.duration = snappedSegments.last?.end ?? timeline.duration(sourceDuration: sourceDuration)
+                cell.segments = snappedSegments
                 cell.player = player
                 cell.output = output
                 cell.loadTask = nil
@@ -525,7 +537,7 @@ final class MultiPreviewModel: ObservableObject {
                 try? await AudioEditing.waveform(from: url, timeline: timeline, bins: 160)
             }
             let waveform = await withTaskCancellationHandler(operation: { await request.value },
-                                                              onCancel: { request.cancel() })
+                                                             onCancel: { request.cancel() })
             guard !Task.isCancelled, let cell, cell.timeline == timeline else { return }
             cell.waveform = waveform
         }
@@ -613,12 +625,13 @@ final class MultiPreviewModel: ObservableObject {
             guard itemTime.isNumeric else { continue }
             let seconds = itemTime.seconds
             if moving, abs(seconds - cell.time) >= 0.1 { cell.time = seconds }
-            let gap = TimelineSegment.containing(seconds, in: cell.segments)?.isGap == true
+            let gap = TimelineSegment.containing(itemTime, in: cell.segments)?.isGap == true
             var displayTime = CMTime.invalid
             if gap {
                 if !cell.inGap || cell.awaitingFrame {
                     cell.inGap = true
                     cell.frameTime = seconds
+                    cell.frameCMTime = nil
                     cell.awaitingFrame = false
                     renderLatest(cell, highQuality: !moving && !cell.following)
                 }
@@ -626,7 +639,9 @@ final class MultiPreviewModel: ObservableObject {
                       let pixels = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
                 cell.inGap = false
                 cell.lastPixels = pixels
-                cell.frameTime = displayTime.isNumeric ? displayTime.seconds : seconds
+                let resolvedTime = displayTime.isNumeric ? displayTime : itemTime
+                cell.frameCMTime = resolvedTime
+                cell.frameTime = resolvedTime.seconds
                 cell.awaitingFrame = false
                 renderLatest(cell, highQuality: !moving && !cell.following)
             } else if cell.awaitingFrame, now - cell.awaitingSince > 2 {
@@ -647,6 +662,7 @@ final class MultiPreviewModel: ObservableObject {
               cell.renderSize.width >= 1, cell.renderSize.height >= 1 else { return }
         let viewing = ViewingTransform.viewerSetting()
         let request: MultiPreviewCell.Request
+        var pictureOwner: UUID?
         if cell.isVideo {
             guard let geometry = cell.geometry else { return }
             let highQuality = requested ?? !cell.isMoving
@@ -656,8 +672,14 @@ final class MultiPreviewModel: ObservableObject {
                                 highQuality: highQuality, viewing: viewing)
             } else {
                 guard let pixels = cell.lastPixels else { return }
+                if let frameCMTime = cell.frameCMTime {
+                    pictureOwner = ShotFrameOwner.sectionID(at: frameCMTime, in: cell.segments, mode: .point)
+                } else if let frameTime = cell.frameTime {
+                    pictureOwner = ShotFrameOwner.sectionID(at: frameTime, in: cell.segments, mode: .point)
+                }
+                let cellGrade = grade.resolvingShotPicture(for: pictureOwner)
                 // Clean aperture and natural size, placed exactly as export places them.
-                request = .init(source: geometry.present(pixels, using: engine, input: grade.input), grade: grade,
+                request = .init(source: geometry.present(pixels, using: engine, input: grade.input), grade: cellGrade,
                                 time: cell.frameTime, size: cell.renderSize, highQuality: highQuality, viewing: viewing)
             }
         } else {
@@ -673,6 +695,9 @@ final class MultiPreviewModel: ObservableObject {
         if request.highQuality {
             var stamp = fingerprint
             stamp += Data(viewing.rawValue.utf8)
+            if let pictureOwner, grade.shotGrades.pictureDelta(for: pictureOwner) != nil {
+                stamp += Data(pictureOwner.uuidString.utf8)
+            }
             let frameKey = MultiPreviewFrameKey(file: cell.url, fingerprint: stamp,
                                                 time: cell.isVideo ? (cell.frameTime ?? 0) : nil, size: cell.renderSize)
             if let cached = cache.value(for: frameKey) {

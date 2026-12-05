@@ -303,6 +303,7 @@ extension Workspace {
             let resume = currentTime.isNumeric ? currentTime.seconds : playhead
             var next = grade
             next.timeline = updated
+            TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
             edit(added == 1 ? "Accept Shot Split" : "Accept \(added) Shot Splits", scope: .timeline, grade: next)
             shots.selected = nil
             // Splits keep the edited clock. A retimed carrier is rebuilt once for its new section boundaries.

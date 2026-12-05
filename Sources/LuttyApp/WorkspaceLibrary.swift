@@ -122,6 +122,7 @@ extension Workspace {
         restored.styleLayers = edit.styleLayers ?? []
         restored.textOverlays = edit.textOverlays ?? []
         restored.timeline = edit.timeline ?? TimelineEdits()
+        restored.shotGrades = edit.shotGrades ?? ShotGrades()
         restored.audio = edit.audio ?? AudioEdits()
         return restored
     }
@@ -234,6 +235,7 @@ extension Workspace {
             auto: decision.autoMode.rawValue, autoBias: decision.autoBias, picture: decision.picture,
             retouch: decision.retouch.isEmpty ? nil : decision.retouch,
             styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
+            shotGrades: decision.shotGrades.isEmpty ? nil : decision.shotGrades,
             audio: decision.audio.isNeutral ? nil : decision.audio,
             rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue)
     }

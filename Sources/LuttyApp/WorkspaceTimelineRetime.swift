@@ -178,6 +178,7 @@ extension Workspace {
             var next = grade
             next.timeline = updated
             next.timeline.rippleDelete = rippleDelete
+            TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
             edit("Insert Freeze Frame", scope: .timeline, grade: next)
             let start = updated.segments(sourceDuration: sourceLength).first { $0.id == id }?.start
                 ?? editedTime.seconds

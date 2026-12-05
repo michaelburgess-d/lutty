@@ -295,10 +295,13 @@ public struct ViewerRenderFrame: Sendable {
     /// Where a picture shorter than `bounds` sits: the workspace's `PreviewLayout.pictureAnchor` in the viewer.
     /// The default keeps the bottom placement that Multi cells and older callers render with.
     public let pictureAnchor: PictureAnchor
+    /// Owning timeline `Section.id` for per-shot grading, or nil when clip-level / gap.
+    public let pictureOwner: UUID?
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
-                sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom) {
+                sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom,
+                pictureOwner: UUID? = nil) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -310,6 +313,7 @@ public struct ViewerRenderFrame: Sendable {
         self.exportPlan = exportPlan
         self.showFullCanvas = showFullCanvas
         self.pictureAnchor = pictureAnchor
+        self.pictureOwner = pictureOwner
     }
 
     /// The Export frame in `bounds` (y up): the delivery's aspect at its largest, placed by `pictureAnchor`. The
@@ -322,7 +326,8 @@ public struct ViewerRenderFrame: Sendable {
     public func image(using engine: GradeEngine) -> CIImage {
         guard let source else { return CIImage(color: .black).cropped(to: bounds) }
         guard let exportPlan else {
-            let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas, sourceScale: sourceScale)
+            let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas,
+                                       sourceScale: sourceScale, pictureOwner: pictureOwner)
             guard usesLanczos,
                   let transform = GradeEngine.viewportTransform(for: graded.extent, in: bounds.size,
                                                                 zoom: zoom, pan: pan, anchor: pictureAnchor),
@@ -338,7 +343,8 @@ public struct ViewerRenderFrame: Sendable {
         let outline = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.48))
             .cropped(to: frame.insetBy(dx: -2, dy: -2).intersection(bounds))
         let preview = ProductionExport.renderPreview(source, plan: exportPlan, grade: grade,
-                                                     engine: engine, time: time, size: frame.size, sourceScale: sourceScale)
+                                                     engine: engine, time: time, size: frame.size,
+                                                     sourceScale: sourceScale, pictureOwner: pictureOwner)
         var backing = outline.composited(over: workspaceFill)
         if exportPlan.preservesAlpha, let pattern = Self.transparencyPattern {
             backing = pattern.cropped(to: frame).composited(over: backing)

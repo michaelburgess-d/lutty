@@ -224,6 +224,7 @@ public struct Grade: Sendable {
     public var layerStyles: [String: Cube] = [:]
     public var textOverlays: [TextOverlay] = []
     public var timeline = TimelineEdits()
+    public var shotGrades = ShotGrades()
     public var audio = AudioEdits()
 
     public var effectiveCropRatio: Double? {
@@ -368,9 +369,10 @@ public struct GradeEngine: Sendable {
     /// `sourceScale` is the size of `image` relative to the full-resolution source when a caller grades a reduced
     /// copy, so lens corrections judge detail in source pixels and the result matches the shrunk export.
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
-                       showFullCanvas: Bool = false, sourceScale: CGFloat = 1) -> CIImage {
+                       showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
+                       pictureOwner: UUID? = nil) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
-                                     sourceScale: sourceScale)
+                                     sourceScale: sourceScale, pictureOwner: pictureOwner)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -387,7 +389,8 @@ public struct GradeEngine: Sendable {
     /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
     func renderPicture(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
-                       showFullCanvas: Bool = false, sourceScale: CGFloat = 1) -> RenderedPicture {
+                       showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
+                       pictureOwner: UUID? = nil) -> RenderedPicture {
         let image = retouched(sourceImage, spots: sourceGrade.retouch)
         var grade = sourceGrade
         var result: CIImage
@@ -398,6 +401,9 @@ public struct GradeEngine: Sendable {
             if adjustment.mode != .off, let bias = grade.autoBias {
                 grade.picture = bias.applying(to: grade.picture)
             }
+        }
+        if let pictureOwner, let delta = grade.shotGrades.pictureDelta(for: pictureOwner) {
+            grade.picture = delta.applying(to: grade.picture)
         }
         var picture = grade.picture
         let resolve: (String) -> Cube? = { key in grade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }

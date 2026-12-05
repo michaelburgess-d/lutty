@@ -16,11 +16,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// of LUTs that darktable and RawTherapee presets reference. Version 4 adds moment operations.
     /// Version 5 adds saved Personal Auto offset changes. Version 6 adds per-source Enhance requests.
     /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
-    public static let currentVersion = 8
+    /// Version 9 adds optional exact per-shot Picture deltas.
+    public static let currentVersion = 9
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.changesShotGrades) { return 9 }
         if steps.contains(where: \.usesExactTimelineTimes) { return 8 }
         if steps.contains(where: \.changesRetouch) { return 7 }
         if steps.contains(where: { $0.enhance != nil }) { return 6 }
@@ -39,6 +41,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledEnhanceSteps: Bool
     private let mislabelledRetouchChanges: Bool
     private let mislabelledRetimeChanges: Bool
+    private let mislabelledShotGradeChanges: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -54,6 +57,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledEnhanceSteps = false
         self.mislabelledRetouchChanges = false
         self.mislabelledRetimeChanges = false
+        self.mislabelledShotGradeChanges = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -78,6 +82,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledEnhanceSteps = false
             mislabelledRetouchChanges = false
             mislabelledRetimeChanges = false
+            mislabelledShotGradeChanges = false
             return
         }
         if declaredVersion >= 6 {
@@ -105,6 +110,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledEnhanceSteps = declaredVersion < 6 && steps.contains(where: { $0.enhance != nil })
         mislabelledRetouchChanges = declaredVersion < 7 && steps.contains(where: \.changesRetouch)
         mislabelledRetimeChanges = declaredVersion < 8 && steps.contains(where: \.usesExactTimelineTimes)
+        mislabelledShotGradeChanges = declaredVersion < 9 && steps.contains(where: \.changesShotGrades)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -150,6 +156,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledRetimeChanges else {
             throw LuttyError.message("Exact timeline changes need a version 8 workflow.")
+        }
+        guard !mislabelledShotGradeChanges else {
+            throw LuttyError.message("Per-shot Picture changes need a version 9 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -395,6 +404,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     private let styles: AutomationStackChange<StyleLayerDecision>?
     private let text: AutomationStackChange<TextOverlay>?
     private let timeline: TimelineEdits.AutomationChange?
+    private let shotGrades: ShotGrades.AutomationChange?
     private let audio: AudioEdits.Change?
     fileprivate let moments: MomentAutomation?
     /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
@@ -408,7 +418,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, title, picture, crop, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, audio, moments, styleAuto, enhance, retouch, dependencyNames, lutDependencies
+        case styles, text, timeline, shotGrades, audio, moments, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
     public init(from decoder: Decoder) throws {
@@ -441,6 +451,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         styles = try fields.decodeIfPresent(AutomationStackChange<StyleLayerDecision>.self, forKey: .styles)
         text = try fields.decodeIfPresent(AutomationStackChange<TextOverlay>.self, forKey: .text)
         timeline = try fields.decodeIfPresent(TimelineEdits.AutomationChange.self, forKey: .timeline)
+        shotGrades = fields.contains(.shotGrades) ? try fields.decode(ShotGrades.AutomationChange.self, forKey: .shotGrades) : nil
         audio = try fields.decodeIfPresent(AudioEdits.Change.self, forKey: .audio)
         moments = fields.contains(.moments) ? try fields.decode(MomentAutomation.self, forKey: .moments) : nil
         styleAuto = try fields.decodeIfPresent(StyleAutoRequest.self, forKey: .styleAuto)
@@ -452,6 +463,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var changesAutoBias: Bool { autoBias != nil }
     fileprivate var changesRetouch: Bool { retouch != nil }
     fileprivate var usesExactTimelineTimes: Bool { timeline?.usesExactTimes == true }
+    fileprivate var changesShotGrades: Bool { shotGrades != nil }
 
     private struct RetouchChange: Codable, Sendable {
         let before: [RetouchSpot]
@@ -563,12 +575,14 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     public var requiresVideo: Bool {
-        timeline != nil || audio != nil || hasMomentOperations ||
+        timeline != nil || shotGrades != nil || audio != nil || hasMomentOperations ||
             input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true
     }
 
-    public var requiresSourceDuration: Bool { timeline?.requiresSourceDuration == true || requiresExactSourceDuration }
+    public var requiresSourceDuration: Bool {
+        timeline?.requiresSourceDuration == true || shotGrades?.requiresSourceDuration == true || requiresExactSourceDuration
+    }
     public var requiresExactSourceDuration: Bool { moments?.requiresSourceDuration == true }
     public var hasMomentOperations: Bool { moments != nil }
 
@@ -635,6 +649,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         rendering = before.rendering == after.rendering ? nil : after.rendering
         text = try .capture(before: before.textOverlays, after: after.textOverlays, fields: Self.textFields)
         timeline = after.timeline.automationChange(from: before.timeline, resetCuts: resetCuts)
+        shotGrades = ShotGrades.AutomationChange.capture(
+            before: before.shotGrades, beforeTimeline: before.timeline,
+            after: after.shotGrades, afterTimeline: after.timeline,
+            resetCuts: resetCuts
+        )
         audio = .init(before: before.audio, after: after.audio)
 
         let library = availableStyles.merging(after.layerStyles) { _, current in current }
@@ -696,7 +715,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var hasGradeOperations: Bool {
         picture != nil || crop != nil || auto != nil || changesAutoBias || input != nil || rendering != nil ||
             technical != nil || look != nil || strength != nil || styles != nil || text != nil ||
-            timeline != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
+            timeline != nil || shotGrades != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
 
     private var isEmpty: Bool { !hasGradeOperations && moments == nil }
@@ -755,6 +774,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         try retouch?.validate()
         try timeline?.validate()
+        try shotGrades?.validate()
     }
 
     fileprivate func apply(to grade: inout Grade, styles resolved: [String: ResolvedAutomationStyle],
@@ -817,7 +837,18 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             }
             grade.textOverlays = overlays
         }
-        if let timeline { try grade.timeline.applyAutomationChange(timeline, sourceDuration: sourceDuration) }
+        if let timeline {
+            let previousTimeline = grade.timeline
+            try grade.timeline.applyAutomationChange(timeline, sourceDuration: sourceDuration)
+            if timeline.resetsCuts {
+                grade.shotGrades.resetAll()
+            } else {
+                TimelineEdits.syncShotGrades(&grade.shotGrades, from: previousTimeline, to: grade.timeline)
+            }
+        }
+        if let shotGrades {
+            try shotGrades.apply(to: &grade.shotGrades, timeline: grade.timeline, sourceDuration: sourceDuration)
+        }
         audio?.apply(to: &grade.audio)
     }
 

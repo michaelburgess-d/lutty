@@ -6,16 +6,20 @@ struct WorkspaceHistory: Codable {
     private static let limit = 100
 
     enum Field: String, Codable {
-        case picture, retouch, text, styles, audio, timeline, moments
+        case picture, retouch, text, styles, audio, timeline, shotGrades, moments
 
         var scope: EditScope {
             switch self {
-            case .picture, .styles: .styles
+            case .picture, .styles, .shotGrades: .styles
             case .retouch: .picture
             case .text: .text
             case .audio: .audio
             case .timeline, .moments: .timeline
             }
+        }
+
+        func conflicts(with other: Field) -> Bool {
+            (self == .timeline && other == .shotGrades) || (self == .shotGrades && other == .timeline)
         }
 
         init?(command: String) {
@@ -26,6 +30,7 @@ struct WorkspaceHistory: Codable {
             case "style layers add", "style layers set", "style layers move", "style layers remove": self = .styles
             case "audio set", "audio preset": self = .audio
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
+            case "shots grade set", "shots grade reset": self = .shotGrades
             case "media moments add", "media moments set", "media moments remove": self = .moments
             default: return nil
             }
@@ -40,6 +45,7 @@ struct WorkspaceHistory: Codable {
             case .styles: .styles(decision.styleLayers)
             case .audio: .audio(decision.audio)
             case .timeline: .timeline(decision.timeline)
+            case .shotGrades: .shotGrades(decision.shotGrades)
             case .moments: .moments(state.moments(for: file))
             }
         }
@@ -52,9 +58,11 @@ struct WorkspaceHistory: Codable {
         case styles([StyleLayerDecision]?)
         case audio(AudioEdits?)
         case timeline(TimelineEdits?)
+        case shotGrades(ShotGrades?)
         case moments(ClipMoments)
 
-        func apply(to state: inout WorkspaceState, file: String, removeIfDefault: Bool) {
+        func apply(to state: inout WorkspaceState, file: String, removeIfDefault: Bool,
+                   companionShotGrades: ShotGrades?? = nil) {
             var decision = state.decision(file)
             switch self {
             case .picture(let picture): decision.picture = picture
@@ -62,7 +70,10 @@ struct WorkspaceHistory: Codable {
             case .text(let overlays): decision.textOverlays = overlays
             case .styles(let layers): decision.styleLayers = layers
             case .audio(let audio): decision.audio = audio
-            case .timeline(let timeline): decision.timeline = timeline
+            case .timeline(let timeline):
+                decision.timeline = timeline
+                if let companionShotGrades { decision.shotGrades = companionShotGrades }
+            case .shotGrades(let shotGrades): decision.shotGrades = shotGrades
             case .moments(let moments):
                 state.setMoments(moments, for: file)
                 return
@@ -75,11 +86,17 @@ struct WorkspaceHistory: Codable {
         }
     }
 
+    struct CompanionShotGrades: Codable, Equatable {
+        let before: ShotGrades?
+        let after: ShotGrades?
+    }
+
     struct Patch: Codable {
         var file: String
         let before: Value
         let after: Value
         let hadDecision: Bool
+        var companionShotGrades: CompanionShotGrades? = nil
     }
 
     struct Entry: Codable {
@@ -137,8 +154,17 @@ struct WorkspaceHistory: Codable {
         let patches = files.sorted().compactMap { file -> Patch? in
             let old = field.value(for: file, in: before)
             let new = field.value(for: file, in: after)
-            guard old != new else { return nil }
-            return Patch(file: file, before: old, after: new, hadDecision: before.decisions[file] != nil)
+            let companion: CompanionShotGrades?
+            if field == .timeline {
+                let oldShots = before.decision(file).shotGrades
+                let newShots = after.decision(file).shotGrades
+                companion = oldShots != newShots ? CompanionShotGrades(before: oldShots, after: newShots) : nil
+            } else {
+                companion = nil
+            }
+            guard old != new || companion != nil else { return nil }
+            return Patch(file: file, before: old, after: new, hadDecision: before.decisions[file] != nil,
+                         companionShotGrades: companion)
         }
         guard !patches.isEmpty else { return }
         var history = before.history ?? WorkspaceHistory()
@@ -180,17 +206,34 @@ struct WorkspaceHistory: Codable {
 
         var next = state
         let registered = Set(state.files)
+        let sequences = Set(entries.map(\.sequence))
         for entry in entries {
             for patch in entry.patches {
                 guard registered.contains(patch.file) else {
                     throw CLIError.failed("E_HISTORY", "An item in this edit is outside the open workspace.")
                 }
+                if direction == .undo,
+                   let later = history.applied.first(where: {
+                       $0.sequence > entry.sequence && !sequences.contains($0.sequence)
+                           && entry.field.conflicts(with: $0.field)
+                           && $0.patches.contains(where: { $0.file == patch.file })
+                   }) {
+                    throw CLIError.failed("E_HISTORY", "The saved \(later.field.scope.title) values changed after this edit.")
+                }
                 let expected = direction == .undo ? patch.after : patch.before
                 guard entry.field.value(for: patch.file, in: next) == expected else {
                     throw CLIError.failed("E_HISTORY", "The saved \(entry.field.scope.title) values changed after this edit.")
                 }
+                if let companion = patch.companionShotGrades {
+                    let expectedShots = direction == .undo ? companion.after : companion.before
+                    guard next.decision(patch.file).shotGrades == expectedShots else {
+                        throw CLIError.failed("E_HISTORY", "The saved \(EditScope.styles.title) values changed after this edit.")
+                    }
+                }
                 let value = direction == .undo ? patch.before : patch.after
-                value.apply(to: &next, file: patch.file, removeIfDefault: direction == .undo && !patch.hadDecision)
+                let companionValue: ShotGrades?? = patch.companionShotGrades.map { direction == .undo ? $0.before : $0.after }
+                value.apply(to: &next, file: patch.file, removeIfDefault: direction == .undo && !patch.hadDecision,
+                            companionShotGrades: companionValue)
             }
         }
         if let current = next.current, entries.contains(where: { entry in
@@ -212,7 +255,6 @@ struct WorkspaceHistory: Codable {
             }
         }
         if direction == .undo {
-            let sequences = Set(entries.map(\.sequence))
             history.applied.removeAll { sequences.contains($0.sequence) }
             history.undone.append(contentsOf: entries)
         } else {

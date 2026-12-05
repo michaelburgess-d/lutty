@@ -27,6 +27,7 @@ struct ExportVideoSource {
     let transfer: VideoTransfer
 
     private let retimedSegments: [TimelineSegment]?
+    private let ownerSegments: [TimelineSegment]
     private let originalVideoRange: CMTimeRange
     private let originalVideoGaps: [CMTimeRange]
     /// Keeps the prepared MKV remux in use for this export.
@@ -45,9 +46,8 @@ struct ExportVideoSource {
         let fps = nominalRate.isFinite && nominalRate > 0 ? Double(nominalRate) : 30
         let frameDuration = Self.resolvedFrameDuration(minFrameDuration: originalMinFrameDuration,
                                                        timeScale: originalScale, fps: fps)
-        let retimedSegments: [TimelineSegment]? = if useNativeRetiming {
-            try await timeline.snappedSegments(sourceDuration: originalDuration, track: originalTrack)
-        } else { nil }
+        let snappedSegments = try await timeline.snappedSegments(sourceDuration: originalDuration, track: originalTrack)
+        let retimedSegments: [TimelineSegment]? = useNativeRetiming ? snappedSegments : nil
         let asset: AVAsset = if useNativeRetiming { original } else { try await timeline.asset(from: original) }
         let duration: CMTime
         let times: CMTimeRange
@@ -88,6 +88,7 @@ struct ExportVideoSource {
         } ?? timeline.gapRanges(sourceDuration: originalDuration)
         self.prepared = prepared
         self.retimedSegments = retimedSegments
+        self.ownerSegments = snappedSegments
         self.originalVideoRange = originalTimes
         self.originalVideoGaps = if useNativeRetiming {
             try await originalTrack.load(.segments).filter(\.isEmpty).map(\.timeMapping.target).filter { !$0.isEmpty }
@@ -318,7 +319,7 @@ struct ExportVideoSource {
             }
         }
 
-        let videoBuffer = BoundedSampleQueue<(CVPixelBuffer?, CMTime)>(capacity: 2)
+        let videoBuffer = BoundedSampleQueue<(CVPixelBuffer?, CMTime, UUID?)>(capacity: 2)
         let audioBuffers = sound.map { _ in BoundedSampleQueue<CMSampleBuffer>(capacity: 8) }
         let videoWriterQueue = DispatchQueue(label: "lutty.export.video.writer", qos: .userInitiated)
         let audioWriterQueues = sound.indices.map {
@@ -337,7 +338,7 @@ struct ExportVideoSource {
             for buffer in audioBuffers { buffer.close() }
         }
 
-        let readFrame: () throws -> (CVPixelBuffer?, CMTime)?
+        let readFrame: () throws -> (CVPixelBuffer?, CMTime, UUID?)?
         if let retimedSegments {
             let cursor = try RetimedPictureCursor(segments: retimedSegments, frameDuration: retimedStep,
                                                   sourceGaps: originalVideoGaps, truncateAt: end,
@@ -345,13 +346,18 @@ struct ExportVideoSource {
                 try videoReader.next().map { RetimedPictureCursor.Sample(time: $0.time, pixels: $0.pixels) }
             }
             readFrame = {
-                try cursor.next().map { ($0.sample?.pixels, $0.editedTime) }
+                try cursor.next().map { ($0.sample?.pixels, $0.editedTime, $0.pictureOwner) }
             }
         } else {
             let frames = ExportFrames(reader: videoReader, step: frameStep, end: min(end, videoEnd), gaps: gaps,
                                       gapStep: FrameRate.matching(fps).frameDuration, frameDuration: frameDuration,
                                       discardSlivers: timelineChangesPlayback, isAborted: { pumpState.isAborted })
-            readFrame = frames.next
+            let segments = ownerSegments
+            readFrame = {
+                guard let frame = try frames.next() else { return nil }
+                let owner = frame.0 == nil ? nil : ShotFrameOwner.sectionID(at: frame.1, in: segments, mode: .stream)
+                return (frame.0, frame.1, owner)
+            }
         }
 
         try Task.checkCancellation()
@@ -368,7 +374,7 @@ struct ExportVideoSource {
             requiresSamples: true, read: readFrame, onReaderExit: videoReader.stopReading
         ) { [weak writer] sample, frameIndex in
             guard let writer else { throw CancellationError() }
-            try append(sample.0, at: sample.1, frameIndex: frameIndex, isEightBit: isEightBit,
+            try append(sample.0, at: sample.1, pictureOwner: sample.2, frameIndex: frameIndex, isEightBit: isEightBit,
                        plan: plan, grade: grade, engine: engine, picture: picture, writer: writer)
             return min(1, max(0, sample.1.seconds / end.seconds))
         }
@@ -493,8 +499,8 @@ struct ExportVideoSource {
         return overlap.isValid && overlap.duration > .zero
     }
 
-    private func append(_ pixels: CVPixelBuffer?, at time: CMTime, frameIndex: Int, isEightBit: Bool,
-                        plan: ProductionExport.Plan, grade: Grade,
+    private func append(_ pixels: CVPixelBuffer?, at time: CMTime, pictureOwner: UUID?, frameIndex: Int,
+                        isEightBit: Bool, plan: ProductionExport.Plan, grade: Grade,
                         engine: GradeEngine, picture: AVAssetWriterInputPixelBufferAdaptor,
                         writer: AVAssetWriter) throws {
         var buffer: CVPixelBuffer?
@@ -512,7 +518,8 @@ struct ExportVideoSource {
             image = CIImage(color: .black).cropped(to: bounds)
         }
         let rendered = ProductionExport.render(image, plan: plan, grade: grade, engine: engine, opaque: true,
-                                               time: time.seconds, pictureUnavailable: pixels == nil)
+                                               time: time.seconds, pictureUnavailable: pixels == nil,
+                                               pictureOwner: pixels == nil ? nil : pictureOwner)
         let quantized: CIImage
         switch plan.dynamicRange {
         case .hlg:

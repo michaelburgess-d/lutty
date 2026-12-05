@@ -31,7 +31,9 @@ public struct EditHistoryChange: Sendable {
 
     /// Describes a direct edit. Compound commands can supply their own scope and label.
     public var inferredScope: EditScope? {
-        var scopes = Set(changedFields.map(\.scope))
+        let fields = changedFields
+        if fields == [.shotGrades, .timeline] { return .timeline }
+        var scopes = Set(fields.map(\.scope))
         if beforeMoments != afterMoments { scopes.insert(.timeline) }
         guard !scopes.isEmpty else { return nil }
         return scopes.count == 1 ? scopes.first : .media
@@ -41,9 +43,10 @@ public struct EditHistoryChange: Sendable {
         let fields = changedFields
         if beforeMoments != afterMoments {
             if fields.isEmpty { return "Edit Moments" }
-            return fields == [.timeline] ? "Edit Timeline" : "Edit Media"
+            return fields == [.timeline] || fields == [.shotGrades, .timeline] ? "Edit Timeline" : "Edit Media"
         }
         if fields == [.auto, .autoBias] { return "Change Auto" }
+        if fields == [.shotGrades, .timeline] { return "Edit Timeline" }
         guard fields.count == 1, let field = fields.first else { return "Edit Media" }
         switch field {
         case .input:
@@ -57,6 +60,7 @@ public struct EditHistoryChange: Sendable {
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
         case .picture: return "Adjust Style Controls"
+        case .shotGrades: return "Adjust Shot Picture"
         case .retouch:
             if before.retouch.count < after.retouch.count { return "Add Retouch Spot" }
             if before.retouch.count > after.retouch.count { return "Remove Retouch Spot" }
@@ -373,8 +377,8 @@ private struct MediaPatch: Sendable {
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
-                    (ours.field == .timeline && theirs.changesTimedText) ||
-                    (theirs.field == .timeline && ours.changesTimedText)
+                    (ours.field == .timeline && (theirs.changesTimedText || theirs.field == .shotGrades)) ||
+                    (theirs.field == .timeline && (ours.changesTimedText || ours.field == .shotGrades))
             }
         }
     }
@@ -407,12 +411,12 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, styles, picture, retouch, crop, text, timeline, audio
+    case input, auto, autoBias, styles, picture, shotGrades, retouch, crop, text, timeline, audio
 
     var scope: EditScope {
         switch self {
         // Style Controls (the tone and colour sliders) live on the Styles tab; crop and geometry stay on Picture.
-        case .input, .auto, .autoBias, .styles, .picture: .styles
+        case .input, .auto, .autoBias, .styles, .picture, .shotGrades: .styles
         case .crop, .retouch: .picture
         case .text: .text
         case .timeline: .timeline
@@ -427,6 +431,7 @@ private enum Field: CaseIterable, Sendable {
         case .autoBias: return .autoBias(grade.autoBias)
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
+        case .shotGrades: return .shotGrades(grade.shotGrades)
         case .retouch: return .retouch(grade.retouch)
         case .crop: return .crop(grade.crop, grade.cropRectangle, grade.customCropRatio, grade.cropVariants, grade.geometry.normalized)
         case .text: return .text(grade.textOverlays)
@@ -445,6 +450,7 @@ private enum Value: Sendable, Equatable {
     case autoBias(AutoBias?)
     case styles(Cube?, String?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
+    case shotGrades(ShotGrades)
     case retouch([RetouchSpot])
     case crop(FrameCrop, CGRect?, Double?, [String: CGRect], PictureGeometry)
     case text([TextOverlay])
@@ -466,6 +472,7 @@ private enum Value: Sendable, Equatable {
         case let (.autoBias(a), .autoBias(b)): a == b
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
+        case let (.shotGrades(a), .shotGrades(b)): a == b
         case let (.retouch(a), .retouch(b)): a == b
         case let (.crop(a, x, r, v, i), .crop(b, y, s, w, j)): a == b && x == y && r == s && v == w && i == j
         case let (.text(a), .text(b)): a == b
@@ -495,6 +502,7 @@ private enum Value: Sendable, Equatable {
             grade.strength = strength
             grade.styleLayers = layers
         case .picture(let picture): grade.picture = picture
+        case .shotGrades(let shotGrades): grade.shotGrades = shotGrades
         case .retouch(let spots): grade.retouch = spots
         case .crop(let crop, let rectangle, let customRatio, let variants, let geometry):
             grade.crop = crop

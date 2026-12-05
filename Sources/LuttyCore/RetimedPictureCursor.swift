@@ -17,6 +17,8 @@ final class RetimedPictureCursor {
         /// The selected original picture. Nil means black.
         let sample: Sample?
         let sectionID: UUID
+        /// Owning source section for the displayed picture, or nil when no picture is shown.
+        var pictureOwner: UUID? { sample == nil ? nil : sectionID }
     }
 
     private let segments: [TimelineSegment]

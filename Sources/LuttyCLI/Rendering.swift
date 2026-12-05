@@ -16,6 +16,8 @@ struct Render {
         let image: CIImage
         let time: Double?
         var isGap = false
+        /// Owning timeline `Section.id` for per-shot Picture overrides, or nil for stills/gaps/unowned frames.
+        var pictureOwner: UUID?
         /// For a still, the input it was developed for, which its rendering must use.
         var stillInput: InputProfile?
     }
@@ -27,9 +29,9 @@ struct Render {
         }
         guard MediaFiles.isMedia(source) else { throw CLIError.failed("E_MEDIA", "Unsupported source file.") }
         if GradeEngine.isVideo(source) {
-            if grade.timeline.changesPlayback {
-                let frame = try await engine.editedVideoFrame(from: source, at: time ?? 0, with: grade)
-                return Frame(image: frame.image, time: frame.time, isGap: frame.isGap)
+            if grade.timeline.changesPlayback || !grade.shotGrades.isEmpty {
+                let frame = try await engine.editedVideoFrameWithOwner(from: source, at: time ?? 0, with: grade)
+                return Frame(image: frame.image, time: frame.time, isGap: frame.isGap, pictureOwner: frame.pictureOwner)
             }
             if let time {
                 if scrub {
@@ -60,7 +62,9 @@ struct Render {
             result.geometry = grade.geometry
             result.textOverlays = grade.textOverlays
         }
-        return engine.render(frame.image, with: result, at: frame.time, includeText: includeText)
+        return engine.render(frame.image, with: result, at: frame.time,
+                             includeText: includeText,
+                             pictureOwner: frame.isGap ? nil : frame.pictureOwner)
     }
 
     @discardableResult

@@ -73,14 +73,24 @@ public actor VideoFrameTimeline {
     }
 
     public func frame(at seconds: Double, input: InputProfile, longEdge: Int = .max) async throws -> VideoPreviewFrame {
+        let decoded = try frameWithTimestamp(at: seconds, input: input, longEdge: longEdge)
+        return VideoPreviewFrame(image: decoded.image, time: decoded.time.seconds)
+    }
+
+    package func frameWithTimestamp(at seconds: Double, input: InputProfile,
+                                    longEdge: Int = .max) throws -> (image: CIImage, time: CMTime) {
         let time = try sampleTime(from: seconds, by: 0)
-        return try decodeFrame(at: time, input: input, longEdge: longEdge)
+        return try decodeFrameWithTimestamp(at: time, input: input, longEdge: longEdge)
+    }
+
+    package func snappedSegments(for timeline: TimelineEdits) async throws -> [TimelineSegment] {
+        // AVURLAsset tracks are read-only. The resolver loads metadata and creates its own sample cursors.
+        nonisolated(unsafe) let videoTrack = track
+        return try await timeline.snappedSegments(sourceDuration: durationTime, track: videoTrack)
     }
 
     package func retimedSegments(for timeline: TimelineEdits) async throws -> [TimelineSegment] {
-        // AVURLAsset tracks are read-only. The resolver loads metadata and creates its own sample cursors.
-        nonisolated(unsafe) let videoTrack = track
-        let segments = try await timeline.snappedSegments(sourceDuration: durationTime, track: videoTrack)
+        let segments = try await snappedSegments(for: timeline)
         guard let end = segments.last?.endTime, end > .zero, !end.hasBeenRounded else {
             throw LuttyError.message("The video has no exact retimed duration.")
         }
@@ -100,6 +110,12 @@ public actor VideoFrameTimeline {
 
     package func retimedFrame(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
                               longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool) {
+        let frame = try retimedFrameWithOwner(at: seconds, segments: segments, input: input, longEdge: longEdge)
+        return (frame.image, frame.time, frame.isGap)
+    }
+
+    package func retimedFrameWithOwner(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
+                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
         guard let end = segments.last?.endTime,
               let tick = retimedTime(from: seconds, by: 0, end: end),
               let segment = TimelineSegment.containing(tick, in: segments) else {
@@ -107,9 +123,9 @@ public actor VideoFrameTimeline {
         }
         let black = CIImage(color: .black).cropped(to: geometry.bounds)
         guard !segment.isGap, let sample = try displayedSample(at: segment.sourceTime(at: tick)),
-              sample >= segment.sourceStartTime else { return (black, tick.seconds, true) }
-        let frame = try decodeFrame(at: sample, input: input, longEdge: longEdge)
-        return (frame.image, tick.seconds, false)
+              sample >= segment.sourceStartTime else { return (black, tick.seconds, true, nil) }
+        let frame = try decodeFrameWithTimestamp(at: sample, input: input, longEdge: longEdge)
+        return (frame.image, tick.seconds, false, segment.sectionID)
     }
 
     func displayedSample(at source: CMTime) throws -> CMTime? {
@@ -188,8 +204,8 @@ public actor VideoFrameTimeline {
         return range.containsTime(cursor.presentationTimeStamp) ? cursor : nil
     }
 
-    private func decodeFrame(at time: CMTime, input: InputProfile, longEdge: Int) throws
-        -> VideoPreviewFrame {
+    private func decodeFrameWithTimestamp(at time: CMTime, input: InputProfile, longEdge: Int) throws
+        -> (image: CIImage, time: CMTime) {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: pixelSettings)
         output.alwaysCopiesSampleData = false
@@ -207,8 +223,7 @@ public actor VideoFrameTimeline {
         }
         try Task.checkCancellation()
         let image = geometry.present(pixels, using: Self.engine, input: input)
-        return VideoPreviewFrame(image: PreviewMedia.scaled(image, longEdge: longEdge),
-                                 time: sample.presentationTimeStamp.seconds)
+        return (PreviewMedia.scaled(image, longEdge: longEdge), sample.presentationTimeStamp)
     }
 
     private static let engine = GradeEngine()

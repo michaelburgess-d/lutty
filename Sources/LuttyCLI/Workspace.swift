@@ -22,6 +22,7 @@ struct Decision: Codable, Equatable {
     var styleLayers: [StyleLayerDecision]?
     var textOverlays: [TextOverlay]?
     var timeline: TimelineEdits?
+    var shotGrades: ShotGrades?
     var moments: ClipMoments?
     var audio: AudioEdits?
 
@@ -80,6 +81,7 @@ struct Decision: Codable, Equatable {
         }
         grade.textOverlays = textOverlays ?? []
         grade.timeline = timeline ?? TimelineEdits()
+        grade.shotGrades = shotGrades ?? ShotGrades()
         grade.audio = audio ?? AudioEdits()
         return grade
     }
