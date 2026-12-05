@@ -249,6 +249,8 @@ Owner decisions on 2026-12-04, in two rounds:
 - The fast tier passed 908 tests.
 - `Scripts/test_cli.py --suite full` passed 142 scenarios, including `custom_layout`, `media_preview_layout` and `one_press_enhance`.
 
+**Follow-up.** The owner's 2026-12-05 feedback on this pass is planned in [plan 57](Plans/57-sections-reset-and-layout-fixes.md): sections and Collapse All everywhere, Reset UI, centring the picture when the tray is hidden, a steady and smaller rail, the status line split, and full screen reaching the top.
+
 **Needs hands-on checks** (the GUI was not launched):
 - **Header.**
   - Proportions and art strength on every tab, in both themes.
