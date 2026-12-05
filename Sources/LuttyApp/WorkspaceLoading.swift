@@ -116,6 +116,9 @@ extension Workspace {
             if inspectorSteps { layout.setShown(true, .inspector) }
             if kinds.contains(.split) { layout.setShown(true, .lanes) }
         }
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+            batchExportMode = .files
+        }
         if kinds.contains(.record) {
             // The Record step needs the Record button, and its steps must not join a saved workflow left open.
             pauseWorkflowRecording()

@@ -80,4 +80,44 @@ enum ExportRunner {
             return .failure(error)
         }
     }
+
+    struct StagedSplitOutput: Sendable {
+        let output: Output
+        let staged: ProductionExport.StagedCarouselSplit
+    }
+
+    static func stageCarouselSplit(for job: WorkspaceState.Job, outputs: [URL],
+                                   in staging: ExportStaging) async -> Result<StagedSplitOutput, Error> {
+        do {
+            guard let recipe = job.recipe else { throw CLIError.failed("E_EXPORT", "This job has no export recipe.") }
+            let source = URL(fileURLWithPath: job.file)
+            var grade = try recipe.decision.grade(library: (recipe.library ?? []).map { URL(fileURLWithPath: $0) })
+            grade.textTokenContext = recipe.tokenContext
+            let staged = try await ProductionExport.stageCarouselSplit(
+                source: source,
+                grade: grade,
+                destinations: outputs,
+                in: staging,
+                preset: recipe.preset,
+                aspect: recipe.aspect,
+                includeLocation: recipe.location == "include",
+                settings: recipe.settings
+            )
+            guard let first = staged.slides.first else {
+                throw CLIError.failed("E_EXPORT", "Carousel split produced no slides.")
+            }
+            var metadata = [
+                "locationPolicy": recipe.location,
+                "actualBytes": String(staged.totalBytes),
+                "primaryBytes": String(first.bytes),
+                "slideCount": String(staged.slides.count),
+            ]
+            if !staged.warnings.isEmpty {
+                metadata["warnings"] = staged.warnings.joined(separator: "\n")
+            }
+            return .success(StagedSplitOutput(output: Output(metadata: metadata, identity: first.identity), staged: staged))
+        } catch {
+            return .failure(error)
+        }
+    }
 }

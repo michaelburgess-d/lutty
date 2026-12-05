@@ -64,6 +64,7 @@ extension Workspace {
               pointSize.width > 0, pointSize.height > 0,
               selection != nil else { return nil }
         let drawable = viewerMetrics.resolvedDrawableSize(for: pointSize, displayScale: displayScale)
+        if page == .export, isCarouselSplitActive || exportPreviewPlan?.carouselSplit != nil { return nil }
         if page == .export, let plan = exportPreviewPlan {
             guard let fit = PictureFit(
                 extent: CGRect(x: 0, y: 0, width: plan.width, height: plan.height),

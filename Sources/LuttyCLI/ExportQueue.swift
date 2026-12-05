@@ -28,6 +28,11 @@ enum ExportQueue {
         }
         try recover(workspace)
         while let job = try claim(workspace, lease: lease) {
+            if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
+                try await runCarouselSplitJob(job, outputs: splitPaths.map { URL(fileURLWithPath: $0) },
+                                              workspace: workspace)
+                continue
+            }
             let destination = URL(fileURLWithPath: job.output)
             let staging: ExportStaging
             do {
@@ -77,6 +82,32 @@ enum ExportQueue {
             state.jobs[index].status = "failed"
             state.jobs[index].error = "Export worker stopped before it finished. Retry this job."
             guard job.status == "publishing" else { continue }
+            if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
+                let primary = URL(fileURLWithPath: job.publicationDestination ?? splitPaths[0])
+                let splitURLs = splitPaths.map { URL(fileURLWithPath: $0) }
+                let primaryBytes = job.metadata?["primaryBytes"].flatMap { Int64($0) }
+                let allPresent = splitURLs.allSatisfy { UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }
+                if let identity = job.stagedIdentity,
+                   ExportPublication.matches(identity, at: primary, size: primaryBytes),
+                   allPresent {
+                    state.jobs[index].status = "done"
+                    state.jobs[index].error = nil
+                    clearSpacePause(for: job, in: &state, at: index)
+                    continue
+                }
+                let present = splitURLs.filter {
+                    switch UnifyDestination.check($0) {
+                    case .missing: false
+                    default: true
+                    }
+                }
+                if !present.isEmpty {
+                    let listed = present.map(\.path).joined(separator: ", ")
+                    state.jobs[index].error = "Export worker stopped during carousel split publication. "
+                        + "The split outputs could not be confirmed (found: \(listed)). Check before retrying."
+                }
+                continue
+            }
             let destination = URL(fileURLWithPath: job.publicationDestination ?? job.output)
             let bytes = job.metadata?["actualBytes"].flatMap { Int64($0) }
             if let identity = job.stagedIdentity, ExportPublication.matches(identity, at: destination, size: bytes) {
@@ -121,6 +152,88 @@ enum ExportQueue {
             }
             return result
         }
+    }
+
+    private static func runCarouselSplitJob(_ job: WorkspaceState.Job, outputs: [URL],
+                                            workspace: String) async throws {
+        let primary = outputs[0]
+        let staging: ExportStaging
+        do {
+            staging = try ExportStaging(beside: primary, prefix: ".lutty-job-")
+        } catch {
+            _ = try beginPublication(job, result: .failure(error), to: primary,
+                                     writing: ExportFailure.Storage(destination: primary).scratchParent,
+                                     workspace: workspace)
+            return
+        }
+        defer { staging.finish() }
+        let stagedResult: Result<ExportRunner.StagedSplitOutput, Error> = await withTaskGroup(of: Result<ExportRunner.StagedSplitOutput, Error>.self) { tasks in
+            tasks.addTask { await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging) }
+            tasks.addTask {
+                var observer = WorkspaceObserver()
+                while !Task.isCancelled {
+                    do {
+                        if let state = try observer.changedState(workspace),
+                           state.jobs.first(where: { $0.id == job.id })?.status != "rendering" { break }
+                        try await Task.sleep(for: .milliseconds(180))
+                    } catch is CancellationError { break }
+                    catch { return .failure(error) }
+                }
+                return .failure(CancellationError())
+            }
+            let first = await tasks.next() ?? .failure(CancellationError())
+            tasks.cancelAll()
+            if case .failure = first,
+               case let .failure(error)? = await tasks.next(), ExportFailure.isDiskFull(error) {
+                return .failure(error)
+            }
+            return first
+        }
+        let outputResult = stagedResult.map(\.output)
+        let stagedPrimary = (try? stagedResult.get())?.staged.slides.first?.stagedURL ?? staging.url
+        guard let output = try beginPublication(job, result: outputResult, to: primary,
+                                                writing: stagedPrimary, workspace: workspace),
+              case let .success(stagedSplit) = stagedResult
+        else { return }
+        let publication = Result {
+            try ProductionExport.publishCarouselSplit(staged: stagedSplit.staged, to: outputs)
+        }
+        try finishCarouselSplitPublication(job, output: output, publication: publication,
+                                           outputs: outputs, workspace: workspace)
+    }
+
+    private static func finishCarouselSplitPublication(
+        _ job: WorkspaceState.Job,
+        output: ExportRunner.Output,
+        publication: Result<ProductionExport.PublishedCarouselSplit, Error>,
+        outputs: [URL],
+        workspace: String
+    ) throws {
+        let primary = outputs[0]
+        let lock = try WorkspaceLock(workspace)
+        var state = try lock.load()
+        guard let index = state.jobs.firstIndex(where: { $0.id == job.id && $0.status == "publishing" }),
+              state.jobs[index].stagedIdentity == ExportPublication.receipt(for: output.identity),
+              state.jobs[index].publicationDestination == primary.path else { return }
+        switch publication {
+        case let .success(published):
+            if let firstSlide = published.slides.first {
+                let receipt = ExportPublication.receipt(for: firstSlide.identity)
+                let allPresent = outputs.allSatisfy { UnifyObservedFile.regularFile(at: $0).map { $0.size > 0 } ?? false }
+                if allPresent, ExportPublication.matches(receipt, at: primary) {
+                    state.jobs[index].stagedIdentity = receipt
+                    state.jobs[index].status = "done"
+                    clearSpacePause(for: job, in: &state, at: index)
+                } else {
+                    fail(at: index, in: &state, error: ExportPublication.error(ESTALE, at: primary), writing: primary)
+                }
+            } else {
+                fail(at: index, in: &state, error: CLIError.failed("E_EXPORT", "Carousel split produced no slides."), writing: primary)
+            }
+        case let .failure(error):
+            fail(at: index, in: &state, error: error, writing: primary)
+        }
+        try lock.save(state)
     }
 
     private static func beginPublication(_ job: WorkspaceState.Job, result: Result<ExportRunner.Output, Error>,
@@ -335,9 +448,19 @@ enum ExportQueue {
         retried.metadata = nil
         retried.stagedIdentity = nil
         retried.publicationDestination = nil
-        let original = URL(fileURLWithPath: job.output)
         var names = ExportNames(jobs: state.jobs)
-        retried.output = names.allocate(original).path
+        if let splitPaths = job.carouselSplitOutputs, !splitPaths.isEmpty {
+            let folder = URL(fileURLWithPath: splitPaths[0]).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let allocated = splitPaths.map { path in
+                names.allocate(URL(fileURLWithPath: path)).path
+            }
+            retried.carouselSplitOutputs = allocated
+            retried.output = allocated[0]
+        } else {
+            let original = URL(fileURLWithPath: job.output)
+            retried.output = names.allocate(original).path
+        }
         // Other jobs that use these volumes stay waiting until the retry verifies writes there.
         let storage = ExportFailure.Storage(destination: URL(fileURLWithPath: retried.output))
         let volumes = storage.pauses(in: state.pausedExportVolumes ?? [])
@@ -351,6 +474,12 @@ enum ExportQueue {
 extension ExportNames {
     init(jobs: [WorkspaceState.Job]) {
         let active = jobs.filter { ["waiting", "rendering", "cancelling", "publishing"].contains($0.status) }
-        self.init(reserving: active.map { URL(fileURLWithPath: $0.output) })
+        let urls = active.flatMap { job -> [URL] in
+            if let split = job.carouselSplitOutputs, !split.isEmpty {
+                return split.map { URL(fileURLWithPath: $0) }
+            }
+            return [URL(fileURLWithPath: job.output)]
+        }
+        self.init(reserving: urls)
     }
 }

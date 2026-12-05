@@ -263,6 +263,7 @@ struct LuttyCLI {
             id == "audio profile" || id == "grade match show" || id == "export preflight" ||
             id == "media cull analyze" || id == "media cull list" || id == "media cull groups" ||
             (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick",
+              "export split",
               "grade match apply", "grade match set", "grade match remove",
               "media cull auto-pick", "media cull reject-flagged"].contains(id) && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
@@ -277,6 +278,10 @@ struct LuttyCLI {
             throw CLIError.usage("Choose one of --files-from, --file, or --scope.")
         }
         let manifest = try source.map(BatchInput.paths(from:)) ?? file.map { [WorkspaceState.path($0)] }
+        if id == "export carousel", command["dry-run"] != nil {
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
+            return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
+        }
         if id == "media info" || id == "export plan" || id == "automation preview" ||
             id == "view layout" || id == "audio waveform" ||
             (batchExport && command["dry-run"] != nil) {
@@ -321,7 +326,8 @@ struct LuttyCLI {
             result = output
         }
         if id == "export retry" { try ExportQueue.kick(path) }
-        if id == "export run" || id == "export quick" || batchExport, command["dry-run"] == nil, let response = result as? [String: Any],
+        if id == "export run" || id == "export quick" || id == "export split" || id == "export carousel" || batchExport,
+           command["dry-run"] == nil, let response = result as? [String: Any],
            let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }), !ids.isEmpty {
             try ExportQueue.kick(path)
             if command["enqueue"] == nil {

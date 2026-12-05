@@ -359,57 +359,93 @@ struct BatchPanel: View {
     // MARK: Export
 
     @ViewBuilder private var exportSection: some View {
-        // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
-        LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in
-                        workspace.batchTarget = target
-                        tutorials.perform(.batchPreset(target))
-                    }),
-                    choices: ExportTarget.allCases.map { .init($0, $0.title) })
-            .tutorialTarget(expectedTarget { if case .batchPreset = $0 { true } else { false } })
-        if workspace.batchTarget == .custom {
-            let selected = workspace.batchSelection
-            CustomExportControls(settings: $workspace.batchCustomExport,
-                                 showsStill: selected.isEmpty || selected.contains(where: GradeEngine.isStill),
-                                 showsVideo: selected.isEmpty || selected.contains(where: GradeEngine.isVideo))
-        }
-        let incompatible = workspace.exportMediaIncompatibleCount(for: workspace.batchTarget, in: targets)
-        if count > 0, incompatible > 0 {
-            Label(
-                incompatible == count
-                    ? "All \(count) selected \(count == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped."
-                    : "\(incompatible) of \(count) selected \(incompatible == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped.",
-                systemImage: "exclamationmark.triangle"
+        LuttyPicker("Mode", selection: $workspace.batchExportMode,
+                    choices: [.init(.files, "Files"), .init(.carousel, "Carousel")])
+        if workspace.batchExportMode == .carousel {
+            let previewPlan = CarouselBatchPlan.resolve(
+                sources: targets,
+                directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
+                options: workspace.batchCarouselOptions
             )
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(.orange)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        note("Each selected file exports with the edits it has now to an export-batch folder beside its source. "
-             + "Nothing is added at export time, so apply edits first.")
-        let allIncompatible = count > 0 && incompatible == count
-        let exportDetail: String = if count == 0 {
-            "Select files to export."
-        } else if allIncompatible {
-            "None of the selected files are compatible with \(workspace.batchTarget.title)."
-        } else {
-            "Queue every selected file for export, including files hidden by filters."
-        }
-        HStack(spacing: 8) {
-            LuttyIconButton(title: count == 0 ? "Export" : "Export \(count)", systemImage: "square.and.arrow.up",
-                            detail: exportDetail,
-                            shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
-                .disabled(count == 0 || allIncompatible)
-                .accessibilityIdentifier("lutty.batch.export")
-                .tutorialTarget(.batchExport)
-            if !workspace.exportJobs.isEmpty {
-                // Not Paste Special's clipboard list, which sits just above in Copied Edits.
-                LuttyIconButton(title: "Export Queue", systemImage: "tray.full",
-                                detail: "Open the Export tab to follow the queued exports.",
-                                showsTitle: true) {
-                    workspace.page = .export
+            BatchCarouselExportControls(workspace: workspace, targets: targets, plan: previewPlan)
+            let eligible = previewPlan.slides.count
+            let exportTitle = eligible == 0 ? "Export Carousel" : "Export \(eligible) \(eligible == 1 ? "Slide" : "Slides")"
+            let exportDetail: String = if count == 0 {
+                "Select files to export as a carousel."
+            } else if eligible == 0 {
+                "None of the selected files are compatible with \(workspace.batchCarouselOptions.frame.title)."
+            } else {
+                "Export \(eligible) ordered carousel \(eligible == 1 ? "slide" : "slides") into one numbered subfolder."
+            }
+            HStack(spacing: 8) {
+                LuttyIconButton(title: exportTitle, systemImage: "square.and.arrow.up",
+                                detail: exportDetail,
+                                shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
+                    .disabled(count == 0 || eligible == 0)
+                    .accessibilityIdentifier("lutty.batch.export")
+                    .tutorialTarget(.batchExport)
+                if !workspace.exportJobs.isEmpty {
+                    LuttyIconButton(title: "Export Queue", systemImage: "tray.full",
+                                    detail: "Open the Export tab to follow the queued exports.",
+                                    showsTitle: true) {
+                        workspace.page = .export
+                    }
                 }
             }
+            if count == 0 { note("Select files to export.") }
+        } else {
+            // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
+            LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in
+                            workspace.batchTarget = target
+                            tutorials.perform(.batchPreset(target))
+                        }),
+                        choices: ExportTarget.allCases.map { .init($0, $0.title) })
+                .tutorialTarget(expectedTarget { if case .batchPreset = $0 { true } else { false } })
+            if workspace.batchTarget == .custom {
+                let selected = workspace.batchSelection
+                CustomExportControls(settings: $workspace.batchCustomExport,
+                                     showsStill: selected.isEmpty || selected.contains(where: GradeEngine.isStill),
+                                     showsVideo: selected.isEmpty || selected.contains(where: GradeEngine.isVideo))
+            }
+            let incompatible = workspace.exportMediaIncompatibleCount(for: workspace.batchTarget, in: targets)
+            if count > 0, incompatible > 0 {
+                Label(
+                    incompatible == count
+                        ? "All \(count) selected \(count == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped."
+                        : "\(incompatible) of \(count) selected \(incompatible == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            note("Each selected file exports with the edits it has now to an export-batch folder beside its source. "
+                 + "Nothing is added at export time, so apply edits first.")
+            let allIncompatible = count > 0 && incompatible == count
+            let exportDetail: String = if count == 0 {
+                "Select files to export."
+            } else if allIncompatible {
+                "None of the selected files are compatible with \(workspace.batchTarget.title)."
+            } else {
+                "Queue every selected file for export, including files hidden by filters."
+            }
+            HStack(spacing: 8) {
+                LuttyIconButton(title: count == 0 ? "Export" : "Export \(count)", systemImage: "square.and.arrow.up",
+                                detail: exportDetail,
+                                shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
+                    .disabled(count == 0 || allIncompatible)
+                    .accessibilityIdentifier("lutty.batch.export")
+                    .tutorialTarget(.batchExport)
+                if !workspace.exportJobs.isEmpty {
+                    // Not Paste Special's clipboard list, which sits just above in Copied Edits.
+                    LuttyIconButton(title: "Export Queue", systemImage: "tray.full",
+                                    detail: "Open the Export tab to follow the queued exports.",
+                                    showsTitle: true) {
+                        workspace.page = .export
+                    }
+                }
+            }
+            if count == 0 { note("Select files to export.") }
         }
-        if count == 0 { note("Select files to export.") }
     }
 }

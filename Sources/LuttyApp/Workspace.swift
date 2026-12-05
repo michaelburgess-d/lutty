@@ -343,6 +343,7 @@ final class Workspace: ObservableObject {
                 shotSelectionChanged()
                 shotMatchSelectionChanged()
                 quickLookOriginalSelectionChanged()
+                carouselSplitFocusSlide = nil
             }
         }
     }
@@ -647,6 +648,7 @@ final class Workspace: ObservableObject {
         Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }
     }
     @Published var exportPreviewPlan: ProductionExport.Plan?
+    var exportPreviewSource: URL?
     let previewEngine = GradeEngine()
     var frameRevision = 0
     struct AutoAnalysisKey: Hashable {
@@ -903,6 +905,17 @@ final class Workspace: ObservableObject {
     var batchWorkflowWatch: AnyCancellable?
     @Published var batchTarget = ExportTarget.custom
     @Published var batchCustomExport = CustomExportSettings()
+    @Published var batchExportMode = BatchExportMode.files
+    @Published var batchCarouselOptions = CarouselBatchOptions()
+    @Published var carouselSplitSlides = 0 {
+        didSet {
+            if oldValue != carouselSplitSlides {
+                carouselSplitFocusSlide = nil
+            }
+        }
+    }
+    @Published var carouselSplitAlignment = 0.0
+    @Published var carouselSplitFocusSlide: Int? = nil
     @Published var exportScope = AppExportScope.current
     @Published var exportLocation = false
     @Published var highDefCodec = "prores"

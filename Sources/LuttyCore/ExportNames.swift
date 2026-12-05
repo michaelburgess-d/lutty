@@ -56,4 +56,38 @@ public struct ExportNames {
             }
         }
     }
+
+    /// Zero-padded prefix for ordered carousel outputs (`01_`, `02_`, …, or 3+ digits when `total >= 100`).
+    public static func numberedPrefix(index: Int, total: Int) -> String {
+        let clampedIndex = max(1, index)
+        let width = max(2, String(max(clampedIndex, total)).count)
+        return String(format: "%0\(width)d_", locale: Locale(identifier: "en_US_POSIX"), clampedIndex)
+    }
+
+    /// Allocates a collision-safe numbered filename (`01_<stem>.<ext>`, `02_<stem>.<ext>`, …) inside `directory`.
+    public mutating func allocateNumbered(in directory: URL, index: Int, total: Int, stem: String, ext: String) -> URL {
+        let prefix = Self.numberedPrefix(index: index, total: total)
+        return allocate(directory.appending(path: "\(prefix)\(stem).\(ext)"))
+    }
+
+    /// Allocates a unique non-existing directory URL (`foo`, `foo-1`, `foo-2`, …), preserving case-insensitive and
+    /// filesystem collision safety.
+    public mutating func allocateDirectory(_ original: URL) -> URL {
+        let normalized = URL(fileURLWithPath: original.standardizedFileURL.path, isDirectory: false)
+        let baseKey = key(for: normalized)
+        var suffix = nextSuffix[baseKey] ?? 0
+        let parent = normalized.deletingLastPathComponent()
+        let name = normalized.lastPathComponent
+        while true {
+            let candidate = suffix == 0 ? normalized : parent.appending(path: "\(name)-\(suffix)")
+            let candidateKey = suffix == 0 ? baseKey : key(for: candidate)
+            suffix += 1
+            var info = stat()
+            if !reserved.contains(candidateKey), lstat(candidate.path, &info) != 0 {
+                reserved.insert(candidateKey)
+                nextSuffix[baseKey] = suffix
+                return URL(fileURLWithPath: candidate.path, isDirectory: true)
+            }
+        }
+    }
 }

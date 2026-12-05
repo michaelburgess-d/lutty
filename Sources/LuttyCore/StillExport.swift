@@ -5,8 +5,36 @@ import ImageIO
 import UniformTypeIdentifiers
 
 extension ProductionExport {
-    static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
-                           grade: Grade, engine: GradeEngine, includeLocation: Bool) throws {
+    package struct StagedCarouselSlide: Sendable {
+        package let stagedURL: URL
+        package let identity: UnifyFileIdentity
+        package let bytes: Int64
+    }
+
+    package struct StagedCarouselSplit: Sendable {
+        package let slides: [StagedCarouselSlide]
+        package let split: CarouselSplitPlan
+        package let warnings: [String]
+        package var totalBytes: Int64 { slides.reduce(Int64(0)) { $0 + $1.bytes } }
+        package var primaryIdentity: UnifyFileIdentity { slides[0].identity }
+    }
+
+    package struct PublishedCarouselSlide: Sendable {
+        package let destination: URL
+        package let identity: UnifyFileIdentity
+        package let bytes: Int64
+    }
+
+    package struct PublishedCarouselSplit: Sendable {
+        package let slides: [PublishedCarouselSlide]
+        package let split: CarouselSplitPlan
+        package let warnings: [String]
+    }
+
+    /// Renders a still through `renderPreview`, applies the viewing transform, gamut mapping, and 8-bit TPDF
+    /// dithering once across the full frame, and materializes a `CGImage`.
+    package static func renderQuantizedStill(_ image: CIImage, plan: Plan, grade: Grade,
+                                             engine: GradeEngine) throws -> CGImage {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
@@ -18,9 +46,18 @@ extension ProductionExport {
         let quantized = sixteenBit ? mapped : ExportDither.apply8Bit(mapped, in: space.cgColorSpace, seed: 0)
         guard let picture = engine.context.createCGImage(quantized, from: quantized.extent,
                                                          format: sixteenBit ? .RGBA16 : .RGBA8,
-                                                         colorSpace: space.cgColorSpace),
-              let encoder = CGImageDestinationCreateWithURL(destination as CFURL,
-                  format.type.identifier as CFString, 1, nil) else {
+                                                         colorSpace: space.cgColorSpace) else {
+            throw LuttyError.message("Could not create the export image.")
+        }
+        return picture
+    }
+
+    static func encodeStillImage(_ picture: CGImage, from source: URL, to destination: URL,
+                                 width: Int, height: Int, format: MediaFormats.StillFormat,
+                                 colorSpace: StillColorSpace, jpegQuality: Double?,
+                                 grade: Grade, includeLocation: Bool) throws {
+        guard let encoder = CGImageDestinationCreateWithURL(destination as CFURL,
+                                                            format.type.identifier as CFString, 1, nil) else {
             throw LuttyError.message("Could not create the export image.")
         }
 
@@ -29,11 +66,11 @@ extension ProductionExport {
         var metadata: [String: Any] = [kCGImagePropertyOrientation as String: 1]
         let exifKey = kCGImagePropertyExifDictionary as String
         if var exif = input[exifKey] as? [String: Any] {
-            exif[kCGImagePropertyExifPixelXDimension as String] = plan.width
-            exif[kCGImagePropertyExifPixelYDimension as String] = plan.height
+            exif[kCGImagePropertyExifPixelXDimension as String] = width
+            exif[kCGImagePropertyExifPixelYDimension as String] = height
             exif[kCGImagePropertyExifMakerNote as String] = nil
             // EXIF 1 is sRGB; 0xFFFF (uncalibrated) defers to the embedded Display P3 profile.
-            exif[kCGImagePropertyExifColorSpace as String] = space == .sRGB ? 1 : 0xFFFF
+            exif[kCGImagePropertyExifColorSpace as String] = colorSpace == .sRGB ? 1 : 0xFFFF
             metadata[exifKey] = exif
         }
         if includeLocation {
@@ -48,7 +85,7 @@ extension ProductionExport {
         if format == .tiff {
             tiffProperties[kCGImagePropertyTIFFCompression as String] = 8
         } else if format == .jpeg {
-            metadata[kCGImageDestinationLossyCompressionQuality as String] = plan.jpegQuality
+            metadata[kCGImageDestinationLossyCompressionQuality as String] = jpegQuality
         }
         metadata[tiffKey] = tiffProperties
 
@@ -68,6 +105,244 @@ extension ProductionExport {
                           userInfo: [NSFilePathErrorKey: destination.path])
         }
         throw LuttyError.message("Could not write the export image.")
+    }
+
+    static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
+                           grade: Grade, engine: GradeEngine, includeLocation: Bool) throws {
+        guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
+            throw LuttyError.message("This still format is unavailable.")
+        }
+        let picture = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine)
+        try encodeStillImage(picture, from: source, to: destination, width: plan.width, height: plan.height,
+                             format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
+                             grade: grade, includeLocation: includeLocation)
+    }
+
+    /// Renders a unified `(N * slideWidth) × slideHeight` strip once (applying styles, vignette, glow, grain,
+    /// text overlays, gamut mapping, and 8-bit TPDF dithering across the whole strip), then slices contiguous
+    /// tiles and encodes each destination JPEG.
+    public static func writeCarouselSplit(_ image: CIImage, from source: URL, toDestinations destinations: [URL],
+                                          split: CarouselSplitPlan, plan: Plan, grade: Grade, engine: GradeEngine,
+                                          includeLocation: Bool) throws {
+        guard destinations.count == split.slideCount, split.tileRects.count == split.slideCount else {
+            throw LuttyError.message("Carousel split destination count (\(destinations.count)) does not match slide count (\(split.slideCount)).")
+        }
+        guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
+            throw LuttyError.message("This still format is unavailable.")
+        }
+        let strip = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine)
+        guard strip.width == split.stripWidth && strip.height == split.stripHeight else {
+            throw LuttyError.message("Rendered carousel strip dimensions (\(strip.width)×\(strip.height)) do not match expected \(split.stripWidth)×\(split.stripHeight).")
+        }
+        for (tileRect, destination) in zip(split.tileRects, destinations) {
+            guard let tile = strip.cropping(to: tileRect),
+                  tile.width == split.slideWidth && tile.height == split.slideHeight else {
+                throw LuttyError.message("Could not slice \(split.slideWidth)×\(split.slideHeight) carousel slide from rendered strip.")
+            }
+            try encodeStillImage(tile, from: source, to: destination, width: split.slideWidth, height: split.slideHeight,
+                                 format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
+                                 grade: grade, includeLocation: includeLocation)
+        }
+    }
+
+    private static func validateCarouselSplitRequest(
+        source: URL,
+        grade: Grade,
+        destinations: [URL],
+        preset: String,
+        aspect: String,
+        settings: [String: String]
+    ) throws -> (configuration: Configuration, slideCount: Int, ext: String) {
+        let configuration = try Configuration(source: source, preset: preset, settings: settings)
+        guard !configuration.isVideo, let slideCount = configuration.carouselSlides else {
+            throw LuttyError.message("Carousel split export requires a still image and carouselSlides between 2 and 5.")
+        }
+        guard destinations.count == slideCount else {
+            throw LuttyError.message("Carousel split requires \(slideCount) output destinations.")
+        }
+        guard Set(destinations.map { $0.standardizedFileURL.path }).count == destinations.count else {
+            throw LuttyError.message("Carousel split destinations must be distinct.")
+        }
+        guard ["keep", "set"].contains(aspect) else {
+            throw LuttyError.message("Export aspect must be keep or set.")
+        }
+        guard grade.audio.isValid else {
+            throw LuttyError.message("Audio adjustments are out of range.")
+        }
+        var ext = "jpg"
+        for destination in destinations {
+            ext = try configuration.checkDestination(destination)
+            switch UnifyPathState.at(destination) {
+            case .missing: break
+            case .present: throw LuttyError.message("Output already exists at \(destination.path).")
+            case let .unreadable(code): throw ExportPublication.error(code, at: destination)
+            }
+        }
+        return (configuration, slideCount, ext)
+    }
+
+    /// Renders and stages all `N` slides of a panoramic carousel split into a caller-owned `ExportStaging` folder
+    /// without publishing any file to its final destination.
+    package static func stageCarouselSplit(
+        source: URL,
+        grade: Grade,
+        destinations: [URL],
+        in folder: ExportStaging,
+        preset: String,
+        aspect: String,
+        includeLocation: Bool,
+        settings: [String: String],
+        progress: (@Sendable (Progress) async -> Void)? = nil
+    ) async throws -> StagedCarouselSplit {
+        let (configuration, slideCount, ext) = try validateCarouselSplitRequest(
+            source: source, grade: grade, destinations: destinations,
+            preset: preset, aspect: aspect, settings: settings
+        )
+        try Task.checkCancellation()
+        let engine = GradeEngine()
+        let preparedGrade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
+        let smartMaskWarnings: [String] = preparedGrade.styleLayers.enumerated().compactMap { index, layer in
+            guard layer.enabled, layer.mask == .smart, layer.styleKey != nil,
+                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
+                  let config = layer.smartMask else { return nil }
+            if !config.kind.isSupported {
+                return "Layer \(index + 1) \(config.kind.title) mask is not supported by this version of Lutty; the layer is not applied."
+            }
+            let matte = preparedGrade.smartMattes.matte(for: config)
+            guard matte == nil || matte?.isEmpty == true else { return nil }
+            return "Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied."
+        }
+        let image = try engine.openStill(source, lensCorrection: preparedGrade.geometry.rawLensCorrection,
+                                         input: preparedGrade.input)
+        let initialPlan = try configuration.resolve(bounds: image.extent, grade: preparedGrade, aspect: aspect, ext: ext)
+        guard let split = initialPlan.carouselSplit else {
+            throw LuttyError.message("Could not resolve carousel split geometry.")
+        }
+        guard let format = MediaFormats.StillFormat(rawValue: initialPlan.codec) else {
+            throw LuttyError.message("This still format is unavailable.")
+        }
+        try Task.checkCancellation()
+        let tiles: [CGImage] = try autoreleasepool {
+            let strip = try renderQuantizedStill(image, plan: initialPlan, grade: preparedGrade, engine: engine)
+            guard strip.width == split.stripWidth && strip.height == split.stripHeight else {
+                throw LuttyError.message("Rendered carousel strip dimensions (\(strip.width)×\(strip.height)) do not match expected \(split.stripWidth)×\(split.stripHeight).")
+            }
+            return try split.tileRects.map { rect in
+                guard let tile = strip.cropping(to: rect),
+                      tile.width == split.slideWidth && tile.height == split.slideHeight else {
+                    throw LuttyError.message("Could not slice \(split.slideWidth)×\(split.slideHeight) carousel slide from rendered strip.")
+                }
+                return tile
+            }
+        }
+        let stagedFiles = (0..<slideCount).map { index in
+            folder.url.appending(path: "slide-\(index + 1).\(ext)")
+        }
+        var quality = initialPlan.jpegQuality ?? 0.85
+        for attempt in 0..<6 {
+            try Task.checkCancellation()
+            for (tile, staged) in zip(tiles, stagedFiles) {
+                try folder.requireUnused(staged)
+                try autoreleasepool {
+                    try encodeStillImage(tile, from: source, to: staged, width: split.slideWidth, height: split.slideHeight,
+                                         format: format, colorSpace: initialPlan.stillColorSpace, jpegQuality: quality,
+                                         grade: preparedGrade, includeLocation: includeLocation)
+                }
+                try folder.recordWritten(staged)
+            }
+            guard let target = initialPlan.targetBytes else { break }
+            var maxActual: Int64 = 0
+            for staged in stagedFiles {
+                maxActual = max(maxActual, try folder.verifiedFile(staged).size)
+            }
+            guard maxActual > target else { break }
+            let nextQuality = max(0.35, quality - 0.09)
+            guard attempt < 5, nextQuality < quality else {
+                throw LuttyError.message("JPEG data and source metadata could not fit into the target size.")
+            }
+            quality = nextQuality
+            for staged in stagedFiles {
+                try folder.discard(staged)
+            }
+            await progress?(.retrying)
+        }
+        let verified = try stagedFiles.map { try folder.verifiedFile($0) }
+        try Task.checkCancellation()
+        let slides = zip(stagedFiles, verified).map { url, file in
+            StagedCarouselSlide(stagedURL: url, identity: file.identity, bytes: file.size)
+        }
+        return StagedCarouselSplit(slides: slides, split: split, warnings: smartMaskWarnings + initialPlan.warnings)
+    }
+
+    /// Publishes staged carousel split slides to `destinations`, rolling back any earlier slides if a later
+    /// publication fails.
+    package static func publishCarouselSplit(
+        staged: StagedCarouselSplit,
+        to destinations: [URL]
+    ) throws -> PublishedCarouselSplit {
+        guard staged.slides.count == destinations.count, !destinations.isEmpty else {
+            throw LuttyError.message("Carousel split destination count (\(destinations.count)) does not match staged slide count (\(staged.slides.count)).")
+        }
+        var published: [PublishedCarouselSlide] = []
+        published.reserveCapacity(destinations.count)
+        for index in 0..<destinations.count {
+            let slide = staged.slides[index]
+            let destination = destinations[index]
+            do {
+                let identity = try ExportPublication.publish(slide.stagedURL, expected: slide.identity, to: destination)
+                published.append(PublishedCarouselSlide(destination: destination, identity: identity, bytes: slide.bytes))
+            } catch let publishError {
+                var remainingPaths: [String] = []
+                for earlier in published {
+                    if let observed = UnifyObservedFile.regularFile(at: earlier.destination),
+                       observed.identity == earlier.identity {
+                        if Darwin.unlink(earlier.destination.path) != 0 && errno != ENOENT {
+                            remainingPaths.append(earlier.destination.path)
+                        }
+                    }
+                }
+                if !remainingPaths.isEmpty {
+                    throw LuttyError.message(
+                        "Carousel split publication failed (\(publishError.localizedDescription)) and could not roll back: \(remainingPaths.joined(separator: ", "))."
+                    )
+                }
+                throw publishError
+            }
+        }
+        return PublishedCarouselSplit(slides: published, split: staged.split, warnings: staged.warnings)
+    }
+
+    /// Renders, stages, verifies, and publishes all `N` slides of a panoramic carousel split atomically.
+    package static func runCarouselSplitVerified(
+        source: URL,
+        grade: Grade,
+        destinations: [URL],
+        preset: String,
+        aspect: String,
+        includeLocation: Bool,
+        settings: [String: String],
+        progress: (@Sendable (Progress) async -> Void)? = nil
+    ) async throws -> PublishedCarouselSplit {
+        _ = try validateCarouselSplitRequest(
+            source: source, grade: grade, destinations: destinations,
+            preset: preset, aspect: aspect, settings: settings
+        )
+        try Task.checkCancellation()
+        let folder = try ExportStaging(beside: destinations[0])
+        defer { folder.finish() }
+        let staged = try await stageCarouselSplit(
+            source: source,
+            grade: grade,
+            destinations: destinations,
+            in: folder,
+            preset: preset,
+            aspect: aspect,
+            includeLocation: includeLocation,
+            settings: settings,
+            progress: progress
+        )
+        try Task.checkCancellation()
+        return try publishCarouselSplit(staged: staged, to: destinations)
     }
 }
 

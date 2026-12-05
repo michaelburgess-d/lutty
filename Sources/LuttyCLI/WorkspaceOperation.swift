@@ -312,6 +312,10 @@ struct WorkspaceOperation {
             return try await transport()
         case "export preflight":
             return (try await exportPreflight(), nil)
+        case "export split":
+            return try await exportSplit()
+        case "export carousel":
+            return try await exportCarousel()
         case "export plan", "export run", "export quick", "export batch", "export queue", "automation run":
             return try await export()
         case "export cancel":
