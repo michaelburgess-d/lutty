@@ -131,6 +131,9 @@ extension Workspace {
     func selectStyleLayer(_ id: UUID?) {
         if selectedStyleLayer != id { styleBrush.enabled = false }
         selectedStyleLayer = id
+        if isEditingAdjustmentLayer {
+            LuttySectionRegistry.open("styles.controls")
+        }
     }
 
     /// Sets a layer's mask. Choosing a brush mask starts painting so the empty mask is not mistaken for a
@@ -156,7 +159,7 @@ extension Workspace {
 
     func startBrushing(_ id: UUID) {
         guard let layer = grade.styleLayers.first(where: { $0.id == id }), layer.mask.usesBrush, layer.enabled,
-              layer.styleKey != nil else { return }
+              layer.hasActiveContent else { return }
         cancelStylePreview()
         selectedStyleLayer = id
         if page != .looks { page = .looks }
@@ -189,11 +192,14 @@ extension Workspace {
         activateStyleTile(look)
     }
 
-    private func repairStyleSelection() {
-        guard let selectedStyleLayer else { return }
+    func repairStyleSelection() {
+        guard let selectedStyleLayer else {
+            styleBrush.enabled = false
+            return
+        }
         if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer })
             ?? legacyStyleLayer.flatMap({ $0.id == selectedStyleLayer ? $0 : nil }) {
-            if styleBrush.enabled, !layer.mask.usesBrush || !layer.enabled || layer.styleKey == nil {
+            if styleBrush.enabled, !layer.mask.usesBrush || !layer.enabled || !layer.hasActiveContent {
                 styleBrush.enabled = false
             }
         } else {

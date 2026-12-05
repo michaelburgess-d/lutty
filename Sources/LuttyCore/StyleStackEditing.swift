@@ -16,7 +16,7 @@ public enum StyleStackEditing {
     public static func audition(key: String?, name: String, previewID: UUID, brushTarget: UUID? = nil,
                                 in layers: [StyleLayerDecision]) -> [StyleLayerDecision] {
         var result = layers
-        if let brushTarget, let index = result.firstIndex(where: { $0.id == brushTarget && $0.mask.usesBrush }) {
+        if let brushTarget, let index = result.firstIndex(where: { $0.id == brushTarget && $0.mask.usesBrush && !$0.isAdjustmentLayer }) {
             if let key {
                 result[index].styleKey = key
                 result[index].enabled = true
@@ -45,12 +45,26 @@ public enum StyleStackEditing {
         return layer.id
     }
 
+    /// Adds an adjustment brush layer on top of the stack and returns its identifier.
+    @discardableResult
+    public static func newAdjustmentBrush(
+        name: String = "Adjustment Brush",
+        mask: StyleMaskMode = .brush,
+        adjustments: PictureAdjustments = PictureAdjustments(),
+        to layers: inout [StyleLayerDecision]
+    ) -> UUID {
+        let layer = StyleLayerDecision.adjustmentBrush(name: name, adjustments: adjustments, mask: mask)
+        layers.append(layer)
+        return layer.id
+    }
+
     /// Gives one layer a different style. Its mask, strokes, strength and texture stay. A layer still carrying a
     /// generated name takes the new style's name. Returns false when the layer does not exist.
     @discardableResult
     public static func assign(key: String, name: String, toLayer id: UUID,
                               in layers: inout [StyleLayerDecision]) -> Bool {
-        guard let index = layers.firstIndex(where: { $0.id == id }) else { return false }
+        guard let index = layers.firstIndex(where: { $0.id == id }),
+              !layers[index].isAdjustmentLayer else { return false }
         var layer = layers[index]
         layer.styleKey = key
         layer.enabled = true
@@ -148,7 +162,12 @@ extension StyleStackEditing {
     /// it has been painted. For example "75%", "Hidden" or "100%, Brush, 2 strokes".
     public static func summary(_ layer: StyleLayerDecision) -> String {
         var parts = [layer.enabled ? percent(layer.strength) : "Hidden"]
-        if layer.styleKey == nil { parts.append("No style") }
+        if layer.isAdjustmentLayer {
+            parts.append("Adjustment")
+            if !layer.hasEffectiveAdjustments { parts.append("neutral") }
+        } else if layer.styleKey == nil {
+            parts.append("No style")
+        }
         if layer.mask.usesBrush {
             let strokes = layer.strokes.count
             parts.append(layer.mask.title)

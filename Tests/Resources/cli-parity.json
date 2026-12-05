@@ -5049,6 +5049,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "style layers add-adjustment",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style layers move-adjustments",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "style layers set",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -5060,6 +5070,31 @@
     },
     {
       "id": "style layers remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style custom list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style custom save",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style custom apply",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style custom rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "style custom delete",
       "inCapabilities": true,
       "inCLIdoc": true
     },

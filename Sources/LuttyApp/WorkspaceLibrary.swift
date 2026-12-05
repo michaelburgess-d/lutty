@@ -23,6 +23,7 @@ extension Workspace {
             return false
         }
         snapshot = loaded
+        customStyles = loaded.customStyles ?? []
         placeNames.load(from: loaded.placeNames)
         var changed = loadLibraryMarks()
         recentFolders = loaded.recentFolders.map { URL(fileURLWithPath: $0) }

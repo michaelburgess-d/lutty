@@ -7,8 +7,9 @@ import SwiftUI
 struct PictureAdjustmentControls: View {
     /// `.clip` edits the clip's own values. `.shotDelta` edits one shot's additive offsets (Plan 30): every control
     /// is centred on 0, reads as a signed change, and widens its travel when a stored offset is past the usual ends.
+    /// `.adjustmentLayer` edits a local adjustment brush/layer (Plan 33): omits Vignette and notes post-render order on scene sources.
     enum Mode: Equatable, Sendable {
-        case clip, shotDelta
+        case clip, shotDelta, adjustmentLayer
     }
 
     @Binding var adjustments: PictureAdjustments
@@ -27,6 +28,10 @@ struct PictureAdjustmentControls: View {
     var onResetAll: (() -> Void)? = nil
     /// Overrides per-slider reset so shot mode records a discrete Undo step instead of coalescing.
     var onResetControl: ((ShotPictureDelta.Control, String) -> Void)? = nil
+    /// Overrides tonal RGB reset actions (channel, range, or all) so they record a discrete Undo step.
+    var onResetRGB: ((_ range: TonalRGBRange?, _ channel: TonalRGBChannel?) -> Void)? = nil
+    /// True when the source renders scene light before tone rendering (Log or Lutty Scene RAW), so an adjustment layer notes its stage.
+    var rendersScene = false
     /// The control that takes the arrow keys. An AppKit slider only takes keyboard focus when Full Keyboard Access
     /// is on, so a click on a slider or its title focuses the control's row here instead.
     @FocusState private var focusedControl: PaletteDestination?
@@ -41,71 +46,128 @@ struct PictureAdjustmentControls: View {
     }
 
     var body: some View {
+        let isNeutral = (mode == .adjustmentLayer ? adjustments.withoutVignette : adjustments) == PictureAdjustments()
         LazyVStack(alignment: .leading, spacing: 10) {
             HStack {
                 // A label inside the Style Controls section, not a section of its own.
                 Text(headerTitle).font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
                     .opacity(isEnabled ? 1 : 0.42)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if showsHeaderReset {
                     LuttyIconButton(title: resetTitle, systemImage: "arrow.counterclockwise") {
                         if let onResetAll { onResetAll() } else { adjustments = PictureAdjustments() }
                     }
-                    .disabled(adjustments == PictureAdjustments())
+                    .disabled(isNeutral)
                 }
             }
 
-            slider(isShotDelta ? "Exposure" : "Exposure / ISO", value: $adjustments.exposure,
-                   control: .exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
-                   readout: exposureReadout, auto: .exposure,
-                   palette: .exposure,
-                   detail: isShotDelta
-                       ? "Shot offset in stops (0 keeps clip). Adjusts exposure on top of the clip value."
-                       : "Adjust digital exposure in stops. ISO is an equivalent relative to ISO 100.")
-            slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
-                   palette: .brilliance,
-                   detail: "Lift midtones and soften bright areas.")
-            slider("Contrast", value: $adjustments.contrast, control: .contrast, auto: .contrast,
-                   palette: .contrast,
-                   detail: "Change the separation between dark and light tones.")
-            slider("Highlights", value: $adjustments.highlights, control: .highlights, auto: .highlights,
-                   palette: .highlights,
-                   detail: "Adjust the brightest tones.")
-            slider("Shadows", value: $adjustments.shadows, control: .shadows, auto: .shadows,
-                   palette: .shadows,
-                   detail: "Adjust the darkest tones.")
-            slider("Black Point", value: $adjustments.blackPoint, control: .blackPoint, auto: .blackPoint,
-                   palette: .blackPoint,
-                   detail: "Deepen the darkest tones toward black, or lift them for a faded look. Midtones and highlights stay put.")
-            slider("Saturation", value: $adjustments.saturation, control: .saturation,
-                   palette: .saturation,
-                   detail: "Change the intensity of colors.")
-            slider("Vibrance", value: $adjustments.vibrance, control: .vibrance, auto: .vibrance,
-                   palette: .vibrance,
-                   detail: "Change the intensity of muted colors and leave already vivid colors alone.")
-            slider("Warmth", value: $adjustments.warmth, control: .warmth, auto: .warmth,
-                   palette: .warmth,
-                   detail: "Shift the color balance toward blue or amber (color temperature).")
-            slider("Tint", value: $adjustments.tint, control: .tint, auto: .tint,
-                   palette: .tint,
-                   detail: "Shift the color balance toward green or magenta.")
-            slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
-                   palette: .definition,
-                   detail: "Add local contrast to the midtones without clipping blacks or whites.")
-            slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
-                   palette: .noiseReduction,
-                   detail: "Smooth grain and color noise.")
-            slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
-                   palette: .sharpness,
-                   detail: "Bring out fine edges and detail.")
-            slider("Vignette", value: $adjustments.vignette, control: .vignette, scale: .amount,
-                   palette: .vignette,
-                   detail: "Darken the picture toward its edges.")
+            if mode == .adjustmentLayer && rendersScene {
+                Text("Applies after scene tone rendering.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            LuttyDisclosure("Light", id: "styles.controls.light", detail: lightDetail, level: .group) {
+                slider(isShotDelta ? "Exposure" : "Exposure / ISO", value: $adjustments.exposure,
+                       control: .exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
+                       readout: exposureReadout, auto: .exposure,
+                       palette: .exposure,
+                       detail: isShotDelta
+                           ? "Shot offset in stops (0 keeps clip). Adjusts exposure on top of the clip value."
+                           : "Adjust digital exposure in stops. ISO is an equivalent relative to ISO 100.")
+                slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
+                       palette: .brilliance,
+                       detail: "Lift midtones and soften bright areas.")
+                slider("Contrast", value: $adjustments.contrast, control: .contrast, auto: .contrast,
+                       palette: .contrast,
+                       detail: "Change the separation between dark and light tones.")
+                slider("Highlights", value: $adjustments.highlights, control: .highlights, auto: .highlights,
+                       palette: .highlights,
+                       detail: "Adjust the brightest tones.")
+                slider("Shadows", value: $adjustments.shadows, control: .shadows, auto: .shadows,
+                       palette: .shadows,
+                       detail: "Adjust the darkest tones.")
+                slider("Black Point", value: $adjustments.blackPoint, control: .blackPoint, auto: .blackPoint,
+                       palette: .blackPoint,
+                       detail: "Deepen the darkest tones toward black, or lift them for a faded look. Midtones and highlights stay put.")
+            }
+
+            LuttyDisclosure("Color", id: "styles.controls.color", detail: colorDetail, level: .group) {
+                slider("Saturation", value: $adjustments.saturation, control: .saturation,
+                       palette: .saturation,
+                       detail: "Change the intensity of colors.")
+                slider("Vibrance", value: $adjustments.vibrance, control: .vibrance, auto: .vibrance,
+                       palette: .vibrance,
+                       detail: "Change the intensity of muted colors and leave already vivid colors alone.")
+                slider("Warmth", value: $adjustments.warmth, control: .warmth, auto: .warmth,
+                       palette: .warmth,
+                       detail: "Shift the color balance toward blue or amber (color temperature).")
+                slider("Tint", value: $adjustments.tint, control: .tint, auto: .tint,
+                       palette: .tint,
+                       detail: "Shift the color balance toward green or magenta.")
+            }
+
+            if !isShotDelta {
+                LuttyDisclosure("RGB", id: "styles.controls.rgb", detail: rgbDetail, level: .group) {
+                    TonalRGBControls(rgb: $adjustments.rgb, onEditingChanged: onEditingChanged, onResetRGB: onResetRGB)
+                }
+            }
+
+            LuttyDisclosure("Detail", id: "styles.controls.detail", detail: detailDetail, level: .group) {
+                slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
+                       palette: .definition,
+                       detail: "Add local contrast to the midtones without clipping blacks or whites.")
+                slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
+                       palette: .noiseReduction,
+                       detail: "Smooth grain and color noise.")
+                slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
+                       palette: .sharpness,
+                       detail: "Bring out fine edges and detail.")
+                if mode != .adjustmentLayer {
+                    slider("Vignette", value: $adjustments.vignette, control: .vignette, scale: .amount,
+                           palette: .vignette,
+                           detail: "Darken the picture toward its edges.")
+                }
+            }
         }
         .paletteScrollContainer(paletteAnchors ? .styleControls : nil)
         .onChange(of: mode) { _, _ in draggedScales.scales.removeAll() }
+    }
+
+    private var lightDetail: String? {
+        adjustedDetail([
+            adjustments.exposure, adjustments.brilliance, adjustments.contrast,
+            adjustments.highlights, adjustments.shadows, adjustments.blackPoint,
+        ])
+    }
+
+    private var colorDetail: String? {
+        adjustedDetail([
+            adjustments.saturation, adjustments.vibrance, adjustments.warmth, adjustments.tint,
+        ])
+    }
+
+    private var rgbDetail: String? {
+        let count = TonalRGBRange.allCases.filter { adjustments.rgb.hasAdjustments(in: $0) }.count
+        guard count > 0 else { return nil }
+        return count == 1 ? "Adjusted" : "\(count) adjusted"
+    }
+
+    private var detailDetail: String? {
+        var values = [adjustments.definition, adjustments.noiseReduction, adjustments.sharpness]
+        if mode != .adjustmentLayer { values.append(adjustments.vignette) }
+        return adjustedDetail(values)
+    }
+
+    private func adjustedDetail(_ values: [Double]) -> String? {
+        let count = values.filter { $0 != 0 }.count
+        guard count > 0 else { return nil }
+        return count == 1 ? "Adjusted" : "\(count) adjusted"
     }
 
     private var isShotDelta: Bool { mode == .shotDelta }

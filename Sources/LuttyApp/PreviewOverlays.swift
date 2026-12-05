@@ -386,8 +386,11 @@ struct PreviewInfoOverlay: View {
         var names: [String] = []
         if let look = grade.look { names.append(look.title) }
         for layer in grade.styleLayers where layer.enabled {
-            guard let key = layer.styleKey else { continue }
-            names.append(StockLook(rawValue: key)?.title ?? URL(fileURLWithPath: key).deletingPathExtension().lastPathComponent)
+            if let key = layer.styleKey {
+                names.append(StockLook(rawValue: key)?.title ?? URL(fileURLWithPath: key).deletingPathExtension().lastPathComponent)
+            } else if layer.hasEffectiveAdjustments {
+                names.append(layer.name)
+            }
         }
         guard let first = names.first else { return nil }
         return names.count > 1 ? "\(first) +\(names.count - 1)" : first

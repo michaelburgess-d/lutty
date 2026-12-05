@@ -178,18 +178,93 @@ struct EditRecipe {
     }
 
     static func updatingPicture(_ settings: PictureAdjustments, with object: Any) throws -> PictureAdjustments {
-        try updating(settings, with: object)
+        if object is NSNull { return PictureAdjustments() }
+        guard var updates = object as? [String: Any] else {
+            throw CLIError.usage("Picture settings must be a JSON object.")
+        }
+        var rgb = settings.rgb
+        if let rawRGB = updates.removeValue(forKey: "rgb") {
+            rgb = try updatingTonalRGB(rgb, with: rawRGB)
+        }
+        var base = settings
+        base.rgb = TonalRGBAdjustments()
+        var result = try updating(base, with: updates)
+        result.rgb = rgb
+        guard result.hasValidBounds else {
+            throw CLIError.usage("Picture adjustments are out of range (exposure -4...4; tone/color/RGB -1...1; detail/vignette 0...1).")
+        }
+        return result
+    }
+
+    private static func updatingTonalRGB(_ current: TonalRGBAdjustments, with object: Any) throws -> TonalRGBAdjustments {
+        if object is NSNull { return TonalRGBAdjustments() }
+        guard let ranges = object as? [String: Any] else {
+            throw CLIError.usage("Tonal RGB settings must be a JSON object or null.")
+        }
+        try checkKeys(ranges, allowed: Set(TonalRGBRange.allCases.map(\.rawValue)))
+        var updated = current
+        for (rangeKey, rawRangeValue) in ranges {
+            guard let range = TonalRGBRange(rawValue: rangeKey) else { continue }
+            if rawRangeValue is NSNull {
+                updated.reset(range)
+                continue
+            }
+            guard let channels = rawRangeValue as? [String: Any] else {
+                throw CLIError.usage("Tonal RGB range \(rangeKey) must be a JSON object or null.")
+            }
+            try checkKeys(channels, allowed: Set(TonalRGBChannel.allCases.map(\.rawValue)))
+            for (channelKey, rawChannelValue) in channels {
+                guard let channel = TonalRGBChannel(rawValue: channelKey) else { continue }
+                let value = try tonalRGBValue(rawChannelValue, label: "\(rangeKey).\(channelKey)")
+                updated[range, channel] = value
+            }
+        }
+        return updated
+    }
+
+    private static func tonalRGBValue(_ value: Any, label: String) throws -> Double {
+        guard !(value is Bool),
+              let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
+              let decoded = try? JSONDecoder().decode(Double.self, from: data),
+              decoded.isFinite, (-1...1).contains(decoded) else {
+            throw CLIError.usage("Tonal RGB \(label) must be between -1 and 1.")
+        }
+        return decoded
     }
 
     static func updatingStyleLayer(_ layer: StyleLayerDecision, with changes: [String: Any],
                                    state: WorkspaceState) throws -> StyleLayerDecision {
-        var value = try updating(layer, with: changes, optional: ["styleKey", "texture", "smartMask"])
+        var mutableChanges = changes
+        var hasAdjustmentsUpdate = false
+        var updatedAdjustments = layer.adjustments
+        if let rawAdjustments = mutableChanges.removeValue(forKey: "adjustments") {
+            hasAdjustmentsUpdate = true
+            if rawAdjustments is NSNull {
+                updatedAdjustments = nil
+            } else {
+                let merged = try updatingPicture(layer.adjustments ?? PictureAdjustments(), with: rawAdjustments)
+                guard merged.vignette == 0 else {
+                    throw CLIError.usage("Vignette applies to the whole cropped frame and cannot be set on an adjustment layer.")
+                }
+                updatedAdjustments = merged
+            }
+        }
+        var value = try updating(layer, with: mutableChanges, optional: ["styleKey", "texture", "smartMask", "adjustments"])
+        if hasAdjustmentsUpdate {
+            value.adjustments = updatedAdjustments
+        }
         if changes["styleKey"] != nil, let key = value.styleKey { value.styleKey = try state.creative(key) }
         if changes["mask"] != nil, changes["smartMask"] == nil, value.mask != .smart {
             value.smartMask = nil
         }
-        do { try SmartMaskEditing.validate(value) }
-        catch { throw CLIError.usage(error.localizedDescription) }
+        do {
+            try SmartMaskEditing.validate(value)
+            try value.validateAdjustmentLayer()
+        } catch {
+            throw CLIError.usage(error.localizedDescription)
+        }
         return value
     }
 

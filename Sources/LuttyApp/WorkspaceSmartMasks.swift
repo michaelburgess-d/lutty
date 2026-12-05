@@ -137,7 +137,7 @@ extension Workspace {
               let selectedID = selectedStyleLayer,
               let layer = grade.styleLayers.first(where: { $0.id == selectedID }),
               layer.enabled,
-              layer.styleKey != nil,
+              layer.hasActiveContent,
               layer.mask != .whole else {
             return nil
         }
@@ -223,7 +223,7 @@ extension Workspace {
             let activeSet = Set(SmartMatteSet.activeIdentities(in: grade.styleLayers))
             var updated = grade.smartMattes
             var changed = false
-            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.styleKey != nil {
+            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
                 guard let config = layer.smartMask, config.kind.isSupported,
                       activeSet.contains(config.identity),
                       let matte = resolved.smartMattes.matte(for: config) else { continue }
@@ -250,7 +250,7 @@ extension Workspace {
             smartMaskSession.lastResolvedTaskKey = nil
             let reason = error.localizedDescription
             let activeSet = Set(SmartMatteSet.activeIdentities(in: grade.styleLayers))
-            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.styleKey != nil {
+            for layer in grade.styleLayers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
                 guard let config = layer.smartMask, config.kind.isSupported,
                       activeSet.contains(config.identity),
                       grade.smartMattes.matte(for: config) == nil,
@@ -482,7 +482,7 @@ extension Workspace {
         if let matte = grade.smartMattes.matte(for: config) {
             return status(for: config, matte: matte, isVideo: isVideo)
         }
-        if layer.enabled, layer.styleKey != nil,
+        if layer.enabled, layer.hasActiveContent,
            Self.clampSmartMaskValue(layer.strength, to: 0...1) > 0,
            config.kind.isSupported,
            SmartMatteSet.activeIdentities(in: grade.styleLayers).contains(config.identity) {

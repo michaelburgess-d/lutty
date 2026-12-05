@@ -20,6 +20,17 @@ struct TransportView: View {
                 .frame(width: Self.playWidth, height: 26)
                 .help(workspace.playing ? "Pause" : "Play")
                 .tutorialTarget(.play)
+            if !compact && workspace.columnRegions.selectorCollapsed, let file = workspace.selection {
+                MaxWidthLayout(maxWidth: 130) {
+                    Text(file.lastPathComponent)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .layoutPriority(-1)
+                .help(file.lastPathComponent)
+            }
             TimelineControl(workspace: workspace, minimumWidth: compact ? 44 : 65)
                 .tutorialTarget(.scrub)
                 .sliderReset("Playhead", value: Binding(get: { workspace.playhead },
@@ -49,6 +60,27 @@ struct TransportView: View {
     private func timecode(_ seconds: Double) -> String {
         let tenths = Int((max(0, seconds) * 10).rounded(.down))
         return "\(tenths / 600):" + String(format: "%02d.%d", tenths / 10 % 60, tenths % 10)
+    }
+}
+
+/// Sizes a single child to its natural width up to `maxWidth` without greedily expanding short labels.
+private struct MaxWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cap = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        let size = subview.sizeThatFits(ProposedViewSize(width: cap, height: proposal.height))
+        return CGSize(width: min(size.width, cap), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 

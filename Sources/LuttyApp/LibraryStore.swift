@@ -63,6 +63,8 @@ struct LibrarySnapshot: Codable, Sendable {
     var placeNames: [String: String]? = nil
     /// Pick/Reject marks keyed by standardized file path (plan 51). Nil when empty or in older snapshots.
     var marks: [String: MediaMark]? = nil
+    /// Saved custom adjustment styles (Plan 33). Nil when empty or in older snapshots.
+    var customStyles: [CustomAdjustmentStyle]? = nil
 }
 
 actor LibraryStore {

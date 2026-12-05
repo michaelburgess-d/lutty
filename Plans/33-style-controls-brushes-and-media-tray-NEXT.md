@@ -1,5 +1,7 @@
 # Custom adjustment brushes, RGB controls and the media tray
 
+> **Status (`ws2/b-brushes-stabilise`):** Milestone 1 (custom adjustment brushes, Move Adjustments to Brush, Save as Custom Style, 12-value tonal RGB, pinned editing target & grouped Styles inspector, Slice D media-tray affordances, `PortableEditRecipe` v6, `AutomationWorkflow` v12, CLI `style layers add-adjustment|move-adjustments` + `style custom …`, and unit/media/CLI tests) is implemented, `xhigh`-reviewed (all 21 code/test findings resolved), and verified headlessly. Remaining live GUI checks (1280×820 & 820×570 layouts, VoiceOver/keyboard, and tray toggle during playback) are recorded in [`OPEN_ISSUES.md`](../OPEN_ISSUES.md).
+
 **Design proposal.** An editor should be able to adjust exposure, paint that adjustment onto a face and tune its strength while keeping the picture and the editing target visible. Someone writing a Generation prompt should have room for the prompt and output modes, with a way to pick media exactly where a reference or cleanup source is needed.
 
 ## What the current layout costs

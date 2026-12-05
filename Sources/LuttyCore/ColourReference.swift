@@ -221,7 +221,36 @@ enum ColourReference {
         }
         if saturation != 0 { rgb = scaleChroma(rgb, 1 + saturation) }
         if vibrance != 0 { rgb = self.vibrance(rgb, vibrance) }
+        if !adjustments.rgb.isIdentity { rgb = tonalRGB(rgb, adjustments.rgb) }
         return rgb
+    }
+
+    static func applyTonalChannel(_ c: Float, _ d: Float) -> Float {
+        if d == 0 { return c }
+        let k = min(1.5, max(-1.5, d))
+        if c < 0 {
+            return c + 0.05 * k
+        }
+        if k < 0 {
+            return c * exp2(0.55 * k)
+        }
+        let g = exp2(0.45 * k) - 1
+        let toe = 0.05 * k
+        return c + (c * g) / (1 + 1.8 * c * c) + toe / (1 + 3.5 * c)
+    }
+
+    static func tonalRGB(_ encoded: SIMD3<Float>, _ adjustments: TonalRGBAdjustments) -> SIMD3<Float> {
+        guard !adjustments.isIdentity else { return encoded }
+        let (wS, wM, wH) = TonalRGBAdjustments.weights(forLuminance: luma(encoded))
+        let d = adjustments.all.clampedVector
+            + wS * adjustments.shadows.clampedVector
+            + wM * adjustments.midtones.clampedVector
+            + wH * adjustments.highlights.clampedVector
+        return SIMD3(
+            applyTonalChannel(encoded.x, d.x),
+            applyTonalChannel(encoded.y, d.y),
+            applyTonalChannel(encoded.z, d.z)
+        )
     }
 
     // MARK: Display Auto kernel

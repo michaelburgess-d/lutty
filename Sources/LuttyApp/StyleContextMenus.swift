@@ -9,6 +9,8 @@ struct StyleLayerMenu: View {
     let layer: StyleLayerDecision
     /// False inside a submenu whose title already names the layer.
     var showsHeading = true
+    /// Optional sheet trigger for saving an adjustment layer as a reusable Custom Style.
+    var onSaveCustomStyle: ((StyleLayerDecision) -> Void)? = nil
 
     private static let strengths = [0.25, 0.5, 0.75, 1.0]
     private static let textureTitles = ["None", "Low", "Medium", "High"]
@@ -65,16 +67,28 @@ struct StyleLayerMenu: View {
             }
         }
         if layer.mask.usesBrush {
-            Button(layer.mask == .inverseBrush ? "Brush Out Style" : "Paint on Picture") {
+            Button(layer.mask == .inverseBrush
+                   ? (layer.isAdjustmentLayer ? "Brush Out Adjustment" : "Brush Out Style")
+                   : "Paint on Picture") {
                 workspace.startBrushing(layer.id)
             }
-            .disabled(!layer.enabled || layer.styleKey == nil)
-            Button("Clear Mask") {
-                workspace.updateStyleLayer(layer.id, "Clear \(layer.name) Mask") { $0.strokes.removeAll() }
+            .disabled(!layer.enabled || !layer.hasActiveContent)
+            Button("Fill Mask") {
+                workspace.fillStyleLayerMask(layer.id)
             }
-            .disabled(layer.strokes.isEmpty)
+            .disabled(!layer.enabled || !layer.hasActiveContent)
+            Button("Clear Mask") {
+                workspace.clearStyleLayerMask(layer.id)
+            }
+            .disabled(layer.strokes.isEmpty && layer.mask != .inverseBrush)
         }
-        if layer.styleKey != nil {
+        if layer.isAdjustmentLayer, let onSaveCustomStyle {
+            Button("Save as Custom Style…") {
+                onSaveCustomStyle(layer)
+            }
+            .disabled(!layer.hasEffectiveAdjustments)
+        }
+        if layer.styleKey != nil && !layer.isAdjustmentLayer {
             Menu("Glow") { texture(\.glow, current: layer.texture?.glow ?? 0, name: "Glow") }
             Menu("Film Grain") { texture(\.grain, current: layer.texture?.grain ?? 0, name: "Grain") }
         }

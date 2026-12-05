@@ -184,10 +184,7 @@ extension Workspace {
     }
 
     private func repairEditSelection() {
-        if !grade.styleLayers.contains(where: { $0.id == selectedStyleLayer }) {
-            selectedStyleLayer = nil
-            styleBrush.enabled = false
-        }
+        repairStyleSelection()
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) { selectedTextOverlay = nil }
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
         syncMatchReferenceSession()

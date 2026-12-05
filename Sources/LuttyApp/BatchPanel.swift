@@ -78,6 +78,17 @@ struct BatchPanel: View {
             note("\(hidden) selected \(hidden == 1 ? "file is" : "files are") hidden by filters. "
                  + "Apply and Export include \(hidden == 1 ? "it" : "them").")
         }
+        if count == 0 && workspace.columnRegions.selectorCollapsed {
+            LuttyIconButton(
+                title: "Show Media",
+                systemImage: "photo.on.rectangle",
+                detail: "Open the shared media tray to select files for Batch.",
+                showsTitle: true
+            ) {
+                workspace.showLayoutRegion(.selector)
+            }
+            .accessibilityIdentifier("lutty.batch.showMedia")
+        }
         HStack(spacing: 8) {
             // Not the Apply button's check-in-a-circle: this one changes the selection, that one commits edits.
             LuttyIconButton(title: "Select All", systemImage: "checklist.checked",

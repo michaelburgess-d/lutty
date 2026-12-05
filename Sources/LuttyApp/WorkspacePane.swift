@@ -45,6 +45,7 @@ extension EnvironmentValues {
 /// auto-scrolling disclosure stack. Mounted by `LuttyWorkspaceSplit` when the inspector is visible.
 @MainActor
 struct WorkspaceInspectorHost<Inspector: View>: View {
+    @EnvironmentObject private var workspace: Workspace
     @Environment(\.guidedTutorials) private var tutorials
     @Environment(\.paletteJump) private var paletteJump
     @Environment(\.workspaceChromeBleed) private var chromeBleed
@@ -65,9 +66,26 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     .padding(.horizontal, LuttyTheme.paneInset)
                     .padding(.vertical, LuttyPaneMasthead.verticalPadding)
                 mastheadRule
+                if page == .looks {
+                    StylesEditingTargetHeader(workspace: workspace)
+                        .padding(.horizontal, LuttyTheme.paneInset)
+                        .padding(.top, 10)
+                        .padding(.bottom, 8)
+                    Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+                        .padding(.horizontal, LuttyTheme.paneInset)
+                }
                 ScrollViewReader { proxy in
                     inspectorScroll
                         .modifier(InspectorAutoScroll(tutorials: tutorials, jump: paletteJump, proxy: proxy))
+                        .onChange(of: workspace.styleLibraryScrollRequest) { _, _ in
+                            guard page == .looks else { return }
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(30))
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    proxy.scrollTo("lutty.styles.library.header", anchor: .top)
+                                }
+                            }
+                        }
                 }
                 .frame(maxHeight: .infinity)
             }

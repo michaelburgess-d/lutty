@@ -392,7 +392,7 @@ public struct SmartMatteSet: Equatable, Sendable {
     public static func activeIdentities(in layers: [StyleLayerDecision]) -> [SmartMaskConfig.Identity] {
         var seen: Set<SmartMaskConfig.Identity> = []
         var result: [SmartMaskConfig.Identity] = []
-        for layer in layers where layer.enabled && layer.mask == .smart && layer.styleKey != nil {
+        for layer in layers where layer.enabled && layer.mask == .smart && layer.hasActiveContent {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let config = layer.smartMask, config.kind.isSupported else { continue }
             if seen.insert(config.identity).inserted {

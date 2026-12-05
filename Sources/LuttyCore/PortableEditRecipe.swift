@@ -26,9 +26,9 @@ public enum MediaMark: String, CaseIterable, Codable, Sendable {
 public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// Version 2 adds the creative slot and preset LUT dependencies. Version 3 adds text and the copy-and-paste
     /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset. Version 5 adds smart masks on
-    /// style layers and Shot Match.
+    /// style layers and Shot Match. Version 6 adds adjustment brush layers and tonal-range RGB controls.
     /// New recipes use the oldest format that can represent their edits.
-    public static let currentVersion = 5
+    public static let currentVersion = 6
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
 
     public let id: UUID
@@ -85,7 +85,17 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
         // A newer envelope without its newer features can still be written in an older format.
-        if version == 5 && !usesSmartMasks && shotMatch == nil {
+        if version == 6 && !usesAdjustmentLayers && !usesTonalRGB {
+            if usesSmartMasks || shotMatch != nil {
+                version = 5
+            } else if autoBias != nil {
+                version = 4
+            } else if text != nil || copiedEdits != nil {
+                version = 3
+            } else {
+                version = look == nil && lutDependencies == nil ? 1 : 2
+            }
+        } else if version == 5 && !usesSmartMasks && shotMatch == nil {
             if autoBias != nil {
                 version = 4
             } else if text != nil || copiedEdits != nil {
@@ -104,6 +114,15 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
 
     private var usesSmartMasks: Bool {
         styleLayers?.contains(where: { $0.mask == .smart || $0.smartMask != nil }) == true
+    }
+
+    private var usesAdjustmentLayers: Bool {
+        styleLayers?.contains(where: \.isAdjustmentLayer) == true
+    }
+
+    private var usesTonalRGB: Bool {
+        picture?.rgb.isIdentity == false ||
+            styleLayers?.contains(where: { $0.adjustments?.rgb.isIdentity == false }) == true
     }
 
     private struct CreativeSlot: Codable, Sendable {
@@ -164,8 +183,14 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             try Self.validateText(grade.textOverlays)
             text = grade.textOverlays
         }
-        if text != nil || copiedEdits != nil { version = 3 }
-        if groups.contains(.picture) { picture = grade.picture }
+        if text != nil || copiedEdits != nil { version = max(version, 3) }
+        if groups.contains(.picture) {
+            guard grade.picture.isValid else {
+                throw LuttyError.message("The recipe's picture adjustments are out of range.")
+            }
+            picture = grade.picture
+            if !grade.picture.rgb.isIdentity { version = max(version, 6) }
+        }
         if groups.contains(.crop) {
             crop = Crop(aspect: grade.crop.rawValue,
                         rectangle: autoFrame || copyingEdits ? nil : grade.cropRectangle,
@@ -179,13 +204,13 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             // As in older recipes, capturing Auto without an offset leaves the target's offset alone.
             if let bias = grade.autoBias {
                 autoBias = AutoBiasChange(value: bias)
-                version = 4
+                version = max(version, 4)
             }
         }
         if groups.contains(.audio) { audio = grade.audio }
         if groups.contains(.match), let match = grade.shotMatch {
             shotMatch = match
-            version = 5
+            version = max(version, 5)
         }
         guard groups.contains(.styles) else {
             if groups == [.match], shotMatch == nil {
@@ -225,6 +250,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         var layers = grade.styleLayers
         for index in layers.indices {
             try SmartMaskEditing.validate(layers[index])
+            try layers[index].validateAdjustmentLayer()
             if layers[index].mask == .smart {
                 layers[index] = SmartMaskEditing.portable(layers[index])
                 if copyingEdits {
@@ -243,7 +269,8 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if !titles.isEmpty { references = titles }
         if !dependencies.isEmpty { lutDependencies = dependencies }
         if version == 1 && (look != nil || lutDependencies != nil) { version = 2 }
-        if layers.contains(where: { $0.mask == .smart }) { version = 5 }
+        if layers.contains(where: { $0.mask == .smart }) { version = max(version, 5) }
+        if usesAdjustmentLayers || usesTonalRGB { version = max(version, 6) }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -281,6 +308,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             }
             try ShotMatchAutomation.validateLayerBounds(shotMatch)
         }
+        guard version >= 6 || !usesAdjustmentLayers else {
+            throw LuttyError.message("Adjustment layers need a version 6 recipe.")
+        }
+        guard version >= 6 || !usesTonalRGB else {
+            throw LuttyError.message("Tonal RGB adjustments need a version 6 recipe.")
+        }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
         var layers: [StyleLayerDecision]?
@@ -290,6 +323,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             let recorded = styleLayers ?? []
             for layer in recorded {
                 try SmartMaskEditing.validate(layer)
+                try layer.validateAdjustmentLayer()
             }
             if let look {
                 guard look.strength.isFinite, (0...1).contains(look.strength) else {
@@ -358,6 +392,11 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                             variants: crop.variants ?? [:], geometry: crop.geometry ?? PictureGeometry(),
                             autoFrame: crop.autoFrame == true && copiedEdits != true,
                             aspectOnly: copiedEdits == true)
+        }
+        if groups.contains(.picture), let picture {
+            guard picture.isValid else {
+                throw LuttyError.message("The recipe's picture adjustments are out of range.")
+            }
         }
         let sound = groups.contains(.audio) ? audio : nil
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }

@@ -5,6 +5,7 @@ public enum StyleCollection: String, CaseIterable, Sendable {
     case photo = "Photo"
     case artistic = "Artistic"
     case cinematic = "Cinematic"
+    case custom = "Custom"
 }
 
 public extension StockLook {

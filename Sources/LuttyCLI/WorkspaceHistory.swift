@@ -433,7 +433,8 @@ struct WorkspaceHistory: Codable {
                  "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
                 self = .crop
             case "text add", "text set", "text remove": self = .text
-            case "style layers add", "style layers set", "style layers move", "style layers remove",
+            case "style layers add", "style layers add-adjustment", "style layers set",
+                 "style layers move", "style layers remove",
                  "mask set", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
@@ -772,6 +773,7 @@ struct WorkspaceHistory: Codable {
         "edit reset", "edit recipe", "edit copy-from", "edit enhance",
         "look apply", "look select", "look remove",
         "grade input", "grade auto", "style auto",
+        "style layers move-adjustments", "style custom apply",
         "automation apply", "auto bias update",
     ]
 
@@ -814,6 +816,10 @@ struct WorkspaceHistory: Codable {
             (.styles, "Change Auto")
         case "style auto":
             (.styles, styleAutoLabel(command["controls"]))
+        case "style layers move-adjustments":
+            (.styles, "Move Adjustments to Brush")
+        case "style custom apply":
+            (.styles, "Apply Custom Style")
         case "automation apply":
             (.batch, automationApplyLabel(output: output))
         case "auto bias update":

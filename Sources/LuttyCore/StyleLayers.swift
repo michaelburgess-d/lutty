@@ -60,10 +60,12 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
     public var strokes: [StyleBrushStroke]
     public var texture: StyleTexture?
     public var smartMask: SmartMaskConfig?
+    public var adjustments: PictureAdjustments?
 
     public init(id: UUID = UUID(), name: String = "Style layer", styleKey: String? = nil, strength: Double = 1,
                 enabled: Bool = true, mask: StyleMaskMode = .whole, strokes: [StyleBrushStroke] = [],
-                texture: StyleTexture? = nil, smartMask: SmartMaskConfig? = nil) {
+                texture: StyleTexture? = nil, smartMask: SmartMaskConfig? = nil,
+                adjustments: PictureAdjustments? = nil) {
         self.id = id
         self.name = name
         self.styleKey = styleKey
@@ -73,6 +75,49 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
         self.strokes = strokes
         self.texture = texture
         self.smartMask = smartMask
+        self.adjustments = adjustments
+    }
+
+    public var isAdjustmentLayer: Bool { adjustments != nil }
+    public var isHybrid: Bool { adjustments != nil && (styleKey != nil || texture != nil) }
+    public var hasActiveContent: Bool { styleKey != nil || isAdjustmentLayer }
+    public var hasEffectiveAdjustments: Bool {
+        adjustments.map { $0.withoutVignette != PictureAdjustments() } ?? false
+    }
+
+    public func validateAdjustmentLayer() throws {
+        guard !isHybrid else {
+            throw LuttyError.message("An adjustment layer cannot also carry a creative style or texture.")
+        }
+        if let adjustments {
+            guard adjustments.hasValidBounds else {
+                throw LuttyError.message("Adjustment layer values are out of range.")
+            }
+            guard adjustments.vignette == 0 else {
+                throw LuttyError.message("Vignette applies to the whole cropped frame and cannot be set on an adjustment layer.")
+            }
+        }
+    }
+
+    public static func adjustmentBrush(
+        id: UUID = UUID(),
+        name: String = "Adjustment Brush",
+        adjustments: PictureAdjustments = PictureAdjustments(),
+        mask: StyleMaskMode = .brush,
+        strength: Double = 1
+    ) -> StyleLayerDecision {
+        StyleLayerDecision(
+            id: id,
+            name: name,
+            styleKey: nil,
+            strength: PictureAdjustments.clamp(strength, to: 0...1),
+            enabled: true,
+            mask: mask,
+            strokes: [],
+            texture: nil,
+            smartMask: nil,
+            adjustments: adjustments.withoutVignette
+        )
     }
 }
 
@@ -163,7 +208,27 @@ extension GradeEngine {
         var grain: CIImage?
         for layer in layers where layer.enabled {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
-            guard strength > 0, let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
+            guard strength > 0 else { continue }
+            if let adjustments = layer.adjustments {
+                let local = adjustments.withoutVignette
+                guard local != PictureAdjustments() else { continue }
+                let mask: CIImage?
+                switch Self.coverage(of: layer, extent: image.extent, mattes: mattes) {
+                case .none: continue
+                case .whole: mask = nil
+                case .mask(let raster): mask = raster
+                }
+                let adjusted = adjustPicture(image, with: local, includeVignette: false)
+                if let mask {
+                    image = StyleKernels.apply(Self.maskedBlendKernel, to: image, arguments: [adjusted, mask, strength])
+                } else if strength >= 1 {
+                    image = adjusted
+                } else {
+                    image = StyleKernels.apply(StyleKernels.blend, to: image, arguments: [adjusted, strength])
+                }
+                continue
+            }
+            guard let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
             let mask: CIImage?
             switch Self.coverage(of: layer, extent: image.extent, mattes: mattes) {
             case .none: continue
@@ -193,6 +258,16 @@ extension GradeEngine {
         }
         return (image, grain)
     }
+
+    /// Extended-range-safe masked blend preserving HDR (> 1) and wide-gamut negative P3 channels.
+    private static let maskedBlendKernel = CIColorKernel(source: """
+        kernel vec4 maskedBlend(__sample background, __sample foreground, __sample mask, float strength) {
+            vec4 bg = unpremultiply(background);
+            vec4 fg = unpremultiply(foreground);
+            float t = clamp(mask.r * strength, 0.0, 1.0);
+            return premultiply(vec4(mix(bg.rgb, fg.rgb, t), bg.a));
+        }
+        """)!
 }
 
 final class StyleMaskCache: Sendable {
