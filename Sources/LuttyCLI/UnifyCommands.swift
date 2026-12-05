@@ -108,7 +108,11 @@ enum UnifyCommands {
             }
             try Task.checkCancellation()
             // Hold the workspace lock only while reading the snapshot, never while rendering.
-            let state = try workspace.map { try WorkspaceLock(WorkspaceState.path($0), interruptible: id == "unify run").load() }
+            let state: WorkspaceState? = if let workspace {
+                try await WorkspaceLock.acquire(WorkspaceState.path(workspace), interruptible: id == "unify run").load()
+            } else {
+                nil
+            }
             if let scope, let state { files = try state.scope(scope) }
             if let workflow {
                 // The same replay the app's "Apply to Unify" uses, from the reel these arguments describe.

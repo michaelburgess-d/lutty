@@ -508,27 +508,75 @@ struct WorkspaceState: Codable {
     }
 }
 
-struct WorkspaceLock {
+struct WorkspaceLock: @unchecked Sendable {
     let url: URL
     private let file: FileHandle
 
-    init(_ path: String, interruptible: Bool = false) throws {
+    private static let lockQueue = DispatchQueue(
+        label: "d.michaelburgess.lutty.workspace-lock",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    init(_ path: String) throws {
         url = URL(fileURLWithPath: WorkspaceState.path(path))
+        let descriptor = try Self.openLockDescriptor(for: url)
+        file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        while flock(descriptor, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.")
+        }
+    }
+
+    private init(url: URL, file: FileHandle) {
+        self.url = url
+        self.file = file
+    }
+
+    /// Acquires the workspace lock without blocking Swift's cooperative thread pool.
+    static func acquire(_ path: String, interruptible: Bool = false) async throws -> WorkspaceLock {
+        let url = URL(fileURLWithPath: WorkspaceState.path(path))
+        let descriptor = try openLockDescriptor(for: url)
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        if interruptible {
+            while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+                let code = errno
+                if code == EINTR { continue }
+                guard code == EWOULDBLOCK else {
+                    throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.")
+                }
+                try Task.checkCancellation()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return WorkspaceLock(url: url, file: file)
+        }
+        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            if code == EINTR { continue }
+            guard code == EWOULDBLOCK else {
+                throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.")
+            }
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lockQueue.async {
+                    while flock(descriptor, LOCK_EX) != 0 {
+                        if errno == EINTR { continue }
+                        continuation.resume(throwing: CLIError.failed("E_WORKSPACE", "Could not lock the workspace."))
+                        return
+                    }
+                    continuation.resume()
+                }
+            }
+            return WorkspaceLock(url: url, file: file)
+        }
+        return WorkspaceLock(url: url, file: file)
+    }
+
+    private static func openLockDescriptor(for url: URL) throws -> Int32 {
         let descriptor = open(url.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else {
             throw CLIError.failed("E_WORKSPACE", "Could not open the workspace lock.")
         }
-        file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        let operation = interruptible ? LOCK_EX | LOCK_NB : LOCK_EX
-        while flock(descriptor, operation) != 0 {
-            let code = errno
-            if code == EINTR { continue }
-            guard interruptible, code == EWOULDBLOCK else {
-                throw CLIError.failed("E_WORKSPACE", "Could not lock the workspace.")
-            }
-            try Task.checkCancellation()
-            usleep(10_000)
-        }
+        return descriptor
     }
 
     func load() throws -> WorkspaceState {

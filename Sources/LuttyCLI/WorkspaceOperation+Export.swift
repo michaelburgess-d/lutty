@@ -109,16 +109,13 @@ extension WorkspaceOperation {
                 throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(savedExport.aspect) is invalid.")
             }
             if let destination = savedExport.destination {
-                var isDirectory: ObjCBool = false
-                let exists = FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory)
-                guard exists, isDirectory.boolValue, FileManager.default.isWritableFile(atPath: destination.path) else {
-                    throw CLIError.failed("E_EXPORT", "The saved export destination is not writable: \(destination.path).")
-                }
+                do { _ = try QuickExportValidation.validateDestination(destination, allowCreatableParent: planning) }
+                catch { throw CLIError.failed("E_EXPORT", error.localizedDescription) }
             }
             quickConfiguration = savedExport
             aspect = savedExport.aspect
             location = savedExport.location ? "include" : "omit"
-            settings = savedExport.settings
+            settings = QuickExportValidation.jsonSettings(from: savedExport.settings)
             chosenDirectory = savedExport.destination
             stringSettings = savedExport.settings
         } else {

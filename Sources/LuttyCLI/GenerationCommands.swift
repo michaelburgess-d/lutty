@@ -189,7 +189,7 @@ enum GenerationCommands {
                   time.isFinite, time >= 0 else {
                 throw CLIError.usage("Frame cleanup requires a video and --time with nonnegative source seconds.")
             }
-            let state = try workspace.map { try WorkspaceLock($0).load() }
+            let state: WorkspaceState? = if let workspace { try await WorkspaceLock.acquire(workspace).load() } else { nil }
             await CameraTagIngest.prepare([path], state: state)
             let decision = state?.decision(path)
             // Without --input, the frame uses the workspace input or the default the app opens the clip with.

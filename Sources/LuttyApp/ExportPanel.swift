@@ -426,7 +426,7 @@ struct ExportPanel: View {
                 Button("Reveal in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([job.destination])
                 }
-                ShareLink("Share…", items: shareable)
+                Button("Share…", systemImage: "square.and.arrow.up") { ShareButton.present(urls: shareable) }
                 Button("Copy Path", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(job.destination.path, forType: .string)

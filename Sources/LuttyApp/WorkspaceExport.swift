@@ -100,7 +100,9 @@ extension Workspace {
               let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
         let outputFolder = configuration.destination ?? defaultExportDirectory(for: source, batch: false)
         if let destination = configuration.destination,
-           !FileManager.default.isWritableFile(atPath: destination.path) { return false }
+           (try? QuickExportValidation.validateDestination(destination, allowCreatableParent: false)) == nil {
+            return false
+        }
         let queued = enqueueExports([source], preset: preset, aspect: aspect, location: configuration.location,
                                     batch: false, quick: configuration)
         if queued { status = "Queued \(preset.title) · \(outputFolder.lastPathComponent)" }
