@@ -1,0 +1,319 @@
+import CoreImage
+import CoreMedia
+import Foundation
+import LuttyCore
+
+extension WorkspaceOperation {
+    func renderFrame() async throws -> [String: Any] {
+        let file = try state.item()
+        let render = Render()
+        var grade = try state.decision(file).grade(library: state.styleURLs)
+        let output: String
+        if id == "look preview" {
+            var decision = state.decision(file)
+            decision.look = try state.creative(args[0])
+            grade = try decision.grade(library: state.styleURLs)
+            if let strength = command["strength"] { grade.strength = try parseStrength(strength) }
+            output = WorkspaceState.path(args[1])
+        } else if id == "look compare" {
+            _ = try command.choice(args[0], from: ["creative", "normalized"], label: "compare mode")
+            grade.look = nil
+            grade.styleLayers = []
+            if args[0] == "normalized" { grade.autoMode = .off; grade.autoAdjustment = nil }
+            output = WorkspaceState.path(args[1])
+        } else {
+            output = WorkspaceState.path(args[0])
+        }
+        let time = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+            ?? (GradeEngine.isVideo(URL(fileURLWithPath: file)) ? state.transport.time : nil)
+        grade = try await render.prepare(grade, source: file)
+        let frame = try await render.frame(file, at: time, grade: grade)
+        var image = render.graded(frame, with: grade)
+        if id == "view render" {
+            let w = try command.integer(command["width"] ?? "960", in: 1...4096, label: "width")
+            let h = try command.integer(command["height"] ?? "540", in: 1...4096, label: "height")
+            let zoom = state.view.zoomMode == "actual" ? min(8, max(image.extent.width / Double(w), image.extent.height / Double(h))) : state.view.zoom
+            // `--width` and `--height` are the canvas. The picture sits where the app's viewer would put it for this
+            // layout (`pictureAnchor` in `view layout`).
+            image = render.engine.viewport(image, size: CGSize(width: w, height: h), zoom: zoom,
+                                           pan: CGSize(width: state.view.pan[0], height: state.view.pan[1]),
+                                           anchor: columnFacts.pictureAnchor)
+        } else if let value = command["long-edge"] {
+            let edge = try command.integer(value, in: 1...4096, label: "long edge")
+            let scale = min(1, Double(edge) / max(image.extent.width, image.extent.height))
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                .cropped(to: CGRect(x: 0, y: 0, width: floor(image.extent.width * scale),
+                                    height: floor(image.extent.height * scale)))
+        }
+        try render.write(image, to: output)
+        return render.stillResult(image, file: output, time: frame.time)
+    }
+
+    mutating func changeView() throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "view status": return (try json(state.view), nil)
+        case "view page":
+            let page = WorkspaceState.ViewState.page(named: args[0])
+            state.view.navigate(to: try command.choice(page, from: WorkspaceState.ViewState.pages, label: "page"))
+        case "view fullscreen":
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: "full screen")
+            let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
+            if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
+            state.view.setFullscreen(show)
+            return (["previewMode": (state.view.previewMode ?? .editor).rawValue, "page": state.view.page], state)
+        case "view gallery":
+            // An alias for `view selector strip|rows`.
+            let mode = try command.choice(args[0], from: PreviewGallery.allCases.map(\.rawValue), label: "media gallery")
+            let gallery = PreviewGallery(rawValue: mode) ?? .filmstrip
+            state.view.updateLayout { $0.selector = SelectorSize(gallery: gallery) }
+        case "view selector":
+            let size = try command.choice(args[0], from: SelectorSize.allCases.map(\.rawValue), label: "selector size")
+            let range = LayoutPreferences.gridFractionRange
+            let fraction = try command["fraction"].map { try command.number($0, in: range, label: "grid fraction") }
+            state.view.updateLayout { preferences in
+                preferences.selector = SelectorSize(rawValue: size) ?? .strip
+                if let fraction { preferences.gridFraction = fraction }
+            }
+        case "view lanes", "view inspector":
+            let lanes = id == "view lanes"
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: lanes ? "lanes" : "inspector")
+            state.view.updateLayout { preferences in
+                let current = lanes ? preferences.lanes : preferences.inspector
+                let show = choice == "on" || (choice == "toggle" && !current)
+                if lanes { preferences.lanes = show } else { preferences.inspector = show }
+            }
+        case "view preview":
+            let mode = try command.choice(args[0], from: PreviewArrangement.allCases.map(\.rawValue), label: "preview arrangement")
+            let choices = LayoutPreferences.multiPerPageChoices.map(String.init)
+            let perPage = try command["per-page"].map { Int(try command.choice($0, from: choices, label: "cells per page"))! }
+            let page = try command["page"].map { try command.integer($0, in: 1...10_000, label: "page") }
+            let previous = state.view.layoutPreferences.multiPerPage
+            state.view.updateLayout { preferences in
+                preferences.arrangement = PreviewArrangement(rawValue: mode) ?? .single
+                if let perPage { preferences.multiPerPage = perPage }
+            }
+            if let page {
+                state.view.multiPage = page
+            } else if let perPage, perPage != previous {
+                state.view.multiPage = nil
+            }
+        case "view overlay":
+            // Only Info is an overlay. The preview's controls sit in a row below the preview and do not move, so the
+            // retired `controls` name is a usage error like any other unknown overlay.
+            let name = try command.choice(args[0], from: PreviewOverlay.allCases.map(\.rawValue), label: "overlay")
+            let overlay = PreviewOverlay(rawValue: name) ?? .info
+            let anchor = try command["anchor"].map {
+                OverlayAnchor(rawValue: try command.choice($0, from: OverlayAnchor.allCases.map(\.rawValue), label: "anchor"))!
+            }
+            let hidden = try command["hidden"].map { try command.choice($0, from: ["on", "off"], label: "hidden") == "on" }
+            state.view.updateLayout { preferences in
+                var placement = preferences.placement(for: overlay)
+                if let anchor { placement.anchor = anchor }
+                if let hidden { placement.hidden = hidden }
+                preferences.setPlacement(placement, for: overlay)
+            }
+        case "view layout-reset":
+            state.view.resetLayout()
+        case "view zoom":
+            switch args[0] {
+            case "fit", "actual", "toggle":
+                state.view.zoomMode = args[0] == "toggle" ? (state.view.zoomMode == "actual" ? "fit" : "actual") : args[0]
+                state.view.zoom = 1
+                state.view.pan = [0, 0]
+            default:
+                state.view.zoom = try command.number(args[0], in: 1...8, label: "zoom")
+                state.view.zoomMode = "factor"
+            }
+        case "view pan":
+            state.view.pan = try args.map { try command.number($0, in: -20_000...20_000, label: "pan") }
+        default: break
+        }
+        return (try json(state.view), state)
+    }
+
+    /// What the app's left-hand column is laid out from, read from the workspace state. `view layout` measures the
+    /// column from these, and `view render` places the picture by the same rule (`PreviewLayout.pictureAnchor`).
+    private struct ColumnFacts {
+        let mode: PreviewMode
+        let surface: WorkspaceSurface
+        let source: URL?
+        let transport: TrayTransport
+        let preferences: LayoutPreferences
+        /// The selector depends on the library, not the tab's filters, so it keeps its place on every tab.
+        let hasFilmstrip: Bool
+
+        var pictureAnchor: PictureAnchor {
+            PreviewLayout.pictureAnchor(preferences: preferences, transport: transport, mode: mode,
+                                        hasFilmstrip: hasFilmstrip)
+        }
+    }
+
+    private var columnFacts: ColumnFacts {
+        let surface = WorkspaceSurface(page: state.view.page) ?? .page
+        let source = state.current.map { URL(fileURLWithPath: $0) }
+        return ColumnFacts(mode: state.view.previewMode ?? .editor, surface: surface, source: source,
+                           transport: surface.transport(video: source.map(GradeEngine.isVideo) ?? false),
+                           preferences: state.view.layoutPreferences, hasFilmstrip: !state.files.isEmpty)
+    }
+
+    func previewLayout() async throws -> [String: Any] {
+        let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
+        let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
+        let facts = columnFacts
+        let mode = facts.mode
+        let surface = facts.surface
+        let source = facts.source
+        let transport = facts.transport
+        let photoStyles = state.view.page == "media" && (source.map(GradeEngine.isStill) ?? false)
+        // Every tab shares one left-hand column: its content above one tray. The selector depends on the library,
+        // not the tab's filters, so it keeps its place on every tab. Only the Media tab adds the still style shelf.
+        let filmstrip = facts.hasFilmstrip
+        let preferences = facts.preferences
+        let gallery = state.view.gallery
+        let hasMoments = state.current.map { state.moments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
+        let preview = PreviewLayout(in: CGSize(width: width, height: height), preferences: preferences,
+                                    transport: transport, mode: mode, hasFilmstrip: filmstrip,
+                                    hasPhotoStyles: photoStyles, hasMoments: hasMoments,
+                                    previewControls: surface.showsStage)
+        var layout: [String: Any] = [
+            "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
+            "showsInspector": mode.showsEditorChrome && preferences.inspector,
+            "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.showsSelector,
+            "showsTransport": transport != .none, "trayTransport": transport.rawValue,
+            "traySelector": TraySelectorRole(page: state.view.page).rawValue,
+            "showsStyleCarousel": preview.styleCarouselHeight > 0,
+            "previewGallery": gallery.rawValue,
+            // `canvasHeight` is the primary content above the tray: the preview canvas on editing tabs, Batch (its
+            // filter bar sits inside it), Settings and Help, the Unify preview and storyboard, or the tab's page
+            // (AI Generation, Workflows).
+            "canvasHeight": preview.canvasHeight, "filmstripHeight": preview.filmstripHeight,
+            "styleCarouselHeight": preview.styleCarouselHeight,
+            "trayTop": preview.trayTop, "trayHeight": preview.trayHeight,
+            // The preview's controls (Single | Multi, Enhance, Clean Up, Expand Preview and Full Screen) sit below
+            // the canvas on the tabs that show it: in a clip's transport row, or in a row of their own for a still
+            // or no media. `previewControlsHeight` is that own row's height, and 0 when the transport row holds them.
+            "showsPreviewControls": preview.showsPreviewControls, "previewControlsHeight": preview.controlsRowHeight,
+            // Where a fitted picture shorter than the canvas sits: `bottom` (on the transport or controls row) while
+            // the tray shows the lanes or the selector, `center` otherwise and in full screen. `view render` uses it.
+            "pictureAnchor": preview.pictureAnchor.rawValue,
+        ]
+        if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
+        layout["selector"] = preferences.selector.rawValue
+        if preferences.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
+        layout["lanes"] = preferences.lanes
+        layout["previewArrangement"] = preferences.arrangement.rawValue
+        layout["multiPerPage"] = preferences.multiPerPage
+        layout["overlays"] = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map { overlay in
+            let placement = preferences.placement(for: overlay)
+            return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
+        })
+        if preview.filmstripHeight > 0 { layout["mediaSelectorTop"] = preview.mediaSelectorTop }
+        // Hidden regions take no room and come back from the status line (Show Media, Show Timeline), which stays
+        // on screen while either is hidden.
+        layout["selectorCollapsed"] = preview.selectorCollapsed
+        layout["lanesCollapsed"] = preview.lanesCollapsed
+        if preview.showsSelector {
+            if let rows = preferences.selector.rowCount {
+                layout["galleryRows"] = rows
+            }
+            layout["galleryThumbnailScale"] = preferences.selector.thumbnailScale
+        }
+        if let shown = state.multiPreview(in: CGSize(width: width, height: preview.canvasHeight)) {
+            let (multi, files) = shown
+            layout["multiColumns"] = multi.columns
+            layout["multiRows"] = multi.rows
+            layout["multiCells"] = multi.cells.map { [$0.minX, $0.minY, $0.width, $0.height] }
+            layout["multiPage"] = multi.page + 1
+            layout["multiPages"] = multi.pageCount
+            layout["multiFiles"] = files
+        }
+        if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.styleCarouselTop }
+        if transport != .none { layout["transportTop"] = preview.transportTop }
+        if transport == .clip, let lanesTop = preview.lanesTop {
+            if preview.momentsLaneHeight > 0 {
+                layout["momentsLaneTop"] = lanesTop
+                layout["momentsLaneHeight"] = preview.momentsLaneHeight
+            }
+            layout["timelineTop"] = lanesTop + preview.momentsLaneHeight
+            layout["audioLaneTop"] = lanesTop + preview.momentsLaneHeight + PreviewLayout.videoLaneHeight
+        }
+        return layout
+    }
+
+    mutating func transport() async throws -> (Any, WorkspaceState?) {
+        switch id {
+        case "transport status":
+            var result = try json(state.transport) as! [String: Any]
+            if let selected = state.current, GradeEngine.isVideo(URL(fileURLWithPath: selected)) {
+                let url = URL(fileURLWithPath: selected)
+                let edits = state.decision(selected).timeline ?? TimelineEdits()
+                if edits.hasRetimeEdits {
+                    let frames = try await VideoFrameTimeline.load(from: url)
+                    result["duration"] = try await frames.retimedSegments(for: edits).last?.end
+                    result["fps"] = await frames.fps
+                } else {
+                    let info = try await GradeEngine.videoInfo(url)
+                    result["duration"] = edits.duration(sourceDuration: info.duration)
+                    result["fps"] = info.fps
+                }
+            }
+            return (result, nil)
+        case "transport speed":
+            _ = try state.video()
+            let speed = try command.number(args[0], in: -8...8, label: "speed")
+            guard (PlaybackRates.forward + [4, 8]).contains(abs(speed)) else {
+                throw CLIError.usage("Use 0.1, 0.33, 1, 1.5, 2, or 3 for forward playback. Reverse and 4×/8× are planned.")
+            }
+            state.transport.speed = speed
+        case "transport pause":
+            state.transport.playing = false
+        case "transport play":
+            let video = try state.video()
+            let seconds = try command.number(command["seconds"] ?? "0.35", in: 0.15...30, label: "seconds")
+            let result = try await Playback.play(video, from: state.transport.time,
+                                                 rate: state.transport.speed, seconds: seconds,
+                                                 timeline: state.decision(video.path).timeline ?? TimelineEdits())
+            state.transport.time = result.position
+            state.transport.playing = false
+            return (try json(result), state)
+        default:
+            let file = try state.video()
+            let info = try await GradeEngine.videoInfo(file)
+            let render = Render()
+            let grade = try state.decision(file.path).grade(library: state.styleURLs)
+            let frames = grade.timeline.hasRetimeEdits ? try await VideoFrameTimeline.load(from: file) : nil
+            let retimedEnd = try await frames?.retimedSegments(for: grade.timeline).last?.endTime
+            let duration = retimedEnd?.seconds ?? grade.timeline.duration(sourceDuration: info.duration)
+            let time: Double
+            if id == "transport step" {
+                let steps = try command.integer(args[0], in: -10_000...10_000, label: "frames")
+                if let frames, let retimedEnd {
+                    guard let sample = await frames.retimedTime(from: state.transport.time, by: steps, end: retimedEnd) else {
+                        throw CLIError.failed("E_PLAYBACK", "Could not step on the retimed frame grid.")
+                    }
+                    time = sample.seconds
+                } else if grade.timeline.changesPlayback {
+                    time = min(duration, max(0, state.transport.time + Double(steps) / info.fps))
+                } else {
+                    let timeline = try await VideoFrameTimeline.load(from: file)
+                    time = try await timeline.steppedTime(from: state.transport.time, by: steps)
+                }
+            } else {
+                time = try command.number(args[0], in: 0...duration, label: "time")
+            }
+            let frame = try await render.frame(file.path, at: time, grade: grade, scrub: true)
+            state.transport.time = frame.time ?? time
+            state.transport.playing = false
+            var status: [String: Any] = ["time": state.transport.time, "duration": duration, "speed": state.transport.speed]
+            if id == "transport scrub", args.count == 2 {
+                let output = WorkspaceState.path(args[1])
+                let readyGrade = try await render.prepare(grade, source: file.path)
+                let graded = render.graded(frame, with: readyGrade)
+                try render.write(graded, to: output)
+                status["output"] = output
+            }
+            return (status, state)
+        }
+        return (try json(state.transport), state)
+    }
+}

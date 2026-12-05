@@ -1,0 +1,270 @@
+import CoreImage
+import Foundation
+import LuttyCore
+
+extension WorkspaceOperation {
+    func cache() -> PreviewCache {
+        if let directory = ProcessInfo.processInfo.environment["LUTTY_CACHE_DIR"] {
+            return PreviewCache(directory: URL(fileURLWithPath: directory))
+        }
+        return PreviewCache()
+    }
+
+    func thumbnails() async throws -> [String: Any] {
+        let file = try state.item()
+        let render = Render()
+        let grade = try await render.prepare(state.decision(file).grade(library: state.styleURLs), source: file)
+        let edge = try command.integer(command["long-edge"] ?? "160", in: 1...4096, label: "long edge")
+        let playbackTime = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
+        let frame = try await render.frame(file, at: playbackTime, grade: grade)
+        let directory = URL(fileURLWithPath: WorkspaceState.path(args[0]), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let native = StockLook.allCases.map { ($0.rawValue, Cube(stock: $0)) }
+        let imported = try state.looks.filter { $0.role != "input" && $0.status != "unsupported" }.map {
+            ($0.path, try Cube(file: URL(fileURLWithPath: $0.path), library: state.styleURLs))
+        }
+        var items: [[String: Any]] = []
+        for (index, item) in (native + imported).enumerated() {
+            var thumbnailGrade = grade
+            thumbnailGrade.look = item.1
+            let image = render.graded(frame, with: thumbnailGrade)
+            let scale = min(1, Double(edge) / max(image.extent.width, image.extent.height))
+            let sized = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let target = sized.cropped(to: CGRect(x: 0, y: 0,
+                                                      width: max(1, floor(sized.extent.width)),
+                                                      height: max(1, floor(sized.extent.height))))
+            let output = directory.appending(path: "style-\(index + 1).png")
+            try render.write(target, to: output.path)
+            items.append(["look": item.0, "title": item.1.title, "output": output.path])
+        }
+        return ["items": items, "time": frame.time.map { $0 as Any } ?? NSNull()]
+    }
+
+    func exportPreview() async throws -> [String: Any] {
+        let file = URL(fileURLWithPath: try state.item())
+        let preset = try Preset.named(command["preset"])
+        let render = Render()
+        let grade = try await render.prepare(state.decision(file.path).grade(library: state.styleURLs), source: file.path)
+        let time = GradeEngine.isVideo(file) ? state.transport.time : nil
+        let frame = try await render.frame(file.path, at: time, grade: grade)
+        let output = WorkspaceState.path(args[0])
+        let frameImage: CIImage
+        var padding = false
+        if preset.id == "prototype" {
+            frameImage = render.graded(frame, with: grade)
+        } else {
+            let settings = try exportSettings().mapValues { String(describing: $0) }
+            let formats = try ProductionExport.outputExtensions(source: file, preset: preset.id, settings: settings)
+            guard let ext = formats.first else { throw CLIError.usage("Choose a preset that supports this media.") }
+            let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+            let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
+                                                       preset: preset.id, aspect: aspect, settings: settings)
+            // A matte borders the picture even when the aspects match.
+            padding = plan.padsPicture
+            var previewGrade = frame.isGap ? Grade() : grade
+            previewGrade.textOverlays = grade.textOverlays
+            frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
+                                                       engine: render.engine, time: frame.time)
+        }
+        try render.write(frameImage, to: output)
+        var result = render.stillResult(frameImage, file: output, time: frame.time)
+        result["padding"] = padding
+        return result
+    }
+
+    private func exportSettings() throws -> [String: Any] {
+        guard let value = try BatchInput.jsonOption(command, name: "settings") else { return [:] }
+        guard let settings = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] else {
+            throw CLIError.usage("--settings takes a JSON object.")
+        }
+        return settings
+    }
+
+    mutating func export() async throws -> (Any, WorkspaceState?) {
+        if id == "export queue" { return (try json(state.jobs), nil) }
+        let automationRun = id == "automation run"
+        let batch = id == "export batch" || automationRun
+        let preset = try Preset.named(command["preset"] ?? (batch ? "custom" : nil))
+        let planning = id == "export plan" || command["dry-run"] != nil
+        guard !planning || command["enqueue"] == nil else {
+            throw CLIError.usage("Choose either --dry-run or --enqueue.")
+        }
+        let files = try manifestFiles ??
+            state.scope(command["scope"] ?? (batch ? "selection" : "current"))
+        if let manifestFiles {
+            // `run` refreshed the workspace's own tags. A manifest can name clips outside the workspace: read their
+            // camera log tags before any decision is built, so a never-opened Apple Log clip gets the same default
+            // input it would get after being added. Saved decisions and inherited inputs still win.
+            let registered = Set(state.files)
+            let outside = manifestFiles.filter { !registered.contains($0) }
+            if !outside.isEmpty { await CameraTagIngest.prepare(outside, state: state) }
+        }
+        let hasRecipe = command["recipe"] != nil || command["recipe-file"] != nil
+        let portable = automationRun && command["saved"] == nil ? args.first : command["workflow-file"]
+        let saved = automationRun && command["saved"] != nil ? args.first : command["workflow"]
+        guard [portable != nil, saved != nil, hasRecipe].filter({ $0 }).count <= 1 else {
+            throw CLIError.usage("Choose one recipe or workflow for the batch.")
+        }
+        if command["library"] != nil, saved == nil {
+            throw CLIError.usage("--library needs --saved or --workflow.")
+        }
+        guard command["groups"] == nil || hasRecipe else {
+            throw CLIError.usage("--groups requires a recipe.")
+        }
+        let recipeInput = try BatchInput.jsonOption(command, name: "recipe")
+        let recipe = try recipeInput.map { try EditRecipe($0, groups: command["groups"], state: state) }
+        let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+        let location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+        let settings = try exportSettings()
+        let directoryArgument = automationRun ? args.dropFirst().first : args.first
+        let chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+        let stringSettings = settings.mapValues { String(describing: $0) }
+        var names = ExportNames(jobs: state.jobs)
+        let library = state.styleURLs
+        let automation = try (saved ?? portable).map { reference in
+            let workflow = try AutomationCommands.resolve(reference, saved: saved != nil, libraryPath: command["library"])
+            return try AutomationCommands.Replay(workflow: workflow, library: library)
+        }
+        struct PreparedExportItem {
+            let file: String
+            let input: URL
+            let destination: URL
+            let formats: [String]
+            var decision: Decision
+        }
+        let libraryPaths = library.map(\.path)
+        var preparedItems: [PreparedExportItem] = []
+        var jobs: [WorkspaceState.Job] = []
+        var skipped: [String] = []
+        var workflowSkipped: [[String: String]] = []
+        var skippedMoments = 0
+        for file in files {
+            let input = URL(fileURLWithPath: file)
+            var info = stat()
+            if batch, !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: file) {
+                skipped.append(file)
+                if automation != nil {
+                    workflowSkipped.append(["file": file, "error": "The source is unavailable or its format is unsupported."])
+                }
+                continue
+            }
+            let destination = chosenDirectory ?? input.deletingLastPathComponent()
+                .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
+            let original = state.decision(file)
+            let formats = preset.id == "prototype" ? (GradeEngine.isVideo(input) ? preset.video : preset.still)
+                : try ProductionExport.outputExtensions(source: input, preset: preset.id, settings: stringSettings)
+            guard !formats.isEmpty else {
+                skipped.append(file)
+                if automation != nil {
+                    workflowSkipped.append(["file": file, "error": "The export preset does not support this asset."])
+                }
+                continue
+            }
+            let decision: Decision
+            if let automation {
+                do {
+                    let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
+                                                             enhanceDeclined: state.enhanceRecord(for: file).declined)
+                    decision = applied.decision
+                    skippedMoments += applied.skippedMomentOperations
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    skipped.append(file)
+                    workflowSkipped.append(["file": file, "error": error.localizedDescription])
+                    continue
+                }
+            } else {
+                decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
+            }
+            preparedItems.append(PreparedExportItem(
+                file: file,
+                input: input,
+                destination: destination,
+                formats: formats,
+                decision: decision
+            ))
+        }
+        var audioMatchSummary: [String: Any]?
+        if let automation, automation.workflow.hasAudioMatchSteps, !preparedItems.isEmpty || files.isEmpty {
+            let eligibleURLs = preparedItems.map { $0.input.standardizedFileURL }
+            var audioMap: [URL: AudioEdits] = [:]
+            audioMap.reserveCapacity(preparedItems.count)
+            for item in preparedItems {
+                audioMap[item.input.standardizedFileURL] = item.decision.audio ?? AudioEdits()
+            }
+            let outcome: AutomationAudioMatchStep.ReplayOutcome
+            do {
+                outcome = try automation.workflow.applyingAudioMatch(to: audioMap, orderedTargets: eligibleURLs)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw CLIError.failed("E_AUTOMATION", error.localizedDescription)
+            }
+            for index in preparedItems.indices {
+                let url = preparedItems[index].input.standardizedFileURL
+                let beforeAudio = preparedItems[index].decision.audio ?? AudioEdits()
+                if let updatedAudio = outcome.updatedAudioEdits[url], updatedAudio != beforeAudio {
+                    preparedItems[index].decision.audio = updatedAudio
+                }
+            }
+            audioMatchSummary = [
+                "matchedTargets": outcome.matchedTargets.map(\.path),
+                "changedTargets": outcome.changedTargets.map(\.path),
+                "skippedMissingEntries": outcome.skippedMissingEntries.map(\.target.relativePath),
+                "unmatchedTargets": outcome.unmatchedTargets.map(\.path),
+            ]
+        }
+        for item in preparedItems {
+            for ext in item.formats {
+                let stem = item.input.deletingPathExtension().lastPathComponent + "__" + preset.id
+                let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
+                jobs.append(.init(file: item.file, output: output.path, status: "waiting",
+                                  recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
+                                                       settings: stringSettings, decision: item.decision, library: libraryPaths)))
+            }
+        }
+        if planning {
+            var details: [[String: Any]] = []
+            if preset.id != "prototype" {
+                for job in jobs {
+                    do {
+                        let decision = job.recipe?.decision ?? state.decision(job.file)
+                        let plan = try await ProductionExport.plan(source: URL(fileURLWithPath: job.file),
+                            grade: decision.grade(library: library), destination: URL(fileURLWithPath: job.output),
+                            preset: preset.id, aspect: aspect, settings: stringSettings)
+                        details.append(["output": job.output, "plan": try json(plan)])
+                    } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
+                }
+            }
+            var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "aspect": aspect,
+                                         "location": location, "settings": settings, "skipped": skipped, "details": details]
+            if let automation {
+                result["workflow"] = AutomationCommands.describe(automation.workflow)
+                result["workflowSkipped"] = workflowSkipped
+                if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
+                if automation.workflow.hasMomentSteps {
+                    result["unsavedMomentSteps"] = automation.workflow.momentStepCount
+                    result["skippedMomentOperations"] = skippedMoments
+                }
+            }
+            return (result, nil)
+        }
+        if preset.id == "prototype" && location != "omit" { throw CLIError.pending("export.metadata.location") }
+        if preset.id == "prototype" && !settings.isEmpty { throw CLIError.pending("export.settings") }
+        let folders = Set(jobs.map { URL(fileURLWithPath: $0.output).deletingLastPathComponent() })
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        state.jobs += jobs
+        var result: [String: Any] = ["jobs": try json(jobs), "failures": 0, "skipped": skipped]
+        if let automation {
+            result["workflow"] = AutomationCommands.describe(automation.workflow)
+            result["workflowSkipped"] = workflowSkipped
+            if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
+            if automation.workflow.hasMomentSteps {
+                result["unsavedMomentSteps"] = automation.workflow.momentStepCount
+                result["skippedMomentOperations"] = skippedMoments
+            }
+        }
+        return (result, state)
+    }
+}
