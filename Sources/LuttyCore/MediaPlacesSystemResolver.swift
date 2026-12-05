@@ -222,8 +222,8 @@ public struct ApplePlaceNameResolver: PlaceNameResolver, Sendable {
                     cancelled = true
                     deferredCancel = request
                     request = nil
-                    deferredContinuation = continuation
-                    continuation = nil
+                    deferredContinuation = self.continuation
+                    self.continuation = nil
                     state = .completed
                 } else {
                     deferredCancel = nil
