@@ -13,6 +13,7 @@ public protocol RecordCaptureSampleSink: AnyObject, Sendable {
     func currentSession() async -> RecordSession
     func appendVideo(_ sample: RecordCaptureVideoSample, to kind: RecordStreamKind) async throws
     func appendAudio(_ sample: RecordCaptureAudioSample) async throws
+    func appendEmbeddedAudio(_ sample: RecordCaptureAudioSample, to kind: RecordStreamKind) async throws
     func interruptStream(
         _ kind: RecordStreamKind,
         reason: RecordInterruptionReason,
@@ -28,6 +29,13 @@ public protocol RecordCaptureSampleSink: AnyObject, Sendable {
 }
 
 public extension RecordCaptureSampleSink {
+    func appendEmbeddedAudio(_ sample: RecordCaptureAudioSample, to kind: RecordStreamKind) async throws {
+        throw RecordCaptureWriterError.invalidSample(
+            stream: kind,
+            detail: "Embedded audio is not supported by this capture sample sink."
+        )
+    }
+
     func interruptStream(
         _ kind: RecordStreamKind,
         reason: RecordInterruptionReason,
@@ -1507,7 +1515,7 @@ public final class RecordAVCaptureController: @unchecked Sendable {
 
     /// Runs cleanup in a non-cancelled unstructured `Task` bounded by `timeout` so teardown still
     /// executes when the caller's task was cancelled.
-    private static func runBoundedCleanup(
+    internal static func runBoundedCleanup(
         _ timeout: Duration,
         operationName: String,
         stream: RecordStreamKind? = nil,

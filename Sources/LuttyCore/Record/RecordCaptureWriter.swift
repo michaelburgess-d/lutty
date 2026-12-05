@@ -43,6 +43,35 @@ public enum RecordCaptureWriterError: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Configuration for an embedded audio track muxed inside a camera or screen QuickTime MOV container.
+public struct RecordCaptureEmbeddedAudioConfig: Equatable, Sendable {
+    public let content: RecordAudioContent
+    public let codec: RecordAudioCodec
+    public let sampleRate: Double
+    public let channels: Int
+    public let bitRate: Int?
+    public let duplicateOf: RecordStreamKind?
+    public let maxEarlyBufferSamples: Int
+
+    public init(
+        content: RecordAudioContent = .systemAudio,
+        codec: RecordAudioCodec = .aac,
+        sampleRate: Double = 48_000,
+        channels: Int = 2,
+        bitRate: Int? = 192_000,
+        duplicateOf: RecordStreamKind? = nil,
+        maxEarlyBufferSamples: Int = 128
+    ) {
+        self.content = content
+        self.codec = codec
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.bitRate = bitRate
+        self.duplicateOf = duplicateOf
+        self.maxEarlyBufferSamples = maxEarlyBufferSamples
+    }
+}
+
 /// Configuration for a separate video stream (`camera.mov` or `screen.mov`).
 public struct RecordCaptureVideoConfig: Equatable, Sendable {
     public let width: Int
@@ -56,6 +85,7 @@ public struct RecordCaptureVideoConfig: Equatable, Sendable {
     /// Positive finite fragment interval for fragmented QuickTime MOV, or `nil` for non-fragmented MOV.
     public let fragmentInterval: CMTime?
     public let sourceDevice: RecordDeviceMetadata?
+    public let embeddedAudio: RecordCaptureEmbeddedAudioConfig?
 
     public init(
         width: Int,
@@ -67,7 +97,8 @@ public struct RecordCaptureVideoConfig: Equatable, Sendable {
         rotationDegrees: Int? = nil,
         fileName: String? = nil,
         fragmentInterval: CMTime? = CMTime(value: 1, timescale: 1),
-        sourceDevice: RecordDeviceMetadata? = nil
+        sourceDevice: RecordDeviceMetadata? = nil,
+        embeddedAudio: RecordCaptureEmbeddedAudioConfig? = nil
     ) {
         self.width = width
         self.height = height
@@ -79,6 +110,7 @@ public struct RecordCaptureVideoConfig: Equatable, Sendable {
         self.fileName = fileName
         self.fragmentInterval = fragmentInterval
         self.sourceDevice = sourceDevice
+        self.embeddedAudio = embeddedAudio
     }
 }
 
@@ -175,6 +207,12 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         case closed
     }
 
+    private struct EarlyEmbeddedAudioSample: @unchecked Sendable {
+        let buffer: AVAudioPCMBuffer
+        let presentationTime: CMTime
+        let hostNanoseconds: Int64
+    }
+
     private struct VideoStreamState {
         let kind: RecordStreamKind
         let config: RecordCaptureVideoConfig
@@ -182,12 +220,21 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         var status: RecordStreamStatus = .pending
         var writerOutcome: RecordWriterOutcome = .absent
         var declaredFileName: String?
+        /// Combined MOV session origin (`min(firstVideo, earliestBufferedEarlyAudio)`), corresponding to `localPTS == .zero`.
         var firstSampleNanoseconds: Int64?
         var firstHostTime: CMTime?
+        /// Latest accepted sample timestamp across both video and embedded audio.
         var lastSampleNanoseconds: Int64?
-        var lastLocalPTS: CMTime?
-        var previousLocalDelta: CMTime?
-        var lastSampleDuration: CMTime?
+        /// Independent video monotonicity tracking.
+        var lastVideoSampleNanoseconds: Int64?
+        var lastVideoLocalPTS: CMTime?
+        var previousVideoLocalDelta: CMTime?
+        var lastVideoSampleDuration: CMTime?
+        /// Independent embedded audio monotonicity tracking.
+        var lastAudioSampleNanoseconds: Int64?
+        var lastAudioLocalPTS: CMTime?
+        var lastAudioEndLocalPTS: CMTime?
+        var earlyAudioBuffer: [EarlyEmbeddedAudioSample] = []
         var durationNanoseconds: Int64?
         var interruption: RecordInterruption?
         var writer: VideoStreamWriter?
@@ -360,45 +407,52 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 }
             }
 
-            let isFirstSample = state.firstSampleNanoseconds == nil
-            let localPTS: CMTime
-            if isFirstSample {
-                localPTS = .zero
-            } else {
-                guard let firstHost = state.firstHostTime,
-                      let firstNS = state.firstSampleNanoseconds,
-                      let lastNS = state.lastSampleNanoseconds,
-                      let lastLocal = state.lastLocalPTS else {
-                    throw RecordCaptureWriterError.writerFailed(stream: kind, detail: "Internal stream timing state missing.")
-                }
-                guard sampleNanoseconds > lastNS else {
-                    throw RecordCaptureWriterError.invalidSample(
-                        stream: kind,
-                        detail: "Video presentation timestamp \(sampleNanoseconds) ns must strictly increase after \(lastNS) ns."
-                    )
-                }
-                let computed = TimelineTimeMath.offset(.zero, from: firstHost, to: sample.presentationTime)
-                let candidate: CMTime
-                if TimelineTimeMath.isTimelineTime(computed), computed > .zero {
-                    candidate = computed
-                } else {
-                    let deltaNS = try RecordClock.offsetNanoseconds(from: firstNS, to: sampleNanoseconds)
-                    candidate = CMTime(value: deltaNS, timescale: CMTimeScale(RecordClock.nanosecondsPerSecond))
-                }
-                guard CMTimeCompare(candidate, lastLocal) > 0 else {
-                    throw RecordCaptureWriterError.invalidSample(
-                        stream: kind,
-                        detail: "Video local presentation time did not advance past the previous frame."
-                    )
-                }
-                localPTS = candidate
-            }
+            let isFirstSample = state.status == .pending
 
             if isFirstSample {
+                let earlyAudio = state.earlyAudioBuffer
+                let sessionOriginHostTime: CMTime
+                let sessionOriginNS: Int64
+                if let firstEarly = earlyAudio.first,
+                   (firstEarly.hostNanoseconds < sampleNanoseconds
+                    || (firstEarly.hostNanoseconds == sampleNanoseconds
+                        && CMTimeCompare(firstEarly.presentationTime, sample.presentationTime) < 0)) {
+                    sessionOriginHostTime = firstEarly.presentationTime
+                    sessionOriginNS = firstEarly.hostNanoseconds
+                } else {
+                    sessionOriginHostTime = sample.presentationTime
+                    sessionOriginNS = sampleNanoseconds
+                }
+
+                let videoLocalPTS = try Self.computeLocalPTS(
+                    hostTime: sample.presentationTime,
+                    hostNS: sampleNanoseconds,
+                    originHostTime: sessionOriginHostTime,
+                    originNS: sessionOriginNS
+                )
+
+                var preparedEarlyAudio: [(entry: EarlyEmbeddedAudioSample, localPTS: CMTime)] = []
+                preparedEarlyAudio.reserveCapacity(earlyAudio.count)
+                var previousEarlyLocalPTS: CMTime?
+                for entry in earlyAudio {
+                    let audioLocalPTS = try Self.computeLocalPTS(
+                        hostTime: entry.presentationTime,
+                        hostNS: entry.hostNanoseconds,
+                        originHostTime: sessionOriginHostTime,
+                        originNS: sessionOriginNS
+                    )
+                    if let prevLocal = previousEarlyLocalPTS, CMTimeCompare(audioLocalPTS, prevLocal) <= 0 {
+                        continue
+                    }
+                    previousEarlyLocalPTS = audioLocalPTS
+                    preparedEarlyAudio.append((entry: entry, localPTS: audioLocalPTS))
+                }
+
                 let outputURL: URL
                 do {
                     outputURL = try self.owner.prepareMediaFileURL(named: state.targetFileName)
                 } catch {
+                    state.earlyAudioBuffer.removeAll()
                     try self.markVideoStreamFailed(&state, beforeFirstSample: true, detail: error.localizedDescription)
                     throw RecordCaptureWriterError.writerFailed(stream: kind, detail: error.localizedDescription)
                 }
@@ -412,18 +466,34 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                         sourcePixelFormat: CVPixelBufferGetPixelFormatType(sample.pixelBuffer)
                     )
                 } catch {
+                    state.earlyAudioBuffer.removeAll()
                     try self.markVideoStreamFailed(&state, beforeFirstSample: true, detail: error.localizedDescription)
                     throw error
                 }
 
                 do {
+                    for item in preparedEarlyAudio where CMTimeCompare(item.localPTS, videoLocalPTS) <= 0 {
+                        try await writer.appendAudio(
+                            buffer: item.entry.buffer,
+                            at: item.localPTS,
+                            timeout: self.operationTimeout
+                        )
+                    }
                     try await writer.append(
                         pixelBuffer: sample.pixelBuffer,
-                        at: localPTS,
+                        at: videoLocalPTS,
                         timeout: self.operationTimeout
                     )
+                    for item in preparedEarlyAudio where CMTimeCompare(item.localPTS, videoLocalPTS) > 0 {
+                        try await writer.appendAudio(
+                            buffer: item.entry.buffer,
+                            at: item.localPTS,
+                            timeout: self.operationTimeout
+                        )
+                    }
                 } catch {
                     writer.cancelBeforeFirstAcceptedSample()
+                    state.earlyAudioBuffer.removeAll()
                     try self.markVideoStreamFailed(&state, beforeFirstSample: true, detail: error.localizedDescription)
                     throw error
                 }
@@ -432,14 +502,63 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 state.status = .recording
                 state.writerOutcome = .unfinalized
                 state.declaredFileName = state.targetFileName
-                state.firstSampleNanoseconds = sampleNanoseconds
-                state.firstHostTime = sample.presentationTime
-                state.lastSampleNanoseconds = sampleNanoseconds
-                state.lastLocalPTS = localPTS
-                state.lastSampleDuration = sample.duration
+                state.firstSampleNanoseconds = sessionOriginNS
+                state.firstHostTime = sessionOriginHostTime
+                state.lastVideoSampleNanoseconds = sampleNanoseconds
+                state.lastVideoLocalPTS = videoLocalPTS
+                state.lastVideoSampleDuration = sample.duration
+                var combinedLastNS = sampleNanoseconds
+                if let embeddedConfig = state.config.embeddedAudio, let lastFlushed = preparedEarlyAudio.last {
+                    state.lastAudioSampleNanoseconds = lastFlushed.entry.hostNanoseconds
+                    state.lastAudioLocalPTS = lastFlushed.localPTS
+                    var maxEndPTS: CMTime?
+                    for item in preparedEarlyAudio {
+                        let endPTS = Self.computeAudioEndLocalPTS(
+                            localPTS: item.localPTS,
+                            frameCount: Int64(item.entry.buffer.frameLength),
+                            sampleRate: embeddedConfig.sampleRate
+                        )
+                        if let existing = maxEndPTS {
+                            if CMTimeCompare(endPTS, existing) > 0 {
+                                maxEndPTS = endPTS
+                            }
+                        } else {
+                            maxEndPTS = endPTS
+                        }
+                    }
+                    state.lastAudioEndLocalPTS = maxEndPTS
+                    combinedLastNS = max(combinedLastNS, lastFlushed.entry.hostNanoseconds)
+                }
+                state.lastSampleNanoseconds = combinedLastNS
+                state.earlyAudioBuffer.removeAll()
                 self.setVideoState(state, for: kind)
                 try self.checkpointInProgressIfPossible()
             } else {
+                guard let firstHost = state.firstHostTime,
+                      let firstNS = state.firstSampleNanoseconds,
+                      let lastVideoNS = state.lastVideoSampleNanoseconds,
+                      let lastVideoLocal = state.lastVideoLocalPTS else {
+                    throw RecordCaptureWriterError.writerFailed(stream: kind, detail: "Internal stream timing state missing.")
+                }
+                guard sampleNanoseconds > lastVideoNS else {
+                    throw RecordCaptureWriterError.invalidSample(
+                        stream: kind,
+                        detail: "Video presentation timestamp \(sampleNanoseconds) ns must strictly increase after \(lastVideoNS) ns."
+                    )
+                }
+                let localPTS = try Self.computeLocalPTS(
+                    hostTime: sample.presentationTime,
+                    hostNS: sampleNanoseconds,
+                    originHostTime: firstHost,
+                    originNS: firstNS
+                )
+                guard CMTimeCompare(localPTS, lastVideoLocal) > 0 else {
+                    throw RecordCaptureWriterError.invalidSample(
+                        stream: kind,
+                        detail: "Video local presentation time did not advance past the previous frame."
+                    )
+                }
+
                 guard let writer = state.writer else {
                     throw RecordCaptureWriterError.writerFailed(stream: kind, detail: "Video writer is unavailable.")
                 }
@@ -456,17 +575,218 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                     throw error
                 }
 
-                if let previousLocal = state.lastLocalPTS {
-                    let delta = localPTS - previousLocal
-                    if TimelineTimeMath.isTimelineTime(delta), delta > .zero {
-                        state.previousLocalDelta = delta
-                    }
+                let delta = localPTS - lastVideoLocal
+                if TimelineTimeMath.isTimelineTime(delta), delta > .zero {
+                    state.previousVideoLocalDelta = delta
                 }
-                state.lastSampleNanoseconds = sampleNanoseconds
-                state.lastLocalPTS = localPTS
-                state.lastSampleDuration = sample.duration
+                state.lastVideoSampleNanoseconds = sampleNanoseconds
+                state.lastVideoLocalPTS = localPTS
+                state.lastVideoSampleDuration = sample.duration
+                state.lastSampleNanoseconds = max(state.lastSampleNanoseconds ?? sampleNanoseconds, sampleNanoseconds)
                 self.setVideoState(state, for: kind)
             }
+        }
+    }
+
+    /// Appends one host-clock-timestamped linear PCM audio buffer to the embedded audio track of a
+    /// `.camera` or `.screen` video stream.
+    public func appendEmbeddedAudio(_ sample: RecordCaptureAudioSample, to kind: RecordStreamKind) async throws {
+        guard kind == .camera || kind == .screen else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: kind,
+                detail: "Embedded audio can only be appended to camera or screen streams."
+            )
+        }
+        try await gate.withLock {
+            try self.requireActiveTake()
+            guard var state = self.videoState(for: kind) else {
+                throw RecordCaptureWriterError.streamNotConfigured(kind)
+            }
+            guard let embeddedConfig = state.config.embeddedAudio else {
+                throw RecordCaptureWriterError.invalidSample(
+                    stream: kind,
+                    detail: "Stream '\(kind.rawValue)' is not configured for embedded audio."
+                )
+            }
+            guard state.status == .pending || state.status == .recording else {
+                throw RecordCaptureWriterError.streamNotAcceptingSamples(stream: kind, status: state.status)
+            }
+
+            let buffer = sample.buffer
+            guard buffer.frameLength > 0 else {
+                throw RecordCaptureWriterError.invalidSample(
+                    stream: kind,
+                    detail: "Embedded audio PCM buffer must contain at least one frame."
+                )
+            }
+            guard buffer.format.sampleRate == embeddedConfig.sampleRate,
+                  Int(buffer.format.channelCount) == embeddedConfig.channels else {
+                throw RecordCaptureWriterError.invalidSample(
+                    stream: kind,
+                    detail: "Embedded audio buffer format (\(buffer.format.sampleRate) Hz, \(buffer.format.channelCount) ch) does not match configured \(embeddedConfig.sampleRate) Hz, \(embeddedConfig.channels) ch."
+                )
+            }
+
+            let sampleNanoseconds: Int64
+            do {
+                sampleNanoseconds = try RecordClock.normalizeHostTimestamp(sample.presentationTime)
+                _ = try RecordClock.offsetNanoseconds(from: self.clock.originNanoseconds, to: sampleNanoseconds)
+            } catch {
+                throw RecordCaptureWriterError.invalidSample(stream: kind, detail: error.localizedDescription)
+            }
+
+            if state.status == .pending {
+                if let prev = state.earlyAudioBuffer.last,
+                   sampleNanoseconds <= prev.hostNanoseconds
+                    || CMTimeCompare(sample.presentationTime, prev.presentationTime) <= 0 {
+                    return
+                }
+                while state.earlyAudioBuffer.count >= embeddedConfig.maxEarlyBufferSamples {
+                    state.earlyAudioBuffer.removeFirst()
+                }
+                state.earlyAudioBuffer.append(
+                    EarlyEmbeddedAudioSample(
+                        buffer: buffer,
+                        presentationTime: sample.presentationTime,
+                        hostNanoseconds: sampleNanoseconds
+                    )
+                )
+                self.setVideoState(state, for: kind)
+                return
+            }
+
+            guard let writer = state.writer,
+                  let originHost = state.firstHostTime,
+                  let originNS = state.firstSampleNanoseconds else {
+                throw RecordCaptureWriterError.writerFailed(
+                    stream: kind,
+                    detail: "Video writer is unavailable for embedded audio."
+                )
+            }
+
+            let bufferToWrite: AVAudioPCMBuffer
+            let effectiveHostNS: Int64
+            let localPTS: CMTime
+
+            if sampleNanoseconds < originNS || CMTimeCompare(sample.presentationTime, originHost) < 0 {
+                let preOriginNS: Int64
+                if sampleNanoseconds < originNS {
+                    preOriginNS = try RecordClock.offsetNanoseconds(from: sampleNanoseconds, to: originNS)
+                } else {
+                    preOriginNS = 1
+                }
+                let skipFrames = try Self.ceilFrameCount(
+                    forNanoseconds: preOriginNS,
+                    sampleRate: embeddedConfig.sampleRate,
+                    stream: kind
+                )
+                if skipFrames >= Int64(buffer.frameLength) {
+                    return
+                }
+                if skipFrames > 0 {
+                    bufferToWrite = try Self.trimLeadingFrames(
+                        from: buffer,
+                        skipFrames: Int(skipFrames),
+                        stream: kind
+                    )
+                    let skipDuration = Self.audioBufferDuration(
+                        frameCount: skipFrames,
+                        sampleRate: embeddedConfig.sampleRate
+                    )
+                    var trimmedHostTime = TimelineTimeMath.add(sample.presentationTime, skipDuration)
+                    if !TimelineTimeMath.isTimelineTime(trimmedHostTime)
+                        || CMTimeCompare(trimmedHostTime, originHost) < 0 {
+                        trimmedHostTime = originHost
+                    }
+                    let trimmedHostNS = max(
+                        originNS,
+                        (try? RecordClock.normalizeHostTimestamp(trimmedHostTime)) ?? originNS
+                    )
+                    let trimmedLocalPTS = try Self.computeLocalPTS(
+                        hostTime: trimmedHostTime,
+                        hostNS: trimmedHostNS,
+                        originHostTime: originHost,
+                        originNS: originNS
+                    )
+                    if let lastAudioLocal = state.lastAudioLocalPTS,
+                       CMTimeCompare(trimmedLocalPTS, lastAudioLocal) <= 0 {
+                        return
+                    }
+                    if let lastAudioNS = state.lastAudioSampleNanoseconds,
+                       trimmedHostNS <= lastAudioNS {
+                        return
+                    }
+                    effectiveHostNS = trimmedHostNS
+                    localPTS = trimmedLocalPTS
+                } else {
+                    if let lastAudioLocal = state.lastAudioLocalPTS,
+                       CMTimeCompare(.zero, lastAudioLocal) <= 0 {
+                        return
+                    }
+                    if let lastAudioNS = state.lastAudioSampleNanoseconds,
+                       originNS <= lastAudioNS {
+                        return
+                    }
+                    bufferToWrite = buffer
+                    effectiveHostNS = originNS
+                    localPTS = .zero
+                }
+            } else {
+                let candidateLocalPTS = try Self.computeLocalPTS(
+                    hostTime: sample.presentationTime,
+                    hostNS: sampleNanoseconds,
+                    originHostTime: originHost,
+                    originNS: originNS
+                )
+                if let lastAudioNS = state.lastAudioSampleNanoseconds,
+                   let lastAudioLocal = state.lastAudioLocalPTS {
+                    guard sampleNanoseconds > lastAudioNS else {
+                        throw RecordCaptureWriterError.invalidSample(
+                            stream: kind,
+                            detail: "Embedded audio presentation timestamp \(sampleNanoseconds) ns must strictly increase after \(lastAudioNS) ns."
+                        )
+                    }
+                    guard CMTimeCompare(candidateLocalPTS, lastAudioLocal) > 0 else {
+                        throw RecordCaptureWriterError.invalidSample(
+                            stream: kind,
+                            detail: "Embedded audio local presentation time did not advance past the previous buffer."
+                        )
+                    }
+                }
+                bufferToWrite = buffer
+                effectiveHostNS = sampleNanoseconds
+                localPTS = candidateLocalPTS
+            }
+
+            do {
+                try await writer.appendAudio(
+                    buffer: bufferToWrite,
+                    at: localPTS,
+                    timeout: self.operationTimeout
+                )
+            } catch {
+                // Never cancelWriting after samples were accepted so flushed fragments survive on disk.
+                state.writer = nil
+                try self.markVideoStreamFailed(&state, beforeFirstSample: false, detail: error.localizedDescription)
+                throw error
+            }
+
+            state.lastAudioSampleNanoseconds = effectiveHostNS
+            state.lastAudioLocalPTS = localPTS
+            let endPTS = Self.computeAudioEndLocalPTS(
+                localPTS: localPTS,
+                frameCount: Int64(bufferToWrite.frameLength),
+                sampleRate: embeddedConfig.sampleRate
+            )
+            if let existingEnd = state.lastAudioEndLocalPTS {
+                if CMTimeCompare(endPTS, existingEnd) > 0 {
+                    state.lastAudioEndLocalPTS = endPTS
+                }
+            } else {
+                state.lastAudioEndLocalPTS = endPTS
+            }
+            state.lastSampleNanoseconds = max(state.lastSampleNanoseconds ?? effectiveHostNS, effectiveHostNS)
+            self.setVideoState(state, for: kind)
         }
     }
 
@@ -628,6 +948,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                     return
                 }
                 if state.status == .pending {
+                    state.earlyAudioBuffer.removeAll()
                     state.status = .interrupted
                     state.writerOutcome = .absent
                     state.declaredFileName = nil
@@ -999,6 +1320,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
     private func finishVideoStream(_ state: inout VideoStreamState, stopHostTime: CMTime?) async {
         switch state.status {
         case .pending:
+            state.earlyAudioBuffer.removeAll()
             state.status = .missingFirstSample
             state.writerOutcome = .absent
             state.declaredFileName = nil
@@ -1025,7 +1347,13 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         guard let writer = state.writer else {
             return false
         }
-        let endLocalTime = Self.computeVideoSessionEndTime(state: state, stopHostTime: stopHostTime)
+        let videoEndLocalTime = Self.computeVideoSessionEndTime(state: state, stopHostTime: stopHostTime)
+        let endLocalTime: CMTime
+        if let audioEnd = state.lastAudioEndLocalPTS, CMTimeCompare(audioEnd, videoEndLocalTime) > 0 {
+            endLocalTime = audioEnd
+        } else {
+            endLocalTime = videoEndLocalTime
+        }
         state.writer = nil
         do {
             try await writer.finish(endSourceTime: endLocalTime, timeout: operationTimeout)
@@ -1143,6 +1471,8 @@ public final class RecordCaptureWriter: @unchecked Sendable {
     }
 
     private func closeHandlesWithoutDeletingMedia() {
+        cameraState?.earlyAudioBuffer.removeAll()
+        screenState?.earlyAudioBuffer.removeAll()
         cameraState?.writer = nil
         screenState?.writer = nil
         if let audioFile = microphoneState?.audioFile {
@@ -1160,8 +1490,8 @@ public final class RecordCaptureWriter: @unchecked Sendable {
     }
 
     private static func computeVideoSessionEndTime(state: VideoStreamState, stopHostTime: CMTime?) -> CMTime {
-        let lastLocal = state.lastLocalPTS ?? .zero
-        if let explicitDuration = state.lastSampleDuration,
+        let lastLocal = state.lastVideoLocalPTS ?? .zero
+        if let explicitDuration = state.lastVideoSampleDuration,
            TimelineTimeMath.isTimelineTime(explicitDuration),
            explicitDuration > .zero {
             let end = TimelineTimeMath.add(lastLocal, explicitDuration)
@@ -1179,7 +1509,7 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         if let fps = state.config.nominalFrameRate, fps.isFinite, fps > 0 {
             let ticks = max(1, Int64((120_000.0 / fps).rounded()))
             tail = CMTime(value: ticks, timescale: 120_000)
-        } else if let delta = state.previousLocalDelta,
+        } else if let delta = state.previousVideoLocalDelta,
                   TimelineTimeMath.isTimelineTime(delta),
                   delta > .zero {
             tail = delta
@@ -1190,6 +1520,149 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         return TimelineTimeMath.isTimelineTime(end) && CMTimeCompare(end, lastLocal) > 0
             ? end
             : lastLocal + CMTime(value: 1, timescale: 30)
+    }
+
+    private static func computeLocalPTS(
+        hostTime: CMTime,
+        hostNS: Int64,
+        originHostTime: CMTime,
+        originNS: Int64
+    ) throws -> CMTime {
+        if CMTimeCompare(hostTime, originHostTime) <= 0 && hostNS <= originNS {
+            return .zero
+        }
+        let computed = TimelineTimeMath.offset(.zero, from: originHostTime, to: hostTime)
+        if TimelineTimeMath.isTimelineTime(computed), computed >= .zero {
+            return computed
+        }
+        let deltaNS = try RecordClock.offsetNanoseconds(from: originNS, to: hostNS)
+        return CMTime(value: max(0, deltaNS), timescale: CMTimeScale(RecordClock.nanosecondsPerSecond))
+    }
+
+    private static func audioBufferDuration(frameCount: Int64, sampleRate: Double) -> CMTime {
+        if sampleRate.rounded() == sampleRate,
+           let wholeRate = Int64(exactly: sampleRate),
+           let rateScale = Int32(exactly: wholeRate),
+           rateScale > 0 {
+            return CMTime(value: frameCount, timescale: rateScale)
+        }
+        return CMTime(
+            seconds: Double(frameCount) / sampleRate,
+            preferredTimescale: CMTimeScale(RecordClock.nanosecondsPerSecond)
+        )
+    }
+
+    private static func computeAudioEndLocalPTS(
+        localPTS: CMTime,
+        frameCount: Int64,
+        sampleRate: Double
+    ) -> CMTime {
+        let duration = audioBufferDuration(frameCount: frameCount, sampleRate: sampleRate)
+        let sum = TimelineTimeMath.add(localPTS, duration)
+        if TimelineTimeMath.isTimelineTime(sum), CMTimeCompare(sum, localPTS) > 0 {
+            return sum
+        }
+        return localPTS + duration
+    }
+
+    private static func ceilFrameCount(
+        forNanoseconds nanoseconds: Int64,
+        sampleRate: Double,
+        stream: RecordStreamKind
+    ) throws -> Int64 {
+        guard nanoseconds >= 0, sampleRate.isFinite, sampleRate > 0 else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: stream,
+                detail: "Invalid pre-origin audio duration or sample rate."
+            )
+        }
+        if sampleRate.rounded() == sampleRate,
+           let wholeRate = UInt64(exactly: sampleRate),
+           wholeRate > 0 {
+            let nsPerSec = UInt64(RecordClock.nanosecondsPerSecond)
+            let product = UInt64(nanoseconds).multipliedFullWidth(by: wholeRate)
+            let (low, carry) = product.low.addingReportingOverflow(nsPerSec - 1)
+            let high = product.high &+ (carry ? 1 : 0)
+            guard high < nsPerSec else {
+                throw RecordCaptureWriterError.invalidSample(
+                    stream: stream,
+                    detail: "Trimmed audio frame count overflows Int64."
+                )
+            }
+            let (quotient, _) = nsPerSec.dividingFullWidth((high, low))
+            guard quotient <= UInt64(Int64.max) else {
+                throw RecordCaptureWriterError.invalidSample(
+                    stream: stream,
+                    detail: "Trimmed audio frame count overflows Int64."
+                )
+            }
+            return Int64(quotient)
+        }
+        let frames = ceil(Double(nanoseconds) * sampleRate / Double(RecordClock.nanosecondsPerSecond))
+        guard frames.isFinite, frames >= 0, frames <= Double(Int64.max) else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: stream,
+                detail: "Trimmed audio frame count overflows Int64."
+            )
+        }
+        return Int64(frames)
+    }
+
+    private static func trimLeadingFrames(
+        from buffer: AVAudioPCMBuffer,
+        skipFrames: Int,
+        stream: RecordStreamKind
+    ) throws -> AVAudioPCMBuffer {
+        let totalFrames = Int(buffer.frameLength)
+        let remainingFrames = totalFrames - skipFrames
+        guard skipFrames > 0, remainingFrames > 0,
+              let remainingFrameCount = AVAudioFrameCount(exactly: remainingFrames) else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: stream,
+                detail: "Cannot trim \(skipFrames) leading frames from \(totalFrames)-frame audio buffer."
+            )
+        }
+        let bytesPerFrame = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
+        guard bytesPerFrame > 0 else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: stream,
+                detail: "Audio buffer format has invalid mBytesPerFrame (\(bytesPerFrame))."
+            )
+        }
+        guard let trimmed = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: remainingFrameCount) else {
+            throw RecordCaptureWriterError.writerFailed(
+                stream: stream,
+                detail: "Failed to allocate trimmed audio PCM buffer for \(remainingFrames) frames."
+            )
+        }
+        trimmed.frameLength = remainingFrameCount
+
+        let sourceList = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let destinationList = UnsafeMutableAudioBufferListPointer(trimmed.mutableAudioBufferList)
+        guard sourceList.count == destinationList.count else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: stream,
+                detail: "Audio buffer plane count mismatch while trimming (\(sourceList.count) vs \(destinationList.count))."
+            )
+        }
+
+        let byteOffset = skipFrames * bytesPerFrame
+        let copyBytes = remainingFrames * bytesPerFrame
+        for index in 0..<sourceList.count {
+            let src = sourceList[index]
+            let dst = destinationList[index]
+            guard let srcData = src.mData,
+                  let dstData = dst.mData,
+                  byteOffset + copyBytes <= Int(src.mDataByteSize),
+                  copyBytes <= Int(dst.mDataByteSize) else {
+                throw RecordCaptureWriterError.invalidSample(
+                    stream: stream,
+                    detail: "Audio buffer plane \(index) byte bounds exceeded during pre-origin trim."
+                )
+            }
+            memcpy(dstData, srcData.advanced(by: byteOffset), copyBytes)
+        }
+        return trimmed
     }
 
     private static func makeVideoRecordStream(
@@ -1224,7 +1697,15 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 colorSpace: state.config.colorSpace,
                 rotationDegrees: state.config.rotationDegrees
             ),
-            audio: nil,
+            audio: state.config.embeddedAudio.map { embedded in
+                RecordAudioMetadata(
+                    content: embedded.content,
+                    codec: embedded.codec,
+                    sampleRate: embedded.sampleRate,
+                    channels: embedded.channels,
+                    duplicateOf: embedded.duplicateOf
+                )
+            },
             sourceDevice: state.config.sourceDevice,
             interruption: state.interruption
         )
@@ -1354,6 +1835,53 @@ public final class RecordCaptureWriter: @unchecked Sendable {
         }
         if kind != .screen, config.sourceDevice?.screenTargetKind != nil {
             throw RecordCaptureWriterError.invalidConfiguration("Only the screen stream may specify screenTargetKind.")
+        }
+        if let embeddedAudio = config.embeddedAudio {
+            switch kind {
+            case .screen:
+                guard embeddedAudio.content == .systemAudio else {
+                    throw RecordCaptureWriterError.invalidConfiguration(
+                        "Screen embedded audio content must be 'system-audio', got '\(embeddedAudio.content.rawValue)'."
+                    )
+                }
+            case .camera:
+                guard embeddedAudio.content == .microphone else {
+                    throw RecordCaptureWriterError.invalidConfiguration(
+                        "Camera embedded audio content must be 'microphone', got '\(embeddedAudio.content.rawValue)'."
+                    )
+                }
+            case .microphone:
+                throw RecordCaptureWriterError.invalidConfiguration("Standalone microphone stream cannot configure embedded audio.")
+            }
+            guard embeddedAudio.sampleRate.isFinite, embeddedAudio.sampleRate > 0 else {
+                throw RecordCaptureWriterError.invalidConfiguration(
+                    "\(kind.rawValue) embedded audio sampleRate must be finite and positive."
+                )
+            }
+            guard embeddedAudio.channels > 0 else {
+                throw RecordCaptureWriterError.invalidConfiguration(
+                    "\(kind.rawValue) embedded audio channels must be positive."
+                )
+            }
+            guard embeddedAudio.maxEarlyBufferSamples > 0 else {
+                throw RecordCaptureWriterError.invalidConfiguration(
+                    "\(kind.rawValue) embedded audio maxEarlyBufferSamples must be positive."
+                )
+            }
+            if let bitRate = embeddedAudio.bitRate {
+                guard bitRate > 0 else {
+                    throw RecordCaptureWriterError.invalidConfiguration(
+                        "\(kind.rawValue) embedded audio bitRate must be positive."
+                    )
+                }
+            }
+            if let duplicateOf = embeddedAudio.duplicateOf {
+                guard duplicateOf != kind else {
+                    throw RecordCaptureWriterError.invalidConfiguration(
+                        "\(kind.rawValue) embedded audio cannot mark itself as duplicateOf."
+                    )
+                }
+            }
         }
         let rawName = config.fileName ?? kind.defaultFileName
         let validatedName: String
@@ -1601,7 +2129,15 @@ public final class RecordCaptureWriter: @unchecked Sendable {
                 return try await withTaskCancellationHandler {
                     defer { cancelGuard.cancelOnce() }
                     try Task.checkCancellation()
-                    guard let sample = output.copyNextSampleBuffer(), sample.imageBuffer != nil else {
+                    var decodedFrame = false
+                    while let sample = output.copyNextSampleBuffer() {
+                        try Task.checkCancellation()
+                        if sample.imageBuffer != nil {
+                            decodedFrame = true
+                            break
+                        }
+                    }
+                    guard decodedFrame else {
                         let detail = cancelGuard.errorDescription ?? "Video track yielded no decodable frame."
                         return MediaVerificationResult(playability: .unplayable(detail), durationNanoseconds: nil)
                     }
@@ -1841,8 +2377,11 @@ private final class VideoStreamWriter: @unchecked Sendable {
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
-    private let readyQueue: DispatchQueue
+    private let audioInput: AVAssetWriterInput?
     private let readinessWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+    private let audioReadinessWaiter: RecordCaptureWriter.VideoReadinessWaiter?
+    private let observerLock = NSLock()
+    private var observations: [NSKeyValueObservation] = []
 
     init(
         kind: RecordStreamKind,
@@ -1852,7 +2391,6 @@ private final class VideoStreamWriter: @unchecked Sendable {
     ) throws {
         self.kind = kind
         self.outputURL = outputURL
-        self.readyQueue = DispatchQueue(label: "lutty.record.video.\(kind.rawValue).ready", qos: .userInitiated)
 
         let writer: AVAssetWriter
         do {
@@ -1874,8 +2412,10 @@ private final class VideoStreamWriter: @unchecked Sendable {
             )
         }
 
+        let hasEmbeddedAudio = config.embeddedAudio != nil
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
-        input.expectsMediaDataInRealTime = false
+        // Real-time flag prevents AVAssetWriter interleave deadlock when VFR video is idle while audio runs.
+        input.expectsMediaDataInRealTime = hasEmbeddedAudio
         input.mediaTimeScale = 120_000
         if let rotation = config.rotationDegrees, rotation != 0 {
             input.transform = CGAffineTransform(rotationAngle: CGFloat(rotation) * .pi / 180)
@@ -1895,6 +2435,33 @@ private final class VideoStreamWriter: @unchecked Sendable {
         }
         writer.add(input)
 
+        let configuredAudioInput: AVAssetWriterInput?
+        let configuredAudioWaiter: RecordCaptureWriter.VideoReadinessWaiter?
+        if let embeddedAudio = config.embeddedAudio {
+            let audioSettings = Self.resolvedAudioSettings(for: embeddedAudio)
+            guard writer.canApply(outputSettings: audioSettings, forMediaType: .audio) else {
+                throw RecordCaptureWriterError.writerFailed(
+                    stream: kind,
+                    detail: "AVAssetWriter cannot apply configured embedded audio output settings."
+                )
+            }
+            let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            aInput.expectsMediaDataInRealTime = true
+            // Do NOT set aInput.mediaTimeScale — AVFoundation throws NSInvalidArgumentException for audio inputs.
+            guard writer.canAdd(aInput) else {
+                throw RecordCaptureWriterError.writerFailed(
+                    stream: kind,
+                    detail: "AVAssetWriter cannot add embedded audio input."
+                )
+            }
+            writer.add(aInput)
+            configuredAudioInput = aInput
+            configuredAudioWaiter = RecordCaptureWriter.VideoReadinessWaiter()
+        } else {
+            configuredAudioInput = nil
+            configuredAudioWaiter = nil
+        }
+
         guard writer.startWriting() else {
             let detail = writer.error?.localizedDescription ?? "AVAssetWriter failed to start writing."
             throw RecordCaptureWriterError.writerFailed(stream: kind, detail: detail)
@@ -1904,10 +2471,41 @@ private final class VideoStreamWriter: @unchecked Sendable {
         self.writer = writer
         self.input = input
         self.adaptor = adaptor
+        self.audioInput = configuredAudioInput
+        self.audioReadinessWaiter = configuredAudioWaiter
 
-        input.requestMediaDataWhenReady(on: readyQueue) { [weak self] in
-            self?.readinessWaiter.notifyReady()
+        // Use KVO observations instead of requestMediaDataWhenReady to avoid 100% CPU spin loops
+        // when expectsMediaDataInRealTime == true and inputs remain ready without immediate pull.
+        let videoWaiter = self.readinessWaiter
+        var tokens: [NSKeyValueObservation] = [
+            input.observe(\.isReadyForMoreMediaData, options: [.new]) { observedInput, _ in
+                if observedInput.isReadyForMoreMediaData {
+                    videoWaiter.notifyReady()
+                }
+            },
+            writer.observe(\.status, options: [.new]) { observedWriter, _ in
+                if observedWriter.status != .writing {
+                    videoWaiter.notifyReady()
+                    configuredAudioWaiter?.notifyReady()
+                }
+            },
+        ]
+        if let configuredAudioInput, let configuredAudioWaiter {
+            tokens.append(
+                configuredAudioInput.observe(\.isReadyForMoreMediaData, options: [.new]) { observedInput, _ in
+                    if observedInput.isReadyForMoreMediaData {
+                        configuredAudioWaiter.notifyReady()
+                    }
+                }
+            )
         }
+        observerLock.lock()
+        observations = tokens
+        observerLock.unlock()
+    }
+
+    deinit {
+        invalidateObservers()
     }
 
     func append(pixelBuffer: CVPixelBuffer, at localPTS: CMTime, timeout: Duration) async throws {
@@ -1930,7 +2528,43 @@ private final class VideoStreamWriter: @unchecked Sendable {
         }
     }
 
+    func appendAudio(buffer: AVAudioPCMBuffer, at localPTS: CMTime, timeout: Duration) async throws {
+        guard let audioInput, let audioReadinessWaiter else {
+            throw RecordCaptureWriterError.writerFailed(
+                stream: kind,
+                detail: "Embedded audio input is not configured on video writer."
+            )
+        }
+        let sampleBuffer = try Self.makeAudioCMSampleBuffer(
+            from: buffer,
+            presentationTime: localPTS,
+            stream: kind
+        )
+        while !audioInput.isReadyForMoreMediaData {
+            guard writer.status == .writing else {
+                let detail = writer.error?.localizedDescription
+                    ?? "AVAssetWriter stopped writing (status \(writer.status.rawValue))."
+                throw RecordCaptureWriterError.writerFailed(stream: kind, detail: detail)
+            }
+            try await waitUntilAudioReady(
+                audioInput: audioInput,
+                waiter: audioReadinessWaiter,
+                timeout: timeout
+            )
+        }
+        guard writer.status == .writing else {
+            let detail = writer.error?.localizedDescription
+                ?? "AVAssetWriter is not writing (status \(writer.status.rawValue))."
+            throw RecordCaptureWriterError.writerFailed(stream: kind, detail: detail)
+        }
+        guard audioInput.append(sampleBuffer) else {
+            let detail = writer.error?.localizedDescription ?? "Failed to append embedded audio sample buffer."
+            throw RecordCaptureWriterError.writerFailed(stream: kind, detail: detail)
+        }
+    }
+
     func finish(endSourceTime: CMTime, timeout: Duration) async throws {
+        defer { invalidateObservers() }
         guard writer.status == .writing else {
             let detail = writer.error?.localizedDescription
                 ?? "AVAssetWriter cannot finish from status \(writer.status.rawValue)."
@@ -1938,6 +2572,7 @@ private final class VideoStreamWriter: @unchecked Sendable {
         }
         writer.endSession(atSourceTime: endSourceTime)
         input.markAsFinished()
+        audioInput?.markAsFinished()
         let writerBox = UncheckedBox(writer)
         try await RecordCaptureWriter.awaitCallbackWithTimeout(
             timeout,
@@ -1955,9 +2590,21 @@ private final class VideoStreamWriter: @unchecked Sendable {
 
     /// Cancels writing only when zero samples have been accepted so no empty stub remains on disk.
     func cancelBeforeFirstAcceptedSample() {
+        invalidateObservers()
         readinessWaiter.notifyReady()
+        audioReadinessWaiter?.notifyReady()
         if writer.status == .writing {
             writer.cancelWriting()
+        }
+    }
+
+    private func invalidateObservers() {
+        observerLock.lock()
+        let current = observations
+        observations = []
+        observerLock.unlock()
+        for token in current {
+            token.invalidate()
         }
     }
 
@@ -1970,6 +2617,131 @@ private final class VideoStreamWriter: @unchecked Sendable {
         ) {
             inputBox.value.isReadyForMoreMediaData || writerBox.value.status != .writing
         }
+    }
+
+    private func waitUntilAudioReady(
+        audioInput: AVAssetWriterInput,
+        waiter: RecordCaptureWriter.VideoReadinessWaiter,
+        timeout: Duration
+    ) async throws {
+        let inputBox = UncheckedBox(audioInput)
+        let writerBox = UncheckedBox(writer)
+        try await waiter.waitUntilReady(
+            stream: kind,
+            timeout: timeout
+        ) {
+            inputBox.value.isReadyForMoreMediaData || writerBox.value.status != .writing
+        }
+    }
+
+    private static func resolvedAudioSettings(for config: RecordCaptureEmbeddedAudioConfig) -> [String: Any] {
+        switch config.codec {
+        case .aac:
+            var settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: config.sampleRate,
+                AVNumberOfChannelsKey: config.channels,
+            ]
+            if let bitRate = config.bitRate {
+                settings[AVEncoderBitRateKey] = bitRate
+            }
+            return settings
+        case .pcm:
+            return [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: config.sampleRate,
+                AVNumberOfChannelsKey: config.channels,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+        }
+    }
+
+    private static func makeAudioCMSampleBuffer(
+        from buffer: AVAudioPCMBuffer,
+        presentationTime: CMTime,
+        stream: RecordStreamKind
+    ) throws -> CMSampleBuffer {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else {
+            throw RecordCaptureWriterError.invalidSample(
+                stream: stream,
+                detail: "Embedded audio PCM buffer must contain at least one frame."
+            )
+        }
+        var asbd = buffer.format.streamDescription.pointee
+        var formatDescription: CMAudioFormatDescription?
+        let formatStatus: OSStatus
+        if let channelLayout = buffer.format.channelLayout {
+            let layoutPointer = channelLayout.layout
+            let layoutSize = MemoryLayout<AudioChannelLayout>.size
+                + max(0, Int(layoutPointer.pointee.mNumberChannelDescriptions) - 1)
+                * MemoryLayout<AudioChannelDescription>.size
+            formatStatus = CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: layoutSize,
+                layout: layoutPointer,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescription
+            )
+        } else {
+            formatStatus = CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescription
+            )
+        }
+        guard formatStatus == noErr, let formatDescription else {
+            throw RecordCaptureWriterError.writerFailed(
+                stream: stream,
+                detail: "Failed to create CMAudioFormatDescription (OSStatus \(formatStatus))."
+            )
+        }
+
+        var sampleBuffer: CMSampleBuffer?
+        let createStatus = CMAudioSampleBufferCreateWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: nil,
+            dataReady: false,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: formatDescription,
+            sampleCount: frameCount,
+            presentationTimeStamp: presentationTime,
+            packetDescriptions: nil,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard createStatus == noErr, let sampleBuffer else {
+            throw RecordCaptureWriterError.writerFailed(
+                stream: stream,
+                detail: "Failed to create embedded audio CMSampleBuffer (OSStatus \(createStatus))."
+            )
+        }
+
+        let setDataStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
+            sampleBuffer,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            bufferList: buffer.audioBufferList
+        )
+        guard setDataStatus == noErr else {
+            throw RecordCaptureWriterError.writerFailed(
+                stream: stream,
+                detail: "Failed to copy AudioBufferList into CMSampleBuffer (OSStatus \(setDataStatus))."
+            )
+        }
+        return sampleBuffer
     }
 
     private static func resolvedVideoSettings(

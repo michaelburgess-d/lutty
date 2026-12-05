@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
 
 /// Authorization state for a Capture media stream.
@@ -38,32 +39,29 @@ public protocol RecordCapturePermissionAuthorizer: Sendable {
     func requestAccess(for stream: RecordStreamKind) async -> Bool
 }
 
-/// Live AVFoundation camera and microphone permission authorizer.
+/// Live AVFoundation camera/microphone and CoreGraphics screen permission authorizer.
 public struct SystemRecordCapturePermissionAuthorizer: RecordCapturePermissionAuthorizer {
     public init() {}
 
     public func authorizationStatus(for stream: RecordStreamKind) -> RecordCaptureAuthorizationStatus {
-        guard let mediaType = Self.mediaType(for: stream) else {
-            return .denied
+        switch stream {
+        case .camera:
+            return RecordCaptureAuthorizationStatus(avStatus: AVCaptureDevice.authorizationStatus(for: .video))
+        case .microphone:
+            return RecordCaptureAuthorizationStatus(avStatus: AVCaptureDevice.authorizationStatus(for: .audio))
+        case .screen:
+            return CGPreflightScreenCaptureAccess() ? .authorized : .notDetermined
         }
-        return RecordCaptureAuthorizationStatus(avStatus: AVCaptureDevice.authorizationStatus(for: mediaType))
     }
 
     public func requestAccess(for stream: RecordStreamKind) async -> Bool {
-        guard let mediaType = Self.mediaType(for: stream) else {
-            return false
-        }
-        return await AVCaptureDevice.requestAccess(for: mediaType)
-    }
-
-    private static func mediaType(for stream: RecordStreamKind) -> AVMediaType? {
         switch stream {
         case .camera:
-            return .video
+            return await AVCaptureDevice.requestAccess(for: .video)
         case .microphone:
-            return .audio
+            return await AVCaptureDevice.requestAccess(for: .audio)
         case .screen:
-            return nil
+            return CGRequestScreenCaptureAccess()
         }
     }
 }
