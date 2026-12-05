@@ -42,6 +42,10 @@ public struct TutorialAction: Hashable, Sendable {
         case saveWorkflow = "save-workflow"
         /// Apply on the Selection committed. The tutorial completes with no output file.
         case runWorkflow = "run-workflow"
+        /// A Cull mode action qualified by `value` (`enter`, `select-picks`).
+        case cull
+        /// A media mark applied in a tutorial, qualified by the `MediaMark` raw value in `value` (`pick`).
+        case mark
     }
 
     public let kind: Kind
@@ -73,7 +77,7 @@ public struct TutorialStep: Sendable {
 }
 
 public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
-    case video, photo, batch, workflows, unify
+    case video, photo, batch, workflows, unify, cull
 
     public var id: Self { self }
 
@@ -84,6 +88,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: "Edit Many at Once"
         case .workflows: "Record a Workflow"
         case .unify: "Make a Reel"
+        case .cull: "Cull a Shoot"
         }
     }
 
@@ -95,6 +100,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: "square.stack"
         case .workflows: "flowchart"
         case .unify: "film.stack"
+        case .cull: "checkmark.rectangle.stack"
         }
     }
 
@@ -105,6 +111,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: "Select, apply and export together"
         case .workflows: "Record once, apply to many"
         case .unify: "Turn several files into one video"
+        case .cull: "Review, group bursts and pick the best"
         }
     }
 
@@ -115,6 +122,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: "You selected two samples, enhanced both with one Apply, and exported them together with a compact preset. Next, choose Copied Edits or Recipe under Apply to spread one file’s edits across a whole shoot."
         case .workflows: "You recorded the Warm style as a step on one clip, saved the workflow, and applied it to two more clips at once. Next, click Use in Batch to run it from Batch’s Apply, or add steps with Record After Step."
         case .unify: "You added a photo and two clips to a reel, gave it the Memories style, played a draft, and exported one MP4. Next, try another style, reorder the storyboard, or add a soundtrack."
+        case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
         }
     }
 
@@ -125,6 +133,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .batch: Self.batchSteps
         case .workflows: Self.workflowSteps
         case .unify: Self.unifySteps
+        case .cull: Self.cullSteps
         }
     }
 
@@ -188,6 +197,13 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.reelStyle, UnifyStyle.memories.rawValue), on: "unify", "Choose Memories", "Under Style, click Memories for warm tones, soft vignettes and slow dissolves."),
         .init(.init(.reelDraft), on: "unify", "Play the draft", "When the storyboard is ready, click Render and Play Draft, or Play Draft if one is ready. Lutty renders a half-size preview and plays it."),
         .init(.init(.reelExport), on: "unify", "Export the reel", "Watch the draft, then click Export Video… and choose where to save. The tutorial finishes when the MP4 is ready.")
+    ]
+
+    private static let cullSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to view your shoot folder."),
+        .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media mode switch or press ⌥C to score shots and group near-duplicate bursts."),
+        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Mark a Pick", "Press P to mark your favorite shot Pick (or X to Reject). With Auto-Advance on, Cull steps to the next shot automatically."),
+        .init(.init(.cull, "select-picks"), on: "media", "Send Picks to Batch", "Click Select Picks for Batch to open Batch with every picked item selected.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)

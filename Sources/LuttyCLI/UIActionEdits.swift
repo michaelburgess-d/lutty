@@ -241,6 +241,22 @@ struct UIActionEdits {
         return marksByFile[key] ?? state.mark(for: key.path)
     }
 
+    func marks(in state: WorkspaceState) -> [String: MediaMark] {
+        var result: [String: MediaMark] = [:]
+        for (path, mark) in state.marks ?? [:] where mark != .unmarked {
+            result[URL(fileURLWithPath: path).standardizedFileURL.path] = mark
+        }
+        for (url, mark) in marksByFile {
+            let path = url.standardizedFileURL.path
+            if mark == .unmarked {
+                result.removeValue(forKey: path)
+            } else {
+                result[path] = mark
+            }
+        }
+        return result
+    }
+
     @discardableResult
     mutating func setMark(_ mark: MediaMark, files: [URL], in state: WorkspaceState) -> Bool {
         let targets = Array(Set(files.map(\.standardizedFileURL))).sorted { $0.path < $1.path }

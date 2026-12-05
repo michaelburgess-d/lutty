@@ -34,6 +34,7 @@ extension Workspace {
         if markMedia(mark, urls: targets) {
             reportWorkflowStatus(Self.markStatusMessage(mark, count: changedCount))
         }
+        tutorials.perform(.mark(mark))
         afterMarkingCurrent(mark, targets: targets)
     }
 

@@ -19,6 +19,7 @@ extension Workspace {
         if selection == nil, let first = cull.tiles(for: visibleMedia).first?.url ?? visibleMedia.first {
             chooseMedia(first, modifiers: [])
         }
+        tutorials.perform(.cullEnter)
     }
 
     func toggleCullMode() { setCullMode(!cull.isCullMode) }
@@ -43,6 +44,7 @@ extension Workspace {
         if applyMarkChanges(changes, label: "Auto-Pick Best in Groups") {
             let picks = changes.values.count { $0 == .pick }
             reportWorkflowStatus("Auto-picked \(picks) best shot\(picks == 1 ? "" : "s"), rejected \(changes.count - picks).")
+            if picks > 0 { tutorials.perform(.mark(.pick)) }
         }
     }
 
@@ -62,7 +64,10 @@ extension Workspace {
     func cullPickBest(inGroupOf url: URL) {
         guard let group = cull.group(for: url) else { return }
         let changes = CullBrowsing.pickBestChanges(group: group, existingMarks: { workflow.mark(for: $0) })
-        if applyMarkChanges(changes, label: "Pick Best in Group") { reportWorkflowStatus("Marked the best shot Pick") }
+        if applyMarkChanges(changes, label: "Pick Best in Group") {
+            reportWorkflowStatus("Marked the best shot Pick")
+            tutorials.perform(.mark(.pick))
+        }
     }
 
     func cullRejectOthers(keeping url: URL) {
@@ -82,6 +87,7 @@ extension Workspace {
     func selectPicksForBatch() {
         selectPicks()
         page = .batch
+        tutorials.perform(.cullSelectPicks)
     }
 
     /// Export N Picks…: Export with Picked Media as its scope.
