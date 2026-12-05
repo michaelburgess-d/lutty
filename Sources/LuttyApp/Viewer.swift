@@ -422,6 +422,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let picture: PictureAdjustments
         let pictureOwner: UUID?
         let shotPictureDelta: ShotPictureDelta?
+        let shotMatch: ShotMatchLayer?
         let retouch: [RetouchSpot]
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
@@ -435,6 +436,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let headroom: CGFloat
         let anchor: PictureAnchor
         let backingScale: CGFloat
+        /// Shot Match reference comparison (`ViewerReferenceOverlay.swift`); monitoring only, not part of the grade.
+        let referenceCompare: ViewerReferenceCompare?
     }
 
     init(workspace: Workspace) {
@@ -565,10 +568,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Chooses the drawable format for this GPU, display and source. See `ViewerSurface`.
     fileprivate func configureSurface(of view: MTKView) {
         let screen = view.window?.screen ?? NSScreen.main
+        let referenceIsHDR = workspace.viewerReferenceComparison?.isHighDynamicRange ?? false
         let chosen = ViewerSurface.choose(
             gpuSupportsFloatSurface: device.supportsFamily(.mac2),
             potentialHeadroom: screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1,
-            sourceIsHighDynamicRange: isHDRVideo(input: workspace.grade.input),
+            sourceIsHighDynamicRange: isHDRVideo(input: workspace.grade.input) || referenceIsHDR,
             preference: UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey))
         guard !surfaceConfigured || chosen != surface else { return }
         surfaceConfigured = true
@@ -621,16 +625,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         let time = workspace.overlayTime
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
         let shotPictureDelta = workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
+        let effectiveShotMatch = workspace.compareMode != nil ? nil : workspace.grade.effectiveShotMatch(for: pictureOwner)
         let backingScale = Self.backingScale(for: view)
         let panScaleX = view.bounds.width > 0 ? bounds.width / view.bounds.width : backingScale
         let panScaleY = view.bounds.height > 0 ? bounds.height / view.bounds.height : backingScale
         let pixelPan = CGSize(width: workspace.pan.width * panScaleX, height: workspace.pan.height * panScaleY)
         scheduleMetricsUpdate(for: view)
+        let referenceCompare = workspace.viewerReferenceComparison
         // Reuse the render decision when neither its source nor its presentation changed.
         if !controlsChanged, !capture, let lastRender, lastRender.frame == workspace.frameRevision,
            lastRender.size == bounds.size, lastRender.backingScale == backingScale,
            lastRender.usesLanczos == usesLanczos, lastPan == pixelPan,
            lastRender.pictureOwner == pictureOwner, lastRender.shotPictureDelta == shotPictureDelta,
+           lastRender.shotMatch == effectiveShotMatch, lastRender.referenceCompare == referenceCompare,
            workspace.grade.textOverlays.isEmpty || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
@@ -649,6 +656,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         if workspace.compareMode != nil {
             grade.look = nil
             grade.styleLayers = []
+            grade.shotMatch = nil
+            for sectionID in grade.shotGrades.sectionIDs {
+                grade.shotGrades.setShotMatch(nil, for: sectionID)
+            }
         }
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil
@@ -690,9 +701,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let sourceIsHDR = isHDRVideo(input: grade.input)
             && (workspace.lastPixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) }
                 ?? false)
-        let highDynamicRange = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan)
+        let activeReferenceCompare = exportPlan == nil ? referenceCompare : nil
+        let referenceIsHDR = activeReferenceCompare?.isHighDynamicRange ?? false
+        let compositeIsHDR = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR || referenceIsHDR,
+                                                           exportPlan: exportPlan)
         let screen = view.window?.screen ?? NSScreen.main
-        let headroom = highDynamicRange
+        let headroom = compositeIsHDR
             ? ViewerSurface.quantizedHeadroom(screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
         let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
         grade.textOverlays = overlays
@@ -718,7 +732,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 } else { canvasView.textInteraction.clear() }
             } else { canvasView.textInteraction.clear() }
         }
-        let maskOverlay = exportPlan == nil && workspace.compareMode == nil ? workspace.viewerMaskOverlay : nil
+        let maskOverlay = exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
+            ? workspace.viewerMaskOverlay : nil
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
@@ -734,14 +749,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                             picture: grade.picture,
                             pictureOwner: pictureOwner,
                             shotPictureDelta: shotPictureDelta,
+                            shotMatch: grade.effectiveShotMatch(for: pictureOwner),
                             retouch: grade.retouch,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, mattes: grade.smartMattes, maskOverlay: maskOverlay,
                             overlays: overlays, textTokenContext: tokenContext,
                             fullResolution: fullResolution,
-                            viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
-                            anchor: anchor, backingScale: backingScale)
+                            viewing: viewing, highDynamicRange: compositeIsHDR, headroom: headroom,
+                            anchor: anchor, backingScale: backingScale,
+                            referenceCompare: activeReferenceCompare)
         lastOverlayTime = time
         lastPan = pixelPan
         if requestedFrame != key {
@@ -788,6 +805,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       pictureOwner: pictureOwner,
                                       backingScale: backingScale,
                                       maskOverlay: maskOverlay)
+        let frameCompare = key.referenceCompare
         let version = renderVersion.withLock { $0 }
         let captureHandler: (@Sendable (CGImage?) -> Void)?
         if capture, source != nil {
@@ -850,25 +868,52 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let commands = submission.commands
                 let graphStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if trace != nil { profile?.record("viewer.queue", trace: trace, since: queuedAt, page: page) }
-                let display = frame.image(using: engine)
-                guard renderVersion.withLock({ $0.source == version.source }) else {
-                    if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
-                    discard()
-                    return
+                let output: ViewerOutput
+                let snapshot: CGImage?
+                if let frameCompare, frame.exportPlan == nil {
+                    output = ViewerReferenceCompare.output(
+                        frame: frame,
+                        compare: frameCompare,
+                        liveIsHDR: sourceIsHDR,
+                        surface: submission.surface,
+                        headroom: headroom,
+                        viewing: viewing,
+                        compositeIsHDR: compositeIsHDR,
+                        engine: engine
+                    )
+                    guard renderVersion.withLock({ $0.source == version.source }) else {
+                        if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
+                        discard()
+                        return
+                    }
+                    if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
+                    snapshot = capturePixels
+                        ? engine.context.createCGImage(
+                            ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine),
+                            from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB
+                        )
+                        : nil
+                } else {
+                    let display = frame.image(using: engine)
+                    guard renderVersion.withLock({ $0.source == version.source }) else {
+                        if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
+                        discard()
+                        return
+                    }
+                    if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
+                    snapshot = capturePixels
+                        ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+                        : nil
+                    output = submission.surface.output(display, sourceIsHDR: sourceIsHDR,
+                                                       exportPlan: frame.exportPlan, headroom: headroom,
+                                                       viewing: viewing)
                 }
-                if trace != nil { profile?.record("viewer.graph", trace: trace, since: graphStart, page: page) }
-                let snapshot = capturePixels
-                    ? engine.context.createCGImage(display, from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB)
-                    : nil
                 let encodeStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 let target = LazyDrawable(layer: submission.layer, size: bounds.size,
                                           pixelFormat: submission.pixelFormat)
                 let destination = CIRenderDestination(width: Int(bounds.width), height: Int(bounds.height),
                                                       pixelFormat: submission.pixelFormat, commandBuffer: commands,
                                                       mtlTextureProvider: { target.texture() })
-                let output = submission.surface.output(display, sourceIsHDR: sourceIsHDR,
-                                                       exportPlan: frame.exportPlan, headroom: headroom,
-                                                       viewing: viewing)
                 destination.colorSpace = output.colorSpace
                 destination.isClamped = output.isClamped
                 destination.isDithered = output.isDithered

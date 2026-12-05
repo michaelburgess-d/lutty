@@ -791,6 +791,8 @@ struct MediaSelector: View {
             CullGroupMenu(workspace: workspace, cull: cull, url: url)
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
+            Divider()
+            ShotMatchTileMenuItems(workspace: workspace, url: url)
         }
     }
 

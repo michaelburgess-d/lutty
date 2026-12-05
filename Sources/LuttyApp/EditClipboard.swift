@@ -109,6 +109,7 @@ final class EditClipboard: ObservableObject {
         var all = Set(RecipeGroup.allCases)
         // A still has no audio, and pasting its default audio onto a clip would reset that clip's mix.
         if !isVideo { all.remove(.audio) }
+        if grade.shotMatch == nil { all.remove(.match) }
         var firstError: Error?
         for omitted in [[], [RecipeGroup.styles], [.text], [.styles, .text]] {
             do {
@@ -138,6 +139,7 @@ final class EditClipboard: ObservableObject {
         case .auto: "Auto"
         case .audio: "Audio"
         case .text: "Text"
+        case .match: "Shot Match"
         }
     }
 
@@ -154,6 +156,7 @@ final class EditClipboard: ObservableObject {
                 " Skipped on \(request.stills) still\(request.stills == 1 ? "" : "s")."
             return "Replaces the audio adjustments on clips." + skipped
         case .text: return "Replaces every text overlay and watermark on \(items)."
+        case .match: return "Replaces the Shot Match layer on \(items)."
         }
     }
 }

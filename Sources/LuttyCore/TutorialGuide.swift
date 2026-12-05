@@ -46,6 +46,12 @@ public struct TutorialAction: Hashable, Sendable {
         case cull
         /// A media mark applied in a tutorial, qualified by the `MediaMark` raw value in `value` (`pick`).
         case mark
+        /// Styles' Match to… opened the Shot Match reference picker.
+        case openMatchPicker = "open-match-picker"
+        /// A Shot Match reference was chosen, from the picker or the media selector's menu, and the match started.
+        case selectMatchReference = "select-match-reference"
+        /// A Match Layer Strength drag ended.
+        case adjustMatchStrength = "adjust-match-strength"
     }
 
     public let kind: Kind
@@ -78,6 +84,7 @@ public struct TutorialStep: Sendable {
 
 public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
     case video, photo, batch, workflows, unify, cull
+    case shotMatch = "shot-match"
 
     public var id: Self { self }
 
@@ -89,6 +96,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .workflows: "Record a Workflow"
         case .unify: "Make a Reel"
         case .cull: "Cull a Shoot"
+        case .shotMatch: "Match Two Shots"
         }
     }
 
@@ -101,6 +109,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .workflows: "flowchart"
         case .unify: "film.stack"
         case .cull: "checkmark.rectangle.stack"
+        case .shotMatch: "rectangle.split.2x1"
         }
     }
 
@@ -112,6 +121,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .workflows: "Record once, apply to many"
         case .unify: "Turn several files into one video"
         case .cull: "Review, group bursts and pick the best"
+        case .shotMatch: "Align colour and exposure to a reference"
         }
     }
 
@@ -123,6 +133,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .workflows: "You recorded the Warm style as a step on one clip, saved the workflow, and applied it to two more clips at once. Next, click Use in Batch to run it from Batch’s Apply, or add steps with Record After Step."
         case .unify: "You added a photo and two clips to a reel, gave it the Memories style, played a draft, and exported one MP4. Next, try another style, reorder the storyboard, or add a soundtrack."
         case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
+        case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the media selector to match many at once."
         }
     }
 
@@ -134,6 +145,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .workflows: Self.workflowSteps
         case .unify: Self.unifySteps
         case .cull: Self.cullSteps
+        case .shotMatch: Self.shotMatchSteps
         }
     }
 
@@ -204,6 +216,15 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media mode switch or press ⌥C to score shots and group near-duplicate bursts."),
         .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Mark a Pick", "Press P to mark your favorite shot Pick (or X to Reject). With Auto-Advance on, Cull steps to the next shot automatically."),
         .init(.init(.cull, "select-picks"), on: "media", "Send Picks to Batch", "Click Select Picks for Batch to open Batch with every picked item selected.")
+    ]
+
+    private static let shotMatchSteps: [TutorialStep] = [
+        .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
+        .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
+        .init(.init(.tab, "looks"), "Open Styles", "Click Styles to see Match to… beside Auto."),
+        .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Style Controls, click Match to… (or press ⌥M) to choose a reference frame."),
+        .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony RX100 V · RAW. The clip is matched to it and the viewer shows them side by side."),
+        .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Shot Match card under Style Layers, drag Strength to blend the correction. Undo restores the previous value.")
     ]
 
     /// Counts a matching event once and leaves unrelated events untouched. Count-valued steps (`select`, `reel-add`)

@@ -98,6 +98,8 @@ fast_serial_patterns=(
     ViewerPlaybackTests
     ShotDetectionTests
     ShotGradingMediaParityTests
+    ShotMatchTests
+    AutomationShotMatchTests
     PhotosImportTests
     RawFirstOpenProbeTests
     MediaMetadataTests

@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
-    case styles, picture, crop, auto, audio, text
+    case styles, picture, crop, auto, audio, text, match
 
     public var title: String {
         switch self {
@@ -12,6 +12,7 @@ public enum RecipeGroup: String, CaseIterable, Codable, Hashable, Sendable {
         case .auto: "Auto"
         case .audio: "Audio"
         case .text: "Text and Watermarks"
+        case .match: "Shot Match"
         }
     }
 }
@@ -25,10 +26,10 @@ public enum MediaMark: String, CaseIterable, Codable, Sendable {
 public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// Version 2 adds the creative slot and preset LUT dependencies. Version 3 adds text and the copy-and-paste
     /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset. Version 5 adds smart masks on
-    /// style layers.
+    /// style layers and Shot Match.
     /// New recipes use the oldest format that can represent their edits.
     public static let currentVersion = 5
-    package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto]
+    package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto, .match]
 
     public let id: UUID
     public let name: String
@@ -41,6 +42,10 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var autoBias: AutoBiasChange?
     private var audio: AudioEdits?
     private var text: [TextOverlay]?
+    /// Editable Shot Match layer (version 5). Omitted when nil so v1–v4 recipes keep their exact shape.
+    private var shotMatch: ShotMatchLayer?
+    /// Captures strict decode validation errors for `shotMatch` so `prepared(...)` rejects out-of-range values.
+    private var shotMatchValidationError: String? = nil
     /// Copy uses the aspect choice alone and invalidates any measured Auto adjustment on the target.
     private var copiedEdits: Bool?
     private var references: [String: String]?
@@ -52,7 +57,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     private var lutDependencies: [String: [String: String]]?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, styleLayers, picture, crop, auto, autoBias, audio, text
+        case id, name, version, styleLayers, picture, crop, auto, autoBias, audio, text, shotMatch
         case copiedEdits, references, look, lutDependencies
     }
 
@@ -68,12 +73,19 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         autoBias = try AutoBiasChange(from: fields, forKey: .autoBias)
         audio = try fields.decodeIfPresent(AudioEdits.self, forKey: .audio)
         text = try fields.decodeIfPresent([TextOverlay].self, forKey: .text)
+        if let decodedMatch = try fields.decodeIfPresent(StrictShotMatchLayer.self, forKey: .shotMatch) {
+            shotMatch = decodedMatch.layer
+            shotMatchValidationError = decodedMatch.validationError
+        } else {
+            shotMatch = nil
+            shotMatchValidationError = nil
+        }
         copiedEdits = try fields.decodeIfPresent(Bool.self, forKey: .copiedEdits)
         references = try fields.decodeIfPresent([String: String].self, forKey: .references)
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
-        // A version 4 or 5 envelope without newer features can still be written in a legacy format.
-        if version == 5 && !usesSmartMasks {
+        // A newer envelope without its newer features can still be written in an older format.
+        if version == 5 && !usesSmartMasks && shotMatch == nil {
             if autoBias != nil {
                 version = 4
             } else if text != nil || copiedEdits != nil {
@@ -126,6 +138,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if auto != nil { groups.insert(.auto) }
         if audio != nil { groups.insert(.audio) }
         if text != nil { groups.insert(.text) }
+        if shotMatch != nil { groups.insert(.match) }
         return groups
     }
 
@@ -170,7 +183,16 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             }
         }
         if groups.contains(.audio) { audio = grade.audio }
-        guard groups.contains(.styles) else { return }
+        if groups.contains(.match), let match = grade.shotMatch {
+            shotMatch = match
+            version = 5
+        }
+        guard groups.contains(.styles) else {
+            if groups == [.match], shotMatch == nil {
+                throw LuttyError.message("This item has no Shot Match to include in the recipe.")
+            }
+            return
+        }
 
         var slot: CreativeSlot?
         if let look = grade.look {
@@ -249,6 +271,15 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         guard version >= 5 || !usesSmartMasks else {
             throw LuttyError.message("Smart masks need a version 5 recipe.")
+        }
+        if let shotMatch {
+            guard version >= 5 else {
+                throw LuttyError.message("A Shot Match layer needs a version 5 recipe.")
+            }
+            if let shotMatchValidationError {
+                throw LuttyError.message(shotMatchValidationError)
+            }
+            try ShotMatchAutomation.validateLayerBounds(shotMatch)
         }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
@@ -332,11 +363,12 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         guard sound?.isValid ?? true else { throw LuttyError.message("The recipe's audio adjustments are out of range.") }
         let overlays = groups.contains(.text) ? text : nil
         if let overlays { try Self.validateText(overlays) }
+        let resolvedMatch = groups.contains(.match) ? shotMatch : nil
         return Prepared(layers: layers, creative: creative, styles: resolvedStyles,
                         picture: groups.contains(.picture) ? picture : nil,
                         framing: framing, auto: groups.contains(.auto) ? auto : nil,
                         autoBias: groups.contains(.auto) ? autoBias : nil, audio: sound,
-                        text: overlays, resetsAutoAdjustment: copiedEdits == true)
+                        text: overlays, shotMatch: resolvedMatch, resetsAutoAdjustment: copiedEdits == true)
     }
 
     public func applying(to grade: Grade, groups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Grade {
@@ -368,6 +400,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         fileprivate let autoBias: AutoBiasChange?
         fileprivate let audio: AudioEdits?
         fileprivate let text: [TextOverlay]?
+        fileprivate let shotMatch: ShotMatchLayer?
         fileprivate let resetsAutoAdjustment: Bool
 
         public var runsAutoFrame: Bool { framing?.autoFrame == true }
@@ -381,6 +414,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if auto != nil { groups.insert(.auto) }
             if audio != nil && isVideo { groups.insert(.audio) }
             if text != nil { groups.insert(.text) }
+            if shotMatch != nil { groups.insert(.match) }
             return groups
         }
 
@@ -401,6 +435,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
             if let picture { grade.picture = picture }
             if let audio, isVideo { grade.audio = audio }
             if let text { grade.textOverlays = text }
+            if let shotMatch { grade.shotMatch = shotMatch }
             if let framing {
                 grade.crop = framing.aspect
                 grade.customCropRatio = framing.customRatio

@@ -5,6 +5,7 @@ struct WorkspaceOperation {
     let command: Invocation
     var state: WorkspaceState
     var manifestFiles: [String]?
+    var shotMatchWarm: ShotMatchCacheWarmResult? = nil
 
     var id: String { command.command.id }
     var args: [String] { command.arguments }
@@ -57,6 +58,9 @@ struct WorkspaceOperation {
         }
         if id == "audio profile" || (id == "audio match" && command["dry-run"] != nil) {
             return try await AudioMatchCommands.run(command, state: state)
+        }
+        if id == "grade match show" || (id.hasPrefix("grade match ") && command["dry-run"] != nil) {
+            return try await shotMatch()
         }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
@@ -152,6 +156,8 @@ struct WorkspaceOperation {
         case "look import", "look remove", "look select", "look apply", "grade show",
              "grade input", "grade auto":
             return try await changeGrade()
+        case "grade match apply", "grade match set", "grade match remove":
+            return try await shotMatch()
         case "picture crop":
             return try await cropPicture()
         case "edit recipe":

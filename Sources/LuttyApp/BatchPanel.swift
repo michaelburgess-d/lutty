@@ -40,6 +40,7 @@ struct BatchPanel: View {
             .sheet(isPresented: $audioMatch.isPresented) {
                 BatchAudioMatchSheet(workspace: workspace, controller: audioMatch)
             }
+        LuttyDisclosure("Match", id: "batch.match") { MatchBatchControls(workspace: workspace) }
         LuttyDisclosure("Export", id: "batch.export", revealed: expects { step in
             if case .batchPreset = step { return true }
             return step == .batchExport

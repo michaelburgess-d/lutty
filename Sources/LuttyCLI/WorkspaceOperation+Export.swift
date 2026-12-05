@@ -69,7 +69,8 @@ extension WorkspaceOperation {
             previewGrade.textOverlays = grade.textOverlays
             previewGrade.textTokenContext = grade.textTokenContext
             frameImage = ProductionExport.renderPreview(frame.image, plan: plan, grade: previewGrade,
-                                                       engine: render.engine, time: frame.time)
+                                                       engine: render.engine, time: frame.time,
+                                                       pictureOwner: frame.isGap ? nil : frame.pictureOwner)
         }
         try render.write(frameImage, to: output)
         var result = render.stillResult(frameImage, file: output, time: frame.time)
@@ -161,7 +162,11 @@ extension WorkspaceOperation {
         let library = state.styleURLs
         let automation = try (saved ?? portable).map { reference in
             let workflow = try AutomationCommands.resolve(reference, saved: saved != nil, libraryPath: command["library"])
-            return try AutomationCommands.Replay(workflow: workflow, library: library)
+            return try AutomationCommands.Replay(
+                workflow: workflow,
+                library: library,
+                referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
+            )
         }
         struct PreparedExportItem {
             let file: String

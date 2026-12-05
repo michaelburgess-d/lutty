@@ -83,6 +83,10 @@ extension Workspace {
             if modifiers.isEmpty, [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
             if (modifiers == .option || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
         }
+        if matchWipeHandleFocused, event.type == .keyDown {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if (modifiers.isEmpty || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
+        }
         if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
            event.window?.isSheet != true, event.window?.attachedSheet == nil {
             if previewFullscreen { leavePreviewFullscreen(); return true }
@@ -92,6 +96,21 @@ extension Workspace {
             }
         }
         if handleRetouchEditorKey(event) { return true }
+        // Escape ends the Shot Match reference comparison only when it is visible and no text/IME edit is active.
+        if event.type == .keyDown, event.keyCode == 53, !event.isARepeat,
+           isComparingMatchReference, viewerReferenceCompareAllowed,
+           !LuttySettings.shared.isRecordingShortcut,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText {
+                endMatchReferenceComparison()
+                return true
+            }
+        }
         guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
         if match.phase == .suppressedRepeat { return true }
         if match.phase == .released {
@@ -143,6 +162,11 @@ extension Workspace {
         case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             canPerformCullShortcut(action)
+        case .matchToReference: selection != nil && canEditActiveShotMatch && !shotMatchState.isRunning
+        case .toggleMatchReference:
+            isComparingMatchReference
+                || (viewerReferenceCompareAllowed && !shotMatchState.isRunning
+                    && activeShotMatch?.reference.path?.isEmpty == false)
         default: true
         }
     }
@@ -289,6 +313,8 @@ extension Workspace {
         case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             performCullShortcut(action)
+        case .matchToReference: openMatchPicker()
+        case .toggleMatchReference: toggleMatchReferenceComparison()
         }
     }
 
@@ -355,6 +381,12 @@ extension Workspace {
         case .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
             cullShortcutUnavailableReason(action)
+        case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"
+            : selection == nil ? "Needs selected media" : "Move the playhead onto a shot"
+        case .toggleMatchReference:
+            shotMatchState.isRunning ? "Wait for the current match to finish"
+                : (activeShotMatch?.reference.path?.isEmpty != false ? "Apply a Shot Match first"
+                    : "Not available in this view")
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

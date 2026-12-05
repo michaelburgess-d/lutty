@@ -203,6 +203,8 @@ public struct Grade: Sendable {
     public var autoMode: AutoMode = .folderDefault
     public var autoAdjustment: AutoAdjustment?
     public var autoBias: AutoBias?
+    /// Clip-level editable Shot Match layer applied after normalization/Auto and before Picture controls and looks.
+    public var shotMatch: ShotMatchLayer?
     public var look: Cube? {
         didSet { unresolvedCreativeStyle = nil }
     }
@@ -411,16 +413,18 @@ public struct GradeEngine: Sendable {
         if let pictureOwner, let delta = grade.shotGrades.pictureDelta(for: pictureOwner) {
             grade.picture = delta.applying(to: grade.picture)
         }
+        let activeShotMatch = grade.effectiveShotMatch(for: pictureOwner)
         var picture = grade.picture
         let resolve: (String) -> Cube? = { key in grade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
         let sourceFraming = grade.framing(in: image.extent)
         let sourceCrop = showFullCanvas ? sourceFraming.canvas : grade.cropBounds(in: image.extent)
         if grade.rendersScene {
-            // Auto, exposure, warmth and tint scale scene light, and Contrast, Highlights and Shadows shape the
-            // scene curve, ahead of the rendering. Glow and halation bloom from scene light before the curve.
-            let bloom = sceneBloom(image, with: grade, auto: auto, at: time, referenceBounds: sourceCrop,
-                                   resolve: resolve)
-            result = renderScene(image, with: grade, auto: auto, bloom: bloom)
+            // Auto, Shot Match EV/WB, and Picture exposure/warmth/tint scale scene light, and Contrast, Highlights
+            // and Shadows shape the scene curve, ahead of the rendering. Glow and halation bloom from scene light
+            // after Shot Match EV/WB and before the curve.
+            let bloom = sceneBloom(image, with: grade, auto: auto, shotMatch: activeShotMatch,
+                                   at: time, referenceBounds: sourceCrop, resolve: resolve)
+            result = renderScene(image, with: grade, auto: auto, shotMatch: activeShotMatch, bloom: bloom)
             picture.exposure = 0
             picture.warmth = 0
             picture.tint = 0
@@ -437,6 +441,13 @@ public struct GradeEngine: Sendable {
         if grade.geometry.removeVignetting || grade.geometry.removeFringing {
             result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
                                                   removeFringing: grade.geometry.removeFringing, sourceScale: sourceScale)
+        }
+        // Shot Match runs after normalization/Auto and optical lens corrections, and before display Picture
+        // controls, creative looks, and style layers. On the `rendersScene` path, EV and WB gains already ran
+        // in scene light inside `renderScene`, so only the Oklab tone curve, contrast, MKL chroma, and skin
+        // protection apply here (`postSceneOnly: true`).
+        if let activeShotMatch {
+            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.lookStrength > 0 {

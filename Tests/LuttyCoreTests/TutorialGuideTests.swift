@@ -11,7 +11,9 @@ struct TutorialGuideTests {
     ]
 
     @Test func guidesKeepTheHelpOrderAndIds() {
-        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull"])
+        #expect(TutorialGuide.allCases.map(\.rawValue) == ["video", "photo", "batch", "workflows", "unify", "cull", "shot-match"])
+        #expect(TutorialGuide.shotMatch.title == "Match Two Shots")
+        #expect(TutorialGuide.shotMatch.subtitle == "Align colour and exposure to a reference")
         #expect(TutorialGuide.batch.title == "Edit Many at Once")
         #expect(TutorialGuide.batch.subtitle == "Select, apply and export together")
         #expect(TutorialGuide.workflows.title == "Record a Workflow")
@@ -41,6 +43,13 @@ struct TutorialGuideTests {
         #expect(TutorialGuide.cull.steps.map(\.action.id) == [
             "tab:media", "cull:enter", "mark:pick", "cull:select-picks",
         ])
+        #expect(TutorialGuide.shotMatch.steps.map(\.action.id) == [
+            "tab:media", "example:video", "tab:looks", "open-match-picker", "select-match-reference",
+            "adjust-match-strength",
+        ])
+        #expect(TutorialGuide.shotMatch.steps[4].samples == ["Sony-RX100V-Flower"])
+        #expect(TutorialGuide.shotMatch.steps[4].detail.contains("Sony RX100 V · RAW"))
+        #expect(TutorialGuide.shotMatch.steps.dropFirst(3).allSatisfy { $0.requiredPage == "looks" })
         #expect(UnifyStyle(rawValue: "memories") == .memories)
         #expect(StockLook(rawValue: "warm") == .warm)
     }
@@ -51,6 +60,8 @@ struct TutorialGuideTests {
             .batchExport: "batch-export", .reelAdd: "reel-add", .reelStyle: "reel-style", .reelDraft: "reel-draft",
             .reelExport: "reel-export", .record: "record", .pause: "pause", .saveWorkflow: "save-workflow",
             .runWorkflow: "run-workflow", .cull: "cull", .mark: "mark",
+            .openMatchPicker: "open-match-picker",
+            .selectMatchReference: "select-match-reference", .adjustMatchStrength: "adjust-match-strength",
         ]
         for (kind, raw) in expected { #expect(kind.rawValue == raw) }
         #expect(Set(TutorialAction.Kind.allCases.map(\.rawValue)).count == TutorialAction.Kind.allCases.count)

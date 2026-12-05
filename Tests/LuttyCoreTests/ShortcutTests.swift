@@ -276,3 +276,31 @@ import Testing
     #expect(migrated.bindings(for: .previousInGroup).isEmpty)
     #expect(migrated.bindings(for: .toggleFaceLoupe) == [ShortcutChord("f")])
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func shotMatchShortcutsUseOptionMAndVWithoutConflicts() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.matchToReference.defaults == [ShortcutChord("m", .option)])
+    #expect(ShortcutAction.toggleMatchReference.defaults == [ShortcutChord("v", .option)])
+    #expect(ShortcutAction.matchToReference.title == "Match to Reference")
+    #expect(ShortcutAction.toggleMatchReference.title == "Toggle Match Reference View")
+    // No default chord anywhere else uses either key, in any scope.
+    let taken = ShortcutAction.allCases.filter { ![.matchToReference, .toggleMatchReference].contains($0) }
+        .flatMap(\.defaults)
+    for action in [ShortcutAction.matchToReference, .toggleMatchReference] {
+        #expect(action.scope == .asset && action.group == .styles)
+        for chord in action.defaults {
+            #expect(chord.isValid && !chord.isReserved && !taken.contains(chord))
+            #expect(profile.conflicts(for: chord, assigning: action).isEmpty)
+            #expect(profile.matching(chord, in: [.browser, .video, .asset, .styles]) == action)
+        }
+    }
+    // A saved profile that already gave ⌥M to another asset action keeps it; Match to Reference loses its default.
+    var previous = ShortcutProfile()
+    previous.set(ShortcutChord("m", .option), for: .markPick)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .markPick) == [ShortcutChord("m", .option)])
+    #expect(migrated.bindings(for: .matchToReference).isEmpty)
+    #expect(migrated.bindings(for: .toggleMatchReference) == ShortcutAction.toggleMatchReference.defaults)
+}

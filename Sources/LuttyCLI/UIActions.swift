@@ -117,6 +117,10 @@ enum WorkspaceInteraction {
     case setArrangement(PreviewArrangement)
     case multiPage(MultiPageRequest)
     case openCleanup
+    /// Styles' Match to… picker (`⌥M`): opens Styles with the picker shown for the current file.
+    case openMatchPicker
+    /// The viewer's Shot Match reference comparison (`⌥V`): on when the current file has a Match Layer, or off.
+    case toggleMatchReference
     case history(History)
     case unify(UnifyEdit)
     case sequence([WorkspaceInteraction])
@@ -188,6 +192,10 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let multiFiles: [String]?
     let cleanupSource: String?
     let cleanupSourceTime: Double?
+    /// Whether Styles' Match to… picker is open for the current file.
+    let matchPicker: Bool
+    /// The viewer's Shot Match reference comparison for the current file: "side-by-side", or nil when off.
+    let matchReference: String?
     /// The Unify reel and its undo history, on the Unify tab or once it has been changed.
     let unify: UnifyReelSnapshot?
     /// Cull mode state (plan 51): mode, stack grouping, viewer toggles, auto-advance, and cached burst group count.
@@ -213,6 +221,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
     private var maskOverlay: MaskOverlayMode?
+    /// The file whose Match to… picker is open, and the file whose reference comparison shows. Like the app, both
+    /// end when another file becomes current.
+    private var matchPickerFile: String?
+    private var matchReferenceFile: String?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
     private var reel = HeadlessUnifyReel()
     /// Cull mode session state (plan 51), matching `CullController` defaults.
@@ -276,6 +288,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewArrangement: preferences.arrangement, multiPerPage: preferences.multiPerPage,
             multiPage: multi.map { $0.0.page + 1 }, multiPages: multi.map { $0.0.pageCount }, multiFiles: multi.map { $0.1 },
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
+            matchPicker: matchPickerFile != nil && matchPickerFile == state.current,
+            matchReference: matchReferenceFile != nil && matchReferenceFile == state.current && currentHasShotMatch
+                ? "side-by-side" : nil,
             unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil,
             cull: .init(enabled: cullMode, active: cullActive, stacks: cullStacks, overlay: cullShowOverlay,
                         faceLoupe: cullShowFaceLoupe, compareBest: cullCompareWithBest,
@@ -330,6 +345,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .resetEdits:
             previewLook = nil
             discardCropDraft()
+            matchReferenceFile = nil
             try edits.reset(in: state)
         case .deleteOverlay(let index):
             try edits.deleteOverlay(index: index, in: state)
@@ -395,6 +411,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
             state.view.navigate(to: "generation")
             state.transport.playing = false
+        case .openMatchPicker:
+            try openMatchPicker()
+        case .toggleMatchReference:
+            toggleMatchReference()
         case .history(let request):
             let scope = request.scope.flatMap(EditScope.init(rawValue:))
             try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through, in: state)
@@ -420,9 +440,19 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             return
         }
         guard event.modal != true, event.composingText != true else { return }
-        if event.chords.contains(ShortcutChord("escape")), state.view.previewMode == .fullscreen {
-            state.view.setFullscreen(false)
-            return
+        if event.chords.contains(ShortcutChord("escape")) {
+            if state.view.previewMode == .fullscreen {
+                state.view.setFullscreen(false)
+                return
+            }
+            if event.editingText != true,
+               cropDraft == nil,
+               state.view.page != "export", state.view.page != "text",
+               multiPreview == nil,
+               matchReferenceFile != nil, matchReferenceFile == state.current {
+                matchReferenceFile = nil
+                return
+            }
         }
         if let file = event.file, event.editingText != true {
             let path = WorkspaceState.path(file)
@@ -440,6 +470,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 if action == .detectShots, shotDetectionUnavailableReason != nil { return false }
                 if [.markPick, .markReject, .clearMark].contains(action), markUnavailableReason != nil { return false }
                 if Self.cullShortcutActions.contains(action), !canPerformCullShortcut(action) { return false }
+                if action == .matchToReference, state.current == nil { return false }
+                if action == .toggleMatchReference,
+                   !(matchReferenceFile == state.current || currentHasShotMatch) { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
@@ -604,7 +637,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .redo:
             if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil, in: state) }
         case .resetEdits:
-            if state.current != nil { try edits.reset(in: state) }
+            if state.current != nil {
+                matchReferenceFile = nil
+                try edits.reset(in: state)
+            }
         // The selector's size is a layout preference, as `set-selector` and the app's View menu set it.
         case .cycleMediaSelector:
             state.view.updateLayout { $0.cycleSelector() }
@@ -618,6 +654,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         // As `reset-ui`: the view layout's defaults. Section state is app-only.
         case .resetUI:
             state.view.resetLayout()
+        // As `open-match-picker` and `toggle-match-reference`.
+        case .matchToReference:
+            if state.current != nil { try openMatchPicker() }
+        case .toggleMatchReference:
+            toggleMatchReference()
         default: break
         }
     }
@@ -663,6 +704,40 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
         return PaletteIndex(entries: actions + tabs + stock + imported + media + folders + presets + text + controls)
             .search(query, limit: limit)
+    }
+
+    /// Whether the current file has a clip-level or per-shot Match Layer, with this session's edits.
+    private var currentHasShotMatch: Bool {
+        guard let file = state.current else { return false }
+        let url = URL(fileURLWithPath: file)
+        guard let grade = edits.editedGrade(for: url) ?? (try? state.decision(file).grade(library: state.styleURLs)) else {
+            return false
+        }
+        return grade.shotMatch != nil || grade.shotGrades.sectionIDs.contains { grade.shotGrades.shotMatch(for: $0) != nil }
+    }
+
+    /// Opens Styles with the Match to… picker, as the app's `Workspace.openMatchPicker()`.
+    private mutating func openMatchPicker() throws {
+        guard let file = state.current else { throw CLIError.usage("Select media before opening the Match picker.") }
+        state.view.navigate(to: "looks")
+        if !state.view.layoutPreferences.inspector {
+            state.view.updateLayout { $0.inspector = true }
+        }
+        state.transport.playing = false
+        compare = nil
+        previewLook = nil
+        matchPickerFile = file
+    }
+
+    /// Shows or hides the reference comparison, as the app's `Workspace.toggleMatchReferenceComparison()`: without
+    /// a Match Layer there is nothing to compare, so it stays off.
+    private mutating func toggleMatchReference() {
+        guard let file = state.current else { return }
+        if matchReferenceFile == file {
+            matchReferenceFile = nil
+        } else if currentHasShotMatch {
+            matchReferenceFile = file
+        }
     }
 
     private var shotDetectionUnavailableReason: String? {
@@ -880,6 +955,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment,
              .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI:
             return nil
+        case .matchToReference:
+            return state.current == nil ? "Select media first" : nil
+        case .toggleMatchReference:
+            return currentHasShotMatch ? nil : "Apply a Shot Match first"
         case .previousMoment, .nextMoment:
             guard let current = state.current, edits.moments(for: URL(fileURLWithPath: current), in: state)
                 .moments.contains(where: { $0.state != .dismissed }) else { return "Needs a clip with moments" }
@@ -1050,6 +1129,8 @@ extension AdditionalCommands {
     private static func uiInteraction(_ command: Invocation) throws -> WorkspaceInteraction {
         let action = command.arguments[0]
         if action == "open-cleanup", command["value"] == nil { return .openCleanup }
+        if action == "open-match-picker", command["value"] == nil { return .openMatchPicker }
+        if action == "toggle-match-reference", command["value"] == nil { return .toggleMatchReference }
         if action == "preview-double-click", command["value"] == nil { return .previewDoubleClick }
         if action == "preview-single-click", command["value"] == nil { return .previewSingleClick }
         if action == "toggle-media-grid", command["value"] == nil { return .toggleMediaGrid }
@@ -1209,6 +1290,8 @@ extension AdditionalCommands {
             default: throw CLIError.usage("Multi page needs a page number from 1, \"next\", or \"previous\".")
             }
         case "open-cleanup": return .openCleanup
+        case "open-match-picker": return .openMatchPicker
+        case "toggle-match-reference": return .toggleMatchReference
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {
                 throw CLIError.usage("Provide an array of one to 64 UI actions.")

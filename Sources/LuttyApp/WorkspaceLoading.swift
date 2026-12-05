@@ -261,7 +261,8 @@ extension Workspace {
 
     func isEdited(_ url: URL) -> Bool {
         guard let settings = url == selection ? grade : decisions[url] else { return false }
-        return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
+        return settings.look != nil || settings.shotMatch != nil ||
+            settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
             !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
             settings.picture != PictureAdjustments() || !settings.shotGrades.isEmpty ||
@@ -625,6 +626,7 @@ extension Workspace {
             // The viewer keys renders by look identity, so a new frame revision makes it draw the new tables.
             frameRevision += 1
             if unifyLoaded, page == .unify { unify.gradesChanged() }
+            refreshActiveShotMatchStale()
         }
         if let failure = failures.first {
             status = failure

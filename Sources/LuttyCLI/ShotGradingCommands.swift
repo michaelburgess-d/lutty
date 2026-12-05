@@ -100,12 +100,12 @@ enum ShotGradingCommands {
             var shotGrades = decision.shotGrades ?? ShotGrades()
             let resetIDs: [String]
             if resetAll {
-                resetIDs = shots.filter { shotGrades[$0.sectionID] != nil }.map(\.sectionID.uuidString)
-                shotGrades.resetAll()
+                resetIDs = shots.filter { shotGrades.pictureDelta(for: $0.sectionID) != nil }.map(\.sectionID.uuidString)
+                shotGrades.resetAllPictureDeltas()
             } else if let selector {
                 let shot = try resolveShot(selector, in: shots)
-                resetIDs = shotGrades[shot.sectionID] != nil ? [shot.sectionID.uuidString] : []
-                shotGrades.reset(sectionID: shot.sectionID)
+                resetIDs = shotGrades.pictureDelta(for: shot.sectionID) != nil ? [shot.sectionID.uuidString] : []
+                shotGrades.resetPictureDelta(for: shot.sectionID)
             } else {
                 resetIDs = []
             }
@@ -212,17 +212,21 @@ enum ShotGradingCommands {
 
     private static func shotPayload(_ shot: ShotDescriptor, grade: Grade) throws -> [String: Any] {
         let delta = grade.shotGrades.pictureDelta(for: shot.sectionID)
+        let match = grade.shotGrades.shotMatch(for: shot.sectionID)
         var payload: [String: Any] = [
             "index": shot.index,
             "sectionID": shot.sectionID.uuidString,
             "startSeconds": shot.startSeconds,
             "endSeconds": shot.endSeconds,
             "hasFreezeHold": shot.hasFreezeHold,
-            "hasOverride": delta != nil,
+            "hasOverride": delta != nil || match != nil,
             "effectivePicture": try json(grade.effectivePicture(for: shot.sectionID, includeAutoBias: true)),
         ]
         if let delta {
             payload["pictureDelta"] = try json(delta)
+        }
+        if let match {
+            payload["shotMatch"] = try json(match)
         }
         return payload
     }

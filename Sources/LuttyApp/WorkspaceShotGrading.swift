@@ -62,6 +62,7 @@ extension Workspace {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.snappedShotSegmentsState.notifyScheduled = false
+                self.syncMatchReferenceSession()
                 self.objectWillChange.send()
             }
         }
@@ -311,11 +312,11 @@ extension Workspace {
     }
 
     var hasAnyShotPictureOverride: Bool {
-        !grade.shotGrades.isEmpty
+        grade.shotGrades.hasAnyPictureDelta
     }
 
     var shotPictureOverrideCount: Int {
-        grade.shotGrades.count
+        grade.shotGrades.pictureDeltaCount
     }
 
     func segmentHasShotPictureOverride(_ segment: TimelineSegment) -> Bool {
@@ -375,6 +376,7 @@ extension Workspace {
         let target = max(.zero, shot.startTime)
         playhead = min(duration, max(0, target.seconds))
         queueSeek(to: target, precise: true)
+        syncMatchReferenceSession()
     }
 
     // MARK: - Lifecycle hooks
@@ -566,24 +568,24 @@ extension Workspace {
         }
     }
 
-    /// Resets the manual Picture override for one shot section.
+    /// Resets the manual Picture override for one shot section, preserving any per-shot Shot Match layer.
     func resetShotPicture(for sectionID: UUID) {
         endShotPictureGesture()
-        guard grade.shotGrades[sectionID] != nil else { return }
+        guard grade.shotGrades.pictureDelta(for: sectionID) != nil else { return }
         var next = grade
-        next.shotGrades.reset(sectionID: sectionID)
+        next.shotGrades.resetPictureDelta(for: sectionID)
         edit("Reset Shot Overrides", scope: .styles, grade: next)
         if !showsShotPictureScope, pictureEditScope != .clip {
             pictureEditScope = .clip
         }
     }
 
-    /// Resets all manual per-shot Picture overrides on the open clip.
+    /// Resets all manual per-shot Picture overrides on the open clip, preserving any per-shot Shot Match layers.
     func resetAllShotPictures() {
         endShotPictureGesture()
-        guard !grade.shotGrades.isEmpty else { return }
+        guard grade.shotGrades.hasAnyPictureDelta else { return }
         var next = grade
-        next.shotGrades.resetAll()
+        next.shotGrades.resetAllPictureDeltas()
         edit("Reset All Shot Overrides", scope: .styles, grade: next)
         if !showsShotPictureScope, pictureEditScope != .clip {
             pictureEditScope = .clip

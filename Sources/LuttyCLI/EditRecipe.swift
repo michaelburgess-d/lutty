@@ -20,7 +20,7 @@ struct EditRecipe {
             self.fields = [:]
         } else {
             guard groups == nil else { throw CLIError.usage("--groups requires a portable edit recipe.") }
-            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "styleLayers", "textOverlays", "audio"])
+            try Self.checkKeys(fields, allowed: ["look", "strength", "picture", "geometry", "styleLayers", "textOverlays", "audio", "shotMatch"])
             self.fields = fields
             portable = nil
         }
@@ -57,7 +57,7 @@ struct EditRecipe {
         let names = value.split(separator: ",", omittingEmptySubsequences: false)
         return try Set(names.map { name in
             guard let group = RecipeGroup(rawValue: name.trimmingCharacters(in: .whitespaces)) else {
-                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, and text.")
+                throw CLIError.usage("Recipe groups are styles, picture, crop, auto, audio, text, and match.")
             }
             return group
         })
@@ -99,6 +99,7 @@ struct EditRecipe {
             if groups.contains(.picture) { decision.picture = edited.picture }
             if groups.contains(.audio) { decision.audio = edited.audio }
             if groups.contains(.text) { decision.textOverlays = edited.textOverlays }
+            if groups.contains(.match) { decision.shotMatch = edited.shotMatch }
             return decision
         }
         var result = input
@@ -130,6 +131,21 @@ struct EditRecipe {
         }
         if let audio = fields["audio"] {
             result.audio = try Self.updatingAudio(input.audio ?? AudioEdits(), with: audio)
+        }
+        if let match = fields["shotMatch"] {
+            if match is NSNull {
+                result.shotMatch = nil
+            } else {
+                guard match is [String: Any] else {
+                    throw CLIError.usage("Recipe shotMatch must be a JSON object or null.")
+                }
+                do {
+                    let encoded = try JSONSerialization.data(withJSONObject: match)
+                    result.shotMatch = try ShotMatchAutomation.decodeValidatedLayer(from: encoded)
+                } catch {
+                    throw CLIError.usage("Invalid shotMatch in recipe: \(error.localizedDescription)")
+                }
+            }
         }
         if let layers = fields["styleLayers"] {
             guard let layers = layers as? [[String: Any]] else { throw CLIError.usage("Style layers must be an array.") }

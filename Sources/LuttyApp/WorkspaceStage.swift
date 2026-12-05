@@ -46,6 +46,7 @@ struct WorkspaceStage: View {
                 }
                 emptyStage
             }
+            if !multi, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
             if workspace.cropEditing { CropOverlay(workspace: workspace) }
             if workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
                 RetouchCanvas(workspace: workspace)

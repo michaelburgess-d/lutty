@@ -95,16 +95,19 @@ enum AutomationCommands {
         let workflow: AutomationWorkflow
         private let prepared: AutomationWorkflow.Prepared
         private let library: [URL]
+        private let referenceGrade: (@Sendable (URL) -> Grade?)?
 
         /// Grade steps only. Without `allowingUnifyOnly`, a workflow with no grade steps is refused, since its Unify
         /// steps replay only through `unify plan|frame|run|recipe --workflow`.
-        init(workflow: AutomationWorkflow, library: [URL], allowingUnifyOnly: Bool = false) throws {
+        init(workflow: AutomationWorkflow, library: [URL], allowingUnifyOnly: Bool = false,
+             referenceGrade: (@Sendable (URL) -> Grade?)? = nil) throws {
             guard allowingUnifyOnly || !workflow.steps.isEmpty || workflow.hasAudioMatchSteps else {
                 throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Unify steps. " +
                     "Replay it with lutty-cli unify plan|frame|run|recipe --workflow.")
             }
             self.workflow = workflow
             self.library = library
+            self.referenceGrade = referenceGrade
             do {
                 prepared = try workflow.prepared(stylePaths: library.map(\.path)) { path in
                     try Cube(file: URL(fileURLWithPath: path), library: library)
@@ -137,7 +140,8 @@ enum AutomationCommands {
             if workflow.hasMomentSteps {
                 let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoDuration(source) : nil
                 let applied = try await prepared.apply(to: originalGrade, moments: moments, source: source,
-                                                       sourceDuration: duration, enhanceDeclined: enhanceDeclined)
+                                                       sourceDuration: duration, enhanceDeclined: enhanceDeclined,
+                                                       referenceGrade: referenceGrade)
                 let changed = EditHistoryChange(media: source, before: originalGrade, after: applied.grade).inferredScope != nil
                 let decision = changed ? try Decision(edited: applied.grade, source: original) : original
                 return Result(decision: decision, gradeChanged: changed, moments: applied.moments,
@@ -145,7 +149,8 @@ enum AutomationCommands {
             }
             let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoInfo(source).duration : nil
             let grade = try await prepared.apply(to: originalGrade, source: source, sourceDuration: duration,
-                                                 enhanceDeclined: enhanceDeclined)
+                                                 enhanceDeclined: enhanceDeclined,
+                                                 referenceGrade: referenceGrade)
             let needsChangeCheck = workflow.hasRetouchSteps || workflow.steps.contains { $0.enhance != nil }
             let changed = !needsChangeCheck ||
                 EditHistoryChange(media: source, before: originalGrade, after: grade).inferredScope != nil
@@ -154,10 +159,27 @@ enum AutomationCommands {
         }
     }
 
+    static func referenceGradeLookup(for workflow: AutomationWorkflow,
+                                     in state: WorkspaceState) -> (@Sendable (URL) -> Grade?)? {
+        let refPaths = workflow.shotMatchReferencePaths
+        guard !refPaths.isEmpty else { return nil }
+        let libraryURLs = state.styleURLs
+        var savedRefGrades: [URL: Grade] = [:]
+        for path in refPaths where state.files.contains(path) || state.decisions[path] != nil {
+            if let resolved = try? state.decision(path).grade(library: libraryURLs) {
+                savedRefGrades[URL(fileURLWithPath: path).standardizedFileURL] = resolved
+            }
+        }
+        guard !savedRefGrades.isEmpty else { return nil }
+        let capturedRefGrades = savedRefGrades
+        return { url in capturedRefGrades[url.standardizedFileURL] }
+    }
+
     static func run(_ command: Invocation, state: WorkspaceState, selectedFiles: [String]?,
                     preview: Bool) async throws -> (Any, WorkspaceState?) {
         let workflow = try resolve(command.arguments[0], saved: command["saved"] != nil, libraryPath: command["library"])
-        let replay = try Replay(workflow: workflow, library: state.styleURLs)
+        let refGradeLookup = referenceGradeLookup(for: workflow, in: state)
+        let replay = try Replay(workflow: workflow, library: state.styleURLs, referenceGrade: refGradeLookup)
         let files = try selectedFiles ?? state.scope(command["scope"] ?? "current")
         let registered = Set(state.files)
         var rows: [[String: Any]] = []
@@ -292,11 +314,13 @@ extension Decision {
         geometry = grade.geometry.isIdentity && original.geometry == nil ? nil : (grade.geometry.isIdentity ? nil : grade.geometry.normalized)
         auto = grade.autoMode.rawValue
         autoBias = grade.autoBias
+        shotMatch = grade.shotMatch
         retouch = grade.retouch.isEmpty ? nil : grade.retouch
         picture = grade.picture == PictureAdjustments() && original.picture == nil ? nil : grade.picture
         styleLayers = grade.styleLayers.isEmpty && original.styleLayers == nil ? nil : grade.styleLayers
         textOverlays = grade.textOverlays.isEmpty && original.textOverlays == nil ? nil : grade.textOverlays
         timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
+        shotGrades = grade.shotGrades.isEmpty && original.shotGrades == nil ? nil : (grade.shotGrades.isEmpty ? nil : grade.shotGrades)
         audio = grade.audio.isNeutral && original.audio == nil ? nil : grade.audio
     }
 }

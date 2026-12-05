@@ -147,6 +147,19 @@ For larger batches, pass a UTF-8 file manifest with `--files-from PATH`. It acce
 
 A dry run resolves jobs and estimates without creating files. Omit `--enqueue` to wait for all jobs in one command. Use `lutty-cli text presets` to list text preset IDs. In a recipe, `{"textOverlays":[{"preset":"copyright","content":"© Studio"}]}` starts with the built-in preset and overrides the text. To stack styles, give each entry its own strength. For example, `{"styleLayers":[{"styleKey":"warm","strength":0.25},{"styleKey":"mono","strength":0.65}]}` applies Warm first and Mono second. Set `"enabled":false` to keep a style in the stack while bypassing it.
 
+### Shot matching
+
+```sh
+"$cli" --workspace "$session" grade match apply --reference hero.arw --file clip.mp4 [--reference-time 2.5] [--reference-mode graded|source] [--shot 2] [--strength 1] [--tone-strength 1] [--color-strength 1] [--skin-aware|--no-skin-aware] [--skin-protection 0.65] [--dry-run] [--no-cache]
+"$cli" --workspace "$session" grade match show [--file PATH] [--shot ID|INDEX]
+"$cli" --workspace "$session" grade match set [--file PATH | --scope SCOPE] [--shot ID|INDEX] [--strength N] [--tone-strength N] [--color-strength N] [--exposure EV] [--warmth N] [--tint N] [--contrast N] [--skin-aware|--no-skin-aware] [--skin-protection N] [--enabled true|false] [--dry-run]
+"$cli" --workspace "$session" grade match remove [--file PATH | --scope SCOPE] [--shot ID|INDEX] [--dry-run]
+```
+
+`grade match apply` matches the exposure, white balance, tone and colour of each target (or one shot with `--shot`) to a reference still or video frame and stores an editable Shot Match layer. Omitting both `--skin-aware` and `--no-skin-aware` uses auto mode (enables Skin-Aware when Vision detects faces in target or reference). Frame statistics cache under `shots.match-stats` (`--no-cache` skips it); real `grade match apply` runs pre-warm `AnalysisCache` unlocked before taking the workspace lock, while `--dry-run` resolves camera log tags in memory without locking or writing to `AnalysisCache`. Explicit `--reference-time` values in a non-ripple timeline gap fail with `E_SHOT_MATCH`. The JSON lists the computed exposure, warmth, tint, contrast, tone curve and 2×2 chroma matrix per target. Warmth, tint and contrast use the same normalized −1…1 scale as `picture set`; `grade match set` sets fine-tuned effective values directly across the full effective ranges (warmth and tint −2…2; exposure −4…4 EV; contrast −1…1) without mid-range clamping, and `remove` clears the layer. `show` reads without locking the workspace. Each change is one Styles history entry, `grade show` includes `shotMatch`, and recipes carry it in the `match` group (recipe version 5, used only when a match is present).
+
+Automation v11 `.resolveWhenAvailable` steps re-solve `.graded` references against the saved workspace reference grade across `automation preview`, `automation apply`, `automation run`, and `export batch --workflow`, falling back to the recorded layer when no reference grade is available or the reference cannot be read. In a headless session, `ui action open-match-picker` opens Styles with the inspector revealed and reports `matchPicker: true`; `ui action toggle-match-reference` reports `matchReference: "side-by-side"` when the current file has a match. Shortcut keys `⌥M` and `⌥V` respect selection, Shot-scope gap/busy gating, and viewer compare availability, while Escape ends an active `matchReference` comparison when not editing text, cropping, or on suppressed tabs. The guided tutorial id is `shot-match`.
+
 ### Reuse recipes, pick media, and grab frames
 
 ```sh
@@ -177,7 +190,7 @@ A dry run resolves jobs and estimates without creating files. Omit `--enqueue` t
 
 In headless `ui action`, `cull-mode --value on|off|toggle` switches Cull mode on the Media page and loads cached `media.cull` results without running Vision. In Cull mode, `key` handles ⌥C (Cull mode), G (burst stacks), F (Eye Loupe), I (quality overlay), ⌥Space (compare with the burst's best) and ⌥← and ⌥→ (step within a burst); outside Cull mode those keys are declined with "Only in Cull mode". P, X and U then move `current` to the next item under the active filter. The state reports `cull` and `marks`. The `cull` tutorial steps are `tab:media`, `cull:enter`, `mark:pick` and `cull:select-picks`.
 
-The app’s Edit Recipes menu reads and writes the same versioned file. Portable recipes can include `styles`, `picture`, `crop`, `auto`, `audio` and `text` groups. When importing a recipe that references an external style, first import the LUT or style file. Recipes identify imported styles by a content fingerprint so renaming the style file keeps it usable. A recipe with a creative look in its own slot or a preset with an external LUT uses version 2. The recipe records the content fingerprint of each referenced preset LUT, and replay requires the same contents. Recipes with Text and Watermarks or the copy-specific crop and Auto behavior use version 3. A recipe with a stored Personal Auto offset in its Auto group uses version 4. Recipes without these versioned fields use version 1. Use `--groups` to apply selected edit groups. A crop recipe with no stored variants preserves the target’s per-aspect crops. The `picked` scope selects marked media in the current workspace.
+The app’s Edit Recipes menu reads and writes the same versioned file. Portable recipes can include `styles`, `picture`, `crop`, `auto`, `match`, `audio` and `text` groups. When importing a recipe that references an external style, first import the LUT or style file. Recipes identify imported styles by a content fingerprint so renaming the style file keeps it usable. A recipe with a creative look in its own slot or a preset with an external LUT uses version 2. The recipe records the content fingerprint of each referenced preset LUT, and replay requires the same contents. Recipes with Text and Watermarks or the copy-specific crop and Auto behavior use version 3. A recipe with a stored Personal Auto offset in its Auto group uses version 4. A recipe with smart masks on style layers or a Shot Match layer (`match` group) uses version 5. Recipes without these versioned fields use version 1. Use `--groups` to apply selected edit groups. A crop recipe with no stored variants preserves the target’s per-aspect crops. The `picked` scope selects marked media in the current workspace.
 
 `edit copy-from PATH` copies saved edits from one item in the workspace to the current item. Use `--scope selection`, `filtered`, `picked` or `all` for multiple targets. A plain copy applies Styles, Picture and Auto, with brush masks omitted and Auto measured per target. Use `--groups crop,audio,text` to choose other groups. Crop carries the aspect and refits on each target. Audio copies between video items. Each item reports `applied` and `skipped` groups. Use `--dry-run` to see the same list before saving changes.
 
@@ -312,6 +325,8 @@ Version 8 records timeline speed changes, freeze frames and cut timestamps that 
 
 Version 10 adds set-level `audioMatch` steps (`AutomationAudioMatchStep`) that replay stored `AudioEdits` decisions directly without re-profiling audio or reading PCM. Targets map deterministically in three tiers (`sourcePath`, `relativePath`, then unique `fileName`), failing closed on ambiguous collisions and honoring per-step `missingTargetPolicy` (`fail` or `skipMissing`). Workflows containing `audioMatch` steps require video targets (`requiresVideo`); versions 1 through 9 omit `audioMatch`.
 
+Version 11 adds clip-level and per-shot `shotMatch` steps (`ShotMatchAutomation`). Replay applies the recorded Shot Match layer by default, so the reference file is not needed; `resolveWhenAvailable` re-solves against the reference when it is readable, keeps fine-tune offsets, and falls back to the recorded layer otherwise. Workflows without a match step keep their earlier version.
+
 ### Unify videos
 
 ```sh
@@ -433,7 +448,7 @@ dist/lutty-cli tutorial show video
 dist/lutty-cli tutorial verify video events.json
 ```
 
-`tutorial show` returns the numbered steps, exact action IDs, and completion recap used by Help in the app. Guide IDs are `video`, `photo`, `batch`, `workflows`, `unify` and `cull`. Steps that work on bundled examples list their base names in `samples`.
+`tutorial show` returns the numbered steps, exact action IDs, and completion recap used by Help in the app. Guide IDs are `video`, `photo`, `batch`, `workflows`, `unify`, `cull` and `shot-match`. Steps that work on bundled examples list their base names in `samples`.
 
 `tutorial verify` reads a JSON array of observed action IDs, such as `["tab:media", "example:video", "play"]` or, for Batch, `["tab:batch", "select:2", "apply-kind:Enhance", "apply"]`. Count steps such as `select:2` and `reel-add:3` record that the selection or reel holds that many of the step's samples. Only the action expected at the current step advances the sequence. The result gives the completed step count, ignored event count, next step when pending, and completion status. Send the final `export` event after the output is ready to match the app’s completion behavior. These commands run without a workspace or a visible app window.
 

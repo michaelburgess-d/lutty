@@ -187,6 +187,8 @@ public struct Cube: Identifiable, Sendable {
     /// it, with the `sha256:` fingerprint of the bytes baked into this look, or `Cube.unavailableLUT` when the library
     /// held no usable match and the preset skipped that step. Empty for every other look.
     public internal(set) var lutDependencies: [String: String] = [:]
+    /// Content-based fingerprint of the bytes or stock recipe this look was loaded from, updated on reload.
+    package internal(set) var contentFingerprint: String?
     /// The `lutDependencies` value of a referenced LUT the library could not supply.
     public static let unavailableLUT = "unavailable"
     public var partial: Bool { kind.partial }
@@ -204,6 +206,7 @@ public struct Cube: Identifiable, Sendable {
 
     public init(stock: StockLook) {
         self.init(title: stock.title, kind: .stock, operations: [.stock(stock)])
+        self.contentFingerprint = "stock:\(stock.rawValue)"
     }
 
     /// Loads and parses a look or preset file off the caller's actor.
@@ -226,9 +229,11 @@ public struct Cube: Identifiable, Sendable {
         }
         let name = file.deletingPathExtension().lastPathComponent
         let data = try Self.readLookFile(file)
+        let fingerprint = PortableEditRecipe.fingerprint(of: data)
         if Self.tableExtensions.contains(ext) {
             let content = try cache?.content(data, ext: ext) ?? Self.parseContent(data, ext: ext)
             self.init(parsed: content.resolved(name: name))
+            self.contentFingerprint = fingerprint
             return
         }
         switch ext {
@@ -240,6 +245,7 @@ public struct Cube: Identifiable, Sendable {
             let text = try StyleTable.decodeLenientText(data, format: ext)
             self = try StylePresets.pp3(text, name: name, library: library)
         }
+        self.contentFingerprint = fingerprint
     }
 
     /// A table LUT a preset references, with the fingerprint of the exact bytes it was parsed from.
@@ -248,12 +254,16 @@ public struct Cube: Identifiable, Sendable {
         guard tableExtensions.contains(ext) else { throw LuttyError.message("Unsupported LUT extension: \(ext).") }
         let data = try readLookFile(file)
         let content = try LUTParseCache.shared?.content(data, ext: ext) ?? parseContent(data, ext: ext)
-        let cube = Cube(parsed: content.resolved(name: file.deletingPathExtension().lastPathComponent))
-        return (cube, PortableEditRecipe.fingerprint(of: data))
+        var cube = Cube(parsed: content.resolved(name: file.deletingPathExtension().lastPathComponent))
+        let fingerprint = PortableEditRecipe.fingerprint(of: data)
+        cube.contentFingerprint = fingerprint
+        return (cube, fingerprint)
     }
 
     init(text: String, name: String) throws {
-        self.init(parsed: try Self.parseLUT(Data(text.utf8), ext: "cube", name: name))
+        let data = Data(text.utf8)
+        self.init(parsed: try Self.parseLUT(data, ext: "cube", name: name))
+        self.contentFingerprint = PortableEditRecipe.fingerprint(of: data)
     }
 
     init(parsed: ParsedLUT) {
@@ -349,6 +359,29 @@ public struct Cube: Identifiable, Sendable {
             return kind == .stock && other.kind == .stock && left == right
         }
         return false
+    }
+
+    /// Deterministic, content-based identity suitable for persistent caches and stale detection.
+    /// Stable across relaunches and fresh `Cube` instances for the same stock look or file bytes,
+    /// and changes whenever a file's bytes or preset LUT dependencies change.
+    package var canonicalIdentity: String {
+        if let stock = stockLook {
+            return "stock:\(stock.rawValue)"
+        }
+        var parts: [String] = [kind.rawValue]
+        if let contentFingerprint {
+            parts.append(contentFingerprint)
+        } else {
+            parts.append("title:\(title)")
+            parts.append("ops:\(operations.count)")
+            parts.append("id:\(id.uuidString)")
+        }
+        if !lutDependencies.isEmpty {
+            for key in lutDependencies.keys.sorted() {
+                parts.append("dep:\(key)=\(lutDependencies[key] ?? "")")
+            }
+        }
+        return parts.joined(separator: "|")
     }
 
     var tableOperations: [Operation] { canBeTechnical ? operations : [] }

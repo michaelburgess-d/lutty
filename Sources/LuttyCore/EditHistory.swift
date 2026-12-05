@@ -60,7 +60,27 @@ public struct EditHistoryChange: Sendable {
         case .auto: return "Change Auto"
         case .autoBias: return "Change Personal Auto"
         case .picture: return "Adjust Style Controls"
-        case .shotGrades: return "Adjust Shot Picture"
+        case .shotGrades:
+            let changedSections = before.shotGrades.sectionIDs.union(after.shotGrades.sectionIDs).filter {
+                before.shotGrades[$0] != after.shotGrades[$0]
+            }
+            let pictureChanged = changedSections.contains {
+                before.shotGrades.pictureDelta(for: $0) != after.shotGrades.pictureDelta(for: $0)
+            }
+            let matchChanged = changedSections.contains {
+                before.shotGrades.shotMatch(for: $0) != after.shotGrades.shotMatch(for: $0)
+            }
+            if matchChanged && !pictureChanged {
+                if changedSections.count == 1, let id = changedSections.first {
+                    let oldMatch = before.shotGrades.shotMatch(for: id)
+                    let newMatch = after.shotGrades.shotMatch(for: id)
+                    return Self.shotMatchLabel(from: oldMatch, to: newMatch)
+                }
+                return "Adjust Shot Match"
+            }
+            return "Adjust Shot Picture"
+        case .match:
+            return Self.shotMatchLabel(from: before.shotMatch, to: after.shotMatch)
         case .retouch:
             if before.retouch.count < after.retouch.count { return "Add Retouch Spot" }
             if before.retouch.count > after.retouch.count { return "Remove Retouch Spot" }
@@ -131,6 +151,31 @@ public struct EditHistoryChange: Sendable {
             }
             return "Adjust Style"
         }
+    }
+
+    private static func shotMatchLabel(from before: ShotMatchLayer?, to after: ShotMatchLayer?) -> String {
+        if before == nil, let after {
+            if let summary = after.reference.sourceSummary, !summary.isEmpty {
+                return "Match to \(summary)"
+            }
+            return "Shot Match"
+        }
+        if before != nil && after == nil { return "Remove Shot Match" }
+        if let before, let after {
+            if before.options.enabled != after.options.enabled {
+                return after.options.enabled ? "Enable Shot Match" : "Disable Shot Match"
+            }
+            if before.options.strength != after.options.strength &&
+                before.options.toneStrength == after.options.toneStrength &&
+                before.options.colorStrength == after.options.colorStrength &&
+                before.options.skinAware == after.options.skinAware &&
+                before.options.skinProtection == after.options.skinProtection &&
+                before.parameters == after.parameters &&
+                before.reference == after.reference {
+                return "Match Strength"
+            }
+        }
+        return "Adjust Shot Match"
     }
 
     private var changedFields: [Field] {
@@ -531,12 +576,12 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, styles, picture, shotGrades, retouch, crop, text, timeline, audio
+    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, text, timeline, audio
 
     var scope: EditScope {
         switch self {
         // Style Controls (the tone and colour sliders) live on the Styles tab; crop and geometry stay on Picture.
-        case .input, .auto, .autoBias, .styles, .picture, .shotGrades: .styles
+        case .input, .auto, .autoBias, .match, .styles, .picture, .shotGrades: .styles
         case .crop, .retouch: .picture
         case .text: .text
         case .timeline: .timeline
@@ -549,6 +594,7 @@ private enum Field: CaseIterable, Sendable {
         case .input: return .input(grade.input, grade.rendering, grade.technicalLook, grade.unresolvedTechnicalStyle)
         case .auto: return .auto(grade.autoMode)
         case .autoBias: return .autoBias(grade.autoBias)
+        case .match: return .match(grade.shotMatch)
         case .styles: return .styles(grade.look, grade.unresolvedCreativeStyle, grade.strength, grade.styleLayers)
         case .picture: return .picture(grade.picture)
         case .shotGrades: return .shotGrades(grade.shotGrades)
@@ -568,6 +614,7 @@ private enum Value: Sendable, Equatable {
     case input(InputProfile, LogRendering, Cube?, String?)
     case auto(AutoMode)
     case autoBias(AutoBias?)
+    case match(ShotMatchLayer?)
     case styles(Cube?, String?, Double, [StyleLayerDecision])
     case picture(PictureAdjustments)
     case shotGrades(ShotGrades)
@@ -590,6 +637,7 @@ private enum Value: Sendable, Equatable {
         case let (.input(a, m, x, s), .input(b, n, y, t)): a == b && m == n && sameLook(x, y) && s == t
         case let (.auto(a), .auto(b)): a == b
         case let (.autoBias(a), .autoBias(b)): a == b
+        case let (.match(a), .match(b)): a == b
         case let (.styles(a, s, x, i), .styles(b, t, y, j)): sameLook(a, b) && s == t && x == y && i == j
         case let (.picture(a), .picture(b)): a == b
         case let (.shotGrades(a), .shotGrades(b)): a == b
@@ -616,6 +664,7 @@ private enum Value: Sendable, Equatable {
             grade.autoMode = auto
             if invalidatesAuto { grade.autoAdjustment = nil }
         case .autoBias(let bias): grade.autoBias = bias
+        case .match(let layer): grade.shotMatch = layer
         case .styles(let look, let token, let strength, let layers):
             grade.look = look
             grade.unresolvedCreativeStyle = token

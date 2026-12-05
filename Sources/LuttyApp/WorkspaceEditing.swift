@@ -64,11 +64,13 @@ extension Workspace {
         reset.layerStyles = importedLayerStyles
         reset.timeline.rippleDelete = rippleDelete
         cancelStylePreview()
+        endMatchReferenceComparison()
         selectedStyleLayer = nil
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
         styleBrush.enabled = false
         edit("Reset Edits", scope: .media, grade: reset, resetCuts: true)
+        syncMatchReferenceSession()
         if wasEditedTimeline, isVideo { reloadTimeline(source, at: originalTime) }
         if wasCropping { beginCrop() }
     }
@@ -177,6 +179,7 @@ extension Workspace {
             select(target)
         }
         scheduleLibraryWrite()
+        refreshActiveShotMatchStale()
         status = direction == .undo ? "Edit undone." : "Edit redone."
     }
 
@@ -187,6 +190,7 @@ extension Workspace {
         }
         if !grade.textOverlays.contains(where: { $0.id == selectedTextOverlay }) { selectedTextOverlay = nil }
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
+        syncMatchReferenceSession()
     }
 
     /// Records `changes` as one undo step and writes `grades`. With `recordAutomation` false, a workflow recording
@@ -216,6 +220,7 @@ extension Workspace {
         }
         for (url, value) in moments { saveMoments(value, for: url) }
         scheduleLibraryWrite()
+        refreshActiveShotMatchStale()
     }
 
     func commitMoments(_ moments: ClipMoments, for file: URL, label: String) {
@@ -294,6 +299,20 @@ extension Workspace {
              usesEnhance ? enhanceDeclined(for: $0) : [])
         }
         let styles = importedLayerStyles
+        var savedRefGrades: [URL: Grade] = [:]
+        for path in workflow.shotMatchReferencePaths {
+            let refURL = URL(fileURLWithPath: path).standardizedFileURL
+            if refURL == selection || decisions[refURL] != nil || snapshot.edits[refURL.path] != nil || media.contains(refURL) {
+                savedRefGrades[refURL] = resolvedGrade(for: refURL)
+            }
+        }
+        let capturedRefGrades = savedRefGrades
+        let refGradeLookup: (@Sendable (URL) -> Grade?)?
+        if capturedRefGrades.isEmpty {
+            refGradeLookup = nil
+        } else {
+            refGradeLookup = { url in capturedRefGrades[url.standardizedFileURL] }
+        }
         let monitor = jobs
         let job = monitor.start(workflow.name, kind: .automation)
         monitor.update(job, completed: 0, total: originals.count)
@@ -327,14 +346,16 @@ extension Workspace {
                     if usesMoments {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
-                                                              sourceDuration: duration, enhanceDeclined: declines)
+                                                              sourceDuration: duration, enhanceDeclined: declines,
+                                                              referenceGrade: refGradeLookup)
                         grades[url] = result.grade
                         moments[url] = result.moments
                         skippedMoments += result.skippedMomentOperations
                     } else {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoInfo(url).duration : nil
                         grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
-                                                               enhanceDeclined: declines)
+                                                               enhanceDeclined: declines,
+                                                               referenceGrade: refGradeLookup)
                     }
                     assessments.append(.init(id: url, error: nil))
                 } catch is CancellationError {

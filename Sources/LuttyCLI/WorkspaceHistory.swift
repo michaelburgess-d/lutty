@@ -115,7 +115,7 @@ struct WorkspaceHistory: Codable {
     }
 
     fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
-        case input, auto, autoBias, styles, picture, shotGrades, retouch, crop, text, timeline, audio
+        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, text, timeline, audio
 
         static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
             var value = timeline ?? TimelineEdits()
@@ -138,6 +138,8 @@ struct WorkspaceHistory: Codable {
                 (lhs.picture ?? PictureAdjustments()) == (rhs.picture ?? PictureAdjustments())
             case .shotGrades:
                 (lhs.shotGrades ?? ShotGrades()) == (rhs.shotGrades ?? ShotGrades())
+            case .shotMatch:
+                lhs.shotMatch == rhs.shotMatch
             case .retouch:
                 (lhs.retouch ?? []) == (rhs.retouch ?? [])
             case .crop:
@@ -160,6 +162,7 @@ struct WorkspaceHistory: Codable {
             case .styles: .styles(before: StylesState(before), after: StylesState(after))
             case .picture: .picture(before: before.picture, after: after.picture)
             case .shotGrades: .shotGrades(before: before.shotGrades, after: after.shotGrades)
+            case .shotMatch: .shotMatch(before: before.shotMatch, after: after.shotMatch)
             case .retouch: .retouch(before: before.retouch, after: after.retouch)
             case .crop: .crop(before: CropState(before), after: CropState(after))
             case .text: .text(before: before.textOverlays, after: after.textOverlays)
@@ -176,6 +179,7 @@ struct WorkspaceHistory: Codable {
         case styles(before: StylesState, after: StylesState)
         case picture(before: PictureAdjustments?, after: PictureAdjustments?)
         case shotGrades(before: ShotGrades?, after: ShotGrades?)
+        case shotMatch(before: ShotMatchLayer?, after: ShotMatchLayer?)
         case retouch(before: [RetouchSpot]?, after: [RetouchSpot]?)
         case crop(before: CropState, after: CropState)
         case text(before: [TextOverlay]?, after: [TextOverlay]?)
@@ -194,6 +198,7 @@ struct WorkspaceHistory: Codable {
             case .styles: .styles
             case .picture: .picture
             case .shotGrades: .shotGrades
+            case .shotMatch: .shotMatch
             case .retouch: .retouch
             case .crop: .crop
             case .text: .text
@@ -238,6 +243,8 @@ struct WorkspaceHistory: Codable {
                 (decision.picture ?? PictureAdjustments()) == ((direction == .undo ? after : before) ?? PictureAdjustments())
             case .shotGrades(let before, let after):
                 (decision.shotGrades ?? ShotGrades()) == ((direction == .undo ? after : before) ?? ShotGrades())
+            case .shotMatch(let before, let after):
+                decision.shotMatch == (direction == .undo ? after : before)
             case .retouch(let before, let after):
                 (decision.retouch ?? []) == ((direction == .undo ? after : before) ?? [])
             case .crop(let before, let after):
@@ -260,6 +267,7 @@ struct WorkspaceHistory: Codable {
             case .styles(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .picture(let before, let after): decision.picture = direction == .undo ? before : after
             case .shotGrades(let before, let after): decision.shotGrades = direction == .undo ? before : after
+            case .shotMatch(let before, let after): decision.shotMatch = direction == .undo ? before : after
             case .retouch(let before, let after): decision.retouch = direction == .undo ? before : after
             case .crop(let before, let after): (direction == .undo ? before : after).apply(to: &decision)
             case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
@@ -290,6 +298,9 @@ struct WorkspaceHistory: Codable {
             case .shotGrades:
                 self = .shotGrades(before: try container.decodeIfPresent(ShotGrades.self, forKey: .before),
                                    after: try container.decodeIfPresent(ShotGrades.self, forKey: .after))
+            case .shotMatch:
+                self = .shotMatch(before: try container.decodeIfPresent(ShotMatchLayer.self, forKey: .before),
+                                  after: try container.decodeIfPresent(ShotMatchLayer.self, forKey: .after))
             case .retouch:
                 self = .retouch(before: try container.decodeIfPresent([RetouchSpot].self, forKey: .before),
                                 after: try container.decodeIfPresent([RetouchSpot].self, forKey: .after))
@@ -328,6 +339,9 @@ struct WorkspaceHistory: Codable {
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
             case .shotGrades(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
+            case .shotMatch(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
             case .retouch(let before, let after):
@@ -382,11 +396,11 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, moments, mark
+        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark
 
         var scope: EditScope {
             switch self {
-            case .picture, .styles, .shotGrades: .styles
+            case .picture, .styles, .shotGrades, .shotMatch: .styles
             case .retouch, .crop: .picture
             case .text: .text
             case .audio: .audio
@@ -405,6 +419,7 @@ struct WorkspaceHistory: Codable {
             case .audio: .audio
             case .timeline: .timeline
             case .shotGrades: .shotGrades
+            case .shotMatch: .shotMatch
             case .moments, .mark: nil
             }
         }
@@ -423,6 +438,7 @@ struct WorkspaceHistory: Codable {
             case "audio set", "audio preset", "audio match": self = .audio
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
+            case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
             case "media moments add", "media moments set", "media moments remove": self = .moments
             case "media mark", "media cull auto-pick", "media cull reject-flagged": self = .mark
             default: return nil
@@ -440,6 +456,7 @@ struct WorkspaceHistory: Codable {
             case .audio: .audio(decision.audio)
             case .timeline: .timeline(decision.timeline)
             case .shotGrades: .shotGrades(decision.shotGrades)
+            case .shotMatch: .shotMatch(decision.shotMatch)
             case .moments: .moments(state.moments(for: file))
             case .mark: .mark(state.mark(for: file))
             }
@@ -455,6 +472,7 @@ struct WorkspaceHistory: Codable {
         case audio(AudioEdits?)
         case timeline(TimelineEdits?)
         case shotGrades(ShotGrades?)
+        case shotMatch(ShotMatchLayer?)
         case moments(ClipMoments)
         case mark(MediaMark)
 
@@ -472,6 +490,7 @@ struct WorkspaceHistory: Codable {
                 decision.timeline = timeline
                 if let companionShotGrades { decision.shotGrades = companionShotGrades }
             case .shotGrades(let shotGrades): decision.shotGrades = shotGrades
+            case .shotMatch(let shotMatch): decision.shotMatch = shotMatch
             case .moments(let moments):
                 state.setMoments(moments, for: file)
                 return
@@ -900,8 +919,13 @@ struct WorkspaceHistory: Codable {
         if id == "workspace relink" || command["dry-run"] != nil { return }
         before.seedCameraLogTags()
 
-        if let field = Field(command: id) {
+        if var field = Field(command: id) {
             var files = Set(before.decisions.keys).union(after.decisions.keys)
+            // Per-shot `grade match` commands mutate `shotGrades` rather than clip-level `shotMatch`.
+            if field == .shotMatch,
+               files.contains(where: { before.decision($0).shotGrades != after.decision($0).shotGrades }) {
+                field = .shotGrades
+            }
             if field == .moments {
                 if let before = before.momentsByFile { files.formUnion(before.keys) }
                 if let after = after.momentsByFile { files.formUnion(after.keys) }

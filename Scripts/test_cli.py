@@ -487,7 +487,8 @@ def preview_and_tutorial(cli, root):
     def tutorial(*args, **kwargs):
         return cli.call("tutorial", *args, without_workspace=True, **kwargs)
 
-    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == ["video", "photo", "batch", "workflows", "unify", "cull"]
+    assert [guide["id"] for guide in tutorial("list")["tutorials"]] == [
+        "video", "photo", "batch", "workflows", "unify", "cull", "shot-match"]
     guide = tutorial("show", "video")
     assert guide["stepCount"] == 14
     assert [step["action"] for step in guide["steps"]] == [
@@ -4440,8 +4441,316 @@ def smart_masks(cli, root):
     assert video_status["sourceTime"] is not None and 0.1 <= video_status["sourceTime"] <= 0.4, video_status
 
 
+def shot_match(cli, root):
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny shot_match fixtures."
+
+    def make_png(path, hex_color):
+        subprocess.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", f"color=c={hex_color}:s=64x36:d=0.1",
+                "-frames:v", "1", str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+
+    def make_two_shot_clip(path):
+        subprocess.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=0x283850:s=64x36:r=24:d=0.5",
+                "-f", "lavfi", "-i", "color=c=0xb88868:s=64x36:r=24:d=0.5",
+                "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                "-map", "[v]",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+
+    hero = root / "hero.png"
+    target = root / "target.png"
+    second = root / "second.png"
+    clip = root / "clip.mov"
+    make_png(hero, "0xc49468")
+    make_png(target, "0x344458")
+    make_png(second, "0x404850")
+    make_two_shot_clip(clip)
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", hero, target, second, clip)
+    cli.call("media", "select", target)
+    lock_path = Path(str(cli.workspace) + ".lock")
+
+    # 1. Lock-free show before any match
+    lock_path.unlink(missing_ok=True)
+    baseline = digest(cli.workspace)
+    empty_show = cli.call("grade", "match", "show")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == baseline
+    assert empty_show["file"] == str(target)
+    assert empty_show["hasMatch"] is False and empty_show["match"] is None
+
+    # 2. Lock-free dry-run apply leaves workspace untouched
+    dry_apply = cli.call(
+        "grade", "match", "apply",
+        "--reference", hero,
+        "--strength", "0.9",
+        "--tone-strength", "0.85",
+        "--color-strength", "0.8",
+        "--no-skin-aware",
+        "--skin-protection", "0.5",
+        "--dry-run",
+    )
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == baseline
+    assert dry_apply["dryRun"] is True
+    assert dry_apply["reference"]["path"] == str(hero)
+    assert dry_apply["reference"]["mode"] == "graded"
+    [dry_row] = dry_apply["results"]
+    assert dry_row["target"] == str(target) and dry_row["shotID"] is None
+    assert dry_row["computed"]["exposureEV"] > 0.3, dry_row
+    assert dry_row["strength"] == 0.9 and dry_row["toneStrength"] == 0.85
+    assert dry_row["colorStrength"] == 0.8 and dry_row["skinAware"] is False
+    assert dry_row["skinProtection"] == 0.5 and dry_row["elapsedMs"] >= 0
+
+    # 3. Apply commits match (dry-run did not write to AnalysisCache), populates grade show, and hits cache on repeat
+    applied = cli.call(
+        "grade", "match", "apply",
+        "--reference", hero,
+        "--strength", "0.9",
+        "--tone-strength", "0.85",
+        "--color-strength", "0.8",
+        "--no-skin-aware",
+        "--skin-protection", "0.5",
+    )
+    assert applied["dryRun"] is False
+    [row] = applied["results"]
+    assert row["cacheHit"] is False and applied["reference"]["cacheHit"] is False
+
+    repeat_applied = cli.call(
+        "grade", "match", "apply",
+        "--reference", hero,
+        "--strength", "0.9",
+        "--tone-strength", "0.85",
+        "--color-strength", "0.8",
+        "--no-skin-aware",
+        "--skin-protection", "0.5",
+    )
+    assert repeat_applied["results"][0]["cacheHit"] is True and repeat_applied["reference"]["cacheHit"] is True
+
+    uncached = cli.call("grade", "match", "apply", "--reference", hero, "--no-cache", "--dry-run")
+    assert uncached["reference"]["cacheHit"] is False and uncached["results"][0]["cacheHit"] is False
+
+    shown = cli.call("grade", "match", "show")
+    assert shown["hasMatch"] is True
+    assert shown["match"]["options"]["strength"] == 0.9
+    grade_shown = cli.call("grade", "show")
+    assert "shotMatch" in grade_shown and grade_shown["shotMatch"] == shown["match"]
+
+    # 4. Set updates options and fine-tune parameters (plus dry-run check)
+    before_set = digest(cli.workspace)
+    lock_path.unlink(missing_ok=True)
+    dry_set = cli.call("grade", "match", "set", "--strength", "0.5", "--dry-run")
+    assert dry_set["dryRun"] is True and not lock_path.exists() and digest(cli.workspace) == before_set
+
+    updated = cli.call(
+        "grade", "match", "set",
+        "--strength", "0.75",
+        "--exposure", "0.6",
+        "--warmth", "0.15",
+        "--tint", "-0.05",
+        "--contrast", "0.1",
+        "--enabled", "false",
+    )
+    [set_row] = updated["results"]
+    assert set_row["changed"] is True
+    assert set_row["strength"] == 0.75 and set_row["enabled"] is False
+    assert abs(set_row["effective"]["exposureEV"] - 0.6) < 1e-6
+    assert abs(set_row["effective"]["warmth"] - 0.15) < 1e-6
+    assert abs(set_row["effective"]["tint"] - (-0.05)) < 1e-6
+    assert abs(set_row["effective"]["contrast"] - 0.1) < 1e-6
+
+    # 5. History undo/redo under --scope styles
+    cli.call("history", "undo", "--scope", "styles")
+    after_undo_set = cli.call("grade", "match", "show")
+    assert after_undo_set["match"]["options"]["strength"] == 0.9
+    assert after_undo_set["match"]["options"]["enabled"] is True
+
+    cli.call("history", "undo", "--scope", "styles")
+    assert cli.call("grade", "match", "show")["hasMatch"] is False
+
+    cli.call("history", "redo")
+    restored_show = cli.call("grade", "match", "show")
+    assert restored_show["hasMatch"] is True and restored_show["match"]["options"]["strength"] == 0.9
+
+    # 6. Portable recipe save / apply and edit copy-from round-trip
+    recipe_path = root / "shot-match-recipe.json"
+    saved = cli.call("recipe", "save", "Hero Match", recipe_path, "--groups", "match")
+    assert saved["recipe"]["version"] == 5 and "shotMatch" in saved["recipe"]
+
+    cli.call("media", "select", second)
+    assert cli.call("grade", "match", "show")["hasMatch"] is False
+    cli.call("edit", "recipe", "--recipe-file", recipe_path, "--groups", "match")
+    assert cli.call("grade", "match", "show")["match"] == restored_show["match"]
+
+    # Inline edit recipe can clear shotMatch and edit copy-from copies it back
+    cli.call("edit", "recipe", json.dumps({"shotMatch": None}))
+    assert cli.call("grade", "match", "show")["hasMatch"] is False
+    copied = cli.call("edit", "copy-from", target, "--groups", "match")
+    assert copied["items"][0]["applied"] == ["match"]
+    assert cli.call("grade", "match", "show")["match"] == restored_show["match"]
+
+    # 7. Remove + undo/redo
+    cli.call("media", "select", target)
+    removed = cli.call("grade", "match", "remove")
+    assert removed["removed"] == [str(target)]
+    assert cli.call("grade", "match", "show")["hasMatch"] is False
+    assert "shotMatch" not in cli.call("grade", "show")
+    cli.call("history", "undo", "--scope", "styles")
+    assert cli.call("grade", "match", "show")["hasMatch"] is True
+    cli.call("history", "redo")
+    assert cli.call("grade", "match", "show")["hasMatch"] is False
+
+    # 8. Per-shot match on split clip + default prototype export parity + styles undo
+    cli.call("media", "select", clip)
+    cli.call("timeline", "split", "0.5")
+    shot_applied = cli.call("grade", "match", "apply", "--reference", hero, "--file", clip, "--shot", "2")
+    shot_id = shot_applied["results"][0]["shotID"]
+    assert shot_id is not None
+    assert cli.call("grade", "match", "show", "--file", clip, "--shot", "2")["hasMatch"] is True
+    assert cli.call("grade", "match", "show", "--file", clip, "--shot", "1")["hasMatch"] is False
+    assert cli.call("grade", "match", "show", "--file", clip)["hasMatch"] is False
+    # Split-only clip with per-shot Shot Match must route through ProductionExport on the default prototype preset.
+    proto_dir = root / "shot-match-proto-export"
+    proto_dir.mkdir(exist_ok=True)
+    proto_job = cli.call("export", "run", proto_dir)["jobs"][0]
+    assert proto_job["status"] == "done", proto_job
+    assert Path(proto_job["output"]).exists()
+    cli.call("history", "undo", "--scope", "styles")
+    assert cli.call("grade", "match", "show", "--file", clip, "--shot", "2")["hasMatch"] is False
+
+    # 9. Automation v11 workflow validate & apply
+    wf_path = root / "shot-match-v11.json"
+    wf_payload = {
+        "id": str(uuid4()),
+        "version": 11,
+        "name": "Apply Saved Match",
+        "steps": [
+            {
+                "id": str(uuid4()),
+                "title": "Apply Shot Match",
+                "shotMatch": {
+                    "layer": restored_show["match"],
+                },
+                "dependencyNames": {},
+            }
+        ],
+    }
+    wf_path.write_text(json.dumps(wf_payload), encoding="utf-8")
+    validated = cli.call("automation", "validate", wf_path, without_workspace=True)
+    assert validated["version"] == 11, validated
+    cli.call("automation", "apply", wf_path, "--file", target)
+    assert cli.call("grade", "match", "show", "--file", target)["match"] == restored_show["match"]
+
+    # 9b. Automation v11 resolveWhenAvailable + graded: automation run and export batch --workflow-file
+    #     must resolve the reference's workspace grade identically to automation preview / apply.
+    cli.call("media", "select", hero)
+    cli.call("edit", "recipe", json.dumps({"picture": {"exposure": -1.2}}))
+    source_baseline = cli.call(
+        "grade", "match", "apply",
+        "--reference", hero, "--reference-mode", "source",
+        "--file", second, "--no-skin-aware", "--dry-run",
+    )["results"][0]["computed"]["exposureEV"]
+    stale_layer = json.loads(json.dumps(restored_show["match"]))
+    stale_layer["reference"]["path"] = str(hero)
+    stale_layer["reference"]["referenceMode"] = "graded"
+    stale_layer["parameters"]["exposureEV"] = -1.5
+    resolve_wf_path = root / "shot-match-v11-resolve.json"
+    resolve_wf_payload = {
+        "id": str(uuid4()),
+        "version": 11,
+        "name": "Resolve Graded Match",
+        "steps": [
+            {
+                "id": str(uuid4()),
+                "title": "Resolve Shot Match",
+                "shotMatch": {
+                    "layer": stale_layer,
+                    "replayMode": "resolveWhenAvailable",
+                },
+                "dependencyNames": {},
+            }
+        ],
+    }
+    resolve_wf_path.write_text(json.dumps(resolve_wf_payload), encoding="utf-8")
+    resolve_preview = cli.call("automation", "preview", resolve_wf_path, "--file", second)
+    preview_match = resolve_preview["items"][0]["decision"]["shotMatch"]
+    # Must re-solve (not fall back to stale -1.5) and reflect hero's -1.2 EV workspace grade (lower than ungraded source).
+    assert preview_match["parameters"]["exposureEV"] > 0.0, preview_match
+    assert preview_match["parameters"]["exposureEV"] < source_baseline - 0.5, (preview_match, source_baseline)
+
+    resolve_run = cli.call(
+        "automation", "run", resolve_wf_path, root / "resolve-run-out",
+        "--file", second, "--preset", "prototype", "--dry-run",
+    )
+    run_match = resolve_run["jobs"][0]["recipe"]["decision"]["shotMatch"]
+    assert run_match == preview_match, (run_match, preview_match)
+
+    cli.call("media", "select", second)
+    resolve_batch = cli.call(
+        "export", "batch", root / "resolve-batch-out",
+        "--scope", "current", "--preset", "prototype",
+        "--workflow-file", resolve_wf_path, "--dry-run",
+    )
+    batch_match = resolve_batch["jobs"][0]["recipe"]["decision"]["shotMatch"]
+    assert batch_match == preview_match, (batch_match, preview_match)
+
+    cli.call("automation", "apply", resolve_wf_path, "--file", second)
+    apply_match = cli.call("grade", "match", "show", "--file", second)["match"]
+    assert apply_match == preview_match, (apply_match, preview_match)
+
+    # 10. UI parity actions: open-match-picker reveals Styles + inspector, toggle-match-reference toggles comparison,
+    # Escape ends comparison, and Option+V is declined when the current item has no Match Layer.
+    cli.call("media", "select", target)
+    opened = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "toggle-inspector", "value": None},
+        {"action": "open-match-picker", "value": None},
+    ]))["state"]
+    assert opened["page"] == "looks" and opened["inspector"] is True and opened["matchPicker"] is True
+    assert opened.get("matchReference") is None
+    compare_seq = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "open-match-picker", "value": None},
+        {"action": "toggle-match-reference", "value": None},
+    ]))["state"]
+    assert compare_seq["matchReference"] == "side-by-side" and compare_seq["matchPicker"] is True
+    escaped = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "open-match-picker", "value": None},
+        {"action": "toggle-match-reference", "value": None},
+        {"action": "key", "value": {"key": "escape"}},
+    ]))["state"]
+    assert escaped.get("matchReference") is None
+    toggled = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "toggle-match-reference", "value": None},
+        {"action": "toggle-match-reference", "value": None},
+    ]))["state"]
+    assert toggled.get("matchReference") is None
+    keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
+    assert keyed["shortcutAction"] == "toggleMatchReference" and keyed["matchReference"] == "side-by-side"
+    keyed = cli.call("ui", "action", "key", "--value", json.dumps({"key": "m", "option": True}))["state"]
+    assert keyed["shortcutAction"] == "matchToReference" and keyed["matchPicker"] is True
+    cli.call("media", "select", second)
+    cli.call("edit", "recipe", json.dumps({"shotMatch": None}))
+    unmatched = cli.call("ui", "action", "toggle-match-reference")["state"]
+    assert unmatched.get("matchReference") is None
+    unmatched_key = cli.call("ui", "action", "key", "--value", json.dumps({"key": "v", "option": True}))["state"]
+    assert unmatched_key.get("shortcutAction") is None and unmatched_key.get("matchReference") is None
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-             generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
+             generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, cli_parity, export_quick,
