@@ -338,7 +338,7 @@ final class CullController: ObservableObject {
         analysesDirtyForGrouping = false
         mediaRevision &+= 1
         markDataChanged()
-        if isCullMode {
+        if isCullMode || workspace?.mediaFilter.flag == .accidental {
             startAnalysis(urls: urls)
         } else {
             analyzedMedia = urls
@@ -395,6 +395,15 @@ final class CullController: ObservableObject {
     }
 
     // MARK: - Analysis
+
+    /// Starts background Cull quality analysis without entering Cull mode when the Media
+    /// `Flag: Accidental` filter is active and unanalyzed library files remain.
+    func ensureAnalyzedForAccidentalFilter() {
+        guard let workspace, !workspace.isCaptureSession, !workspace.media.isEmpty else { return }
+        guard !progress.running else { return }
+        guard workspace.media.contains(where: { analyses[$0] == nil }) else { return }
+        startAnalysis(retryFailed: false, urls: workspace.media)
+    }
 
     /// Starts or restarts the folder's analysis. `retryFailed` analyses files that failed before again.
     func startAnalysis(retryFailed: Bool = false, urls explicitURLs: [URL]? = nil) {
@@ -538,6 +547,9 @@ final class CullController: ObservableObject {
             lastFlush = Date()
             analysesDirtyForGrouping = true
             markDataChanged()
+            if workspace?.mediaFilter.flag == .accidental {
+                workspace?.invalidateMediaLists()
+            }
         }
         if progress != liveProgress {
             progress = liveProgress

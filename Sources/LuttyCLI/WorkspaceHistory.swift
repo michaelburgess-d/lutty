@@ -919,7 +919,12 @@ struct WorkspaceHistory: Codable {
         if id == "workspace relink" || command["dry-run"] != nil { return }
         before.seedCameraLogTags()
 
-        if var field = Field(command: id) {
+        let resolvedField: Field? = if id == "media versions" {
+            command["reject-duplicates"] != nil ? .mark : (command["record-trim-moments"] != nil ? .moments : nil)
+        } else {
+            Field(command: id)
+        }
+        if var field = resolvedField {
             var files = Set(before.decisions.keys).union(after.decisions.keys)
             // Per-shot `grade match` commands mutate `shotGrades` rather than clip-level `shotMatch`.
             if field == .shotMatch,

@@ -244,12 +244,12 @@ import Testing
 @Test(.fastTest, .timeLimit(.minutes(1))) func cullShortcutsAreMediaScopedFreeAndYieldToCustomBindings() throws {
     let profile = ShortcutProfile()
     #expect(profile.validationProblems().isEmpty)
-    let expected: [ShortcutAction: ShortcutChord] = [
-        .toggleCullMode: .init("c", .option), .toggleGroupStacks: .init("g"), .toggleFaceLoupe: .init("f"),
+    let mediaScoped: [ShortcutAction: ShortcutChord] = [
+        .toggleCullMode: .init("c", .option), .toggleFaceLoupe: .init("f"),
         .toggleCullOverlay: .init("i"), .compareGroupBest: .init("space", .option),
         .previousInGroup: .init("left", .option), .nextInGroup: .init("right", .option),
     ]
-    for (action, chord) in expected {
+    for (action, chord) in mediaScoped {
         #expect(action.defaults == [chord])
         #expect(action.scope == .media)
         #expect(action.group == .media)
@@ -260,6 +260,27 @@ import Testing
         // Media scope only: the same key does nothing on another tab.
         #expect(profile.matching(chord, in: [.browser, .asset, .video, .picture]) == nil)
     }
+    // Group Burst / Version Stacks (G) is browser-scoped so it works on Media, Batch, and Grid without leaking Media scope.
+    let stackChord = ShortcutChord("g")
+    #expect(ShortcutAction.toggleGroupStacks.defaults == [stackChord])
+    #expect(ShortcutAction.toggleGroupStacks.scope == .browser)
+    #expect(ShortcutAction.toggleGroupStacks.group == .media)
+    #expect(!ShortcutAction.toggleGroupStacks.worksWhileTyping)
+    #expect(profile.conflicts(for: stackChord, assigning: .toggleGroupStacks).isEmpty)
+    #expect(profile.matching(stackChord, in: [.browser, .batch]) == .toggleGroupStacks)
+    #expect(profile.matching(stackChord, in: [.browser, .media]) == .toggleGroupStacks)
+    // Browser scope migration drops a conflicting custom toggleGroupStacks binding in favor of a page-specific one.
+    let customStackConflict = ShortcutProfile(overrides: [
+        "toggleGroupStacks": .init(chord: .init("h")),
+        "retouch": .init(chord: .init("h")),
+    ])
+    let migratedCustomStack = try JSONDecoder().decode(
+        ShortcutProfile.self,
+        from: JSONEncoder().encode(customStackConflict)
+    )
+    #expect(migratedCustomStack.validationProblems().isEmpty)
+    #expect(migratedCustomStack.bindings(for: .toggleGroupStacks).isEmpty)
+    #expect(migratedCustomStack.matching(.init("h"), in: [.picture, .browser]) == .retouch)
     #expect(ShortcutAction.previousInGroup.repeats && ShortcutAction.nextInGroup.repeats)
     #expect(profile.matching(.init("f", .shift), in: [.video, .media, .asset]) == .freezeFrame)
     #expect(profile.matching(.init("f", .command), in: [.media]) == .focusSearch)

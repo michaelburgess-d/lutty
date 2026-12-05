@@ -37,11 +37,7 @@ struct WorkspaceOperation {
             return try await ShotCommands.split(command, state: state)
         }
         if id == "media versions" {
-            let files = state.files.map { URL(fileURLWithPath: $0) }
-                .filter { MediaFormats.isVideo($0) && !MediaFormats.isMatroska($0) }
-            // Even cache hits update access order. Keep this inspection free of writes.
-            let catalog = try await MediaMetadataReader.readCatalog(files, cache: nil)
-            return (["stacks": try json(MediaVersions.candidates(catalog))], nil)
+            return try await MediaVersionsCommands.run(command, state: state)
         }
         if id == "media places" {
             return try await MediaPlacesCommands.run(command, state: state)

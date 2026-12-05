@@ -44,6 +44,8 @@ struct MediaPanel: View {
     @ObservedObject private var placeNames: PlaceNameStore
     /// Cull mode (plan 51): the mode switch, its section and the folder grid's stacks.
     @ObservedObject private var cull: CullController
+    /// Clip-version stacks (plan 53): duplicate & trim stacks, confirmation status, and Reject Flagged.
+    @ObservedObject private var versions: MediaVersionsController
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
@@ -51,6 +53,7 @@ struct MediaPanel: View {
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _placeNames = ObservedObject(wrappedValue: workspace.placeNames)
         _cull = ObservedObject(wrappedValue: workspace.cull)
+        _versions = ObservedObject(wrappedValue: workspace.versions)
     }
 
     var body: some View {
@@ -181,6 +184,9 @@ struct MediaPanel: View {
             && workspace.mediaCatalog.phase != .finished && hasFolderMedia
         let showsEmptyStatus = filteredOut || searchingPlaces
         if !folderMedia.isEmpty || showsEmptyStatus {
+            let folderShown = workspace.cullActive
+                ? cull.tiles(for: folderMedia).map(\.url)
+                : workspace.versionStackedURLs(for: folderMedia)
             LuttyDisclosure(workspace.currentFolder?.lastPathComponent ?? "Opened media", id: "media.folder",
                             detail: "\(folderMedia.count)") {
                 if workspace.mediaCatalogNeeded {
@@ -188,17 +194,23 @@ struct MediaPanel: View {
                                        files: filtering ? workspace.media.filter { !exampleSet.contains($0) } : folderMedia,
                                        filtering: filtering)
                 }
+                MediaVersionsBar(workspace: workspace, versions: versions, hideStacksToggle: workspace.cullActive)
                 if showsEmptyStatus {
-                    MediaFilterEmptyStatus(catalog: workspace.mediaCatalog)
+                    MediaFilterEmptyStatus(
+                        catalog: workspace.mediaCatalog,
+                        cull: cull,
+                        flagFilter: workspace.mediaFilter.flag
+                    )
                 }
                 if let sections = workspace.mediaSections(folderMedia) {
                     ForEach(sections) { section in
                         MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
                                            unreadable: section.urls.filter { workspace.mediaCatalog.unreadable.contains($0) }.count)
-                        MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section)
+                        MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
+                                         shown: folderShown)
                     }
                 } else {
-                    MediaTileGrid(workspace: workspace, cull: cull, urls: folderMedia)
+                    MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: folderMedia, shown: folderShown)
                 }
             }
         }
@@ -254,19 +266,24 @@ private struct MediaSectionGrid: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var collapse: MediaSectionCollapse
     let section: MediaSection
+    let shown: [URL]
 
     var body: some View {
         if !collapse.contains(section.id) {
-            MediaTileGrid(workspace: workspace, cull: workspace.cull, urls: section.urls)
+            MediaTileGrid(workspace: workspace, cull: workspace.cull, versions: workspace.versions,
+                          urls: section.urls, shown: shown)
         }
     }
 }
 
-/// The folder grid's tiles: every file, or in Cull mode on Media the cull filter's files with burst stacks.
+/// The folder grid's tiles: every file, or in Cull mode on Media the cull filter's files with burst stacks,
+/// or outside Cull mode with clip-version stacks when enabled.
 private struct MediaTileGrid: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var cull: CullController
+    @ObservedObject var versions: MediaVersionsController
     let urls: [URL]
+    let shown: [URL]
 
     var body: some View {
         let librarySet = Set(workspace.media)
@@ -286,18 +303,56 @@ private struct MediaTileGrid: View {
                                                                           mark: mark),
                                        toggle: { cull.toggleExpanded(key) }) {
                             MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
-                                      mark: mark, selectable: selectable, dimReject: mark == .reject, stackHead: true)
+                                      mark: mark, selectable: selectable, dimReject: mark == .reject, stackHead: true,
+                                      shown: shown)
                         }
                     } else {
                         MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
-                                  mark: mark, selectable: selectable, dimReject: mark == .reject)
+                                  mark: mark, selectable: selectable, dimReject: mark == .reject, shown: shown)
+                    }
+                }
+            } else if versions.stacksEnabled {
+                ForEach(versions.tiles(for: urls), id: \.url) { tile in
+                    let mark = workspace.workflow.mark(for: tile.url)
+                    let analysis = cull.analyses[tile.url]
+                    let isBest = cull.isBest(tile.url)
+                    let selectable = librarySet.contains(tile.url)
+                    if tile.isStackHead, let key = tile.stackKey {
+                        let stack = versions.stack(for: tile.url)
+                        let confirmedTrims = stack?.members.filter(\.isConfirmedTrim).count ?? 0
+                        let duplicates = stack.map { s in
+                            s.members.filter { MediaVersions.isFlaggedDuplicate($0, in: s) }.count
+                        } ?? 0
+                        let badge: MediaStackBadge? = tile.isKeeper
+                            ? .custom(title: "Keeper", systemImage: "film.stack", color: LuttyTheme.accent)
+                            : nil
+                        MediaStackTile(
+                            count: tile.memberCount,
+                            badge: badge,
+                            expanded: tile.isExpanded,
+                            summary: MediaVersions.stackSummary(
+                                count: tile.memberCount,
+                                keeperTitle: workspace.mediaTitle(stack?.keeperURL ?? tile.url),
+                                mark: mark,
+                                confirmedTrims: confirmedTrims,
+                                duplicates: duplicates
+                            ),
+                            toggle: { versions.toggleExpanded(key) }
+                        ) {
+                            MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
+                                      mark: mark, selectable: selectable, stackHead: true, shown: shown)
+                        }
+                    } else {
+                        MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
+                                  mark: mark, selectable: selectable, versionMember: tile.member, shown: shown)
                     }
                 }
             } else {
                 ForEach(urls, id: \.self) { file in
                     let mark = workspace.workflow.mark(for: file)
                     MediaTile(workspace: workspace, url: file, analysis: cull.analyses[file],
-                              isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file))
+                              isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file),
+                              versionMember: versions.member(for: file), shown: shown)
                 }
             }
         }
@@ -314,8 +369,12 @@ private struct MediaTile: View {
     var dimReject = false
     var example = false
     var guidedKind: TutorialExample?
-    /// The head of a collapsed or expanded burst stack, whose ★ is in the stack's pill.
+    /// The head of a collapsed or expanded burst or version stack, whose badge sits in the stack's pill.
     var stackHead = false
+    /// Non-keeper version relation pill shown when a version stack is expanded or unstacked.
+    var versionMember: MediaVersions.Member? = nil
+    /// Displayed order for Shift-click range selection (excludes hidden collapsed stack members).
+    var shown: [URL]? = nil
 
     var body: some View {
         let selected = selectable && workspace.batchSelection.contains(url)
@@ -328,7 +387,13 @@ private struct MediaTile: View {
                 }
             } else {
                 // A plain click shows the file; command toggles its selection and shift adds a range.
-                workspace.chooseMedia(url, modifiers: MediaTileClick.modifiers())
+                let modifiers = MediaTileClick.modifiers()
+                if let shown, modifiers.contains(.shift) {
+                    workspace.toggleSelection(url, extends: true, shown: shown)
+                    workspace.select(url)
+                } else {
+                    workspace.chooseMedia(url, modifiers: modifiers)
+                }
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
@@ -346,6 +411,12 @@ private struct MediaTile: View {
                 }
                 .opacity(dimReject ? 0.55 : 1)
                 .frame(height: 55)
+                .overlay(alignment: .bottomLeading) {
+                    if !stackHead, let versionMember {
+                        MediaVersionMemberPill(member: versionMember)
+                            .padding(3)
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
                 }
@@ -395,6 +466,9 @@ private struct MediaTile: View {
             }
             MediaMarkMenu(current: mark, enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
             CullGroupMenu(workspace: workspace, cull: workspace.cull, url: url)
+            MediaVersionsMenu(workspace: workspace, versions: workspace.versions, url: url)
+            Divider()
+            Button("Quick Look Original", systemImage: "eye") { workspace.toggleQuickLookOriginal(url) }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,
                                    targets: selectable ? workspace.editPasteTargets(clicked: url) : [])
@@ -415,7 +489,7 @@ private struct MediaTile: View {
     /// Selects or deselects the file without changing the preview; shift adds a range, as in the tray.
     private func checkBadge(selected: Bool) -> some View {
         Button {
-            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift))
+            workspace.toggleSelection(url, extends: MediaTileClick.modifiers().contains(.shift), shown: shown)
         } label: {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 13, weight: .semibold))

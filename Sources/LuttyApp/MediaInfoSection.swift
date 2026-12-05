@@ -10,11 +10,14 @@ struct MediaInfoSection: View {
     @ObservedObject private var settings = LuttySettings.shared
     /// Saved place names for the Place row. Reads never start a lookup; the lookup task below asks for one.
     @ObservedObject private var placeNames: PlaceNameStore
+    /// Clip-version stacks for the Versions row.
+    @ObservedObject private var versions: MediaVersionsController
     @StateObject private var presentation = Presentation()
 
     init(workspace: Workspace) {
         self.workspace = workspace
         _placeNames = ObservedObject(wrappedValue: workspace.placeNames)
+        _versions = ObservedObject(wrappedValue: workspace.versions)
     }
 
     private final class Presentation: ObservableObject {
@@ -63,7 +66,10 @@ struct MediaInfoSection: View {
                     switch loaded.outcome {
                     case .info(let metadata):
                         let savedPlace = coordinate.flatMap { placeNames.savedName(for: $0) }
-                        MediaInfoRows(metadata: metadata, placeName: savedPlace)
+                        let versionSummary = key.file.flatMap { file in
+                            versions.stack(for: file).map { MediaVersionsInfoFormatting.summary(for: file, in: $0) }
+                        }
+                        MediaInfoRows(metadata: metadata, placeName: savedPlace, versionInfo: versionSummary)
                         // A saved name shows whether lookups are on or off, so the opt-in is only for unnamed places.
                         if coordinate != nil, savedPlace == nil {
                             if !settings.lookUpPlaceNames {
@@ -132,9 +138,10 @@ struct MediaInfoSection: View {
 private struct MediaInfoRows: View {
     let metadata: MediaMetadata
     var placeName: String?
+    var versionInfo: String?
 
     var body: some View {
-        let rows = MediaInfoFormatting.rows(metadata, placeName: placeName)
+        let rows = MediaInfoFormatting.rows(metadata, placeName: placeName, versionInfo: versionInfo)
         if rows.isEmpty {
             Text("No details available for this file.").foregroundStyle(.secondary)
         } else {
@@ -167,7 +174,8 @@ enum MediaInfoFormatting {
     }
 
     /// `placeName` is a saved place name, shown as a Place row above Coordinates when it is not empty.
-    static func rows(_ metadata: MediaMetadata, placeName: String? = nil, currentZone: TimeZone = .current) -> [Row] {
+    static func rows(_ metadata: MediaMetadata, placeName: String? = nil, versionInfo: String? = nil,
+                     currentZone: TimeZone = .current) -> [Row] {
         var rows: [Row] = []
         if let date = metadata.captureDate {
             rows.append(captured(date, offset: metadata.utcOffsetSeconds,
@@ -197,6 +205,9 @@ enum MediaInfoFormatting {
         }
         if let latitude = metadata.latitude, let longitude = metadata.longitude {
             rows.append(Row(title: "Coordinates", value: coordinateText(latitude: latitude, longitude: longitude)))
+        }
+        if let versions = versionInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !versions.isEmpty {
+            rows.append(Row(title: "Versions", value: versions))
         }
         return rows
     }

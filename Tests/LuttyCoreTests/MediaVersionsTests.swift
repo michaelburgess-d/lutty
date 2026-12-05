@@ -109,6 +109,36 @@ struct MediaVersionsTests {
         #expect(sameCamera.members.allSatisfy { $0.relation == .duplicateCandidate })
     }
 
+    @Test func confirmedStackRoundTripsThroughCodable() throws {
+        let stack = MediaVersions.Stack(
+            keeper: "/keeper.mov",
+            members: [
+                MediaVersions.Member(
+                    file: "/dup.mov",
+                    relation: .duplicate,
+                    range: nil,
+                    evidence: .audioEnvelopeAndFrames,
+                    audioCorrelation: 0.98,
+                    frameMeanDiff: 1.5
+                ),
+                MediaVersions.Member(
+                    file: "/trim.mov",
+                    relation: .trim,
+                    range: MediaVersions.ConfirmedRange(start: 4.5, end: 12.25),
+                    evidence: .shazamAndFrames,
+                    audioCorrelation: 0.95,
+                    frameMeanDiff: 2.1
+                ),
+            ],
+            evidence: .shazamAndFrames
+        )
+        let data = try JSONEncoder().encode(stack)
+        let decoded = try JSONDecoder().decode(MediaVersions.Stack.self, from: data)
+        #expect(decoded == stack)
+        #expect(decoded.members[0].isConfirmedDuplicate)
+        #expect(decoded.members[1].isConfirmedTrim)
+    }
+
     private func clip(_ path: String, duration: Double? = 10, created: Date? = nil,
                       update: (inout MediaMetadata) -> Void = { _ in }) -> (URL, MediaMetadata) {
         var facts = MediaMetadata()

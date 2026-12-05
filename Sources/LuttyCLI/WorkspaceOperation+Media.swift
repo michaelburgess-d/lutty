@@ -34,10 +34,10 @@ extension WorkspaceOperation {
         let grouping = groupChoice.flatMap(MediaGrouping.Mode.init(rawValue:))
         var filter = state.filter
         try filter.update(command, includeSort: false)
-        let metadataFilter = try mediaListMetadataFilter()
+        let (metadataFilter, extraFlag) = try mediaListMetadataFilter()
         let savedNames = state.savedPlaceNames
         let searchByPlace = !filter.search.isEmpty && !savedNames.isEmpty
-        if metadataFilter.isEmpty, grouping == nil, !groupByPlace, !searchByPlace, order == .name || order == .modified {
+        if metadataFilter.isEmpty, extraFlag == nil, grouping == nil, !groupByPlace, !searchByPlace, order == .name || order == .modified {
             filter.sort = order.rawValue
             return try listing(filter)
         }
@@ -49,11 +49,55 @@ extension WorkspaceOperation {
         filter.sort = "name"
         let files = state.filtered(using: filter).map { URL(fileURLWithPath: $0) }
         let metadata = try await MediaMetadataReader.readCatalog(files)
+        var extraFlagAllowedPaths: Set<String>?
+        if let extraFlag {
+            let stacks: [MediaVersions.Stack]
+            if extraFlag == .duplicates {
+                // Compute version stacks across all native videos in the workspace (not pre-filtered `files`)
+                // so combined filters like `--mark reject --flag duplicate` still see the keeper.
+                let allVideos = state.files
+                    .map { URL(fileURLWithPath: $0) }
+                    .filter { MediaFormats.isVideo($0) && !MediaFormats.isMatroska($0) }
+                let missingVideos = allVideos.filter { metadata[$0] == nil }
+                var fullVideoCatalog = metadata
+                if !missingVideos.isEmpty {
+                    let extraMeta = try await MediaMetadataReader.readCatalog(missingVideos)
+                    fullVideoCatalog.merge(extraMeta) { current, _ in current }
+                }
+                let candidates = MediaVersions.candidates(fullVideoCatalog)
+                // Respect cached confirmation results without decoding any media.
+                stacks = MediaVersionLocator.cachedConfirmations(for: candidates, strategy: .auto, cache: .shared)
+            } else {
+                stacks = []
+            }
+            let cullAnalyses: [URL: CullAnalysis]
+            if extraFlag == .accidental {
+                let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
+                cullAnalyses = try await analyzer.analyzeBatch(
+                    files,
+                    force: false,
+                    inputProfileForURL: CullCommands.inputProfileResolver(for: files, state: state)
+                )
+            } else {
+                cullAnalyses = [:]
+            }
+            let flagged = MediaVersions.flaggedURLs(
+                in: files,
+                catalog: metadata,
+                stacks: stacks,
+                cullAnalyses: cullAnalyses,
+                category: extraFlag
+            )
+            extraFlagAllowedPaths = Set(flagged.map(MediaVersions.normalizedPath))
+        }
         let items = files.map { file in
             let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             return MediaGrouping.Item(url: file, modificationDate: modified, metadata: metadata[file])
         }.filter { item in
             guard metadataFilter.matches(item) else { return false }
+            if let extraFlagAllowedPaths, !extraFlagAllowedPaths.contains(MediaVersions.normalizedPath(item.url)) {
+                return false
+            }
             guard searchByPlace else { return true }
             if item.url.lastPathComponent.localizedCaseInsensitiveContains(searchQuery) { return true }
             return MediaPlaces.Coordinate(item.metadata)
@@ -94,18 +138,23 @@ extension WorkspaceOperation {
         return try listing(files: MediaGrouping.sort(items, by: order).map(\.url.path))
     }
 
-    private func mediaListMetadataFilter() throws -> MediaGrouping.Filter {
+    private func mediaListMetadataFilter() throws -> (MediaGrouping.Filter, MediaVersions.FlaggedCategory?) {
         let orientation = try command["orientation"].map { value in
             guard let orientation = MediaMetadata.Orientation(rawValue: value) else {
                 throw CLIError.usage("orientation must be one of landscape, portrait, square.")
             }
             return orientation
         }
-        let flag = try command["flag"].map { value in
-            guard let flag = MediaMetadata.Flag(rawValue: value) else {
-                throw CLIError.usage("Use too-short with --flag.")
+        var metadataFlag: MediaMetadata.Flag?
+        var extraFlag: MediaVersions.FlaggedCategory?
+        if let value = command["flag"] {
+            switch value {
+            case "too-short": metadataFlag = .tooShort
+            case "duplicate": extraFlag = .duplicates
+            case "accidental": extraFlag = .accidental
+            default:
+                throw CLIError.usage("flag must be one of too-short, duplicate, accidental.")
             }
-            return flag
         }
         func durationBound(_ option: String) throws -> Double? {
             guard let value = command[option] else { return nil }
@@ -118,9 +167,10 @@ extension WorkspaceOperation {
         let minimum = try durationBound("min-seconds")
         let maximum = try durationBound("max-seconds")
         do {
-            return try MediaGrouping.Filter(orientation: orientation, minSeconds: minimum, maxSeconds: maximum,
-                                            hasAudio: command["has-audio"] != nil, hdr: command["hdr"] != nil,
-                                            hasLocation: command["has-location"] != nil, flag: flag)
+            let filter = try MediaGrouping.Filter(orientation: orientation, minSeconds: minimum, maxSeconds: maximum,
+                                                  hasAudio: command["has-audio"] != nil, hdr: command["hdr"] != nil,
+                                                  hasLocation: command["has-location"] != nil, flag: metadataFlag)
+            return (filter, extraFlag)
         } catch {
             throw CLIError.usage(error.localizedDescription)
         }

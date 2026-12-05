@@ -248,7 +248,9 @@ struct LuttyCLI {
             return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
         }
         let path = WorkspaceState.path(workspace)
-        if id == "media versions" || (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
+        if id == "media list" ||
+            (id == "media versions" && MediaVersionsCommands.isReadOnly(command)) ||
+            (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
             id == "media moments list" || id == "picture retouch list" ||
             id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "mask status" || id == "mask export" || id == "history list" ||
             id == "audio profile" || id == "grade match show" ||
@@ -277,6 +279,10 @@ struct LuttyCLI {
         if id == "media cull auto-pick" || id == "media cull reject-flagged" {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             try await CullCommands.warmCache(command, state: snapshot)
+        }
+        if id == "media versions", !MediaVersionsCommands.isReadOnly(command) {
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
+            try await MediaVersionsCommands.warmCache(command, state: snapshot)
         }
         var shotMatchWarm: ShotMatchCacheWarmResult?
         if id == "grade match apply", command["dry-run"] == nil, command["no-cache"] == nil {

@@ -4,19 +4,26 @@ import SwiftUI
 /// What a stack's head is, shown in its count pill: Cull's best shot, or (plan 53) a version stack's original.
 enum MediaStackBadge: Equatable {
     case best
-    case custom(title: String, systemImage: String)
+    case custom(title: String, systemImage: String, color: Color = .accentColor)
 
     var title: String {
         switch self {
         case .best: "Best"
-        case .custom(let title, _): title
+        case .custom(let title, _, _): title
         }
     }
 
     var systemImage: String {
         switch self {
         case .best: "star.fill"
-        case .custom(_, let symbol): symbol
+        case .custom(_, let symbol, _): symbol
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .best: .yellow
+        case .custom(_, _, let tint): tint
         }
     }
 }
@@ -67,7 +74,7 @@ struct MediaStackTile<Content: View>: View {
         Button(action: toggle) {
             HStack(spacing: 3) {
                 if let badge {
-                    Image(systemName: badge.systemImage).foregroundStyle(.yellow)
+                    Image(systemName: badge.systemImage).foregroundStyle(badge.color)
                 }
                 Text("\(count)").monospacedDigit()
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")

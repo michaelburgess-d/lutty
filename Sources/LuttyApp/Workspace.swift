@@ -138,6 +138,7 @@ final class Workspace: ObservableObject {
 
     func connectPreviewWindow(_ window: NSWindow) {
         previewWindow = window
+        quickLookOriginal.attach(to: window)
         let active = window.styleMask.contains(.fullScreen)
         if nativeFullscreen != active { updateNativeFullscreen(active, window: window) }
     }
@@ -291,6 +292,7 @@ final class Workspace: ObservableObject {
                 retouchSelectionChanged()
                 shotSelectionChanged()
                 shotMatchSelectionChanged()
+                quickLookOriginalSelectionChanged()
             }
         }
     }
@@ -326,7 +328,16 @@ final class Workspace: ObservableObject {
     @Published var mediaSort = MediaSort.name { didSet { mediaOrderChanged(oldValue != mediaSort) } }
     @Published var mediaGroup = MediaGroup.none { didSet { mediaOrderChanged(oldValue != mediaGroup) } }
     /// Metadata filters, applied before sorting and grouping. Session-only, like search.
-    @Published var mediaFilter = MediaFilterState() { didSet { mediaOrderChanged(oldValue != mediaFilter) } }
+    @Published var mediaFilter = MediaFilterState() {
+        didSet {
+            mediaOrderChanged(oldValue != mediaFilter)
+            if mediaFilter.flag == .accidental {
+                cull.ensureAnalyzedForAccidentalFilter()
+            } else if oldValue.flag == .accidental, !cull.isCullMode {
+                cull.cancelAnalysis()
+            }
+        }
+    }
     /// Capture metadata for the catalog-backed sorts, groups and filters, loaded only while one is chosen.
     let mediaCatalog = MediaCatalog()
     /// On-demand capture metadata for text token overlays when `mediaCatalog` has not read an item yet.
@@ -343,6 +354,10 @@ final class Workspace: ObservableObject {
     let workflow = WorkflowStore()
     /// Cull mode (plan 51): analysis, filters, burst stacks and the viewer HUD. Logic is in WorkspaceCull.swift.
     private(set) lazy var cull: CullController = CullController(workspace: self)
+    /// Clip-version stacks (plan 53): duplicate & trim detection, confirmation, and stack browsing.
+    private(set) lazy var versions: MediaVersionsController = MediaVersionsController(workspace: self)
+    /// Quick Look panel for unmodified original preview (`⌘Y`, plan 53 / 94).
+    private(set) lazy var quickLookOriginal = QuickLookOriginalController(workspace: self)
     @Published var editHistory = EditHistory()
     @Published var showEditHistory = false
     var applyingEditHistory = false
@@ -357,6 +372,8 @@ final class Workspace: ObservableObject {
     var mediaDates: [URL: Date] = [:]
     @Published var mediaInfoRevision = 0
     var pendingPosters: Set<URL> = []
+    /// URLs currently displaying a provisional Quick Look thumbnail pending Lutty's authoritative poster.
+    var provisionalPosters: Set<URL> = []
     /// The last file added to or removed from the selection; shift-click extends from it, or from the current
     /// file when there is none.
     var selectionAnchor: URL?
@@ -1427,6 +1444,7 @@ final class Workspace: ObservableObject {
         fullResolutionStillTask = nil
         fullResolutionStill = nil
         posters.reset()
+        provisionalPosters.removeAll()
         styleThumbnailGeneration += 1
         let generation = styleThumbnailGeneration
         Task { [styleThumbnails] in await styleThumbnails.reset(to: generation) }

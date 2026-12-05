@@ -191,6 +191,7 @@ extension Workspace {
                     mediaDates = [:]
                     posterCache.clearEntries()
                     posters.reset()
+                    provisionalPosters.removeAll()
                     resetTextTokenMetadata()
                 }, completion: { [self] in
                     folderScan = nil
@@ -277,6 +278,7 @@ extension Workspace {
         defer {
             for evicted in posterCache.unpin(url) {
                 posters.images[evicted] = nil
+                provisionalPosters.remove(evicted)
             }
         }
         await fetchMediaThumbnail(url, allowsUnregistered: allowsUnregistered)
@@ -288,26 +290,73 @@ extension Workspace {
 
     private func fetchMediaThumbnail(_ url: URL, allowsUnregistered: Bool) async {
         let revision = posters.revision
-        if posters.images[url] != nil { return }
+        if posters.images[url] != nil, !provisionalPosters.contains(url) { return }
         while pendingPosters.count >= 3 || pendingPosters.contains(url) {
-            if posters.images[url] != nil { return }
+            if posters.images[url] != nil, !provisionalPosters.contains(url) { return }
             guard !Task.isCancelled else { return }
             try? await Task.sleep(for: .milliseconds(25))
         }
-        guard !Task.isCancelled, posters.images[url] == nil, pendingPosters.insert(url).inserted else { return }
+        guard !Task.isCancelled,
+              posters.images[url] == nil || provisionalPosters.contains(url),
+              pendingPosters.insert(url).inserted else { return }
         defer { pendingPosters.remove(url) }
         let engine = previewEngine
-        let request = Task.detached(priority: .utility) { () -> CGImage? in
+        let scale = max(1, NSScreen.main?.backingScaleFactor ?? 2)
+
+        // Check Lutty's authoritative PreviewCache first (instant hit, no Quick Look needed).
+        let cachedTask = Task.detached(priority: .utility) { () -> (key: PreviewCache.Key?, image: CGImage?) in
             let cache = PreviewCache()
             let key = try? PreviewCache.Key(source: url, variant: "media-poster-v2", longEdge: 160)
             if let key, let data = try? cache.get(key),
                let source = CGImageSourceCreateWithData(data as CFData, nil),
-               let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) { return picture }
+               let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                return (key, picture)
+            }
+            return (key, nil)
+        }
+        let cached = await withTaskCancellationHandler(operation: { await cachedTask.value },
+                                                       onCancel: { cachedTask.cancel() })
+        if let hit = cached.image {
+            if !Task.isCancelled, revision == posters.revision,
+               allowsUnregistered || media.contains(url) || examples.contains(url) {
+                for evicted in posterCache.insert(url) {
+                    posters.images[evicted] = nil
+                    provisionalPosters.remove(evicted)
+                }
+                provisionalPosters.remove(url)
+                posters.images[url] = hit
+            }
+            return
+        }
+        guard !Task.isCancelled, revision == posters.revision else { return }
+
+        // On PreviewCache miss, race Quick Look provisional thumbnail alongside Lutty's authoritative poster.
+        // Quick Look images are displayed immediately if they win, never written to PreviewCache, and replaced
+        // once Lutty's authoritative poster completes.
+        let quickLookTask = Task { [weak self] in
+            guard let provisional = await QuickLookThumbnails.thumbnail(for: url, longEdge: 160, scale: scale) else {
+                return
+            }
+            guard !Task.isCancelled, let self, revision == self.posters.revision,
+                  self.posters.images[url] == nil,
+                  allowsUnregistered || self.media.contains(url) || self.examples.contains(url) else { return }
+            for evicted in self.posterCache.insert(url) {
+                self.posters.images[evicted] = nil
+                self.provisionalPosters.remove(evicted)
+            }
+            self.provisionalPosters.insert(url)
+            self.posters.images[url] = provisional
+        }
+        defer { quickLookTask.cancel() }
+
+        let key = cached.key
+        let posterTask = Task.detached(priority: .utility) { () -> CGImage? in
             guard let poster = try? await PreviewMedia.poster(from: url, longEdge: 160) else { return nil }
             guard !Task.isCancelled else { return nil }
             let thumbnail = engine.context.createCGImage(poster.image, from: poster.image.extent.integral,
                                                          format: .RGBA8, colorSpace: GradeEngine.sRGB)
             if let key, let thumbnail {
+                let cache = PreviewCache()
                 let bytes = NSMutableData()
                 if let encoder = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil) {
                     CGImageDestinationAddImage(encoder, thumbnail, nil)
@@ -316,12 +365,18 @@ extension Workspace {
             }
             return thumbnail
         }
-        let thumbnail = await withTaskCancellationHandler(operation: { await request.value }, onCancel: { request.cancel() })
+        let thumbnail = await withTaskCancellationHandler(operation: { await posterTask.value }, onCancel: {
+            quickLookTask.cancel()
+            posterTask.cancel()
+        })
+        quickLookTask.cancel()
         if let thumbnail, !Task.isCancelled, revision == posters.revision,
            allowsUnregistered || media.contains(url) || examples.contains(url) {
             for evicted in posterCache.insert(url) {
                 posters.images[evicted] = nil
+                provisionalPosters.remove(evicted)
             }
+            provisionalPosters.remove(url)
             posters.images[url] = thumbnail
         }
     }
