@@ -1,23 +1,24 @@
 import LuttyCore
 import SwiftUI
 
-/// Browse | Cull at the top of the Media inspector (plan 51). ⌥C does the same.
+/// Browse | Cull at the top of the Media inspector (plans 51 & 58). ⌥C does the same.
 struct CullModeSwitch: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var cull: CullController
 
     var body: some View {
-        Picker("Media mode", selection: Binding(get: { cull.isCullMode }, set: { workspace.setCullMode($0) })) {
-            Text("Browse").tag(false)
-            Text("Cull").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(maxWidth: .infinity)
-        .accessibilityLabel("Media mode")
+        LuttySegments(
+            title: "Media mode",
+            selection: Binding(get: { cull.isCullMode }, set: { workspace.setCullMode($0) }),
+            choices: [.init(false, "Browse"), .init(true, "Cull")],
+            symbol: { $0 ? "checkmark.rectangle.stack" : "square.grid.2x2" },
+            detail: { $0
+                ? "Review bursts, pick keepers (P), and reject weak shots (X)."
+                : "Browse and filter all media in the library."
+            },
+            shortcut: { $0 ? .toggleCullMode : nil }
+        )
         .accessibilityValue(cull.isCullMode ? "Cull" : "Browse")
-        .optionTooltip("Cull Mode", detail: "Review, group bursts, and pick your best shots with P and X.",
-                       action: .toggleCullMode)
         .accessibilityIdentifier("lutty.media.mode")
     }
 }

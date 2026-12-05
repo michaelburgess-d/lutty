@@ -62,15 +62,45 @@ struct WorkspaceView: View {
             }
             let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                             workspace.libraryWriteError].compactMap { $0 }
-            // The status line always shows outside full screen: its left end is where the layout resets and the
-            // tray's regions hide and show, so that place never moves. The status text is left out when it only
+            // The status line always shows outside full screen: its left end holds Reset Edits, Reset UI, History,
+            // Jobs, and the tray region toggles, so those places never move. The status text is left out when it only
             // repeats the file name.
             if regions.showsRail {
                 Divider()
                 StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
                            recovery: recovery, exporting: workspace.exporting,
                            toggles: workspace.statusToggles(for: regions),
-                           resetUI: workspace.resetUI)
+                           canResetEdits: workspace.selection != nil,
+                           resetEdits: workspace.resetCurrentEdits,
+                           resetUI: workspace.resetUI,
+                           history: workspace.editHistory,
+                           historyScope: workspace.currentEditScope,
+                           historyReel: workspace.historyDocument == .reel ? workspace.unify : nil,
+                           historyComposite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
+                           showHistory: $workspace.showEditHistory,
+                           applyHistory: { direction, scope, target in
+                               // Quick Undo/Redo pass no scope or target: they follow the tab, as the Edit menu and
+                               // keyboard do. The history browser names a scope and target and always applies to edits.
+                               if scope == nil, target == nil {
+                                   workspace.performHistory(direction)
+                               } else {
+                                   workspace.applyHistory(direction, scope: scope, through: target)
+                               }
+                           },
+                           jobs: workspace.jobs,
+                           openJobTarget: { kind in
+                               switch kind {
+                               case .export: workspace.page = .export
+                               case .generation: workspace.page = .generation
+                               case .photos, .media: workspace.page = .media
+                               case .automation: workspace.page = .automation
+                               case .unify: workspace.page = .unify
+                               case .recording: workspace.page = .record
+                               case .composite:
+                                   workspace.page = .record
+                                   workspace.record.section = .composite
+                               }
+                           })
                     .devLabel("StatusLine")
             }
         }
@@ -258,9 +288,10 @@ struct WorkspaceColumnHost: View {
     }
 }
 
-/// The column of tab buttons at the window's right edge, with background jobs and edit history at its foot. The
-/// rail never hides; it is how every tab is reached. It holds navigation only: the inspector hides and shows from
-/// Expand Preview below the preview (`PreviewControls`), the View menu and the Hide or Show Inspector shortcut.
+/// The column of tab buttons at the window's right edge. The rail never hides; it is how every tab is reached.
+/// It holds tab navigation only (plan 58): Reset Edits, History and Background Jobs live in the lower-left
+/// `StatusLine`, and the inspector hides and shows from Expand Preview below the preview (`PreviewControls`),
+/// the View menu and the Hide or Show Inspector shortcut.
 @MainActor
 struct NavigationRail: View {
     @ObservedObject var workspace: Workspace
@@ -270,64 +301,29 @@ struct NavigationRail: View {
     private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .record, .unify, .batch, .export]
 
     var body: some View {
-        VStack(spacing: 6) {
-            GeometryReader { geometry in
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        VStack(spacing: 6) {
-                            ForEach(Self.editingTabs, id: \.self) { tab($0) }
-                            Divider().padding(.horizontal, 5)
-                            tab(.settings)
-                            tab(.help)
-                            Spacer(minLength: 6)
-                        }
-                        // Top-anchored (plan 57): the tabs start at the rail's top on every tab. Centred, they moved
-                        // whenever the foot below (jobs, history) changed height.
-                        .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
+        GeometryReader { geometry in
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(Self.editingTabs, id: \.self) { tab($0) }
+                        Divider().padding(.horizontal, 5)
+                        tab(.settings)
+                        tab(.help)
+                        Spacer(minLength: 6)
                     }
-                    .scrollIndicators(.automatic)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .tutorialViewport(.rail)
-                    .modifier(TutorialAutoScroll(tutorials: workspace.tutorials, area: .rail, proxy: scroll))
+                    // Top-anchored (plan 57): the tabs start at the rail's top on every tab.
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
                 }
+                .scrollIndicators(.automatic)
+                .scrollBounceBehavior(.basedOnSize)
+                .tutorialViewport(.rail)
+                .modifier(TutorialAutoScroll(tutorials: workspace.tutorials, area: .rail, proxy: scroll))
             }
-            backgroundJobsButton
-            Divider().padding(.horizontal, 5)
-            HistoryBar(history: workspace.editHistory, scope: workspace.currentEditScope,
-                       reel: workspace.historyDocument == .reel ? workspace.unify : nil,
-                       composite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
-                       showHistory: $workspace.showEditHistory,
-                       canReset: workspace.selection != nil, reset: workspace.resetCurrentEdits) { direction, scope, target in
-                // The arrows pass no scope or target: they follow the tab, as the Edit menu and keyboard do.
-                // The history browser names a scope and target and always applies to edits.
-                if scope == nil, target == nil {
-                    workspace.performHistory(direction)
-                } else {
-                    workspace.applyHistory(direction, scope: scope, through: target)
-                }
-            }
-            .devLabel("HistoryBar")
         }
         .padding(.vertical, 9)
         .frame(width: LuttyTheme.railWidth)
         // Only the background runs under the top safe area in native full screen; the buttons stay below it.
         .background { LuttyTheme.rail.ignoresSafeArea(.container, edges: chromeBleed) }
-    }
-
-    private var backgroundJobsButton: some View {
-        BackgroundJobsButton(jobs: workspace.jobs) { kind in
-            switch kind {
-            case .export: workspace.page = .export
-            case .generation: workspace.page = .generation
-            case .photos, .media: workspace.page = .media
-            case .automation: workspace.page = .automation
-            case .unify: workspace.page = .unify
-            case .recording: workspace.page = .record
-            case .composite:
-                workspace.page = .record
-                workspace.record.section = .composite
-            }
-        }
     }
 
     private func tab(_ page: Page) -> some View {
@@ -453,26 +449,62 @@ extension Workspace {
     }
 }
 
-/// The line under the window (plan 57). Left to right: Reset UI, then the Timeline, Media and Inspector toggles
-/// (`Workspace.statusToggles`), always in the same place on every tab; then, right-aligned at the far end, what the
-/// workspace is doing, any recovery messages and export progress.
+/// The line under the window (plans 57 & 58). Left to right: Reset Edits, Reset UI, History, Jobs, then the
+/// Timeline, Media and Inspector toggles (`Workspace.statusToggles`), always in the same place on every tab; then,
+/// right-aligned at the far end, what the workspace is doing, any recovery messages and export progress.
 struct StatusLine: View {
     let status: String
     let recovery: [String]
     let exporting: Bool
     var toggles: [StatusToggle] = []
-    /// Reset UI (`Workspace.resetUI`), the leftmost item. Nil leaves it out.
+    /// Whether Reset Edits can act on a selected media item.
+    var canResetEdits = false
+    /// Reset Edits (`Workspace.resetCurrentEdits`), the leftmost item. Nil leaves it out.
+    var resetEdits: (() -> Void)?
+    /// Reset UI (`Workspace.resetUI`), second item. Nil leaves it out.
     var resetUI: (() -> Void)?
+    var history: EditHistory?
+    var historyScope: EditScope?
+    var historyReel: UnifyWorkspace?
+    var historyComposite: CompositeWorkspace?
+    var showHistory: Binding<Bool> = .constant(false)
+    var applyHistory: ((EditDirection, EditScope?, UUID?) -> Void)?
+    var jobs: BackgroundJobs?
+    var openJobTarget: ((BackgroundJob.OpenTarget) -> Void)?
+
+    @StateObject private var metrics = Metrics()
+
+    @MainActor private final class Metrics: ObservableObject {
+        @Published var width: CGFloat = 1200
+    }
+
+    private var isCompact: Bool { metrics.width < 900 }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
+        HStack(alignment: .firstTextBaseline, spacing: isCompact ? 8 : 11) {
+            if let resetEdits {
+                StatusItem(id: "reset-edits", symbol: "arrow.uturn.backward.circle", title: "Reset Edits",
+                           active: canResetEdits, enabled: canResetEdits,
+                           tooltip: "Reset Edits",
+                           detail: "Restore the original edit settings. Undo can restore your edits.",
+                           shortcut: .resetEdits, action: resetEdits)
+            }
             if let resetUI {
                 StatusItem(id: "reset-ui", symbol: "arrow.counterclockwise", title: "Reset UI",
                            tooltip: "Reset UI", detail: Workspace.resetUIDetail, shortcut: .resetUI, action: resetUI)
             }
+            if let history, let applyHistory {
+                HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
+                                  composite: historyComposite, showHistory: showHistory, apply: applyHistory)
+                    .devLabel("HistoryStatusItem")
+            }
+            if let jobs, let openJobTarget {
+                JobsStatusItem(jobs: jobs, compact: isCompact, open: openJobTarget)
+                    .devLabel("JobsStatusItem")
+            }
             ForEach(toggles) { toggle in
                 StatusItem(id: toggle.id, symbol: toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash"), title: toggle.title,
-                           note: toggle.note, active: toggle.shown, enabled: toggle.enabled,
+                           note: isCompact ? "" : toggle.note, active: toggle.shown, enabled: toggle.enabled,
                            tooltip: toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title),
                            detail: toggle.detail,
                            shortcut: toggle.shortcut, value: toggle.value, action: toggle.toggle)
@@ -488,27 +520,42 @@ struct StatusLine: View {
             .multilineTextAlignment(.trailing)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .trailing)
+            .layoutPriority(-1)
             if exporting { ProgressView().controlSize(.small) }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { metrics.width = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, width in metrics.width = width }
+            }
+        }
     }
 }
 
-/// The status line's one item style (plan 57), shared by Reset UI and the region toggles: a 12 pt glyph in an
-/// 18 pt column, a medium-weight title and an optional secondary note, as a plain button with an Option tooltip.
-/// An inactive item (a hidden region) is drawn in the secondary colour; a disabled one is dimmed but keeps its place.
+/// The status line's one item style (plans 57 & 58), shared by Reset Edits, Reset UI, History, Jobs and the region
+/// toggles: a 12 pt glyph in an 18 pt column, a medium-weight title and an optional secondary note, as a plain button
+/// with an Option tooltip. An inactive item (a hidden region) is drawn in the secondary colour; a disabled one is
+/// dimmed but keeps its place.
 struct StatusItem: View {
     /// Stable id, independent of the title: `lutty.status.<id>` for accessibility and tests.
     let id: String
     let symbol: String
     let title: String
-    /// Extra detail after the title, such as the selector's file count.
+    /// Extra detail after the title, such as the selector's file count or active job count.
     var note = ""
     var active = true
     var enabled = true
+    /// Optional accent or status highlight on the symbol (e.g. open popover, active or failed jobs).
+    var symbolTint: Color? = nil
+    /// Optional tint on the trailing note (e.g. active or failed jobs).
+    var noteTint: Color? = nil
+    /// Optional explicit accessibility label when it differs from the short visible title (e.g. "Background Jobs").
+    var accessibilityTitle: String? = nil
     let tooltip: String
     let detail: String
     var shortcut: ShortcutAction?
@@ -517,17 +564,19 @@ struct StatusItem: View {
     let action: () -> Void
 
     var body: some View {
+        let baseColor = active ? LuttyTheme.primary : LuttyTheme.secondary
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(symbolTint ?? baseColor)
                     .frame(width: 18)
                 Text(title).fontWeight(.medium)
                 if !note.isEmpty {
-                    Text("· " + note).foregroundStyle(LuttyTheme.secondary)
+                    Text("· " + note).foregroundStyle(noteTint ?? LuttyTheme.secondary)
                 }
             }
-            .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
+            .foregroundStyle(baseColor)
             .lineLimit(1)
             .fixedSize()
             .contentShape(Rectangle())
@@ -536,7 +585,7 @@ struct StatusItem: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
         .optionTooltip(tooltip, detail: detail, action: shortcut)
-        .accessibilityLabel(title)
+        .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value ?? "")
         .accessibilityHint(detail)
         .accessibilityIdentifier("lutty.status.\(id)")

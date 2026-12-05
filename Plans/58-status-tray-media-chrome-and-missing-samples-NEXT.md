@@ -2,7 +2,7 @@
 
 Consolidate **Reset Edits**, **History**, and **Jobs** into the lower-left status tray using `Reset UI`’s clean status-item look, switch the Media inspector’s **Browse | Cull** selector from standard UI buttons to Lutty icons, and fix the three persistent **Missing Media** errors (`Sony-a7IV.ARW`, `Lavender-Rec709.mp4`, `Lavender-SLog3-Cine-Derived.mp4`).
 
-Owner feedback, 5 December 2026 (hands-on testing of `v0.8.0`). Builds on [plan 57](57-sections-reset-and-layout-fixes-NEXT.md), [plan 51](51-batch-culling-NEXT.md), [WorkspaceView.swift](../Sources/LuttyApp/WorkspaceView.swift), [HistoryBar.swift](../Sources/LuttyApp/HistoryBar.swift), [BackgroundJobsTray.swift](../Sources/LuttyApp/BackgroundJobsTray.swift), [CullInspectorControls.swift](../Sources/LuttyApp/CullInspectorControls.swift) and [WorkspaceLibrary.swift](../Sources/LuttyApp/WorkspaceLibrary.swift).
+Owner feedback, 5 December 2026 (hands-on testing of `v0.8.0`). Implemented and verified headlessly on `ws2/f-ui-inspector-gen` (hands-on GUI checks open in [Open issues](../OPEN_ISSUES.md#plan-58--wave-2b-workstream-f2-5-dec-2026)). Builds on [plan 57](57-sections-reset-and-layout-fixes-NEXT.md), [plan 51](51-batch-culling-NEXT.md), [WorkspaceView.swift](../Sources/LuttyApp/WorkspaceView.swift), [HistoryBar.swift](../Sources/LuttyApp/HistoryBar.swift), [BackgroundJobsTray.swift](../Sources/LuttyApp/BackgroundJobsTray.swift), [CullInspectorControls.swift](../Sources/LuttyApp/CullInspectorControls.swift) and [WorkspaceLibrary.swift](../Sources/LuttyApp/WorkspaceLibrary.swift).
 
 ## Why
 
