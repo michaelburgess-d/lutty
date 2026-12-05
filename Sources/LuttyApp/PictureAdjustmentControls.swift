@@ -5,6 +5,12 @@ import SwiftUI
 /// The Style Controls sliders. Travel is finer near neutral and faster toward the ends (`StyleControlScale`);
 /// the saved values keep their units, increments and reset values.
 struct PictureAdjustmentControls: View {
+    /// `.clip` edits the clip's own values. `.shotDelta` edits one shot's additive offsets (Plan 30): every control
+    /// is centred on 0, reads as a signed change, and widens its travel when a stored offset is past the usual ends.
+    enum Mode: Equatable, Sendable {
+        case clip, shotDelta
+    }
+
     @Binding var adjustments: PictureAdjustments
     var onEditingChanged: (Bool) -> Void = { _ in }
     /// Runs Auto for one control from its context menu. Nil hides the per-control Auto actions.
@@ -13,81 +19,137 @@ struct PictureAdjustmentControls: View {
     var autoNotes: [StyleAutoControl: String] = [:]
     /// Marks each slider for command palette jumps. Only the Styles tab sets it, so Batch's copy adds no anchors.
     var paletteAnchors = false
+    var mode: Mode = .clip
+    var headerTitle: String = "Tone and Detail"
+    var resetTitle: String = "Reset Style Controls"
+    var showsHeaderReset = true
+    /// Replaces the header reset, for a caller that records the reset as its own step.
+    var onResetAll: (() -> Void)? = nil
+    /// Overrides per-slider reset so shot mode records a discrete Undo step instead of coalescing.
+    var onResetControl: ((ShotPictureDelta.Control, String) -> Void)? = nil
     /// The control that takes the arrow keys. An AppKit slider only takes keyboard focus when Full Keyboard Access
     /// is on, so a click on a slider or its title focuses the control's row here instead.
-    @FocusState private var focusedControl: String?
+    @FocusState private var focusedControl: PaletteDestination?
+    /// Latches widened slider scales for the duration of a drag gesture so crossing ±1 or ±4 EV never jumps the knob.
+    /// Uses `@StateObject` rather than `@State`, since Command Line Tools builds omit Xcode's `SwiftUIMacros` plugin.
+    @StateObject private var draggedScales = DraggedScaleState()
+    @Environment(\.isEnabled) private var isEnabled
+
+    @MainActor
+    private final class DraggedScaleState: ObservableObject {
+        @Published var scales: [PaletteDestination: StyleControlScale] = [:]
+    }
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
             HStack {
                 // A label inside the Style Controls section, not a section of its own.
-                Text("Tone and Detail").font(LuttyTheme.secondaryFont.weight(.semibold))
+                Text(headerTitle).font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
+                    .opacity(isEnabled ? 1 : 0.42)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                LuttyIconButton(title: "Reset Style Controls", systemImage: "arrow.counterclockwise") {
-                    adjustments = PictureAdjustments()
-                }
+                if showsHeaderReset {
+                    LuttyIconButton(title: resetTitle, systemImage: "arrow.counterclockwise") {
+                        if let onResetAll { onResetAll() } else { adjustments = PictureAdjustments() }
+                    }
                     .disabled(adjustments == PictureAdjustments())
+                }
             }
 
-            slider("Exposure / ISO", value: $adjustments.exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
+            slider(isShotDelta ? "Exposure" : "Exposure / ISO", value: $adjustments.exposure,
+                   control: .exposure, scale: .exposure, step: 0.05, keyStep: 0.1,
                    readout: exposureReadout, auto: .exposure,
                    palette: .exposure,
-                   detail: "Adjust digital exposure in stops. ISO is an equivalent relative to ISO 100.")
-            slider("Brilliance", value: $adjustments.brilliance, auto: .brilliance,
+                   detail: isShotDelta
+                       ? "Shot offset in stops (0 keeps clip). Adjusts exposure on top of the clip value."
+                       : "Adjust digital exposure in stops. ISO is an equivalent relative to ISO 100.")
+            slider("Brilliance", value: $adjustments.brilliance, control: .brilliance, auto: .brilliance,
                    palette: .brilliance,
                    detail: "Lift midtones and soften bright areas.")
-            slider("Contrast", value: $adjustments.contrast, auto: .contrast,
+            slider("Contrast", value: $adjustments.contrast, control: .contrast, auto: .contrast,
                    palette: .contrast,
                    detail: "Change the separation between dark and light tones.")
-            slider("Highlights", value: $adjustments.highlights, auto: .highlights,
+            slider("Highlights", value: $adjustments.highlights, control: .highlights, auto: .highlights,
                    palette: .highlights,
                    detail: "Adjust the brightest tones.")
-            slider("Shadows", value: $adjustments.shadows, auto: .shadows,
+            slider("Shadows", value: $adjustments.shadows, control: .shadows, auto: .shadows,
                    palette: .shadows,
                    detail: "Adjust the darkest tones.")
-            slider("Black Point", value: $adjustments.blackPoint, auto: .blackPoint,
+            slider("Black Point", value: $adjustments.blackPoint, control: .blackPoint, auto: .blackPoint,
                    palette: .blackPoint,
                    detail: "Deepen the darkest tones toward black, or lift them for a faded look. Midtones and highlights stay put.")
-            slider("Saturation", value: $adjustments.saturation,
+            slider("Saturation", value: $adjustments.saturation, control: .saturation,
                    palette: .saturation,
                    detail: "Change the intensity of colors.")
-            slider("Vibrance", value: $adjustments.vibrance, auto: .vibrance,
+            slider("Vibrance", value: $adjustments.vibrance, control: .vibrance, auto: .vibrance,
                    palette: .vibrance,
                    detail: "Change the intensity of muted colors and leave already vivid colors alone.")
-            slider("Warmth", value: $adjustments.warmth, auto: .warmth,
+            slider("Warmth", value: $adjustments.warmth, control: .warmth, auto: .warmth,
                    palette: .warmth,
                    detail: "Shift the color balance toward blue or amber (color temperature).")
-            slider("Tint", value: $adjustments.tint, auto: .tint,
+            slider("Tint", value: $adjustments.tint, control: .tint, auto: .tint,
                    palette: .tint,
                    detail: "Shift the color balance toward green or magenta.")
-            slider("Definition", value: $adjustments.definition, scale: .amount,
+            slider("Definition", value: $adjustments.definition, control: .definition, scale: .amount,
                    palette: .definition,
                    detail: "Add local contrast to the midtones without clipping blacks or whites.")
-            slider("Noise Reduction", value: $adjustments.noiseReduction, scale: .amount,
+            slider("Noise Reduction", value: $adjustments.noiseReduction, control: .noiseReduction, scale: .amount,
                    palette: .noiseReduction,
                    detail: "Smooth grain and color noise.")
-            slider("Sharpness", value: $adjustments.sharpness, scale: .amount,
+            slider("Sharpness", value: $adjustments.sharpness, control: .sharpness, scale: .amount,
                    palette: .sharpness,
                    detail: "Bring out fine edges and detail.")
-            slider("Vignette", value: $adjustments.vignette, scale: .amount,
+            slider("Vignette", value: $adjustments.vignette, control: .vignette, scale: .amount,
                    palette: .vignette,
                    detail: "Darken the picture toward its edges.")
         }
         .paletteScrollContainer(paletteAnchors ? .styleControls : nil)
+        .onChange(of: mode) { _, _ in draggedScales.scales.removeAll() }
     }
+
+    private var isShotDelta: Bool { mode == .shotDelta }
 
     private var exposureReadout: String {
         let stops = adjustments.exposure.formatted(.number.sign(strategy: .always(includingZero: false))
             .precision(.fractionLength(1...2)))
-        return "\(stops) EV · ISO \(adjustments.isoEquivalent)"
+        return isShotDelta ? "\(stops) EV" : "\(stops) EV · ISO \(adjustments.isoEquivalent)"
     }
 
-    private func slider(_ title: String, value: Binding<Double>, scale: StyleControlScale = .bipolar,
+    /// Resolves the active slider scale for a control. Shot offsets centre 0–1 amounts on `.bipolar` (-1...1, never
+    /// widened to -2...2), widen bipolar controls to ±2 when stored offsets exceed ±1, and widen Exposure to ±8 EV.
+    private func resolvedScale(for clipScale: StyleControlScale, value: Double) -> StyleControlScale {
+        guard isShotDelta else { return clipScale }
+        if clipScale == .exposure {
+            return abs(value) > StyleControlScale.exposure.range.upperBound
+                ? StyleControlScale(range: -8...8) : .exposure
+        }
+        if clipScale == .amount {
+            return .bipolar
+        }
+        return abs(value) > 1 ? StyleControlScale(range: -2...2) : .bipolar
+    }
+
+    private func percentReadout(_ value: Double) -> String {
+        isShotDelta
+            ? value.formatted(.percent.sign(strategy: .always(includingZero: false)).precision(.fractionLength(0)))
+            : value.formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, control: ShotPictureDelta.Control,
+                        scale baseScale: StyleControlScale = .bipolar,
                         step: Double = 0.01, keyStep: Double? = nil, readout: String? = nil,
-                        auto: StyleAutoControl? = nil, palette: PaletteDestination, detail: String) -> some View {
-        let displayValue = readout ?? value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
+                        auto: StyleAutoControl? = nil, palette: PaletteDestination, detail baseDetail: String) -> some View {
+        let scale = draggedScales.scales[palette] ?? resolvedScale(for: baseScale, value: value.wrappedValue)
+        let detail: String
+        if isShotDelta && readout == nil {
+            let prefix = baseScale == .amount ? "Shot offset (result 0–100%). " : "Shot offset (0 keeps clip). "
+            detail = prefix + baseDetail
+        } else {
+            detail = baseDetail
+        }
+        let displayValue = readout ?? percentReadout(value.wrappedValue)
+        let hasOffset = isShotDelta && value.wrappedValue != 0
         let nudge = keyStep ?? step
         // Native stepped sliders take substantially longer to lay out on macOS. Keep the native continuous
         // control on the reshaped position and save the value on the control's increment grid.
@@ -108,10 +170,17 @@ struct PictureAdjustmentControls: View {
             return { onAuto(auto) }
         }()
         let reset = {
-            value.wrappedValue = scale.neutral
             onEditingChanged(false)
+            draggedScales.scales.removeValue(forKey: palette)
+            if let onResetControl {
+                onResetControl(control, title)
+            } else {
+                value.wrappedValue = scale.neutral
+                onEditingChanged(false)
+            }
         }
-        let focused = focusedControl == title
+        let resetBinding = Binding(get: { value.wrappedValue }, set: { _ in reset() })
+        let focused = focusedControl == palette
         let fullKeyboardAccess = NSApp.isFullKeyboardAccessEnabled
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
@@ -119,19 +188,26 @@ struct PictureAdjustmentControls: View {
                     .foregroundStyle(focused && !fullKeyboardAccess ? LuttyTheme.accent : LuttyTheme.primary)
                 Spacer()
                 Text(displayValue)
-                    .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(LuttyTheme.secondaryFont.monospacedDigit().weight(hasOffset ? .semibold : .regular))
+                    .foregroundStyle(hasOffset ? LuttyTheme.primary : LuttyTheme.secondary)
             }
+            .opacity(isEnabled ? 1 : 0.42)
             // The gap above the slider belongs to the title, so no point between them misses both.
             .padding(.bottom, 2)
             .contentShape(Rectangle())
             .overlay {
                 // A click on the title or readout focuses the control for the arrow keys. Secondary and Control-clicks
                 // pass through to the control's menu, as on a style tile.
-                StyleTilePointer(single: { _ in focusedControl = title }, double: nil)
+                StyleTilePointer(single: { _ in focusedControl = palette }, double: nil)
                     .accessibilityHidden(true)
             }
             Slider(value: position, in: scale.range, label: { Text(title) }, onEditingChanged: { editing in
-                if editing { focusedControl = title }
+                if editing {
+                    focusedControl = palette
+                    draggedScales.scales[palette] = scale
+                } else {
+                    draggedScales.scales.removeValue(forKey: palette)
+                }
                 onEditingChanged(editing)
             })
                 .labelsHidden()
@@ -147,11 +223,11 @@ struct PictureAdjustmentControls: View {
                 .modifier(OptionalAccessibilityAction(name: runAuto == nil ? nil : "Auto \(title)", action: runAuto))
                 // The row below takes keyboard focus, so the slider is not a second stop with its own arrow steps.
                 .focusable(false)
-                .sliderReset(title, value: value, to: scale.neutral, onReset: { onEditingChanged(false) })
+                .sliderReset(title, value: resetBinding, to: scale.neutral)
         }
         .contentShape(Rectangle())
         .focusable(interactions: .edit)
-        .focused($focusedControl, equals: title)
+        .focused($focusedControl, equals: palette)
         // Without Full Keyboard Access the system ring would appear on every drag; the accent title shows focus.
         .focusEffectDisabled(!fullKeyboardAccess)
         .onKeyPress(phases: [.down, .repeat]) { press in

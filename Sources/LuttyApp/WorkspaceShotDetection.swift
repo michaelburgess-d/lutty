@@ -186,6 +186,7 @@ extension Workspace {
         cancelShotWork(detail: "Stopped because another file was opened.")
         shots.suggestions = nil
         shots.selected = nil
+        shotPictureSelectionChanged()
     }
 
     private func cancelShotWork(detail: String?) {
@@ -265,11 +266,13 @@ extension Workspace {
             guard let self else { return }
             var updated = cuts
             let splits: [TimelineEdits.SourceSplit]
+            let snapped: [TimelineSegment]?
             do {
                 let frames = try await timelineLoad.value {
                     try await VideoFrameTimeline.load(from: selected)
                 }
                 splits = try await updated.applySplits(atSourceTimes: times, using: frames)
+                snapped = cuts.hasRetimeEdits ? nil : try? await frames.snappedSegments(for: updated)
             } catch {
                 guard shotRequest == request else { return }
                 shotTask = nil
@@ -304,6 +307,7 @@ extension Workspace {
             var next = grade
             next.timeline = updated
             TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
+            if let snapped { cacheSnappedShotSegments(snapped, for: selected, timeline: next.timeline) }
             edit(added == 1 ? "Accept Shot Split" : "Accept \(added) Shot Splits", scope: .timeline, grade: next)
             shots.selected = nil
             // Splits keep the edited clock. A retimed carrier is rebuilt once for its new section boundaries.

@@ -5,6 +5,19 @@ import Foundation
 public extension GradeEngine {
     func captureVideoFrame(from source: URL, at seconds: Double, with grade: Grade) async throws -> VideoPreviewFrame {
         let frame = try await editedVideoFrameWithOwner(from: source, at: seconds, with: grade)
+        return try await renderCapturedFrame(frame, from: source, with: grade)
+    }
+
+    func captureVideoFrame(from source: URL, at time: CMTime, with grade: Grade) async throws -> VideoPreviewFrame {
+        let frame = try await editedVideoFrameWithOwner(from: source, at: time, with: grade)
+        return try await renderCapturedFrame(frame, from: source, with: grade)
+    }
+
+    private func renderCapturedFrame(
+        _ frame: (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?),
+        from source: URL,
+        with grade: Grade
+    ) async throws -> VideoPreviewFrame {
         let decision: Grade
         if frame.isGap {
             var gap = Grade()
@@ -50,25 +63,101 @@ public extension GradeEngine {
             let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
             return (frame.image, cursor, false, owner)
         }
-        guard let end = segments.last?.end else { throw LuttyError.message("The video has no playable frame.") }
-        let cursor = min(max(0, seconds), end)
-        let index = segments.firstIndex { $0.start <= cursor && cursor < $0.end } ?? (segments.count - 1)
+        guard let end = segments.last?.endTime else { throw LuttyError.message("The video has no playable frame.") }
+        let cursorSeconds = min(max(0, seconds), end.seconds)
+        let index = segments.firstIndex { $0.start <= cursorSeconds && cursorSeconds < $0.end } ?? (segments.count - 1)
+        let segment = segments[index]
+        let cursorTime: CMTime
+        if cursorSeconds == segment.start {
+            cursorTime = segment.startTime
+        } else if cursorSeconds == segment.end {
+            cursorTime = segment.endTime
+        } else {
+            let rational = TimelineEdits.roundedTime(cursorSeconds)
+            if rational.isNumeric, rational.seconds == cursorSeconds,
+               segment.startTime <= rational, rational < segment.endTime {
+                cursorTime = rational
+            } else {
+                let nano = TimelineEdits.roundedTime(cursorSeconds, scale: 1_000_000_000)
+                    + CMTime(value: 1, timescale: 1_000_000_000)
+                let upper = segment.endTime - CMTime(value: 1, timescale: 1_000_000_000)
+                let bounded = upper > segment.startTime ? min(nano, upper) : segment.startTime
+                cursorTime = max(segment.startTime, bounded)
+            }
+        }
+        return try await unretimedEditedVideoFrameWithOwner(
+            timeline: timeline,
+            segments: segments,
+            cursor: cursorTime,
+            reportedTime: cursorSeconds,
+            input: grade.input
+        )
+    }
+
+    /// Full-resolution source pixels, edited time, gap flag, and owning source `Section.id` at an exact `CMTime`.
+    package func editedVideoFrameWithOwner(from source: URL, at time: CMTime, with grade: Grade) async throws
+        -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        guard Self.isVideo(source), TimelineTimeMath.isTimelineTime(time) else {
+            throw LuttyError.message("Select a video frame.")
+        }
+        if grade.timeline.hasRetimeEdits {
+            guard !MediaFormats.isMatroska(source) else {
+                throw LuttyError.message("Retimed frame capture does not support MKV input.")
+            }
+            let timeline = try await VideoFrameTimeline.load(from: source)
+            let segments = try await timeline.retimedSegments(for: grade.timeline)
+            return try await timeline.retimedFrameWithOwner(at: time, segments: segments, input: grade.input)
+        }
+        let timeline = try await VideoFrameTimeline.load(from: source)
+        let segments = try await timeline.snappedSegments(for: grade.timeline)
+        if !grade.timeline.changesPlayback {
+            let cursor = min(max(.zero, time), timeline.durationTime)
+            let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
+            let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
+            return (frame.image, cursor.seconds, false, owner)
+        }
+        guard let end = segments.last?.endTime else { throw LuttyError.message("The video has no playable frame.") }
+        let cursor = min(max(.zero, time), end)
+        return try await unretimedEditedVideoFrameWithOwner(
+            timeline: timeline,
+            segments: segments,
+            cursor: cursor,
+            reportedTime: cursor.seconds,
+            input: grade.input
+        )
+    }
+
+    private func unretimedEditedVideoFrameWithOwner(
+        timeline: VideoFrameTimeline,
+        segments: [TimelineSegment],
+        cursor: CMTime,
+        reportedTime: Double,
+        input: InputProfile
+    ) async throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        let index = segments.firstIndex { $0.startTime <= cursor && cursor < $0.endTime } ?? (segments.count - 1)
         let segment = segments[index]
         if !segment.isGap {
-            let requestedTime = segment.sourceTime(at: cursor)
-            let displayedTime = try await timeline.steppedTime(from: requestedTime, by: 0)
+            let requestedTime: CMTime
+            if cursor == segment.startTime {
+                requestedTime = segment.sourceStartTime
+            } else if cursor == segment.endTime {
+                requestedTime = segment.sourceEndTime
+            } else {
+                requestedTime = segment.sourceTime(at: cursor)
+            }
+            let displayedTime = try await timeline.steppedTimestamp(from: requestedTime, by: 0)
             // The right edge is exclusive. At a trailing ripple cut, the frame at the
             // section's end can still exist in the source, but it is no longer visible.
-            let sourceTime: Double
-            if displayedTime >= segment.sourceEnd {
-                sourceTime = try await timeline.steppedTime(from: displayedTime, by: -1)
-            } else if displayedTime < segment.sourceStart,
-                      index == 0 || segments[index - 1].isGap || segments[index - 1].sourceEnd != segment.sourceStart {
-                sourceTime = try await timeline.steppedTime(from: displayedTime, by: 1)
+            let sourceTime: CMTime
+            if displayedTime >= segment.sourceEndTime {
+                sourceTime = try await timeline.steppedTimestamp(from: displayedTime, by: -1)
+            } else if displayedTime < segment.sourceStartTime,
+                      index == 0 || segments[index - 1].isGap || segments[index - 1].sourceEndTime != segment.sourceStartTime {
+                sourceTime = try await timeline.steppedTimestamp(from: displayedTime, by: 1)
             } else {
                 sourceTime = displayedTime
             }
-            let frame = try await timeline.frameWithTimestamp(at: sourceTime, input: grade.input)
+            let frame = try await timeline.frameWithTimestamp(at: sourceTime, input: input)
             let owner: UUID
             if frame.time < segment.sourceStartTime, index > 0, !segments[index - 1].isGap,
                segments[index - 1].sourceEndTime == segment.sourceStartTime {
@@ -76,12 +165,12 @@ public extension GradeEngine {
             } else {
                 owner = segment.sectionID
             }
-            return (frame.image, cursor, false, owner)
+            return (frame.image, reportedTime, false, owner)
         }
 
-        let first = try await timeline.frame(at: 0, input: grade.input)
+        let first = try await timeline.frame(at: 0, input: input)
         let black = CIImage(color: .black).cropped(to: first.image.extent)
-        return (black, cursor, true, nil)
+        return (black, reportedTime, true, nil)
     }
 
     func writeCapturedFrame(_ image: CIImage, to destination: URL) throws {

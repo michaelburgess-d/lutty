@@ -504,6 +504,62 @@ public extension Grade {
         timeline.reset()
         shotGrades.resetAll()
     }
+
+    private func matchesCommittedFieldsExceptPictureAndShotGrades(_ other: Grade) -> Bool {
+        input == other.input &&
+            rendering == other.rendering &&
+            technicalLook?.id == other.technicalLook?.id &&
+            unresolvedTechnicalStyle == other.unresolvedTechnicalStyle &&
+            autoMode == other.autoMode &&
+            autoBias == other.autoBias &&
+            look?.id == other.look?.id &&
+            unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
+            strength == other.strength &&
+            crop == other.crop &&
+            cropRectangle == other.cropRectangle &&
+            customCropRatio == other.customCropRatio &&
+            cropVariants == other.cropVariants &&
+            geometry.normalized == other.geometry.normalized &&
+            retouch == other.retouch &&
+            styleLayers == other.styleLayers &&
+            textOverlays == other.textOverlays &&
+            timeline == other.timeline &&
+            audio == other.audio
+    }
+
+    /// True when only clip-level `picture` changed relative to `before`, with no other committed field edits.
+    package func onlyClipPictureChanged(from before: Grade) -> Bool {
+        before.picture != picture &&
+            before.shotGrades == shotGrades &&
+            matchesCommittedFieldsExceptPictureAndShotGrades(before)
+    }
+
+    /// Coalescing key for a single-shot, single-slider manual Picture delta edit, or nil for compound edits.
+    package func shotPictureContinuousEditKey(from before: Grade) -> String? {
+        guard before.shotGrades != shotGrades,
+              before.picture == picture,
+              matchesCommittedFieldsExceptPictureAndShotGrades(before) else {
+            return nil
+        }
+        let changedSections = before.shotGrades.sectionIDs.union(shotGrades.sectionIDs).filter { id in
+            before.shotGrades[id] != shotGrades[id]
+        }
+        guard changedSections.count == 1, let sectionID = changedSections.first else { return nil }
+        let beforeOverride = before.shotGrades[sectionID] ?? ShotGradeOverride()
+        let afterOverride = shotGrades[sectionID] ?? ShotGradeOverride()
+        var beforeWithoutPicture = beforeOverride
+        beforeWithoutPicture.pictureDelta = nil
+        var afterWithoutPicture = afterOverride
+        afterWithoutPicture.pictureDelta = nil
+        guard beforeWithoutPicture == afterWithoutPicture else { return nil }
+        let beforeDelta = beforeOverride.pictureDelta ?? ShotPictureDelta()
+        let afterDelta = afterOverride.pictureDelta ?? ShotPictureDelta()
+        let changedControls = ShotPictureDelta.Control.allCases.filter {
+            (beforeDelta[$0] ?? 0) != (afterDelta[$0] ?? 0)
+        }
+        guard changedControls.count == 1, let control = changedControls.first else { return nil }
+        return "shotPicture.\(sectionID.uuidString).\(control.rawValue)"
+    }
 }
 
 extension ShotGrades {

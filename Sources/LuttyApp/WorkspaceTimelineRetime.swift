@@ -194,11 +194,13 @@ extension Workspace {
             return
         }
         stopTransport()
+        let previousTimeline = grade.timeline
         var next = grade
         guard next.timeline.removeFreezeFrame(segmentID: freeze.id) else {
             status = "This freeze frame has already been removed."
             return
         }
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: previousTimeline, to: next.timeline)
         edit("Remove Freeze Frame", scope: .timeline, grade: next)
         selectedTimelineSegment = nil
         reloadTimeline(url, at: freeze.start)

@@ -97,19 +97,35 @@ struct StylesPanel: View {
         }
 
         LuttyDisclosure("Style Controls", id: "styles.controls", systemImage: "slider.horizontal.3") {
+            ShotPictureScopeHeader(workspace: workspace)
             HStack(spacing: 8) {
+                // Auto measures and sets the clip's own Style Controls, so it rests while shot offsets are edited.
                 autoRow
+                    .disabled(workspace.isEditingShotPicture)
                 // My Auto's own controls are in Source & Recipes; while that is closed, its badge shows here.
-                if !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
+                if !workspace.isEditingShotPicture,
+                   !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
                     PersonalAutoBadge(workspace: workspace)
                 }
             }
-            autoNotes
-            PictureAdjustmentControls(adjustments: $workspace.grade.picture,
-                                      onEditingChanged: workspace.sliderEditing,
-                                      onAuto: { workspace.runAutoStyleControls([$0]) },
-                                      autoNotes: currentAutoNotes, paletteAnchors: true)
-                .disabled(workspace.selection == nil)
+            if !workspace.isEditingShotPicture { autoNotes }
+            if workspace.isEditingShotPicture {
+                PictureAdjustmentControls(adjustments: workspace.shotPictureAdjustmentsBinding,
+                                          onEditingChanged: workspace.shotPictureSliderEditing,
+                                          onAuto: nil, autoNotes: [:], paletteAnchors: true,
+                                          mode: .shotDelta,
+                                          headerTitle: workspace.activeShotPictureShot.map { "Shot \($0.index) Offsets" }
+                                              ?? "Shot Offsets",
+                                          showsHeaderReset: false,
+                                          onResetControl: { workspace.resetShotPictureControl($0, title: $1) })
+                    .disabled(workspace.selection == nil || !workspace.canEditActiveShotPicture)
+            } else {
+                PictureAdjustmentControls(adjustments: $workspace.grade.picture,
+                                          onEditingChanged: workspace.sliderEditing,
+                                          onAuto: { workspace.runAutoStyleControls([$0]) },
+                                          autoNotes: currentAutoNotes, paletteAnchors: true)
+                    .disabled(workspace.selection == nil)
+            }
         }
 
         LuttyDisclosure("Source & Recipes", id: "styles.source", systemImage: "gearshape.2") {
@@ -168,15 +184,17 @@ struct StylesPanel: View {
     // MARK: Auto Style Controls
 
     private var autoRow: some View {
-        HStack(spacing: 6) {
+        let shotScope = workspace.isEditingShotPicture
+        let shotReason = "Auto sets the clip's Style Controls. Switch the scope to Clip to run it."
+        return HStack(spacing: 6) {
             LuttyIconButton(title: "Auto", systemImage: "wand.and.stars",
-                            detail: "Set exposure, color temperature, brilliance and tone from this picture using "
+                            detail: shotScope ? shotReason : "Set exposure, color temperature, brilliance and tone from this picture using "
                                 + "the \(autoMethod.title) method. The values stay editable and Undo restores the previous ones.",
                             showsTitle: true) {
                 workspace.runAutoStyleControls(method: autoMethod)
             }
             LuttyIconMenu(title: "Auto Options", systemImage: "chevron.down",
-                          detail: "Run Auto for some controls, or choose the method Auto uses.") {
+                          detail: shotScope ? shotReason : "Run Auto for some controls, or choose the method Auto uses.") {
                 Section("Auto") {
                     Button("All Supported Controls") { workspace.runAutoStyleControls(method: autoMethod) }
                     Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: autoMethod) }
@@ -201,6 +219,7 @@ struct StylesPanel: View {
                     }
                 }
             }
+            .opacity(shotScope ? 0.42 : 1)
             if workspace.styleAutoRunning {
                 ProgressView().controlSize(.small).accessibilityLabel("Measuring")
             }
@@ -208,7 +227,9 @@ struct StylesPanel: View {
             Text(autoMethod.title)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
-                .optionTooltip("\(autoMethod.title) Method", detail: autoMethod.summary)
+                .opacity(shotScope ? 0.42 : 1)
+                .optionTooltip(shotScope ? "Clip Auto" : "\(autoMethod.title) Method",
+                               detail: shotScope ? shotReason : autoMethod.summary)
         }
         .disabled(workspace.selection == nil || workspace.styleAutoRunning)
     }

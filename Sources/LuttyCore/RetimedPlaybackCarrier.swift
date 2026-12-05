@@ -3,8 +3,8 @@ import Foundation
 
 /// The native preview carrier uses the guarded writer's source cuts and edited clock.
 package struct RetimedPlaybackCarrier: @unchecked Sendable {
-    // Only Core inspects the raw carrier. Playback clients get an item with its replacing mix installed.
-    let composition: AVComposition
+    // Playback clients install the replacing mix via `replacingAudio` whenever the carrier is audible.
+    package let composition: AVComposition
     let original: AVURLAsset
     package let playbackSource: AudioEditing.PlaybackSource
     package let duration: CMTime
@@ -73,6 +73,15 @@ package struct RetimedPlaybackCarrier: @unchecked Sendable {
         if TimelineSegment.containing(time, in: snappedSegments)?.isGap == true { return true }
         return !pictureRanges.contains {
             $0.start.seconds <= time && (time < $0.end.seconds || time == duration.seconds && $0.end == duration)
+        }
+    }
+
+    package func isPictureGap(at time: CMTime) -> Bool {
+        guard TimelineTimeMath.isTimelineTime(time) else { return true }
+        let clamped = min(max(.zero, time), duration)
+        if TimelineSegment.containing(clamped, in: snappedSegments)?.isGap == true { return true }
+        return !pictureRanges.contains {
+            $0.start <= clamped && (clamped < $0.end || (clamped == duration && $0.end == duration))
         }
     }
 

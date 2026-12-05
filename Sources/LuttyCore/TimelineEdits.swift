@@ -1184,19 +1184,26 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         return composition
     }
 
+    /// Resolves source cuts on one video sample grid using preloaded track metadata.
+    package func snappedSegments(sourceDuration: CMTime, track: AVAssetTrack, videoScale: CMTimeScale,
+                                 nominalFrameRate: Float, edits: [CMTimeMapping]) -> [TimelineSegment] {
+        let snappedBoundaries: [CMTime] = sections.enumerated().map { index, section in
+            if index == 0 { return .zero }
+            let raw = section.time(scale: max(videoScale, Self.timeScale))
+            let snapped = Self.snapToVideoSample(raw, track: track, edits: edits,
+                                                 nominalFrameRate: nominalFrameRate, sourceDuration: sourceDuration)
+            return min(max(.zero, snapped), sourceDuration)
+        }
+        return segments(sourceDuration: sourceDuration, snappedBoundaries: snappedBoundaries)
+    }
+
     /// Resolves source cuts on one video sample grid for the composition and retimed renderers.
     package func snappedSegments(sourceDuration: CMTime, track: AVAssetTrack) async throws -> [TimelineSegment] {
         let (videoScale, nominalRate, videoSegments) = try await track.load(
             .naturalTimeScale, .nominalFrameRate, .segments)
         let videoEdits = videoSegments.filter { !$0.isEmpty }.map(\.timeMapping)
-        let snappedBoundaries: [CMTime] = sections.enumerated().map { index, section in
-            if index == 0 { return .zero }
-            let raw = section.time(scale: max(videoScale, Self.timeScale))
-            let snapped = Self.snapToVideoSample(raw, track: track, edits: videoEdits,
-                                                 nominalFrameRate: nominalRate, sourceDuration: sourceDuration)
-            return min(max(.zero, snapped), sourceDuration)
-        }
-        return segments(sourceDuration: sourceDuration, snappedBoundaries: snappedBoundaries)
+        return snappedSegments(sourceDuration: sourceDuration, track: track, videoScale: videoScale,
+                               nominalFrameRate: nominalRate, edits: videoEdits)
     }
 
     func gapRanges(sourceDuration: CMTime) -> [CMTimeRange] {

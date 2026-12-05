@@ -11,6 +11,8 @@ public actor VideoFrameTimeline {
     private let asset: AVURLAsset
     private let track: AVAssetTrack
     private let range: CMTimeRange
+    private let videoScale: CMTimeScale
+    private let nominalFrameRate: Float
     private let edits: [CMTimeMapping]
     /// Clean aperture, orientation and natural size, placed as export and the viewer place them.
     private let geometry: VideoFrameGeometry
@@ -38,6 +40,8 @@ public actor VideoFrameTimeline {
         self.asset = asset
         self.track = track
         self.range = range
+        self.videoScale = scale
+        self.nominalFrameRate = nominalRate
         self.edits = segments.filter { !$0.isEmpty }.map(\.timeMapping)
         self.geometry = geometry
         self.pixelSettings = pixelSettings
@@ -64,6 +68,18 @@ public actor VideoFrameTimeline {
         try sampleTime(from: seconds, by: frames)
     }
 
+    /// Steps from the sample displayed at an exact rational `CMTime`, pinning at the first or last frame.
+    package func steppedTimestamp(from time: CMTime, by frames: Int) throws -> CMTime {
+        guard TimelineTimeMath.isTimelineTime(time) else {
+            throw LuttyError.message("Video time must be finite.")
+        }
+        let clamped = min(max(time, range.start), range.end)
+        if !edits.isEmpty, let exact = sampleInEdits(at: clamped, by: frames) {
+            return exact
+        }
+        return try sampleTime(from: clamped.seconds, by: frames)
+    }
+
     public func nearestCut(to editedTime: Double, edits: TimelineEdits, sourceDuration: Double) throws -> Double? {
         guard let sourceTime = edits.sourceTime(at: editedTime, sourceDuration: sourceDuration) else { return nil }
         let earlier = try steppedTime(from: sourceTime, by: 0)
@@ -83,14 +99,21 @@ public actor VideoFrameTimeline {
         return try decodeFrameWithTimestamp(at: time, input: input, longEdge: longEdge)
     }
 
-    package func snappedSegments(for timeline: TimelineEdits) async throws -> [TimelineSegment] {
-        // AVURLAsset tracks are read-only. The resolver loads metadata and creates its own sample cursors.
-        nonisolated(unsafe) let videoTrack = track
-        return try await timeline.snappedSegments(sourceDuration: durationTime, track: videoTrack)
+    package func frameWithTimestamp(at time: CMTime, input: InputProfile,
+                                    longEdge: Int = .max) throws -> (image: CIImage, time: CMTime) {
+        let resolved = try steppedTimestamp(from: time, by: 0)
+        return try decodeFrameWithTimestamp(at: resolved, input: input, longEdge: longEdge)
     }
 
-    package func retimedSegments(for timeline: TimelineEdits) async throws -> [TimelineSegment] {
-        let segments = try await snappedSegments(for: timeline)
+    package func snappedSegments(for timeline: TimelineEdits) throws -> [TimelineSegment] {
+        try Task.checkCancellation()
+        return timeline.snappedSegments(sourceDuration: durationTime, track: track,
+                                        videoScale: videoScale, nominalFrameRate: nominalFrameRate,
+                                        edits: edits)
+    }
+
+    package func retimedSegments(for timeline: TimelineEdits) throws -> [TimelineSegment] {
+        let segments = try snappedSegments(for: timeline)
         guard let end = segments.last?.endTime, end > .zero, !end.hasBeenRounded else {
             throw LuttyError.message("The video has no exact retimed duration.")
         }
@@ -117,8 +140,28 @@ public actor VideoFrameTimeline {
     package func retimedFrameWithOwner(at seconds: Double, segments: [TimelineSegment], input: InputProfile,
                                        longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
         guard let end = segments.last?.endTime,
-              let tick = retimedTime(from: seconds, by: 0, end: end),
-              let segment = TimelineSegment.containing(tick, in: segments) else {
+              let tick = retimedTime(from: seconds, by: 0, end: end) else {
+            throw LuttyError.message("The video has no retimed frame at this time.")
+        }
+        return try retimedFrameWithOwner(atTick: tick, segments: segments, input: input, longEdge: longEdge)
+    }
+
+    package func retimedFrameWithOwner(at time: CMTime, segments: [TimelineSegment], input: InputProfile,
+                                       longEdge: Int = .max) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        guard TimelineTimeMath.isTimelineTime(time),
+              let end = segments.last?.endTime else {
+            throw LuttyError.message("The video has no retimed frame at this time.")
+        }
+        let clamped = min(max(.zero, time), end)
+        guard let tick = retimedTime(from: clamped, by: 0, end: end) else {
+            throw LuttyError.message("The video has no retimed frame at this time.")
+        }
+        return try retimedFrameWithOwner(atTick: tick, segments: segments, input: input, longEdge: longEdge)
+    }
+
+    private func retimedFrameWithOwner(atTick tick: CMTime, segments: [TimelineSegment], input: InputProfile,
+                                       longEdge: Int) throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        guard let segment = TimelineSegment.containing(tick, in: segments) else {
             throw LuttyError.message("The video has no retimed frame at this time.")
         }
         let black = CIImage(color: .black).cropped(to: geometry.bounds)

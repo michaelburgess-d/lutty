@@ -489,6 +489,315 @@ struct ShotGradingTests {
         #expect(restoredShot.shotGrades.pictureDelta(for: secondID) == secondDelta)
     }
 
+    // MARK: - Coalescing keys, gesture boundaries, unipolar deltas, carrier gap & MultiPreviewCell parity
+
+    @Test func coalescingKeyAndClipPictureClassification() throws {
+        var base = Grade()
+        let firstID = try #require(base.timeline.keptSectionIDs.first)
+        let splitID = base.splitTimeline(at: 2.0, sourceDuration: 6.0)
+        let secondID = try #require(splitID)
+
+        // No change.
+        #expect(!base.onlyClipPictureChanged(from: base))
+        #expect(base.shotPictureContinuousEditKey(from: base) == nil)
+
+        // Single clip Picture edit.
+        var clipOnly = base
+        clipOnly.picture.exposure = 0.4
+        #expect(clipOnly.onlyClipPictureChanged(from: base))
+        #expect(clipOnly.shotPictureContinuousEditKey(from: base) == nil)
+
+        // Single shot + single control -> stable key.
+        var singleShot = base
+        try singleShot.shotGrades.setPictureDelta(try ShotPictureDelta(offsets: [.exposure: 0.6]), for: secondID)
+        #expect(!singleShot.onlyClipPictureChanged(from: base))
+        #expect(singleShot.shotPictureContinuousEditKey(from: base) == "shotPicture.\(secondID.uuidString).exposure")
+
+        // Clearing/resetting that single slider back to 0 retains the same coalescing key so drag-to-zero drops no-op.
+        #expect(base.shotPictureContinuousEditKey(from: singleShot) == "shotPicture.\(secondID.uuidString).exposure")
+
+        // Multi-control change on the same shot -> nil.
+        var multiControl = base
+        try multiControl.shotGrades.setPictureDelta(
+            try ShotPictureDelta(offsets: [.exposure: 0.6, .warmth: -0.2]),
+            for: secondID
+        )
+        #expect(multiControl.shotPictureContinuousEditKey(from: base) == nil)
+
+        // Multi-section change -> nil.
+        var multiSection = base
+        try multiSection.shotGrades.setPictureDelta(try ShotPictureDelta(offsets: [.exposure: 0.3]), for: firstID)
+        try multiSection.shotGrades.setPictureDelta(try ShotPictureDelta(offsets: [.exposure: -0.3]), for: secondID)
+        #expect(multiSection.shotPictureContinuousEditKey(from: base) == nil)
+
+        // Clip Picture + shot Picture compound -> neither clip-only nor shot-coalesced.
+        var clipAndShot = singleShot
+        clipAndShot.picture.contrast = 0.25
+        #expect(!clipAndShot.onlyClipPictureChanged(from: base))
+        #expect(clipAndShot.shotPictureContinuousEditKey(from: base) == nil)
+
+        // Timeline + shot Picture compound -> nil.
+        var timelineAndShot = singleShot
+        _ = timelineAndShot.splitTimeline(at: 4.0, sourceDuration: 6.0)
+        #expect(timelineAndShot.shotPictureContinuousEditKey(from: base) == nil)
+
+        // Unrelated committed field (crop / audio) + Picture or shot Picture -> nil / false.
+        var cropAndPicture = clipOnly
+        cropAndPicture.crop = .square
+        #expect(!cropAndPicture.onlyClipPictureChanged(from: base))
+        var audioAndShot = singleShot
+        audioAndShot.audio.gainDB = 3.0
+        #expect(audioAndShot.shotPictureContinuousEditKey(from: base) == nil)
+    }
+
+    @Test func editHistoryDragGestureAndCoalescingBoundaries() throws {
+        var history = EditHistory()
+        var base = Grade()
+        let firstID = try #require(base.timeline.keptSectionIDs.first)
+        let splitID = base.splitTimeline(at: 2.0, sourceDuration: 6.0)
+        let secondID = try #require(splitID)
+        let t0 = ContinuousClock.now
+
+        func withShotDelta(_ grade: Grade, section: UUID, control: ShotPictureDelta.Control, value: Double?) throws -> Grade {
+            var next = grade
+            var delta = next.shotGrades.pictureDelta(for: section) ?? ShotPictureDelta()
+            try delta.set(value, for: control)
+            try next.shotGrades.setPictureDelta(delta.isEmpty ? nil : delta, for: section)
+            return next
+        }
+
+        // 1. Same gesture coalesces even when steps are > 650 ms apart (2 seconds).
+        let drag1 = try withShotDelta(base, section: secondID, control: .exposure, value: 0.3)
+        let drag2 = try withShotDelta(drag1, section: secondID, control: .exposure, value: 0.9)
+        let key1 = try #require(drag1.shotPictureContinuousEditKey(from: base))
+        let key2 = try #require(drag2.shotPictureContinuousEditKey(from: drag1))
+        #expect(key1 == key2)
+        let rDrag1 = history.record([EditHistoryChange(media: asset, before: base, after: drag1)],
+                                    label: "Adjust Shot Picture", scope: .styles, coalescingKey: key1,
+                                    gesture: 1, at: t0)
+        #expect(rDrag1)
+        let rDrag2 = history.record([EditHistoryChange(media: asset, before: drag1, after: drag2)],
+                                    label: "Adjust Shot Picture", scope: .styles, coalescingKey: key2,
+                                    gesture: 1, at: t0.advanced(by: .seconds(2)))
+        #expect(rDrag2)
+        #expect(history.entries.count == 1)
+
+        // 2. Dragging back to 0 within the same gesture drops the no-op entry cleanly.
+        let dragBackKey = try #require(base.shotPictureContinuousEditKey(from: drag2))
+        #expect(dragBackKey == key1)
+        let rDragBack = history.record([EditHistoryChange(media: asset, before: drag2, after: base)],
+                                       label: "Adjust Shot Picture", scope: .styles, coalescingKey: dragBackKey,
+                                       gesture: 1, at: t0.advanced(by: .seconds(3)))
+        #expect(rDragBack)
+        #expect(history.entries.isEmpty)
+
+        // 3. New gesture starts a new entry even within < 650 ms (100 ms).
+        let g1 = try withShotDelta(base, section: secondID, control: .exposure, value: 0.5)
+        let g2 = try withShotDelta(g1, section: secondID, control: .exposure, value: 0.8)
+        let rG1 = history.record([EditHistoryChange(media: asset, before: base, after: g1)],
+                                 label: "Adjust Shot Picture", scope: .styles, coalescingKey: key1,
+                                 gesture: 2, at: t0.advanced(by: .seconds(4)))
+        #expect(rG1)
+        let rG2 = history.record([EditHistoryChange(media: asset, before: g1, after: g2)],
+                                 label: "Adjust Shot Picture", scope: .styles, coalescingKey: key1,
+                                 gesture: 3, at: t0.advanced(by: .milliseconds(4100)))
+        #expect(rG2)
+        #expect(history.entries.count == 2)
+
+        // 4. Keyboard / scroll edits (gesture: nil) coalesce within 650 ms and split beyond 650 ms.
+        let k1 = try withShotDelta(g2, section: secondID, control: .warmth, value: 0.1)
+        let k2 = try withShotDelta(k1, section: secondID, control: .warmth, value: 0.25)
+        let k3 = try withShotDelta(k2, section: secondID, control: .warmth, value: 0.4)
+        let warmthKey = try #require(k1.shotPictureContinuousEditKey(from: g2))
+        let rK1 = history.record([EditHistoryChange(media: asset, before: g2, after: k1)],
+                                 label: "Adjust Shot Picture", scope: .styles, coalescingKey: warmthKey,
+                                 gesture: nil, at: t0.advanced(by: .seconds(5)))
+        #expect(rK1)
+        let rK2 = history.record([EditHistoryChange(media: asset, before: k1, after: k2)],
+                                 label: "Adjust Shot Picture", scope: .styles, coalescingKey: warmthKey,
+                                 gesture: nil, at: t0.advanced(by: .milliseconds(5200)))
+        #expect(rK2)
+        #expect(history.entries.count == 3)
+        let rK3 = history.record([EditHistoryChange(media: asset, before: k2, after: k3)],
+                                 label: "Adjust Shot Picture", scope: .styles, coalescingKey: warmthKey,
+                                 gesture: nil, at: t0.advanced(by: .seconds(6)))
+        #expect(rK3)
+        #expect(history.entries.count == 4)
+
+        // 5. Cross-shot and cross-control edits stay separate even within 100 ms.
+        let otherShot = try withShotDelta(k3, section: firstID, control: .warmth, value: -0.2)
+        let otherShotKey = try #require(otherShot.shotPictureContinuousEditKey(from: k3))
+        #expect(otherShotKey != warmthKey)
+        let rOtherShot = history.record([EditHistoryChange(media: asset, before: k3, after: otherShot)],
+                                        label: "Adjust Shot Picture", scope: .styles, coalescingKey: otherShotKey,
+                                        gesture: nil, at: t0.advanced(by: .milliseconds(6100)))
+        #expect(rOtherShot)
+        #expect(history.entries.count == 5)
+
+        let otherControl = try withShotDelta(otherShot, section: firstID, control: .contrast, value: 0.3)
+        let otherControlKey = try #require(otherControl.shotPictureContinuousEditKey(from: otherShot))
+        #expect(otherControlKey != otherShotKey)
+        let rOtherControl = history.record([EditHistoryChange(media: asset, before: otherShot, after: otherControl)],
+                                           label: "Adjust Shot Picture", scope: .styles, coalescingKey: otherControlKey,
+                                           gesture: nil, at: t0.advanced(by: .milliseconds(6150)))
+        #expect(rOtherControl)
+        #expect(history.entries.count == 6)
+
+        // 6. Discrete reset (coalescingKey: nil) never coalesces.
+        var afterReset = otherControl
+        afterReset.shotGrades.reset(sectionID: firstID)
+        let rReset = history.record([EditHistoryChange(media: asset, before: otherControl, after: afterReset)],
+                                    label: "Reset Shot Picture", scope: .styles, coalescingKey: nil,
+                                    gesture: nil, at: t0.advanced(by: .milliseconds(6200)))
+        #expect(rReset)
+        #expect(history.entries.count == 7)
+    }
+
+    @Test func unipolarControlsAcceptNegativeDeltasAndRoundTrip() throws {
+        let unipolar: [ShotPictureDelta.Control] = [.definition, .noiseReduction, .sharpness, .vignette]
+        for control in unipolar {
+            #expect(control.range == 0...1)
+            #expect(control.deltaRange == -1...1)
+            #expect(control.accepts(-1.0))
+            #expect(control.accepts(1.0))
+            #expect(!control.accepts(-1.01))
+            #expect(!control.accepts(1.01))
+            #expect(throws: Error.self) { _ = try ShotPictureDelta(offsets: [control: -1.01]) }
+            #expect(throws: Error.self) { _ = try ShotPictureDelta(offsets: [control: 1.01]) }
+        }
+
+        var clip = PictureAdjustments()
+        clip.definition = 0.4
+        clip.noiseReduction = 0.6
+        clip.sharpness = 0.2
+        clip.vignette = 0.5
+
+        let delta = try ShotPictureDelta(offsets: [
+            .definition: -0.7,      // 0.4 - 0.7 -> clamps to 0.0
+            .noiseReduction: -0.25, // 0.6 - 0.25 -> 0.35
+            .sharpness: -1.0,       // 0.2 - 1.0 -> clamps to 0.0
+            .vignette: -0.15,       // 0.5 - 0.15 -> 0.35
+        ])
+        let applied = delta.applying(to: clip)
+        #expect(applied.definition == 0.0)
+        #expect(abs(applied.noiseReduction - 0.35) < 1e-12)
+        #expect(applied.sharpness == 0.0)
+        #expect(abs(applied.vignette - 0.35) < 1e-12)
+
+        // JSON round-trip preserves negative deltas on all unipolar controls.
+        let encoded = try JSONEncoder().encode(delta)
+        let decoded = try JSONDecoder().decode(ShotPictureDelta.self, from: encoded)
+        #expect(decoded == delta)
+    }
+
+    @Test func multiPreviewCellShotAndGapParity() throws {
+        // MultiPreviewCell shot parity vs ViewerSurface.legacy.output(ViewerRenderFrame(...)).
+        let engine = GradeEngine()
+        let size = CGSize(width: 32, height: 18)
+        let bounds = CGRect(origin: .zero, size: size)
+        let swatch = CIImage(color: CIColor(red: 0.48, green: 0.50, blue: 0.52)).cropped(to: bounds)
+
+        var grade = Grade()
+        grade.picture.exposure = 0.25
+        grade.picture.sharpness = 0.5
+        grade.autoMode = .auto
+        grade.autoAdjustment = AutoAdjustment(mode: .auto, scope: .clip, sampleCount: 1)
+        grade.autoBias = try AutoBias(offsets: [.warmth: 0.3])
+        let overriddenID = try #require(grade.timeline.keptSectionIDs.first)
+        let untouchedRaw = grade.splitTimeline(at: 1.0, sourceDuration: 2.0)
+        let untouchedID = try #require(untouchedRaw)
+        try grade.shotGrades.setPictureDelta(
+            try ShotPictureDelta(offsets: [.exposure: 0.65, .warmth: -0.45, .sharpness: -0.4]),
+            for: overriddenID
+        )
+
+        for owner in [overriddenID, untouchedID] {
+            let cellImage = MultiPreviewCell.image(
+                for: .init(source: swatch, grade: grade.resolvingShotPicture(for: owner),
+                           time: 0.5, size: size, highQuality: true, viewing: .standard),
+                using: engine
+            )
+            let viewerFrame = ViewerRenderFrame(
+                source: swatch, grade: grade, time: 0.5, bounds: bounds,
+                zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil, pictureOwner: owner
+            ).image(using: engine)
+            let viewerImage = ViewerSurface.legacy.output(
+                viewerFrame, sourceIsHDR: false, exportPlan: nil, headroom: 1, viewing: .standard
+            ).image
+            let cellRGB = Self.sampleRGB(cellImage, context: engine.context)
+            let viewerRGB = Self.sampleRGB(viewerImage, context: engine.context)
+            #expect(abs(cellRGB.r - viewerRGB.r) <= 1)
+            #expect(abs(cellRGB.g - viewerRGB.g) <= 1)
+            #expect(abs(cellRGB.b - viewerRGB.b) <= 1)
+        }
+
+        // Gap parity: black pixels on both MultiPreviewCell and ViewerSurface.
+        let black = CIImage(color: .black).cropped(to: bounds)
+        let multiGap = MultiPreviewCell.image(
+            for: .init(source: black, grade: grade, time: 0.5, size: size, isGap: true,
+                       highQuality: true, viewing: .standard),
+            using: engine
+        )
+        let viewerGapFrame = ViewerRenderFrame(
+            source: black, grade: MultiPreviewCell.gapGrade(grade), time: 0.5, bounds: bounds,
+            zoom: 1, pan: .zero, usesLanczos: true, exportPlan: nil, pictureOwner: nil
+        ).image(using: engine)
+        let viewerGap = ViewerSurface.legacy.output(
+            viewerGapFrame, sourceIsHDR: false, exportPlan: nil, headroom: 1, viewing: .standard
+        ).image
+        let multiGapRGB = Self.sampleRGB(multiGap, context: engine.context)
+        let viewerGapRGB = Self.sampleRGB(viewerGap, context: engine.context)
+        #expect(multiGapRGB == (0, 0, 0))
+        #expect(viewerGapRGB == (0, 0, 0))
+    }
+
+    @Test func automationV9CoalescedDragAndResetRoundTripReplay() throws {
+        var split = Grade()
+        let secondRaw = split.splitTimeline(at: 2.0, sourceDuration: 6.0)
+        let secondID = try #require(secondRaw)
+        let splitStep = try #require(try AutomationStep.capture(before: Grade(), after: split, title: "Split"))
+
+        // Multi-step slider drag collapsed into one v9 AutomationStep (before: split -> after: finalDrag).
+        var finalDrag = split
+        let finalDelta = try ShotPictureDelta(offsets: [.exposure: 0.85, .definition: -0.35])
+        try finalDrag.shotGrades.setPictureDelta(finalDelta, for: secondID)
+        let dragStep = try #require(try AutomationStep.capture(
+            before: split,
+            after: finalDrag,
+            title: "Adjust Shot Picture"
+        ))
+
+        // Discrete reset step clears the shot override back to nil.
+        var afterReset = finalDrag
+        afterReset.shotGrades.reset(sectionID: secondID)
+        let resetStep = try #require(try AutomationStep.capture(
+            before: finalDrag,
+            after: afterReset,
+            title: "Reset Shot Picture"
+        ))
+
+        let dragOnlyWorkflow = AutomationWorkflow(name: "Shot Drag", steps: [splitStep, dragStep])
+        let dragAndResetWorkflow = AutomationWorkflow(name: "Shot Drag & Reset", steps: [splitStep, dragStep, resetStep])
+        #expect(dragOnlyWorkflow.version == 9)
+        #expect(dragAndResetWorkflow.version == 9)
+
+        let decodedDrag = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(dragOnlyWorkflow))
+        let decodedFull = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(dragAndResetWorkflow))
+        try decodedDrag.validate()
+        try decodedFull.validate()
+
+        let replayedDrag = try decodedDrag.prepared(availableStyles: [:])
+            .apply(to: Grade(), isVideo: true, sourceDuration: 6.0)
+        let dragSegments = replayedDrag.timeline.segments(sourceDuration: CMTime(value: 6, timescale: 1))
+        #expect(dragSegments.count == 2)
+        #expect(replayedDrag.shotGrades.pictureDelta(for: dragSegments[0].sectionID) == nil)
+        #expect(replayedDrag.shotGrades.pictureDelta(for: dragSegments[1].sectionID) == finalDelta)
+
+        let replayedFull = try decodedFull.prepared(availableStyles: [:])
+            .apply(to: Grade(), isVideo: true, sourceDuration: 6.0)
+        #expect(replayedFull.shotGrades.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private static func sampleRGB(_ image: CIImage, context: CIContext) -> (r: Int, g: Int, b: Int) {

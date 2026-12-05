@@ -29,7 +29,8 @@ extension Workspace {
 
     func saveCurrentFrame() {
         guard let source = selection, isVideo else { return }
-        let time = overlayTime ?? playhead
+        let exactTime = currentDisplayedFrameCMTime
+        let fallbackTime = overlayTime ?? playhead
         let decision = grade
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
@@ -43,7 +44,11 @@ extension Workspace {
                     var names = ExportNames()
                     let target = names.allocate(path)
                     let engine = GradeEngine()
-                    let frame = try await engine.captureVideoFrame(from: source, at: time, with: decision)
+                    let frame = if let exactTime {
+                        try await engine.captureVideoFrame(from: source, at: exactTime, with: decision)
+                    } else {
+                        try await engine.captureVideoFrame(from: source, at: fallbackTime, with: decision)
+                    }
                     try engine.writeCapturedFrame(frame.image, to: target)
                     return target
                 }.value
@@ -56,14 +61,19 @@ extension Workspace {
 
     func copyCurrentFrame() {
         guard let source = selection, isVideo else { return }
-        let time = overlayTime ?? playhead
+        let exactTime = currentDisplayedFrameCMTime
+        let fallbackTime = overlayTime ?? playhead
         let decision = grade
         Task {
             reportWorkflowStatus("Rendering frame…")
             do {
                 let png = try await Task.detached(priority: .userInitiated) {
                     let engine = GradeEngine()
-                    let frame = try await engine.captureVideoFrame(from: source, at: time, with: decision)
+                    let frame = if let exactTime {
+                        try await engine.captureVideoFrame(from: source, at: exactTime, with: decision)
+                    } else {
+                        try await engine.captureVideoFrame(from: source, at: fallbackTime, with: decision)
+                    }
                     guard let bytes = engine.context.pngRepresentation(of: frame.image, format: .RGBA8,
                                                                        colorSpace: GradeEngine.sRGB) else {
                         throw LuttyError.message("Could not encode the captured frame.")

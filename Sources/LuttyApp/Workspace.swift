@@ -806,8 +806,25 @@ final class Workspace: ObservableObject {
     var shotRequest = 0
     var shotMarkerFocused = false
 
-    private func refreshTimelineSegments() {
-        timelineSegments = retimedCarrier?.snappedSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
+    // MARK: Shot Picture grading (WorkspaceShotGrading.swift)
+    struct DisplayedFrameStamp: Equatable {
+        let source: URL
+        let playerItemID: ObjectIdentifier?
+        let time: CMTime
+    }
+    @Published var pictureEditScope = PictureEditScope.clip {
+        didSet {
+            if oldValue != pictureEditScope { endShotPictureGesture() }
+        }
+    }
+    var shotPictureGestureSectionID: UUID?
+    var snappedShotSegmentsState = SnappedShotSegmentsState()
+    /// Exact edited timestamp of the frame currently shown on screen, scoped to its source and player item.
+    var displayedFrameStamp: DisplayedFrameStamp?
+    var shotPictureSeekTarget: CMTime?
+
+    func refreshTimelineSegments() {
+        timelineSegments = snappedShotSegments ?? grade.timeline.segments(sourceDuration: sourceDuration)
     }
 
     @Published var playing = false
@@ -852,7 +869,12 @@ final class Workspace: ObservableObject {
     }
     @Published var grade = Grade() {
         didSet {
-            if oldValue.timeline != grade.timeline { refreshTimelineSegments() }
+            if oldValue.timeline != grade.timeline {
+                refreshTimelineSegments()
+                shotPictureTimelineChanged(from: oldValue.timeline, to: grade.timeline)
+            } else if oldValue.shotGrades != grade.shotGrades {
+                shotPictureGradesChanged()
+            }
             if oldValue.retouch != grade.retouch, let selectedRetouchSpot {
                 selectRetouchSpot(selectedRetouchSpot)
             }
@@ -874,7 +896,8 @@ final class Workspace: ObservableObject {
                 oldValue.customCropRatio != grade.customCropRatio || oldValue.cropVariants != grade.cropVariants ||
                 oldValue.geometry != grade.geometry ||
                 oldValue.autoMode != grade.autoMode || oldValue.autoBias != grade.autoBias ||
-                oldValue.picture != grade.picture || oldValue.retouch != grade.retouch ||
+                oldValue.picture != grade.picture || oldValue.shotGrades != grade.shotGrades ||
+                oldValue.retouch != grade.retouch ||
                 oldValue.styleLayers != grade.styleLayers || oldValue.textOverlays != grade.textOverlays ||
                 oldValue.timeline != grade.timeline || oldValue.audio != grade.audio {
                 if !switchingMedia, !applyingEditHistory, let selection {
@@ -994,7 +1017,15 @@ final class Workspace: ObservableObject {
     var captureContent: URL?
     var needsContentSnapshot: Bool { captureContent != nil }
     var captureTargetTime: Double?
-    var lastFrameTime: Double?
+    var lastFrameTime: Double? {
+        didSet {
+            if lastFrameTime == nil {
+                displayedFrameStamp = nil
+            } else if let stamp = displayedFrameStamp, stamp.time.seconds != lastFrameTime {
+                displayedFrameStamp = nil
+            }
+        }
+    }
     var overlayTime: Double? {
         guard isVideo else { return nil }
         return playing || retimedCarrier != nil ? lastFrameTime ?? playhead : playhead
@@ -1169,6 +1200,10 @@ final class Workspace: ObservableObject {
             let change = EditHistoryChange(media: selection, before: original, after: grade)
             return (change.inferredLabel, change.inferredScope ?? .picture)
         }
+        if original.shotGrades != grade.shotGrades {
+            if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
+            return ("Adjust Shot Style Controls", .styles)
+        }
         if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
             return ("Change RAW Rendering", .styles)
@@ -1185,6 +1220,9 @@ final class Workspace: ObservableObject {
     }
 
     private func continuousEditKey(from original: Grade) -> String? {
+        if original.shotGrades != grade.shotGrades {
+            return grade.shotPictureContinuousEditKey(from: original)
+        }
         if original.geometry.normalized != grade.geometry.normalized {
             let before = original.geometry.normalized
             let after = grade.geometry.normalized
@@ -1210,7 +1248,7 @@ final class Workspace: ObservableObject {
             }
             if changed.count == 1, let band = changed.first { return "audio.eq.\(band.rawValue)" }
         }
-        if original.picture != grade.picture {
+        if grade.onlyClipPictureChanged(from: original) {
             let controls: [(String, KeyPath<PictureAdjustments, Double>)] = [
                 ("exposure", \.exposure), ("contrast", \.contrast), ("brilliance", \.brilliance),
                 ("blackPoint", \.blackPoint), ("saturation", \.saturation), ("vibrance", \.vibrance),

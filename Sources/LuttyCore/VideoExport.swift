@@ -83,9 +83,9 @@ struct ExportVideoSource {
             }
             if hasMedia { audio.append(audioTrack) }
         }
-        let gaps = retimedSegments.map { segments in
-            segments.filter(\.isGap).map { CMTimeRange(start: $0.startTime, end: $0.endTime) }
-        } ?? timeline.gapRanges(sourceDuration: originalDuration)
+        let gaps = snappedSegments.filter(\.isGap).map {
+            CMTimeRange(start: $0.startTime, end: $0.endTime)
+        }
         self.prepared = prepared
         self.retimedSegments = retimedSegments
         self.ownerSegments = snappedSegments

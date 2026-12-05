@@ -43,6 +43,14 @@ struct TimelineEditor: View {
                                             .accessibilityHidden(true)
                                     }
                                 }
+                                .overlay(alignment: width < 16 ? .center : .topTrailing) {
+                                    // A shot with per-shot overrides. The label says so too, so color is not the only cue.
+                                    if width >= 12, workspace.segmentHasShotPictureOverride(segment) {
+                                        ShotPictureOverridePip()
+                                            .padding(.top, width < 16 ? 0 : 2.5)
+                                            .padding(.trailing, width < 16 ? 0 : 3)
+                                    }
+                                }
                                 .padding(.trailing, width > 3 ? 1 : 0)
                         }
                         .buttonStyle(.plain)
@@ -194,6 +202,19 @@ struct TimelineEditor: View {
     }
 
     private func sectionLabel(_ segment: TimelineSegment) -> String {
+        let base = baseSectionLabel(segment)
+        let prefixed: String
+        if workspace.showsShotPictureScope, !segment.isGap,
+           let shotIndex = workspace.shotIndex(for: segment.sectionID) {
+            prefixed = "Shot \(shotIndex), \(base)"
+        } else {
+            prefixed = base
+        }
+        return workspace.segmentHasShotPictureOverride(segment)
+            ? prefixed + ", has per-shot overrides" : prefixed
+    }
+
+    private func baseSectionLabel(_ segment: TimelineSegment) -> String {
         let start = segment.start.formatted(.number.precision(.fractionLength(2)))
         let end = segment.end.formatted(.number.precision(.fractionLength(2)))
         if segment.isFreeze {
@@ -203,6 +224,20 @@ struct TimelineEditor: View {
         let base = "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
         guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return base }
         return base + ", \(Workspace.speedTitle(rate.value)) (\(Workspace.spokenSpeed(rate.value)))"
+    }
+}
+
+/// A 4 pt dot marking a timeline section whose shot has per-shot overrides. Its 7 pt layout frame matches the halo
+/// so the badge stays cleanly inside narrow segments, selection strokes, and cyan freeze fills.
+private struct ShotPictureOverridePip: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(.black.opacity(0.72)).frame(width: 7, height: 7)
+            Circle().fill(.white.opacity(0.95)).frame(width: 4, height: 4)
+        }
+        .frame(width: 7, height: 7)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

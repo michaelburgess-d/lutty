@@ -324,9 +324,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var redrawRequest: AnyCancellable?
     private var displaySettingsChange: AnyCancellable?
     private var retryDraw: Task<Void, Never>?
-    private var snappedSegmentsCache: (source: URL, timeline: TimelineEdits, segments: [TimelineSegment])?
-    private var snappedSegmentsRequest: (source: URL, timeline: TimelineEdits)?
-    private var snappedSegmentsTask: Task<Void, Never>?
     private var profileLastTrace: UInt64?
     private var profileLastSample: UInt64 = 0
     private var displayLink: CADisplayLink?
@@ -507,56 +504,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     func invalidateDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
-        snappedSegmentsTask?.cancel()
-        snappedSegmentsTask = nil
-        snappedSegmentsRequest = nil
     }
 
     /// Resolves the owning timeline `Section.id` for the displayed video frame against snapped rational segments.
     private func resolvedPictureOwner(for grade: Grade) -> UUID? {
-        guard workspace.isVideo, !workspace.showingTimelineGap else { return nil }
-        let frameTime = workspace.lastFrameTime ?? workspace.playhead
-        if let carrier = workspace.retimedCarrier {
-            return ShotFrameOwner.sectionID(at: frameTime, in: carrier.snappedSegments, mode: .point)
-        }
-        guard let sourceURL = workspace.selection else {
-            return ShotFrameOwner.sectionID(at: frameTime, in: workspace.timelineSegments, mode: .point)
-        }
-        let segments: [TimelineSegment]
-        if let cached = snappedSegmentsCache, cached.source == sourceURL, cached.timeline == grade.timeline {
-            segments = cached.segments
-        } else {
-            segments = workspace.timelineSegments
-            if grade.timeline.hasEdits || !grade.shotGrades.isEmpty {
-                let timeline = grade.timeline
-                if snappedSegmentsRequest?.source != sourceURL || snappedSegmentsRequest?.timeline != timeline {
-                    snappedSegmentsRequest = (sourceURL, timeline)
-                    snappedSegmentsTask?.cancel()
-                    snappedSegmentsTask = Task { [weak self] in
-                        let snapped: [TimelineSegment]?
-                        if let loaded = try? await VideoFrameTimeline.load(from: sourceURL) {
-                            snapped = try? await loaded.snappedSegments(for: timeline)
-                        } else {
-                            snapped = nil
-                        }
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run {
-                            guard let self else { return }
-                            if self.snappedSegmentsRequest?.source == sourceURL,
-                               self.snappedSegmentsRequest?.timeline == timeline {
-                                self.snappedSegmentsRequest = nil
-                            }
-                            guard let snapped, self.workspace.selection == sourceURL,
-                                  self.workspace.grade.timeline == timeline else { return }
-                            self.snappedSegmentsCache = (sourceURL, timeline, snapped)
-                            self.controlsChanged = true
-                            self.view?.needsDisplay = true
-                        }
-                    }
-                }
-            }
-        }
-        return ShotFrameOwner.sectionID(at: frameTime, in: segments, mode: .point)
+        workspace.displayedPictureOwner(for: grade)
     }
 
     /// Chooses the drawable format for this GPU, display and source. See `ViewerSurface`.

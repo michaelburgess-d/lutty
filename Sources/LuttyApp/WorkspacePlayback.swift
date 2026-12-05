@@ -165,7 +165,11 @@ extension Workspace {
     func selectTimelineSegment(_ segment: TimelineSegment) {
         NSApp.keyWindow?.makeFirstResponder(nil)
         selectedTimelineSegment = segment.id
-        scrub(to: segment.start, precise: true)
+        stopTransport()
+        invalidateNavigation()
+        let target = max(.zero, segment.startTime)
+        playhead = min(duration, max(0, segment.start))
+        queueSeek(to: target, precise: true)
     }
 
     func splitTimeline() { splitTimeline(at: playhead) }
@@ -184,10 +188,13 @@ extension Workspace {
                 if selection == selected, navigationRevision == revision { reportTimelineReadFailure(error) }
                 return
             }
-            guard let split = try? await updatedCuts.split(at: seconds, using: frames),
-                  selection == selected, grade.timeline == cuts, navigationRevision == revision else { return }
+            guard let split = try? await updatedCuts.split(at: seconds, using: frames) else { return }
+            let snapped = cuts.hasRetimeEdits ? nil : try? await frames.snappedSegments(for: updatedCuts)
+            guard selection == selected, grade.timeline == cuts, navigationRevision == revision else { return }
             var next = grade
             next.timeline = updatedCuts
+            TimelineEdits.syncShotGrades(&next.shotGrades, from: cuts, to: next.timeline)
+            if let snapped { cacheSnappedShotSegments(snapped, for: selected, timeline: next.timeline) }
             edit("Split Section", scope: .timeline, grade: next)
             if tutorials.run?.source == selected { tutorials.perform(.split) }
             selectedTimelineSegment = split.id
@@ -206,9 +213,11 @@ extension Workspace {
 
     func deleteTimelineSegment(_ id: UUID) {
         guard let url = selection, let segment = timelineSegments.first(where: { $0.id == id }) else { return }
+        let previousTimeline = grade.timeline
         var next = grade
         next.timeline.rippleDelete = rippleDelete
         guard next.timeline.delete(segmentID: id, sourceDuration: sourceDuration) else { return }
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: previousTimeline, to: next.timeline)
         let label = segment.isFreeze ? "Remove Freeze Frame" : segment.isGap ? "Close Gap" : "Delete Section"
         edit(label, scope: .timeline, grade: next)
         selectedTimelineSegment = nil
@@ -223,6 +232,7 @@ extension Workspace {
         let originalTime = grade.timeline.sourceTime(at: playhead, sourceDuration: sourceDuration) ?? playhead
         var next = grade
         next.timeline.reset()
+        next.shotGrades.resetAll()
         edit("Reset All Cuts", scope: .timeline, grade: next, resetCuts: true)
         selectedTimelineSegment = nil
         reloadTimeline(url, at: originalTime)
@@ -249,6 +259,7 @@ extension Workspace {
         lastPixels = nil
         lastFrameTime = nil
         gapFrame = false
+        shotPictureTimelineReloaded()
         frameRevision += 1
         duration = grade.timeline.duration(sourceDuration: sourceDuration)
         playhead = min(time.seconds, duration)
@@ -266,26 +277,83 @@ extension Workspace {
         let playbackTime = playerTime.isNumeric ? playerTime.seconds : playhead
         // Buffered reverse play moves the playhead itself while the player stays paused.
         let cursor = playing && !bufferedPlaybackActive ? playbackTime : playhead
-        let requestedTime = playing && !bufferedPlaybackActive && playerTime.isNumeric ? playerTime
-            : queuedSeek?.time ?? activeSeek ?? TimelineEdits.roundedTime(cursor, scale: 1_000_000_000)
+        let activeSegments = snappedShotSegments ?? timelineSegments
+        let end = retimedCarrier?.duration ?? activeSegments.last?.endTime
+        func nudgedTimelineTime(_ base: CMTime) -> CMTime {
+            let raw = base + CMTime(value: 1, timescale: 1_000_000_000)
+            if let end, Self.isShotTimelineTime(end), end > .zero {
+                return min(max(.zero, raw), end)
+            }
+            return max(.zero, raw)
+        }
+        let requestedTime: CMTime
+        if playing && !bufferedPlaybackActive && playerTime.isNumeric {
+            requestedTime = playerTime
+        } else if let pendingSeek = queuedSeek?.time ?? activeSeek {
+            requestedTime = pendingSeek
+        } else if !scrubbing, !bufferedPlaybackActive,
+                  let target = shotPictureSeekTarget, Self.isShotTimelineTime(target) {
+            requestedTime = target
+        } else if !scrubbing, !bufferedPlaybackActive,
+                  let shown = currentDisplayedFrameCMTime, abs(shown.seconds - cursor) < 1e-4 {
+            requestedTime = shown
+        } else if !scrubbing, !bufferedPlaybackActive, Self.isShotTimelineTime(playerTime) {
+            requestedTime = (playerTime.hasBeenRounded || playerTime.timescale == 1_000_000_000)
+                ? nudgedTimelineTime(playerTime) : playerTime
+        } else {
+            // Apply +1 ns floor guard when converting Double cursor to CMTime so 30/29.97 fps boundaries
+            // never truncate strictly below the exact rational cut/frame timestamp.
+            requestedTime = nudgedTimelineTime(TimelineEdits.roundedTime(cursor, scale: 1_000_000_000))
+        }
         let retimedTick = retimedCarrier?.steppedTime(from: requestedTime, by: 0)
         let itemTime = retimedTick ?? playerTime
-        gapFrame = retimedCarrier?.isPictureGap(at: retimedTick?.seconds ?? cursor)
-            ?? (TimelineSegment.containing(cursor, in: timelineSegments)?.isGap == true)
+        if let carrier = retimedCarrier {
+            gapFrame = carrier.isPictureGap(at: retimedTick ?? requestedTime)
+        } else if Self.isShotTimelineTime(requestedTime) {
+            gapFrame = TimelineSegment.containing(requestedTime, in: activeSegments)?.isGap == true
+        } else {
+            gapFrame = TimelineSegment.containing(cursor, in: activeSegments)?.isGap == true
+        }
         if previousGap != gapFrame {
             lastPixels = nil
             frameRevision += 1
         }
+        let seekPending = activeSeek != nil || queuedSeek != nil
+        var copiedFreshFrame = false
         var displayTime = CMTime.invalid
         if gapFrame {
+            displayedFrameStamp = nil
             lastFrameTime = retimedTick?.seconds ?? cursor
+            shotPictureDisplayedGap()
         } else if !bufferedPlaybackActive, videoOutput.hasNewPixelBuffer(forItemTime: itemTime),
            let pixels = videoOutput.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
             lastPixels = pixels
             frameRevision += 1
-            if displayTime.isNumeric { lastFrameTime = retimedTick?.seconds ?? displayTime.seconds }
+            copiedFreshFrame = true
+            if let retimedTick, !seekPending {
+                recordDisplayedFrame(at: retimedTick)
+            } else if displayTime.isNumeric {
+                recordDisplayedFrame(at: displayTime)
+            } else if itemTime.isNumeric, !seekPending {
+                recordDisplayedFrame(at: itemTime)
+            } else {
+                displayedFrameStamp = nil
+            }
         }
-        if let retimedTick, lastPixels != nil { lastFrameTime = retimedTick.seconds }
+        if !gapFrame, let retimedTick, !seekPending, lastPixels != nil {
+            let current = currentDisplayedFrameCMTime
+            let sameFreezeSegment: Bool = {
+                guard let current,
+                      let currentSeg = TimelineSegment.containing(current, in: activeSegments),
+                      let tickSeg = TimelineSegment.containing(retimedTick, in: activeSegments) else {
+                    return false
+                }
+                return currentSeg.isFreeze && currentSeg.id == tickSeg.id
+            }()
+            if copiedFreshFrame || (playing && !bufferedPlaybackActive) || current == retimedTick || sameFreezeSegment {
+                recordDisplayedFrame(at: retimedTick)
+            }
+        }
         if (gapFrame || frameRevision != previousRevision), let trace = profileSeekWaitingForFrame {
             profileSeekWaitingForFrame = nil
             profilePreviewRequest = max(trace, profilePreviewRequest ?? 0)
@@ -365,6 +433,7 @@ extension Workspace {
         transportWatch = nil
         bufferedPlaybackActive = false
         guard !scrubbing, !seeking, queuedSeek == nil, let item = player.currentItem else { return }
+        shotPictureSeekTarget = nil
         if retimedCarrier != nil, speed < 0 {
             player.pause()
             startSeekLoop(rate: speed)
@@ -395,7 +464,8 @@ extension Workspace {
     /// forward play continue from the picture the user sees.
     private func parkPlayerOnShownFrame() {
         guard player.currentItem != nil else { return }
-        queueSeek(to: TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000), precise: true)
+        let target = currentDisplayedFrameCMTime ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
+        queueSeek(to: target, precise: true)
     }
 
     /// AVPlayer stops at the start of the item in reverse without the end notification forward play sends.
@@ -426,7 +496,7 @@ extension Workspace {
         bufferedPlaybackActive = true
         let timeline = grade.timeline
         let start = playhead
-        let end = TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
+        let end = currentDisplayedFrameCMTime ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
         requestViewerRedraw()
         steppedPlayback = Task { [weak self] in
             var pending: Task<ReverseFrameBuffer.Window, Error>?
@@ -456,7 +526,7 @@ extension Workspace {
                     if let frame = queue.first, frame.time != shown {
                         shown = frame.time
                         self.lastPixels = frame.pixels
-                        self.lastFrameTime = frame.time.seconds
+                        self.recordDisplayedFrame(at: frame.time)
                         self.frameRevision += 1
                     }
                     if target <= 0 {
@@ -515,6 +585,7 @@ extension Workspace {
 
     func queueSeek(to time: CMTime, precise: Bool) {
         guard time.isNumeric else { return }
+        shotPictureSeekStarted(to: time)
         multiPreviewTransportSeeked(to: time.seconds, precise: precise)
         queuedSeek = (time, precise)
         processSeek()
@@ -526,6 +597,7 @@ extension Workspace {
         let retimedTick = retimedCarrier?.steppedTime(from: target.time, by: 0)
         let time = retimedTick ?? target.time
         activeSeek = time
+        shotPictureSeekStarted(to: time)
         if retimedTick != nil, !playing, !scrubbing { playhead = time.seconds }
         requestViewerRedraw()
         let profile = LuttyProfiler.active
@@ -555,8 +627,11 @@ extension Workspace {
                 self.requestViewerRedraw()
                 if self.queuedSeek != nil {
                     self.processSeek()
-                } else if landed && self.playing && !self.scrubbing && self.steppedPlayback == nil {
-                    self.startTransport()
+                } else {
+                    self.shotPictureSeekSettled()
+                    if landed && self.playing && !self.scrubbing && self.steppedPlayback == nil {
+                        self.startTransport()
+                    }
                 }
             }
         }
@@ -566,6 +641,7 @@ extension Workspace {
         profileScrub = LuttyProfiler.active?.begin("scrub.press", page: page.automationName)
         invalidateNavigation()
         scrubbing = true
+        shotPictureScrubbingChanged()
         steppedPlayback?.cancel()
         steppedPlayback = nil
         transportWatch?.cancel()
@@ -581,6 +657,7 @@ extension Workspace {
             profileScrub = nil
         }
         scrubbing = false
+        shotPictureScrubbingChanged()
         scrub(to: seconds, precise: true)
         if seconds > 0, seconds < duration, tutorials.run?.source == selection { tutorials.perform(.scrub) }
     }
@@ -646,7 +723,8 @@ extension Workspace {
     }
 
     func step(_ count: Int) {
-        let start = stepPosition ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
+        let start = stepPosition ?? currentDisplayedFrameCMTime
+            ?? TimelineEdits.roundedTime(lastFrameTime ?? playhead, scale: 1_000_000_000)
         stopTransport()
         if let carrier = retimedCarrier {
             let probe = stepPosition ?? (start + CMTime(value: 1, timescale: 1_000_000_000))

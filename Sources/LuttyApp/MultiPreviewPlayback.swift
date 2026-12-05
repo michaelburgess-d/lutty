@@ -85,6 +85,7 @@ final class MultiPreviewCellModel: ObservableObject {
     fileprivate var geometry: VideoFrameGeometry?
     /// Keeps a prepared MKV remux from cache eviction while the cell plays it.
     fileprivate var prepared: MediaFormats.PreparedVideo?
+    fileprivate var retimedCarrier: RetimedPlaybackCarrier?
     fileprivate var timeline: TimelineEdits?
     fileprivate var segments: [TimelineSegment] = []
     fileprivate var loadTask: Task<Void, Never>?
@@ -144,6 +145,7 @@ final class MultiPreviewCellModel: ObservableObject {
         output = nil
         geometry = nil
         prepared = nil
+        retimedCarrier = nil
         timeline = nil
         segments = []
         lastPixels = nil
@@ -261,6 +263,9 @@ final class MultiPreviewModel: ObservableObject {
         files = []
         cache.removeAll()
         preparedGrades = [:]
+        workspace.displayedFrameStamp = nil
+        workspace.gapFrame = false
+        workspace.lastFrameTime = nil
         workspace.updatePlayerMute()
     }
 
@@ -466,9 +471,12 @@ final class MultiPreviewModel: ObservableObject {
         cell.timeline = timeline
         cell.loadTask = Task { [weak self, weak cell] in
             do {
+                if timeline.hasRetimeEdits, MediaFormats.isMatroska(url) {
+                    throw LuttyError.message("Retimed playback does not support MKV input.")
+                }
                 let prepared = try await MediaFormats.prepareVideoWithWarnings(url)
                 try Task.checkCancellation()
-                let asset = prepared.makeAsset()
+                let asset = prepared.makeAsset(preciseTiming: timeline.hasRetimeEdits)
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                     throw LuttyError.message("This file has no video track.")
                 }
@@ -478,28 +486,44 @@ final class MultiPreviewModel: ObservableObject {
                 let sourceLengthTime = try await asset.load(.duration)
                 let sourceLength = sourceLengthTime.seconds
                 let sourceDuration = sourceLength.isFinite ? max(0, sourceLength) : 0
+                let carrier: RetimedPlaybackCarrier?
                 let snappedSegments: [TimelineSegment]
-                if let frames = try? await VideoFrameTimeline.load(from: url),
-                   let snapped = try? await frames.snappedSegments(for: timeline) {
-                    snappedSegments = snapped
-                } else {
+                let item: AVPlayerItem
+                let resolvedDuration: Double
+                if timeline.hasRetimeEdits {
+                    let builtCarrier = try await RetimedPlaybackCarrier(original: asset, timeline: timeline)
                     try Task.checkCancellation()
-                    snappedSegments = timeline.segments(sourceDuration: sourceDuration)
+                    carrier = builtCarrier
+                    snappedSegments = builtCarrier.snappedSegments
+                    item = AVPlayerItem(asset: builtCarrier.composition)
+                    resolvedDuration = builtCarrier.duration.seconds
+                } else {
+                    carrier = nil
+                    if let frames = try? await VideoFrameTimeline.load(from: url),
+                       let snapped = try? await frames.snappedSegments(for: timeline) {
+                        snappedSegments = snapped
+                    } else {
+                        try Task.checkCancellation()
+                        snappedSegments = timeline.segments(sourceDuration: sourceLengthTime)
+                    }
+                    try Task.checkCancellation()
+                    let edited = try await timeline.asset(from: asset)
+                    try Task.checkCancellation()
+                    let editedItem = AVPlayerItem(asset: edited)
+                    editedItem.audioTimePitchAlgorithm = .spectral
+                    item = editedItem
+                    resolvedDuration = snappedSegments.last?.end ?? timeline.duration(sourceDuration: sourceDuration)
                 }
-                try Task.checkCancellation()
-                let edited = try await timeline.asset(from: asset)
-                try Task.checkCancellation()
                 guard let self, let cell, self.cells[url] === cell, cell.timeline == timeline else { return }
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: GradeEngine.videoPixelSettings(for: descriptions))
-                let item = AVPlayerItem(asset: edited)
-                item.audioTimePitchAlgorithm = .spectral
                 item.add(output)
                 let player = AVPlayer(playerItem: item)
                 player.isMuted = true
                 player.actionAtItemEnd = .pause
                 cell.prepared = prepared
+                cell.retimedCarrier = carrier
                 cell.geometry = VideoFrameGeometry(naturalSize: size, orientation: transform)
-                cell.duration = snappedSegments.last?.end ?? timeline.duration(sourceDuration: sourceDuration)
+                cell.duration = resolvedDuration
                 cell.segments = snappedSegments
                 cell.player = player
                 cell.output = output
@@ -532,9 +556,13 @@ final class MultiPreviewModel: ObservableObject {
     private func loadWaveform(_ cell: MultiPreviewCellModel, timeline: TimelineEdits) {
         cell.waveformTask?.cancel()
         let url = cell.url
+        let playbackSource = cell.retimedCarrier?.playbackSource
         cell.waveformTask = Task { [weak cell] in
             let request = Task.detached(priority: .utility) {
-                try? await AudioEditing.waveform(from: url, timeline: timeline, bins: 160)
+                if let playbackSource {
+                    return try? await AudioEditing.waveform(for: playbackSource, bins: 160)
+                }
+                return try? await AudioEditing.waveform(from: url, timeline: timeline, bins: 160)
             }
             let waveform = await withTaskCancellationHandler(operation: { await request.value },
                                                              onCancel: { request.cancel() })
@@ -543,19 +571,28 @@ final class MultiPreviewModel: ObservableObject {
         }
     }
 
+    private static func retimedSeekTime(for seconds: Double, carrier: RetimedPlaybackCarrier) -> CMTime {
+        let clamped = min(max(0, seconds), carrier.duration.seconds)
+        let nudged = TimelineEdits.roundedTime(clamped, scale: 1_000_000_000) + CMTime(value: 1, timescale: 1_000_000_000)
+        let bounded = min(max(.zero, nudged), carrier.duration)
+        return carrier.steppedTime(from: bounded, by: 0) ?? bounded
+    }
+
     private func seek(_ cell: MultiPreviewCellModel, to seconds: Double, precise: Bool) {
         guard let player = cell.player else { return }
         let target = MultiPreviewCell.time(forTransport: seconds, duration: cell.duration)
-        cell.lastSeekTarget = target
-        if !cell.isMoving { cell.time = target }
+        let seekTime = cell.retimedCarrier.map { Self.retimedSeekTime(for: target, carrier: $0) }
+            ?? TimelineEdits.roundedTime(target)
+        cell.lastSeekTarget = seekTime.seconds
+        if !cell.isMoving { cell.time = seekTime.seconds }
         guard !cell.seekInFlight else {
             cell.queuedSeek = (target, precise || cell.queuedSeek?.precise == true)
             return
         }
         cell.seekInFlight = true
-        let tolerance: CMTime = precise ? .zero : CMTime(value: 1, timescale: 20)
+        let tolerance: CMTime = (cell.retimedCarrier != nil || precise) ? .zero : CMTime(value: 1, timescale: 20)
         let token = ObjectIdentifier(player)
-        player.seek(to: TimelineEdits.roundedTime(target), toleranceBefore: tolerance,
+        player.seek(to: seekTime, toleranceBefore: tolerance,
                     toleranceAfter: tolerance) { [weak self, weak cell] _ in
             Task { @MainActor in
                 guard let self, let cell, cell.player.map(ObjectIdentifier.init) == token else { return }
@@ -621,15 +658,20 @@ final class MultiPreviewModel: ObservableObject {
             let moving = cell.isMoving
             guard moving || cell.awaitingFrame else { continue }
             let mapped = output.itemTime(forHostTime: now)
-            let itemTime = moving && mapped.isNumeric ? mapped : player.currentTime()
-            guard itemTime.isNumeric else { continue }
+            let playerTime = moving && mapped.isNumeric ? mapped : player.currentTime()
+            guard playerTime.isNumeric else { continue }
+            let seekPending = cell.seekInFlight || cell.queuedSeek != nil
+            let retimedTick = cell.retimedCarrier?.steppedTime(from: playerTime, by: 0)
+            let itemTime = retimedTick ?? playerTime
             let seconds = itemTime.seconds
             if moving, abs(seconds - cell.time) >= 0.1 { cell.time = seconds }
-            let gap = TimelineSegment.containing(itemTime, in: cell.segments)?.isGap == true
+            let gap = cell.retimedCarrier?.isPictureGap(at: itemTime)
+                ?? (TimelineSegment.containing(itemTime, in: cell.segments)?.isGap == true)
             var displayTime = CMTime.invalid
             if gap {
                 if !cell.inGap || cell.awaitingFrame {
                     cell.inGap = true
+                    cell.lastPixels = nil
                     cell.frameTime = seconds
                     cell.frameCMTime = nil
                     cell.awaitingFrame = false
@@ -639,11 +681,26 @@ final class MultiPreviewModel: ObservableObject {
                       let pixels = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) {
                 cell.inGap = false
                 cell.lastPixels = pixels
-                let resolvedTime = displayTime.isNumeric ? displayTime : itemTime
+                let resolvedTime: CMTime
+                if let retimedTick, !seekPending {
+                    resolvedTime = retimedTick
+                } else if displayTime.isNumeric {
+                    resolvedTime = displayTime
+                } else {
+                    resolvedTime = itemTime
+                }
                 cell.frameCMTime = resolvedTime
                 cell.frameTime = resolvedTime.seconds
                 cell.awaitingFrame = false
                 renderLatest(cell, highQuality: !moving && !cell.following)
+            } else if !cell.inGap, let retimedTick, !seekPending, cell.lastPixels != nil,
+                      moving || cell.frameCMTime == retimedTick || isSameFreezeSegment(cell.frameCMTime, retimedTick, in: cell.segments) {
+                if cell.frameCMTime != retimedTick {
+                    cell.frameCMTime = retimedTick
+                    cell.frameTime = retimedTick.seconds
+                    renderLatest(cell, highQuality: !moving && !cell.following)
+                }
+                cell.awaitingFrame = false
             } else if cell.awaitingFrame, now - cell.awaitingSince > 2 {
                 cell.awaitingFrame = false
                 tryCapture()
@@ -651,9 +708,24 @@ final class MultiPreviewModel: ObservableObject {
             if !moving, !cell.awaitingFrame {
                 cell.time = cell.frameTime ?? seconds
                 // The current file's cell shows its paused frame, which the transport steps and captures from.
-                if url == workspace.selection, !workspace.playing { workspace.lastFrameTime = cell.frameTime }
+                if url == workspace.selection, !workspace.playing {
+                    workspace.recordMultiDisplayedFrame(
+                        for: url,
+                        time: cell.inGap ? nil : cell.frameCMTime,
+                        inGap: cell.inGap
+                    )
+                }
             }
         }
+    }
+
+    private func isSameFreezeSegment(_ lhs: CMTime?, _ rhs: CMTime, in segments: [TimelineSegment]) -> Bool {
+        guard let lhs,
+              let lhsSegment = TimelineSegment.containing(lhs, in: segments),
+              let rhsSegment = TimelineSegment.containing(rhs, in: segments) else {
+            return false
+        }
+        return lhsSegment.isFreeze && lhsSegment.id == rhsSegment.id
     }
 
     /// Renders the cell's latest source with its grade at the cell's size.
@@ -695,8 +767,11 @@ final class MultiPreviewModel: ObservableObject {
         if request.highQuality {
             var stamp = fingerprint
             stamp += Data(viewing.rawValue.utf8)
-            if let pictureOwner, grade.shotGrades.pictureDelta(for: pictureOwner) != nil {
-                stamp += Data(pictureOwner.uuidString.utf8)
+            if !grade.shotGrades.isEmpty {
+                stamp += Data("|owner:\(pictureOwner?.uuidString ?? "none")".utf8)
+            }
+            if cell.inGap {
+                stamp += Data("|gap".utf8)
             }
             let frameKey = MultiPreviewFrameKey(file: cell.url, fingerprint: stamp,
                                                 time: cell.isVideo ? (cell.frameTime ?? 0) : nil, size: cell.renderSize)
@@ -792,8 +867,13 @@ final class MultiPreviewModel: ObservableObject {
 
     private func applyTransport(to cell: MultiPreviewCellModel, startingAt seconds: Double) {
         guard let player = cell.player, let item = player.currentItem else { return }
-        let mode = MultiPreviewCell.transport(playing: transportPlaying && windowVisible, rate: workspace.speed,
+        let mode: MultiPreviewCell.Transport
+        if cell.retimedCarrier != nil, workspace.speed < 0, transportPlaying && windowVisible {
+            mode = .follow
+        } else {
+            mode = MultiPreviewCell.transport(playing: transportPlaying && windowVisible, rate: workspace.speed,
                                               capabilities: PlaybackTransport.Capabilities(item))
+        }
         cell.following = mode == .follow
         switch mode {
         case .paused:
@@ -815,11 +895,13 @@ final class MultiPreviewModel: ObservableObject {
             // Start from the transport's time, so every cell begins in step. A cell still moving when the transport
             // (re)starts, after a seek or a rate change, is moved back in step too.
             let target = MultiPreviewCell.time(forTransport: seconds, duration: cell.duration)
+            let seekTime = cell.retimedCarrier.map { Self.retimedSeekTime(for: target, carrier: $0) }
+                ?? TimelineEdits.roundedTime(target)
             let position = player.currentTime().seconds
-            if !cell.isMoving || !position.isFinite || abs(position - target) > Self.restartTolerance {
-                cell.lastSeekTarget = target
+            if !cell.isMoving || !position.isFinite || abs(position - seekTime.seconds) > Self.restartTolerance {
+                cell.lastSeekTarget = seekTime.seconds
                 cell.queuedSeek = nil
-                player.seek(to: TimelineEdits.roundedTime(target), toleranceBefore: .zero, toleranceAfter: .zero)
+                player.seek(to: seekTime, toleranceBefore: .zero, toleranceAfter: .zero)
             }
             player.playImmediately(atRate: rate)
             cell.playing = true
@@ -892,22 +974,38 @@ final class MultiPreviewModel: ObservableObject {
         applyAudio()
     }
 
+    private func cellShouldBeHeard(_ cell: MultiPreviewCellModel) -> Bool {
+        let muted = cell.grade.map { $0.audio.muted || $0.audio.removed } ?? true
+        let effectiveRate = cell.ownPlayback ? 1 : workspace.speed
+        return (cell.retimedCarrier == nil || effectiveRate == 1)
+            && audio.cellIsAudible(cell.url, current: workspace.selection, transportPlaysCurrent: transportPlaying,
+                                   rate: effectiveRate, mutedByEdits: muted)
+    }
+
     /// Routes audio: cells are muted unless chosen, and the current file is heard through the workspace's player
     /// while the transport plays it.
     private func applyAudio() {
         guard isActive else { return }
         let current = workspace.selection
         let audible = audio.audible(current: current)
-        let transportPlaysCurrent = transportPlaying
         for cell in cells.values {
             cell.audible = audible.contains(cell.url)
             cell.audioChosen = audio.isChosen(cell.url)
             guard cell.isVideo, let player = cell.player else { continue }
-            let muted = cell.grade.map { $0.audio.muted || $0.audio.removed } ?? true
-            let heard = audio.cellIsAudible(cell.url, current: current, transportPlaysCurrent: transportPlaysCurrent,
-                                            rate: cell.ownPlayback ? 1 : workspace.speed, mutedByEdits: muted)
-            player.isMuted = !heard
-            if heard { attachAudioEdits(cell) } else { releaseAudioEdits(cell) }
+            let heard = cellShouldBeHeard(cell)
+            if heard {
+                if cell.retimedCarrier != nil {
+                    // Never unmute a retimed carrier until its replacing audio tap is attached.
+                    let ready = cell.audioSession != nil && player.currentItem?.audioMix != nil
+                    player.isMuted = !ready
+                } else {
+                    player.isMuted = false
+                }
+                attachAudioEdits(cell)
+            } else {
+                player.isMuted = true
+                releaseAudioEdits(cell)
+            }
         }
         workspace.updatePlayerMute()
     }
@@ -919,19 +1017,30 @@ final class MultiPreviewModel: ObservableObject {
         guard let grade = cell.grade, let item = cell.player?.currentItem else { return }
         let edits = grade.audio.resolvingLoudnessTarget(
             ProductionExport.defaultLoudnessTarget(forPreset: workspace.exportTarget.rawValue))
-        guard cell.audioEdits != edits else { return }
+        if cell.audioEdits == edits {
+            if cell.retimedCarrier != nil, cell.audioSession != nil, item.audioMix != nil, cellShouldBeHeard(cell) {
+                cell.player?.isMuted = false
+            }
+            return
+        }
         cell.audioEdits = edits
         let asset = item.asset
-        let source = AudioEditing.PlaybackSource(asset)
-        let cached = edits.normalizeLoudness ? cell.loudness.flatMap { $0.matches(asset, edits: edits) ? $0 : nil } : nil
+        let carrier = cell.retimedCarrier
+        let source = carrier?.playbackSource ?? AudioEditing.PlaybackSource(asset)
+        let cached = edits.normalizeLoudness ? cell.loudness.flatMap { $0.matches(source, edits: edits) ? $0 : nil } : nil
         // RNNoise and Voice Isolation set the chain's latency, so turning one on builds a new session.
         let current = cell.audioSession
         let existing = current?.update(edits: edits, analysis: cached) == true ? current : nil
         let needsAnalysis = edits.normalizeLoudness && !edits.silencesTrack && cached == nil
-        guard existing == nil || needsAnalysis else { return }
+        if existing != nil {
+            if carrier != nil, item.audioMix != nil, cellShouldBeHeard(cell) {
+                cell.player?.isMuted = false
+            }
+            guard needsAnalysis else { return }
+        }
         cell.audioTask?.cancel()
-        cell.audioTask = Task { [weak cell, weak item] in
-            guard let cell, let item else { return }
+        cell.audioTask = Task { [weak self, weak cell, weak item] in
+            guard let self, let cell, let item else { return }
             do {
                 let session: AudioEditing.PlaybackSession
                 if let existing {
@@ -939,10 +1048,18 @@ final class MultiPreviewModel: ObservableObject {
                 } else {
                     var initial = edits
                     if needsAnalysis { initial.normalizeLoudness = false }
-                    let built = try await AudioEditing.playbackSession(for: source, edits: initial, analysis: cached)
+                    let built = if let carrier {
+                        try await carrier.replacingAudio(edits: initial, analysis: cached, startingAt: item.currentTime())
+                    } else {
+                        try await AudioEditing.playbackSession(for: source, edits: initial, analysis: cached)
+                    }
                     guard !Task.isCancelled, cell.player?.currentItem === item, cell.audioEdits == edits else { return }
-                    item.audioMix = built?.mix
+                    if carrier == nil || built != nil { item.audioMix = built?.mix }
                     cell.audioSession = built?.session
+                    if carrier != nil {
+                        // Safe to unmute once the replacing tap is installed (or when the clip has no audio tracks).
+                        cell.player?.isMuted = !self.cellShouldBeHeard(cell)
+                    }
                     guard let built else { return }
                     session = built.session
                 }
@@ -952,7 +1069,11 @@ final class MultiPreviewModel: ObservableObject {
                 cell.loudness = analysis
                 session.update(edits: edits, analysis: analysis)
             } catch {
-                // The cell keeps playing its audio as it was; the Audio tab reports the problem for its file.
+                // Keep retimed carrier muted on failure and clear cached edits so a later toggle can retry.
+                if carrier != nil, cell.player?.currentItem === item {
+                    cell.player?.isMuted = true
+                    if cell.audioEdits == edits { cell.audioEdits = nil }
+                }
             }
         }
     }

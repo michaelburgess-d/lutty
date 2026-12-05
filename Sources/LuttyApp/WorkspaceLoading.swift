@@ -259,7 +259,8 @@ extension Workspace {
         return settings.look != nil || settings.styleLayers.contains(where: { $0.enabled && $0.styleKey != nil }) ||
             settings.crop != .original || settings.cropRectangle != nil || settings.customCropRatio != nil ||
             !settings.cropVariants.isEmpty || !settings.geometry.isIdentity ||
-            settings.picture != PictureAdjustments() || !settings.retouch.isEmpty ||
+            settings.picture != PictureAdjustments() || !settings.shotGrades.isEmpty ||
+            !settings.retouch.isEmpty ||
             !settings.textOverlays.isEmpty || settings.timeline.hasEdits || !settings.audio.isNeutral
     }
 
@@ -651,6 +652,7 @@ extension Workspace {
         loadedAutoKey = nil
         if let selection { decisions[selection] = grade }
         loadTask?.cancel()
+        loadTask = nil
         resetAudioPreview()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -673,6 +675,7 @@ extension Workspace {
         videoOutput = nil
         lastPixels = nil
         lastFrameTime = nil
+        endShotPictureGesture()
         stillImage = nil
         stillSourceScale = 1
         fullResolutionStillTask?.cancel()
@@ -756,7 +759,12 @@ extension Workspace {
         let background = preparingMatroska ? jobs.start(url.lastPathComponent, kind: .media, detail: "Preparing MKV") : nil
         let task = Task { [self] in
             var outcome = "cancelled"
-            defer { profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome) }
+            defer {
+                profile?.record("media.decode.end", trace: trace, since: trace, outcome: outcome)
+                if !Task.isCancelled, self.selection == url {
+                    self.loadTask = nil
+                }
+            }
             do {
                 if preparingMatroska, timeline.hasRetimeEdits {
                     throw LuttyError.message("Retimed playback does not support MKV input.")
@@ -775,6 +783,19 @@ extension Workspace {
                 let carrier = if timeline.hasRetimeEdits {
                     try await RetimedPlaybackCarrier(original: asset, timeline: timeline)
                 } else { Optional<RetimedPlaybackCarrier>.none }
+                let snappedSegments: [TimelineSegment]
+                if let carrier {
+                    snappedSegments = carrier.snappedSegments
+                } else if timeline.hasEdits {
+                    try Task.checkCancellation()
+                    guard selection == url else { return }
+                    let frames = try await timelineLoad.value {
+                        try await VideoFrameTimeline.load(from: url)
+                    }
+                    snappedSegments = try await frames.snappedSegments(for: timeline)
+                } else {
+                    snappedSegments = timeline.segments(sourceDuration: sourceLength)
+                }
                 let item: AVPlayerItem
                 let playbackEnd: CMTime
                 var session: AudioEditing.PlaybackSession?
@@ -814,6 +835,11 @@ extension Workspace {
                 retimedCarrier = carrier
                 sourceDuration = length.isFinite ? max(0, length) : 0
                 duration = carrier?.duration.seconds ?? timeline.duration(sourceDuration: sourceDuration)
+                if Self.snappedSegmentsTimelineKey(grade.timeline) == Self.snappedSegmentsTimelineKey(timeline) {
+                    cacheSnappedShotSegments(snappedSegments, for: url, timeline: timeline)
+                } else {
+                    refreshSnappedShotSegments(for: url, timeline: grade.timeline)
+                }
                 let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelSettings)
                 item.add(output)
                 let pullDelegate = VideoOutputPullDelegate { [weak self] in
@@ -881,6 +907,7 @@ extension Workspace {
                     outcome = "failed"
                     matroskaOpenFailed = preparingMatroska
                     previewLoadFailed = true
+                    invalidateSnappedShotSegments()
                     status = error.localizedDescription
                 }
             }
@@ -892,9 +919,38 @@ extension Workspace {
                 if self?.selection == url {
                     self?.matroskaOpenFailed = true
                     self?.previewLoadFailed = true
+                    self?.invalidateSnappedShotSegments()
                     self?.status = "MKV preparation cancelled."
                 }
             }
+        }
+    }
+
+    /// Loads exact sample-snapped rational segments for non-retimed edited timelines so shot Picture
+    /// ownership never falls back to unsnapped segments or caches across mismatched source/timeline.
+    func refreshSnappedShotSegments(for source: URL, timeline: TimelineEdits) {
+        guard isVideo, selection == source, !previewLoadFailed, !timeline.hasRetimeEdits else {
+            cancelSnappedShotSegmentsLoad()
+            return
+        }
+        if !timeline.hasEdits {
+            cancelSnappedShotSegmentsLoad()
+            if Self.isShotTimelineTime(sourceDurationTime), sourceDurationTime > .zero {
+                cacheSnappedShotSegments(timeline.segments(sourceDuration: sourceDurationTime),
+                                         for: source, timeline: timeline)
+            } else {
+                invalidateSnappedShotSegments()
+            }
+            return
+        }
+        if hasSnappedShotSegments(for: source, timeline: timeline) { return }
+        startSnappedShotSegmentsLoad(for: source, timeline: timeline) { [weak self] in
+            guard let self, self.selection == source else { return nil }
+            let frames = try await self.timelineLoad.value {
+                try await VideoFrameTimeline.load(from: source)
+            }
+            guard self.selection == source else { return nil }
+            return try await frames.snappedSegments(for: timeline)
         }
     }
 
