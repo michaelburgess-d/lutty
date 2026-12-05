@@ -104,6 +104,9 @@ public enum MissingMediaResolver {
         public var moments: ClipMoments?
         public var audio: AudioEdits?
         public var rendering: String?
+        public var stabilisation: StabilisationSettings?
+        public var reelCover: ReelCover?
+        public var hasUnknownFields: Bool
 
         public init(
             input: String = InputProfile.display.rawValue,
@@ -126,7 +129,10 @@ public enum MissingMediaResolver {
             shotGrades: ShotGrades? = nil,
             moments: ClipMoments? = nil,
             audio: AudioEdits? = nil,
-            rendering: String? = nil
+            rendering: String? = nil,
+            stabilisation: StabilisationSettings? = nil,
+            reelCover: ReelCover? = nil,
+            hasUnknownFields: Bool = false
         ) {
             self.input = input
             self.look = look
@@ -149,6 +155,9 @@ public enum MissingMediaResolver {
             self.moments = moments
             self.audio = audio
             self.rendering = rendering
+            self.stabilisation = stabilisation
+            self.reelCover = reelCover
+            self.hasUnknownFields = hasUnknownFields
         }
     }
 
@@ -218,19 +227,22 @@ public enum MissingMediaResolver {
         return resolveRelocatedSample(missingPath: missingPath, in: index) == nil
     }
 
-    /// Returns `true` when a missing file's persisted edit, moments, mark, and enhance state carry no user modifications.
+    /// Returns `true` when a missing file's persisted edit, moments, mark, enhance, and post notes carry no user modifications.
     /// For `.arw` RAW samples (such as `Sony-a7IV.ARW`), both `.display` and `.cameraRaw` inputs count as default.
     public static func isUnmodifiedSampleEdit(
         path: String,
         edit: SavedEditState?,
         moments: ClipMoments? = nil,
         mark: MediaMark? = nil,
-        enhance: EnhanceRecord? = nil
+        enhance: EnhanceRecord? = nil,
+        postNotes: PostNotes? = nil
     ) -> Bool {
         if let moments, !moments.moments.isEmpty { return false }
         if let mark, mark != .unmarked { return false }
         if let enhance, !enhance.isEmpty { return false }
+        if let postNotes, !(postNotes.caption.isEmpty && postNotes.altText.isEmpty) { return false }
         guard let edit else { return true }
+        if edit.hasUnknownFields { return false }
 
         let url = URL(fileURLWithPath: path)
         let defaultInput = PreviewMedia.defaultInput(for: url, inherited: nil)
@@ -256,6 +268,8 @@ public enum MissingMediaResolver {
         if let timeline = edit.timeline, timeline.hasEdits { return false }
         if let shotGrades = edit.shotGrades, !shotGrades.isEmpty { return false }
         if let audio = edit.audio, !audio.isNeutral { return false }
+        if let stabilisation = edit.stabilisation, !stabilisation.isDefault { return false }
+        if edit.reelCover != nil { return false }
         if let legacyMoments = edit.moments, !legacyMoments.moments.isEmpty { return false }
         return true
     }

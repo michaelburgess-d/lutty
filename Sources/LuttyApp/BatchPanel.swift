@@ -371,7 +371,7 @@ struct BatchPanel: View {
         }
         if !guidedBatchExport && workspace.batchExportMode == .carousel {
             let carouselTargets = (workspace.batchCarouselUseGridOrder && workspace.hasCustomProfileGridOrder)
-                ? ProfileGridLayout.ordered(targets, customOrder: workspace.snapshot.profileGridOrder?[workspace.profileGridOrderKey])
+                ? ProfileGridLayout.ordered(targets, customOrder: workspace.libraryGlobal.profileGridOrder?[workspace.profileGridOrderKey])
                 : targets
             let previewPlan = CarouselBatchPlan.resolve(
                 sources: carouselTargets,

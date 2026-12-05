@@ -323,6 +323,31 @@ extension Workspace {
         guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         guard whenCameraTagsKnown(urls, { [weak self] in self?.runAutomation(workflow, on: urls, purpose: purpose) })
         else { return }
+        if saveEnabled {
+            let unloadedRefs = workflow.shotMatchReferencePaths
+                .map { URL(fileURLWithPath: $0).standardizedFileURL }
+                .filter { !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path)) }
+            if !unloadedRefs.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLibrarySlice(forFiles: unloadedRefs)
+                    let loadedAny = unloadedRefs.contains {
+                        self.loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path))
+                    }
+                    if loadedAny {
+                        self.runAutomation(workflow, on: urls, purpose: purpose)
+                    } else {
+                        self.runAutomationPrepared(workflow, on: urls, purpose: purpose)
+                    }
+                }
+                return
+            }
+        }
+        runAutomationPrepared(workflow, on: urls, purpose: purpose)
+    }
+
+    private func runAutomationPrepared(_ workflow: AutomationWorkflow, on urls: [URL], purpose: AutomationRunPurpose) {
+        guard !urls.isEmpty, !automation.running, automation.canEdit else { return }
         let usesMoments = workflow.hasMomentSteps
         let usesEnhance = workflow.steps.contains { $0.enhance != nil }
         let checkSourceRevisions = (usesMoments || usesEnhance || workflow.hasRetouchSteps) && purpose == .apply
@@ -334,7 +359,8 @@ extension Workspace {
         var savedRefGrades: [URL: Grade] = [:]
         for path in workflow.shotMatchReferencePaths {
             let refURL = URL(fileURLWithPath: path).standardizedFileURL
-            if refURL == selection || decisions[refURL] != nil || snapshot.edits[refURL.path] != nil || media.contains(refURL) {
+            let refKey = LibraryPathKey.normalizedFilePath(refURL.path)
+            if refURL == selection || decisions[refURL] != nil || librarySlice.edits[refKey] != nil || media.contains(refURL) {
                 savedRefGrades[refURL] = resolvedGrade(for: refURL)
             }
         }

@@ -83,7 +83,7 @@ final class PhotosWorkspace: ObservableObject {
             }
 
             if let workspace, let first = files.first {
-                workspace.add(files, preservingOrder: true)
+                await workspace.addAndWait(files, preservingOrder: true)
                 // From Batch, imported files join the selection and the current file stays.
                 if selectsImported { workspace.batchSelection.formUnion(files) }
                 if workspace.page == startPage && !selectsImported { workspace.select(first) }

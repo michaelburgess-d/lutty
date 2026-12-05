@@ -1274,9 +1274,23 @@ final class Workspace: ObservableObject {
     var styleFileObservation: NSObjectProtocol?
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
-    var snapshot = LibrarySnapshot()
+    var sampleMissingFiles: [URL] = []
+    struct PendingBookmarkCapture {
+        let id: UUID
+        let task: Task<Void, Never>
+        var updateEdit: Bool
+        var updateMoments: Bool
+    }
+    var libraryGlobal = LibraryGlobalState()
+    var librarySlice = LibraryFolderSlice()
+    var pendingLibraryMutations = LibraryMutationBatch()
+    var inFlightLibraryMutations: LibraryMutationBatch? = nil
+    var loadedLibraryFiles: Set<String> = []
+    var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:]
+    var activeSamplesDirectory: URL? = nil
+    var missingReconcileTask: Task<Void, Never>? = nil
+    @Published var checkingMissingFiles = false
     @Published var libraryMarksLoaded = false
-    var pendingLegacyMarksMigrationCleanup = false
     var writeLibraryTask: Task<Void, Never>?
     var flushingLibrary = false
     var libraryRevision = 0
@@ -1325,9 +1339,9 @@ final class Workspace: ObservableObject {
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
             self.persistPlaceNames(dictionary)
         }
-        workflow.onMarksChanged = { [weak self] marks in
+        workflow.onMarkDeltasChanged = { [weak self] changes in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
-            self.persistMarks(marks)
+            self.persistMarkChanges(changes)
         }
         workflow.onMarkVisibilityChanged = { [weak self] in
             guard let self else { return }
@@ -1403,7 +1417,7 @@ final class Workspace: ObservableObject {
 
     // MARK: Enhance storage (WorkspaceEnhance.swift)
     /// Session-only results per file, read by the Enhance control's chips. Never saved. Saved Frame and Audio opt-outs
-    /// live in `snapshot.enhanceByFile`; this revision redraws the bar when one changes without an edit.
+    /// live in `librarySlice.enhanceByFile`; this revision redraws the bar when one changes without an edit.
     var enhanceReceipts: [URL: EnhanceReceipt] {
         get { enhanceStore.receipts }
         set { enhanceStore.receipts = newValue }

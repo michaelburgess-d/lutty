@@ -595,8 +595,9 @@ struct GenerationPanel: View {
         if !media.isEmpty {
             LuttyIconButton(title: "Edit Media", systemImage: "square.and.pencil",
                             detail: "Add the generated files to Media.", showsTitle: showsTitles) {
-                workspace.add(media)
-                if let first = media.first { workspace.select(first) }
+                workspace.add(media) {
+                    if let first = media.first { workspace.select(first) }
+                }
                 workspace.page = .media
             }
         }

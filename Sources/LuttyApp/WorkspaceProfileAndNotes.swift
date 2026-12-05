@@ -10,17 +10,17 @@ extension Workspace {
     // MARK: Profile Grid (Plan 86)
 
     var profileGridOrderKey: String {
-        currentFolder?.standardizedFileURL.path ?? "__session__"
+        currentFolder.map { LibraryPathKey.normalizedFolderPath($0.path) } ?? "__session__"
     }
 
     var hasCustomProfileGridOrder: Bool {
-        !(snapshot.profileGridOrder?[profileGridOrderKey]?.isEmpty ?? true)
+        !(libraryGlobal.profileGridOrder?[profileGridOrderKey]?.isEmpty ?? true)
     }
 
     /// Selected files ordered for Profile Grid preview, applying any custom folder drag order over library order.
     var profileGridFiles: [URL] {
         _ = profileGridOrderRevision
-        return ProfileGridLayout.ordered(multiPreviewFiles, customOrder: snapshot.profileGridOrder?[profileGridOrderKey])
+        return ProfileGridLayout.ordered(multiPreviewFiles, customOrder: libraryGlobal.profileGridOrder?[profileGridOrderKey])
     }
 
     func setMultiStyle(_ style: MultiPreviewStyle) {
@@ -49,26 +49,28 @@ extension Workspace {
         let current = profileGridFiles
         let reordered = ProfileGridLayout.move(current, from: source, to: destination)
         guard reordered != current else { return }
-        var orders = snapshot.profileGridOrder ?? [:]
-        orders[profileGridOrderKey] = reordered.map { $0.standardizedFileURL.path }
-        snapshot.profileGridOrder = orders
+        var orders = libraryGlobal.profileGridOrder ?? [:]
+        orders[profileGridOrderKey] = reordered.map { LibraryPathKey.normalizedFilePath($0.path) }
+        libraryGlobal.profileGridOrder = orders
+        pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
         profileGridOrderRevision += 1
         scheduleLibraryWrite()
     }
 
     func resetProfileGridOrder() {
-        guard var orders = snapshot.profileGridOrder, orders.removeValue(forKey: profileGridOrderKey) != nil else {
+        guard var orders = libraryGlobal.profileGridOrder, orders.removeValue(forKey: profileGridOrderKey) != nil else {
             return
         }
-        snapshot.profileGridOrder = orders.isEmpty ? nil : orders
+        libraryGlobal.profileGridOrder = orders.isEmpty ? nil : orders
+        pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
         profileGridOrderRevision += 1
         scheduleLibraryWrite()
     }
 
     func relinkProfileGridOrder(from missing: URL, to replacement: URL) {
-        let oldKey = missing.standardizedFileURL.path
-        let newKey = replacement.standardizedFileURL.path
-        guard var orders = snapshot.profileGridOrder else { return }
+        let oldKey = LibraryPathKey.normalizedFilePath(missing.path)
+        let newKey = LibraryPathKey.normalizedFilePath(replacement.path)
+        guard oldKey != newKey, var orders = libraryGlobal.profileGridOrder else { return }
         var updated = false
         for (folderKey, list) in orders {
             var replaced = false
@@ -76,10 +78,10 @@ extension Workspace {
             var nextList: [String] = []
             nextList.reserveCapacity(list.count)
             for raw in list {
-                let normalized = URL(fileURLWithPath: raw).standardizedFileURL.path
+                let normalized = LibraryPathKey.normalizedFilePath(raw)
                 let mapped = normalized == oldKey ? newKey : raw
                 if normalized == oldKey { replaced = true }
-                let dedupKey = URL(fileURLWithPath: mapped).standardizedFileURL.path
+                let dedupKey = LibraryPathKey.normalizedFilePath(mapped)
                 if seen.insert(dedupKey).inserted {
                     nextList.append(mapped)
                 }
@@ -90,8 +92,10 @@ extension Workspace {
             }
         }
         guard updated else { return }
-        snapshot.profileGridOrder = orders
+        libraryGlobal.profileGridOrder = orders
+        pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
         profileGridOrderRevision += 1
+        scheduleLibraryWrite()
     }
 
     // MARK: Reel Cover (Plan 86)
@@ -213,7 +217,8 @@ extension Workspace {
 
     func postNotes(for file: URL) -> PostNotes {
         _ = postNotesRevision
-        return snapshot.postNotes?[file.standardizedFileURL.path] ?? PostNotes()
+        let key = LibraryPathKey.normalizedFilePath(file.path)
+        return librarySlice.postNotes[key] ?? PostNotes()
     }
 
     var currentPostNotes: PostNotes {
@@ -242,25 +247,31 @@ extension Workspace {
     }
 
     func relinkPostNotes(from missing: URL, to replacement: URL) {
-        let oldKey = missing.standardizedFileURL.path
-        let newKey = replacement.standardizedFileURL.path
-        guard var notes = snapshot.postNotes, let existing = notes.removeValue(forKey: oldKey) else { return }
-        if notes[newKey] == nil {
-            notes[newKey] = existing
+        let sourceKey = LibraryPathKey.normalizedFilePath(missing.path)
+        let destKey = LibraryPathKey.normalizedFilePath(replacement.path)
+        guard sourceKey != destKey else { return }
+        if let existing = librarySlice.postNotes.removeValue(forKey: sourceKey) {
+            if librarySlice.postNotes[destKey] == nil {
+                librarySlice.postNotes[destKey] = existing
+                pendingLibraryMutations.setPostNotes(existing, forFilePath: destKey)
+            }
+            pendingLibraryMutations.setPostNotes(PostNotes(), forFilePath: sourceKey)
+            loadedLibraryFiles.insert(destKey)
+            postNotesRevision += 1
+        } else {
+            pendingLibraryMutations.removePostNotes(forFilePath: sourceKey)
         }
-        snapshot.postNotes = notes.isEmpty ? nil : notes
-        postNotesRevision += 1
     }
 
     private func persistPostNotes(_ notes: PostNotes, for file: URL, scheduleWrite: Bool = true) {
-        let key = file.standardizedFileURL.path
-        var table = snapshot.postNotes ?? [:]
+        let key = LibraryPathKey.normalizedFilePath(file.path)
         if notes.caption.isEmpty && notes.altText.isEmpty {
-            table.removeValue(forKey: key)
+            librarySlice.postNotes.removeValue(forKey: key)
         } else {
-            table[key] = notes
+            librarySlice.postNotes[key] = notes
         }
-        snapshot.postNotes = table.isEmpty ? nil : table
+        pendingLibraryMutations.setPostNotes(notes, forFilePath: key)
+        loadedLibraryFiles.insert(key)
         postNotesRevision += 1
         if scheduleWrite { scheduleLibraryWrite() }
     }
