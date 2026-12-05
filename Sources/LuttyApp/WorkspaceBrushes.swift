@@ -233,7 +233,9 @@ extension Workspace {
             )
             customStyles.append(style)
         }
-        snapshot.customStyles = customStyles.isEmpty ? nil : customStyles
+        let persistedStyles: [CustomAdjustmentStyle]? = customStyles.isEmpty ? nil : customStyles
+        libraryGlobal.customStyles = persistedStyles
+        pendingLibraryMutations.customStyles = .some(persistedStyles)
         scheduleLibraryWrite()
         status = "Saved custom style “\(validName)” to Style Library."
     }
@@ -291,7 +293,9 @@ extension Workspace {
         }
         customStyles[index].name = validName
         customStyles[index].updatedAt = Date()
-        snapshot.customStyles = customStyles.isEmpty ? nil : customStyles
+        let persistedStyles: [CustomAdjustmentStyle]? = customStyles.isEmpty ? nil : customStyles
+        libraryGlobal.customStyles = persistedStyles
+        pendingLibraryMutations.customStyles = .some(persistedStyles)
         scheduleLibraryWrite()
         status = "Renamed custom style to “\(validName)”."
     }
@@ -300,7 +304,9 @@ extension Workspace {
     func deleteCustomAdjustmentStyle(_ id: UUID) {
         guard let index = customStyles.firstIndex(where: { $0.id == id }) else { return }
         let removed = customStyles.remove(at: index)
-        snapshot.customStyles = customStyles.isEmpty ? nil : customStyles
+        let persistedStyles: [CustomAdjustmentStyle]? = customStyles.isEmpty ? nil : customStyles
+        libraryGlobal.customStyles = persistedStyles
+        pendingLibraryMutations.customStyles = .some(persistedStyles)
         scheduleLibraryWrite()
         status = "Deleted custom style “\(removed.name)” from Style Library."
     }

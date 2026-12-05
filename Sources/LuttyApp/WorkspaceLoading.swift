@@ -143,8 +143,13 @@ extension Workspace {
     }
 
     func openExample(_ url: URL) {
-        if !media.contains(url) { add([url]) }
-        select(url)
+        if !media.contains(url) {
+            add([url], completion: { [weak self] in
+                self?.select(url)
+            })
+        } else {
+            select(url)
+        }
     }
 
     func openFolder() {
@@ -156,6 +161,8 @@ extension Workspace {
 
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
         folderScan?.cancel()
+        missingReconcileTask?.cancel()
+        missingReconcileTask = nil
         // A run for the previous scan never commits; the new scan's completion checks the folder again.
         cancelFolderEnhance()
         cancelFolderAnalyze(stopWatcher: true)
@@ -187,15 +194,35 @@ extension Workspace {
             do {
                 let found = try await scan.value
                 guard let self, self.folderScanRequest == revision else { return }
+                let preparedSlice: PreparedFolderLibrarySlice?
+                if self.saveEnabled {
+                    let foundMedia = found.urls.filter { GradeEngine.isStill($0) || GradeEngine.isVideo($0) }
+                    preparedSlice = await self.fetchLibrarySlice(
+                        forFolder: folder,
+                        recursive: recursive,
+                        foundMedia: foundMedia,
+                        revision: revision
+                    )
+                    guard self.folderScanRequest == revision else { return }
+                } else {
+                    preparedSlice = nil
+                }
                 self.addFiles(found.urls, replaceMedia: true, preservingOrder: true, mediaDates: found.dates,
                               isCurrent: { [weak self] in self?.folderScanRequest == revision },
                               prepareMedia: { [self] in
+                    if let preparedSlice {
+                        installPreparedFolderLibrarySlice(preparedSlice)
+                    } else {
+                        missingFiles = sampleMissingFiles
+                    }
                     currentFolder = folder
                     recentFolders.removeAll { $0 == folder }
                     recentFolders.insert(folder, at: 0)
                     recentFolders = Array(recentFolders.prefix(LuttySettings.shared.recentFoldersLimit))
-                    if snapshot.recentFolders != recentFolders.map(\.path) {
-                        snapshot.recentFolders = recentFolders.map(\.path)
+                    let normalizedRecents = recentFolders.map { LibraryPathKey.normalizedFolderPath($0.path) }
+                    if libraryGlobal.recentFolders != normalizedRecents {
+                        libraryGlobal.recentFolders = normalizedRecents
+                        pendingLibraryMutations.recentFolders = normalizedRecents
                         scheduleLibraryWrite()
                     }
                     mediaDates = [:]
@@ -209,6 +236,14 @@ extension Workspace {
                     scheduleFolderEnhance()
                     scheduleFolderAnalyze()
                     updateFolderWatcher()
+                    if saveEnabled {
+                        scheduleFolderMissingReconciliation(
+                            in: folder,
+                            recursive: recursive,
+                            presentFiles: Set(media),
+                            revision: revision
+                        )
+                    }
                     completion?()
                 })
             } catch {
@@ -411,13 +446,15 @@ extension Workspace {
         let files = panel.urls.filter(MediaFiles.isMedia)
         guard !files.isEmpty else { return }
         page = .media
-        add(files)
-        select(files[0].standardizedFileURL)
+        let firstFile = files[0].standardizedFileURL
+        add(files, completion: { [weak self] in
+            self?.select(firstFile)
+        })
     }
 
-    func addAndWait(_ urls: [URL], styleOnly: Bool = false) async {
+    func addAndWait(_ urls: [URL], styleOnly: Bool = false, preservingOrder: Bool = false) async {
         await withCheckedContinuation { continuation in
-            add(urls, styleOnly: styleOnly, completion: { continuation.resume() })
+            add(urls, styleOnly: styleOnly, preservingOrder: preservingOrder, completion: { continuation.resume() })
         }
     }
 
@@ -457,6 +494,12 @@ extension Workspace {
             Cube.supportedExtensions.contains($0.pathExtension.lowercased()) &&
                 ($0.pathExtension.lowercased() != "png" || styleOnly)
         }
+        let unloadedMedia: [URL] = (!styleOnly && !replaceMedia && saveEnabled)
+            ? ordered.filter {
+                (GradeEngine.isStill($0) || GradeEngine.isVideo($0))
+                    && !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path))
+            }
+            : []
         func finish(_ parsed: [StyleImportOutcome]) {
             guard isCurrent?() != false else { return }
             prepareMedia?()
@@ -466,15 +509,18 @@ extension Workspace {
         }
 
         let previousImport = styleImportTask
-        let followsStyleImport = previousImport != nil && (!styles.isEmpty || completion != nil)
-        guard followsStyleImport || styles.contains(where: { !importedLooks.contains($0) }) else {
+        let followsStyleImport = previousImport != nil && (!styles.isEmpty || !unloadedMedia.isEmpty || completion != nil)
+        guard followsStyleImport || !unloadedMedia.isEmpty || styles.contains(where: { !importedLooks.contains($0) }) else {
             finish([])
             return
         }
-        // Preserve request order while the file parsing runs away from the main actor.
+        // Preserve request order while file parsing and library slice loads run away from the main actor.
         pendingStyleImports += 1
         styleImportTask = Task {
             await previousImport?.value
+            if !unloadedMedia.isEmpty, isCurrent?() != false {
+                await loadLibrarySlice(forFiles: unloadedMedia)
+            }
             var knownStyles = importedLooks
             let library = Array(knownStyles) + ordered
             var parsed: [StyleImportOutcome] = []
@@ -531,13 +577,15 @@ extension Workspace {
             } else {
                 mediaDates[file] = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             }
-            if saveEnabled, snapshot.inheritedDefaults?[file.path] == nil {
-                var inherited = currentFolder.flatMap { snapshot.defaults[$0.path] }
-                    ?? LibrarySnapshot.FolderSettings()
+            let fileKey = LibraryPathKey.normalizedFilePath(file.path)
+            if saveEnabled, librarySlice.inheritedDefaults[fileKey] == nil {
+                var inherited = currentFolder.flatMap {
+                    libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath($0.path)]
+                } ?? LibrarySnapshot.FolderSettings()
                 inherited.enhance = nil // A folder setting, not a per-file default.
                 inherited.analyzeOnOpen = nil // A folder setting, not a per-file default.
-                if snapshot.inheritedDefaults == nil { snapshot.inheritedDefaults = [:] }
-                snapshot.inheritedDefaults?[file.path] = inherited
+                librarySlice.inheritedDefaults[fileKey] = inherited
+                pendingLibraryMutations.setInheritedDefaults(inherited, forFilePath: fileKey)
                 changed = true
             }
         }
@@ -547,15 +595,21 @@ extension Workspace {
         if replaceMedia || selection == nil {
             select(media.first)
         }
-        var knownPaths = Set(snapshot.styles.map { URL(fileURLWithPath: $0).standardizedFileURL })
+        var knownPaths = Set(libraryGlobal.styles.map { LibraryPathKey.normalizedFilePath($0) })
+        var stylesChanged = false
         for style in styles where !style.path.contains("/Contents/Resources/Samples/") {
-            if knownPaths.insert(style).inserted {
-                snapshot.styles.append(style.path)
+            let styleKey = LibraryPathKey.normalizedFilePath(style.path)
+            if knownPaths.insert(styleKey).inserted {
+                libraryGlobal.styles.append(styleKey)
+                stylesChanged = true
                 changed = true
             }
         }
+        if stylesChanged {
+            libraryGlobal.styles.sort()
+            pendingLibraryMutations.styles = libraryGlobal.styles
+        }
         if changed {
-            snapshot.styles.sort()
             scheduleLibraryWrite()
         }
         // Files added to the open folder outside a scan. A scan checks the folder from its own completion.
@@ -1070,7 +1124,8 @@ extension Workspace {
         // The clip may have been selected before or after library ingest read its tag, so its opening grade is
         // either default. Leave a grade the user has already changed while the clip was loading.
         let untagged = PreviewMedia.defaultInput(for: url, inherited: inheritedInput(for: url), detected: .some(nil))
-        if selection == url, decisions[url] == nil, snapshot.edits[url.path] == nil,
+        if selection == url, decisions[url] == nil,
+           librarySlice.edits[LibraryPathKey.normalizedFilePath(url.path)] == nil,
            grade.input == previous || grade.input == untagged,
            detectedInput != grade.input {
             switchingMedia = true

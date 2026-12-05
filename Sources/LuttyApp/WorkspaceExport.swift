@@ -170,7 +170,7 @@ extension Workspace {
         }
         if !guided && batchExportMode == .carousel {
             let ordered = (batchCarouselUseGridOrder && hasCustomProfileGridOrder)
-                ? ProfileGridLayout.ordered(sources, customOrder: snapshot.profileGridOrder?[profileGridOrderKey])
+                ? ProfileGridLayout.ordered(sources, customOrder: libraryGlobal.profileGridOrder?[profileGridOrderKey])
                 : sources
             _ = enqueueBatchCarousel(ordered)
             return

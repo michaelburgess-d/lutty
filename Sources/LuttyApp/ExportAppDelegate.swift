@@ -1,4 +1,5 @@
 import AppKit
+import LuttyCore
 
 @MainActor
 final class ExportAppDelegate: NSObject, NSApplicationDelegate {
@@ -57,7 +58,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         }
         guard workspace.hasPendingExports else {
             let hasActiveModels = workspace.modelsLoaded && workspace.models.hasActiveDownloads
-            guard workspace.hasDirtyLibrary || hasActiveModels else { return .terminateNow }
+            guard workspace.hasDirtyLibrary || hasActiveModels || workspace.saveEnabled else { return .terminateNow }
             deciding = true
             Task { @MainActor in
                 await finishQuit(sender, workspace: workspace)
@@ -110,6 +111,9 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
                 sender.reply(toApplicationShouldTerminate: false)
                 return
             }
+        }
+        if workspace.saveEnabled {
+            await LibraryStore.shared.checkpointAndClose()
         }
         deciding = false
         sender.reply(toApplicationShouldTerminate: true)

@@ -4,51 +4,60 @@ import LuttyCore
 /// Pick/Reject mark persistence, legacy UserDefaults migration, relinking, and undoable mark transactions (plan 51).
 @MainActor
 extension Workspace {
-    /// Loads marks from `snapshot.marks`, running a one-time migration from legacy `WorkflowStore`
-    /// `UserDefaults` marks when the library snapshot has not persisted marks yet. Returns true when
-    /// `snapshot` changed and must be saved to `library.sqlite`.
-    func loadLibraryMarks() -> Bool {
-        let pending = (snapshot.pendingMarkRelinks ?? []).map {
-            MediaMarkTable.PendingRelink(source: $0.source, destination: $0.destination, mark: $0.mark)
-        }
-        let result = MediaMarkTable.loadAndMigrate(
-            libraryMarks: snapshot.marks,
-            legacyMarks: workflow.legacyMarksForMigration,
-            legacyAlreadyMigrated: workflow.legacyMarksAlreadyMigrated,
-            pendingRelinks: pending
-        )
-        workflow.replaceMarks(result.table.persistedMarks)
-        if result.libraryChanged {
-            snapshot.marks = result.table.persistedMarks
-            snapshot.pendingMarkRelinks = nil
-            if result.shouldClearLegacyStore {
-                pendingLegacyMarksMigrationCleanup = true
+    /// Runs a one-time migration from legacy `WorkflowStore` `UserDefaults` marks and any pending
+    /// pre-migration relinks directly into `LibraryStore` v2. Clears the legacy store only after
+    /// SQLite commits successfully; leaves it intact on error.
+    func migrateLegacyMarksIfNeeded(pendingRelinks: [LibrarySnapshot.MarkRelink]?) async {
+        let legacyMarks = workflow.legacyMarksForMigration
+        let legacyMigrated = workflow.legacyMarksAlreadyMigrated
+        let hasLegacyEntries = !(legacyMarks?.isEmpty ?? true)
+        let hasPendingRelinks = !(pendingRelinks?.isEmpty ?? true)
+        if !hasLegacyEntries && !hasPendingRelinks {
+            if !legacyMigrated {
+                workflow.completeLegacyMarksMigration()
             }
-        } else if result.shouldClearLegacyStore {
+            return
+        }
+        guard let result = try? await LibraryStore.shared.migrateLegacyMarks(
+            legacyMarks,
+            legacyAlreadyMigrated: legacyMigrated,
+            pendingRelinks: pendingRelinks
+        ) else { return }
+        libraryGlobal.pendingMarkRelinks = nil
+        if result.shouldClearLegacyStore {
             workflow.completeLegacyMarksMigration()
         }
-        return result.libraryChanged
     }
 
-    /// Clears legacy `UserDefaults` marks after `library.sqlite` commits the migrated snapshot.
-    func finishPendingLegacyMarksCleanupIfNeeded() {
-        guard pendingLegacyMarksMigrationCleanup else { return }
-        pendingLegacyMarksMigrationCleanup = false
-        workflow.completeLegacyMarksMigration()
-    }
-
-    /// Mirrors live mark updates from `WorkflowStore` into `LibrarySnapshot` and schedules a library write.
-    func persistMarks(_ dictionary: [String: MediaMark]?) {
-        let normalized = dictionary.flatMap { $0.isEmpty ? nil : $0 }
-        guard snapshot.marks != normalized else { return }
-        snapshot.marks = normalized
+    /// Mirrors per-delta live mark updates from `WorkflowStore` into the active slice and dirty mutation batch.
+    func persistMarkChanges(_ changes: [URL: MediaMark]) {
+        guard !changes.isEmpty else { return }
+        for (url, mark) in changes {
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            librarySlice.marks[key] = mark == .unmarked ? nil : mark
+            pendingLibraryMutations.setMark(mark, forFilePath: key)
+        }
         scheduleLibraryWrite()
     }
 
-    /// Moves a file's mark during relink in both `WorkflowStore` and `LibrarySnapshot`.
+    /// Moves a file's mark during relink in `WorkflowStore`, the active slice, and the dirty mutation batch.
     func relinkMark(from missing: URL, to replacement: URL) {
+        let sourceKey = LibraryPathKey.normalizedFilePath(missing.path)
+        let destKey = LibraryPathKey.normalizedFilePath(replacement.path)
+        guard sourceKey != destKey else { return }
         if workflow.relinkMark(from: missing, to: replacement) {
-            snapshot.marks = workflow.persistedMarks
+            let mark = workflow.mark(for: replacement)
+            librarySlice.marks.removeValue(forKey: sourceKey)
+            librarySlice.marks[destKey] = mark == .unmarked ? nil : mark
+            pendingLibraryMutations.setMark(.unmarked, forFilePath: sourceKey)
+            pendingLibraryMutations.setMark(mark, forFilePath: destKey)
+        } else if let mark = librarySlice.marks.removeValue(forKey: sourceKey),
+                  mark != .unmarked,
+                  librarySlice.marks[destKey] == nil {
+            librarySlice.marks[destKey] = mark
+            pendingLibraryMutations.setMark(.unmarked, forFilePath: sourceKey)
+            pendingLibraryMutations.setMark(mark, forFilePath: destKey)
+            workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         }
     }
 

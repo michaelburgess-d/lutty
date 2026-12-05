@@ -115,7 +115,7 @@ Copy and Paste Edits, the command palette, One-Press Enhance, Personal Auto and 
 
 Explicit HLG input now works in the shared ingest and delivery path. [Open issues](../OPEN_ISSUES.md) records the remaining HLG checks for Unify and display hardware.
 
-Share… and Tokens in text are implemented (remaining live GUI checks are tracked in [Open issues](../OPEN_ISSUES.md)); Export Sets and Analyse on Open stay in the [next workflow additions](../NEXT-FEATURES.md#next-workflow-additions). Fit Music to Length stays with Unify.
+Share…, Tokens in text, Export Sets, Analyse on Open, and normalized `LibraryStore` v2 WAL are implemented (remaining live GUI checks are tracked in [Open issues](../OPEN_ISSUES.md)). Fit Music to Length stays with Unify.
 
 ## The Record tab
 

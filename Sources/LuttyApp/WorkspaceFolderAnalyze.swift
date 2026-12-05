@@ -21,16 +21,18 @@ extension Workspace {
     /// Whether the open folder has Analyse on Open switched on. Off when the library cannot be saved.
     var folderAnalyzeSetting: Bool {
         guard saveEnabled, let currentFolder else { return false }
-        return snapshot.defaults[currentFolder.path]?.analyzeOnOpen == true
+        return libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath(currentFolder.path)]?.analyzeOnOpen == true
     }
 
     /// Switches Analyse on Open for the open folder. A folder preference saved with the library, never an edit.
     func setFolderAnalyze(_ enabled: Bool) {
         guard saveEnabled, let currentFolder else { return }
-        var settings = snapshot.defaults[currentFolder.path] ?? .init()
+        let folderKey = LibraryPathKey.normalizedFolderPath(currentFolder.path)
+        var settings = libraryGlobal.defaults[folderKey] ?? .init()
         guard (settings.analyzeOnOpen == true) != enabled else { return }
         settings.analyzeOnOpen = enabled ? true : nil
-        snapshot.defaults[currentFolder.path] = settings
+        libraryGlobal.defaults[folderKey] = settings
+        pendingLibraryMutations.setFolderDefaults(settings, forFolderPath: folderKey)
         scheduleLibraryWrite()
         folderAnalyzeEnabled = enabled
         if enabled {

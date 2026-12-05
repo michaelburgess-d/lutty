@@ -10,14 +10,17 @@ extension Workspace {
     /// The explicit input an unedited file inherits from its folder default, exactly as `resolvedGrade` reads it.
     /// An inherited Display is explicit too, and wins over the camera tag.
     func inheritedInput(for file: URL) -> InputProfile? {
-        let defaults = snapshot.inheritedDefaults?[file.path] ?? currentFolder.flatMap { snapshot.defaults[$0.path] }
+        let fileKey = LibraryPathKey.normalizedFilePath(file.path)
+        let defaults = librarySlice.inheritedDefaults[fileKey]
+            ?? currentFolder.flatMap { libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath($0.path)] }
         return defaults?.input.flatMap(InputProfile.init(rawValue:))
     }
 
     /// True when the file's input comes from its default: a video with no grade decision, no saved edit and no
     /// explicit inherited input. Saved decisions and folder overrides never change when a tag is read.
     func inputFollowsCameraTag(_ file: URL) -> Bool {
-        GradeEngine.isVideo(file) && decisions[file] == nil && snapshot.edits[file.path] == nil
+        let fileKey = LibraryPathKey.normalizedFilePath(file.path)
+        return GradeEngine.isVideo(file) && decisions[file] == nil && librarySlice.edits[fileKey] == nil
             && inheritedInput(for: file) == nil
     }
 

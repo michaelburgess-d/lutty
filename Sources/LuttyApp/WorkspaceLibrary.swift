@@ -7,14 +7,39 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Saved edits: the library snapshot, per-file grades, folder defaults and relinking.
+/// Saved edits: normalized folder-scoped library state, dirty-row persistence, folder defaults, and relinking.
 @MainActor
 extension Workspace {
+    struct PreparedFolderLibrarySlice: Sendable {
+        let folderPath: String
+        let recursive: Bool
+        let extraPaths: Set<String>
+        let foundMediaPaths: Set<String>
+        let rawSlice: LibraryFolderSlice
+    }
+
+    var effectivePendingLibraryMutations: LibraryMutationBatch {
+        guard var combined = inFlightLibraryMutations else { return pendingLibraryMutations }
+        combined.merge(pendingLibraryMutations)
+        return combined
+    }
+
+    private struct MissingReconciliationPlan: Sendable {
+        let orderedPaths: [String]
+        let resolutions: [String: MissingMediaResolver.Resolution]
+        let unmodifiedPaths: Set<String>
+        let targetPresence: [String: LibraryFileRecordPresence]
+        let targetBookmarks: [String: Data]
+        let missingSlice: LibraryFolderSlice
+        let skippedUnmountedCount: Int
+    }
+
     @discardableResult
     func loadLibrary(samplesDirectory: URL? = nil) async -> Bool {
-        let loaded: LibrarySnapshot
+        activeSamplesDirectory = samplesDirectory
+        let global: LibraryGlobalState
         do {
-            loaded = try await LibraryStore.shared.load()
+            global = try await LibraryStore.shared.loadGlobalState()
         } catch {
             saveEnabled = false
             libraryMarksLoaded = true
@@ -22,87 +47,591 @@ extension Workspace {
                 + error.localizedDescription
             return false
         }
-        snapshot = loaded
-        customStyles = loaded.customStyles ?? []
-        placeNames.load(from: loaded.placeNames)
+
+        let previousGridOrder = libraryGlobal.profileGridOrder
+        libraryGlobal = global
+        if previousGridOrder != global.profileGridOrder {
+            profileGridOrderRevision += 1
+        }
+        customStyles = global.customStyles ?? []
+        placeNames.load(from: global.placeNames)
+        recentFolders = Array(
+            global.recentFolders
+                .prefix(LuttySettings.shared.recentFoldersLimit)
+                .map { URL(fileURLWithPath: $0).standardizedFileURL }
+        )
+
+        await migrateLegacyMarksIfNeeded(pendingRelinks: global.pendingMarkRelinks)
+
+        if let projects = global.compositeProjects, !projects.isEmpty {
+            let compositeURLs = compositeSourceURLs(from: projects)
+            if !compositeURLs.isEmpty {
+                await loadLibrarySlice(forFiles: compositeURLs)
+            }
+        }
         restoreCompositeProjectsFromLibrary()
-        var changed = loadLibraryMarks()
-        recentFolders = Array(loaded.recentFolders.prefix(LuttySettings.shared.recentFoldersLimit).map { URL(fileURLWithPath: $0) })
-        let migratedMarks = snapshot.marks
-        let (orderedPaths, resolutions, unmodifiedPaths) = await Task.detached(priority: .utility) {
-            let momentPaths = loaded.momentsByFile.map { Array($0.keys) } ?? []
-            let paths = Set(loaded.edits.keys).union(momentPaths)
+
+        let sampleOutcome = await reconcileSampleMissingFiles(samplesDirectory: samplesDirectory)
+
+        let rawStylePaths = global.styles
+        let mountableStyles = await Task.detached(priority: .utility) {
+            rawStylePaths
+                .map { URL(fileURLWithPath: $0).standardizedFileURL }
+                .filter { !VolumeSpace.isUnmountedVolumePath($0) }
+        }.value
+        await addAndWait(mountableStyles, styleOnly: true)
+
+        saveEnabled = true
+        libraryMarksLoaded = true
+        if sampleOutcome.changed || !effectivePendingLibraryMutations.isEmpty {
+            scheduleLibraryWrite()
+        }
+        if let collision = sampleOutcome.collision {
+            status = collision
+        }
+        return true
+    }
+
+    // MARK: - Folder- & File-Scoped Slice Loading
+
+    /// Fetches per-file library state for the opened folder (plus examples, composite sources, unresolved sample
+    /// missing entries, and `editHistory` media URLs) without mutating `librarySlice` or `workflow` until installed.
+    func fetchLibrarySlice(
+        forFolder folder: URL,
+        recursive: Bool,
+        foundMedia: [URL] = [],
+        revision: Int
+    ) async -> PreparedFolderLibrarySlice? {
+        guard libraryRecoveryMessage == nil else { return nil }
+        let folderPath = LibraryPathKey.normalizedFolderPath(folder.path)
+        var extraPathsSet: Set<String> = []
+        for url in examples {
+            extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
+        }
+        for url in activeCompositeSourceURLs() {
+            extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
+        }
+        for url in sampleMissingFiles {
+            extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
+        }
+        for entry in editHistory.entries {
+            for url in entry.media {
+                extraPathsSet.insert(LibraryPathKey.normalizedFilePath(url.path))
+            }
+        }
+        let extraPaths = extraPathsSet.sorted()
+        let foundMediaPaths = Set(foundMedia.map { LibraryPathKey.normalizedFilePath($0.path) })
+
+        do {
+            var slice = try await LibraryStore.shared.loadFolder(folderPath, recursive: recursive)
+            if !extraPaths.isEmpty {
+                let extraSlice = try await LibraryStore.shared.loadFiles(extraPaths)
+                slice.merge(extraSlice)
+            }
+            guard folderScanRequest == revision else { return nil }
+            return PreparedFolderLibrarySlice(
+                folderPath: folderPath,
+                recursive: recursive,
+                extraPaths: extraPathsSet,
+                foundMediaPaths: foundMediaPaths,
+                rawSlice: slice
+            )
+        } catch {
+            // Keep the current in-memory slice if SQLite read fails.
+            return nil
+        }
+    }
+
+    /// Installs a previously fetched folder slice atomically at the moment the folder's media switches,
+    /// re-applying `effectivePendingLibraryMutations` and resetting non-sample missing files.
+    func installPreparedFolderLibrarySlice(_ prepared: PreparedFolderLibrarySlice) {
+        let folderPath = prepared.folderPath
+        let recursive = prepared.recursive
+        var extraPaths = prepared.extraPaths
+        for entry in editHistory.entries {
+            for url in entry.media {
+                extraPaths.insert(LibraryPathKey.normalizedFilePath(url.path))
+            }
+        }
+        let effective = effectivePendingLibraryMutations
+        let overlaid = prepared.rawSlice.applying(effective) { path in
+            if extraPaths.contains(path) { return true }
+            if recursive {
+                return LibraryPathKey.isDescendant(filePath: path, ofFolderPath: folderPath)
+            }
+            return LibraryPathKey.parentDirectoryPath(forFilePath: path) == folderPath
+        }
+        let previousPostNotes = librarySlice.postNotes
+        librarySlice = overlaid
+        if previousPostNotes != overlaid.postNotes {
+            postNotesRevision += 1
+        }
+        var loaded = extraPaths
+        loaded.formUnion(prepared.foundMediaPaths)
+        loaded.formUnion(overlaid.edits.keys)
+        loaded.formUnion(overlaid.momentsByFile.keys)
+        loaded.formUnion(overlaid.marks.keys)
+        loaded.formUnion(overlaid.enhanceByFile.keys)
+        loaded.formUnion(overlaid.inheritedDefaults.keys)
+        loaded.formUnion(overlaid.postNotes.keys)
+        loadedLibraryFiles = loaded
+        workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        missingFiles = sampleMissingFiles
+    }
+
+    /// Loads per-file library state for specific URLs not yet present in `loadedLibraryFiles`, overlays pending
+    /// dirty mutations, and merges the result into `librarySlice`.
+    func loadLibrarySlice(forFiles urls: [URL]) async {
+        guard libraryRecoveryMessage == nil, !urls.isEmpty else { return }
+        var seen: Set<String> = []
+        var pathsToLoad: [String] = []
+        for url in urls {
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            if !loadedLibraryFiles.contains(key), seen.insert(key).inserted {
+                pathsToLoad.append(key)
+            }
+        }
+        guard !pathsToLoad.isEmpty else { return }
+        let requestedSet = Set(pathsToLoad)
+
+        do {
+            let loaded = try await LibraryStore.shared.loadFiles(pathsToLoad)
+            mergeSliceWithPendingOverlay(loaded, keys: requestedSet)
+            loadedLibraryFiles.formUnion(requestedSet)
+            workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        } catch {
+            // Leave current in-memory slice untouched on read failure.
+        }
+    }
+
+    /// Asynchronously loads any unloaded file records into `librarySlice` and invokes `onLoaded` on `@MainActor`.
+    func prefetchLibraryFiles(_ urls: [URL], onLoaded: (@MainActor () -> Void)? = nil) {
+        guard saveEnabled else { return }
+        let unloaded = urls.filter { !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path)) }
+        guard !unloaded.isEmpty else {
+            onLoaded?()
+            return
+        }
+        let targetKeys = unloaded.map { LibraryPathKey.normalizedFilePath($0.path) }
+        Task { @MainActor [weak self] in
+            guard let self, self.saveEnabled else { return }
+            await self.loadLibrarySlice(forFiles: unloaded)
+            if targetKeys.contains(where: { self.loadedLibraryFiles.contains($0) }) {
+                onLoaded?()
+            }
+        }
+    }
+
+    func compositeSourceURLs(from projects: [CompositeProject]) -> [URL] {
+        let baseDir = RecordWorkspace.loaded?.composite.baseDirectory
+        var seen: Set<URL> = []
+        var urls: [URL] = []
+        for project in projects {
+            for source in project.sources {
+                let url = source.resolvedURL(relativeTo: baseDir)
+                if seen.insert(url).inserted {
+                    urls.append(url)
+                }
+            }
+        }
+        return urls
+    }
+
+    private func activeCompositeSourceURLs() -> [URL] {
+        var projects = libraryGlobal.compositeProjects ?? []
+        if let active = RecordWorkspace.loaded?.composite.project, !active.sources.isEmpty {
+            projects.append(active)
+        }
+        return compositeSourceURLs(from: projects)
+    }
+
+    private func mergeSliceWithPendingOverlay(_ loaded: LibraryFolderSlice, keys: Set<String>) {
+        let previousPostNotes = librarySlice.postNotes
+        let effective = effectivePendingLibraryMutations
+        let overlaid = loaded.applying(effective) { keys.contains($0) }
+        librarySlice.merge(overlaid)
+        for path in effective.deleteEdits where keys.contains(path) {
+            librarySlice.edits.removeValue(forKey: path)
+        }
+        for path in effective.deleteMoments where keys.contains(path) {
+            librarySlice.momentsByFile.removeValue(forKey: path)
+        }
+        for path in effective.deleteMarks where keys.contains(path) {
+            librarySlice.marks.removeValue(forKey: path)
+        }
+        for path in effective.deleteEnhance where keys.contains(path) {
+            librarySlice.enhanceByFile.removeValue(forKey: path)
+        }
+        for path in effective.deleteInheritedDefaults where keys.contains(path) {
+            librarySlice.inheritedDefaults.removeValue(forKey: path)
+        }
+        for path in effective.deletePostNotes where keys.contains(path) {
+            librarySlice.postNotes.removeValue(forKey: path)
+        }
+        if librarySlice.postNotes != previousPostNotes {
+            postNotesRevision += 1
+        }
+    }
+
+    // MARK: - Async Lazy Missing-Media Reconciliation
+
+    private func reconcileSampleMissingFiles(samplesDirectory: URL?) async -> (changed: Bool, collision: String?) {
+        let candidates: [LibraryTrackedFile]
+        let plan: MissingReconciliationPlan
+        do {
+            candidates = try await LibraryStore.shared.loadSampleCandidates()
+            guard !candidates.isEmpty else {
+                sampleMissingFiles = []
+                missingFiles = []
+                return (false, nil)
+            }
+            plan = try await Self.buildMissingReconciliationPlan(
+                candidates: candidates,
+                presentPaths: [],
+                samplesDirectory: samplesDirectory
+            )
+        } catch {
+            // Abort without mutating missingFiles, sampleMissingFiles, librarySlice, or pendingLibraryMutations.
+            return (false, nil)
+        }
+        let outcome = applyMissingReconciliation(plan)
+        sampleMissingFiles = outcome.unresolved.filter {
+            MissingMediaResolver.sampleSubpath(from: $0.path) != nil
+        }
+        missingFiles = outcome.unresolved
+        return (outcome.changed, outcome.collision)
+    }
+
+    func scheduleFolderMissingReconciliation(
+        in folder: URL,
+        recursive: Bool,
+        presentFiles: Set<URL>,
+        revision: Int
+    ) {
+        missingReconcileTask?.cancel()
+        guard saveEnabled else {
+            missingReconcileTask = nil
+            return
+        }
+        let folderPath = LibraryPathKey.normalizedFolderPath(folder.path)
+        let presentPaths = Set(presentFiles.map { LibraryPathKey.normalizedFilePath($0.path) })
+        let samplesDirectory = activeSamplesDirectory
+
+        missingReconcileTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.folderScanRequest == revision {
+                    self.missingReconcileTask = nil
+                }
+            }
+            let candidates: [LibraryTrackedFile]
+            let plan: MissingReconciliationPlan
+            do {
+                candidates = try await LibraryStore.shared.loadMissingCandidates(
+                    in: folderPath,
+                    recursive: recursive
+                )
+                guard !Task.isCancelled, self.folderScanRequest == revision else { return }
+                plan = try await Self.buildMissingReconciliationPlan(
+                    candidates: candidates,
+                    presentPaths: presentPaths,
+                    samplesDirectory: samplesDirectory
+                )
+            } catch {
+                // Abort without mutating missingFiles, sampleMissingFiles, librarySlice, or pendingLibraryMutations.
+                return
+            }
+            guard !Task.isCancelled, self.folderScanRequest == revision else { return }
+
+            let outcome = self.applyMissingReconciliation(plan)
+            self.missingFiles = Self.mergeMissingFileURLs(self.sampleMissingFiles, outcome.unresolved)
+            if outcome.changed {
+                self.scheduleLibraryWrite()
+            }
+            if let collision = outcome.collision {
+                self.status = collision
+            }
+        }
+    }
+
+    func checkAllMissingFiles() {
+        guard saveEnabled, !checkingMissingFiles else { return }
+        missingReconcileTask?.cancel()
+        missingReconcileTask = nil
+        checkingMissingFiles = true
+        let samplesDirectory = activeSamplesDirectory
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.checkingMissingFiles = false }
+            _ = await self.flushLibrary()
+            let candidates: [LibraryTrackedFile]
+            let plan: MissingReconciliationPlan
+            do {
+                candidates = try await LibraryStore.shared.loadAllMissingCandidates()
+                plan = try await Self.buildMissingReconciliationPlan(
+                    candidates: candidates,
+                    presentPaths: [],
+                    samplesDirectory: samplesDirectory
+                )
+            } catch {
+                self.status = "Could not check missing media: \(error.localizedDescription)"
+                return
+            }
+            let outcome = self.applyMissingReconciliation(plan)
+            self.sampleMissingFiles = outcome.unresolved.filter {
+                MissingMediaResolver.sampleSubpath(from: $0.path) != nil
+            }
+            self.missingFiles = outcome.unresolved
+            if outcome.changed {
+                self.scheduleLibraryWrite()
+            }
+            if !outcome.unresolved.isEmpty {
+                LuttySectionRegistry.open("media.missing")
+            }
+            if let collision = outcome.collision {
+                self.status = collision
+            } else {
+                self.status = Self.missingCheckStatusMessage(
+                    missingCount: outcome.unresolved.count,
+                    skippedUnmountedCount: plan.skippedUnmountedCount
+                )
+            }
+        }
+    }
+
+    private nonisolated static func missingCheckStatusMessage(
+        missingCount: Int,
+        skippedUnmountedCount: Int
+    ) -> String {
+        let skippedSuffix: String
+        if skippedUnmountedCount > 0 {
+            let fileWord = skippedUnmountedCount == 1 ? "file" : "files"
+            skippedSuffix = " (skipped \(skippedUnmountedCount) \(fileWord) on unmounted volumes)"
+        } else {
+            skippedSuffix = ""
+        }
+        if missingCount == 0 {
+            return "No missing media found\(skippedSuffix)."
+        }
+        let itemWord = missingCount == 1 ? "item" : "items"
+        return "Found \(missingCount) missing media \(itemWord)\(skippedSuffix)."
+    }
+
+    private nonisolated static func buildMissingReconciliationPlan(
+        candidates: [LibraryTrackedFile],
+        presentPaths: Set<String>,
+        samplesDirectory: URL?
+    ) async throws -> MissingReconciliationPlan {
+        let scan = await Task.detached(priority: .utility) { () -> (
+            orderedPaths: [String],
+            resolutions: [String: MissingMediaResolver.Resolution],
+            unmodifiedPaths: Set<String>,
+            skippedUnmountedCount: Int
+        ) in
             let sampleIndex = MissingMediaResolver.SampleIndex(samplesDirectory: samplesDirectory)
             var entries: [MissingMediaResolver.MissingEntry] = []
             var unmodified: Set<String> = []
             var existingRecordPaths: Set<String> = []
-            let allRecordPaths = paths
-                .union(migratedMarks.map { Array($0.keys) } ?? [])
-                .union(loaded.enhanceByFile.map { Array($0.keys) } ?? [])
-            for path in allRecordPaths where FileManager.default.fileExists(atPath: path) {
-                existingRecordPaths.insert(path)
-            }
-            for path in paths.sorted() where !FileManager.default.fileExists(atPath: path) {
+            var skippedUnmounted = 0
+
+            for candidate in candidates {
+                if Task.isCancelled { break }
+                let key = LibraryPathKey.normalizedFilePath(candidate.filePath)
+                if presentPaths.contains(key) {
+                    existingRecordPaths.insert(key)
+                    continue
+                }
+                let fileURL = URL(fileURLWithPath: key)
+                if VolumeSpace.isUnmountedVolumePath(fileURL) {
+                    skippedUnmounted += 1
+                    continue
+                }
+                if FileManager.default.fileExists(atPath: key) {
+                    existingRecordPaths.insert(key)
+                    continue
+                }
                 var stale = false
                 var bookmarkURL: URL?
-                if let bookmark = loaded.edits[path]?.bookmark ?? loaded.momentsByFile?[path]?.bookmark,
-                   let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
-                                      relativeTo: nil, bookmarkDataIsStale: &stale),
-                   FileManager.default.fileExists(atPath: url.path) {
-                    bookmarkURL = url.standardizedFileURL
+                if let bookmark = candidate.bookmark,
+                   let url = try? URL(
+                       resolvingBookmarkData: bookmark,
+                       options: [.withoutUI, .withoutMounting],
+                       relativeTo: nil,
+                       bookmarkDataIsStale: &stale
+                   ) {
+                    let standardized = url.standardizedFileURL
+                    if !VolumeSpace.isUnmountedVolumePath(standardized),
+                       FileManager.default.fileExists(atPath: standardized.path) {
+                        bookmarkURL = standardized
+                    }
                 }
-                let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
-                let editState = loaded.edits[path].map(Self.savedEditState(from:))
+                let editState = candidate.edit.map(Self.savedEditState(from:))
                 let isUnmodified = MissingMediaResolver.isUnmodifiedSampleEdit(
-                    path: path,
+                    path: key,
                     edit: editState,
-                    moments: loaded.momentsByFile?[path]?.moments,
-                    mark: migratedMarks?[path] ?? migratedMarks?[standardizedPath],
-                    enhance: loaded.enhanceByFile?[path] ?? loaded.enhanceByFile?[standardizedPath]
+                    moments: candidate.moments?.moments,
+                    mark: candidate.mark,
+                    enhance: candidate.enhance,
+                    postNotes: candidate.postNotes
                 )
-                if isUnmodified { unmodified.insert(path) }
-                entries.append(.init(path: path, bookmarkResolvedURL: bookmarkURL, isUnmodified: isUnmodified))
+                if isUnmodified { unmodified.insert(key) }
+                entries.append(.init(path: key, bookmarkResolvedURL: bookmarkURL, isUnmodified: isUnmodified))
+            }
+
+            if Task.isCancelled {
+                return ([], [:], [], skippedUnmounted)
             }
             let resolved = MissingMediaResolver.resolveMissingPaths(
                 entries,
                 index: sampleIndex,
                 existingRecordPaths: existingRecordPaths
             )
-            return (entries.map(\.path), resolved, unmodified)
+            return (entries.map(\.path), resolved, unmodified, skippedUnmounted)
         }.value
+
+        guard !Task.isCancelled, !scan.orderedPaths.isEmpty else {
+            return MissingReconciliationPlan(
+                orderedPaths: [],
+                resolutions: [:],
+                unmodifiedPaths: [],
+                targetPresence: [:],
+                targetBookmarks: [:],
+                missingSlice: LibraryFolderSlice(),
+                skippedUnmountedCount: scan.skippedUnmountedCount
+            )
+        }
+
+        let pathsNeedingRecords = scan.orderedPaths.filter { path in
+            if case .prune = scan.resolutions[path] { return false }
+            return true
+        }
+        let missingSlice: LibraryFolderSlice
+        if pathsNeedingRecords.isEmpty {
+            missingSlice = LibraryFolderSlice()
+        } else {
+            missingSlice = try await LibraryStore.shared.loadFiles(pathsNeedingRecords)
+        }
+
+        var relinkTargets: [URL] = []
+        var seenTargets: Set<String> = []
+        for path in scan.orderedPaths {
+            if case .relink(let target) = scan.resolutions[path] {
+                let standardized = target.standardizedFileURL
+                let key = LibraryPathKey.normalizedFilePath(standardized.path)
+                if seenTargets.insert(key).inserted {
+                    relinkTargets.append(standardized)
+                }
+            }
+        }
+
+        var targetPresence: [String: LibraryFileRecordPresence] = [:]
+        for target in relinkTargets {
+            try Task.checkCancellation()
+            let key = LibraryPathKey.normalizedFilePath(target.path)
+            targetPresence[key] = try await LibraryStore.shared.hasRecords(for: key)
+        }
+
+        let targetBookmarks: [String: Data] = relinkTargets.isEmpty ? [:] : await Task.detached(priority: .utility) {
+            var bookmarks: [String: Data] = [:]
+            for target in relinkTargets {
+                if Task.isCancelled { break }
+                if let data = try? target.bookmarkData(options: .minimalBookmark) {
+                    bookmarks[LibraryPathKey.normalizedFilePath(target.path)] = data
+                }
+            }
+            return bookmarks
+        }.value
+
+        return MissingReconciliationPlan(
+            orderedPaths: scan.orderedPaths,
+            resolutions: scan.resolutions,
+            unmodifiedPaths: scan.unmodifiedPaths,
+            targetPresence: targetPresence,
+            targetBookmarks: targetBookmarks,
+            missingSlice: missingSlice,
+            skippedUnmountedCount: scan.skippedUnmountedCount
+        )
+    }
+
+    private func applyMissingReconciliation(
+        _ plan: MissingReconciliationPlan
+    ) -> (unresolved: [URL], changed: Bool, collision: String?) {
+        guard !plan.orderedPaths.isEmpty else { return ([], false, nil) }
+
+        let effective = effectivePendingLibraryMutations
+        func isDismissedOrDeletedInMemory(_ path: String) -> Bool {
+            let editDeleted = effective.deleteEdits.contains(path) && effective.upsertEdits[path] == nil
+            let momentsDeleted = effective.deleteMoments.contains(path) && effective.upsertMoments[path] == nil
+            let postNotesDeleted = effective.deletePostNotes.contains(path) && effective.upsertPostNotes[path] == nil
+            guard editDeleted || momentsDeleted || postNotesDeleted else { return false }
+            let hasEdit = !editDeleted && (effective.upsertEdits[path] != nil || plan.missingSlice.edits[path] != nil)
+            let hasMoments = !momentsDeleted && (effective.upsertMoments[path] != nil || plan.missingSlice.momentsByFile[path] != nil)
+            let hasPostNotes = !postNotesDeleted && (effective.upsertPostNotes[path] != nil || plan.missingSlice.postNotes[path] != nil)
+            return !hasEdit && !hasMoments && !hasPostNotes
+        }
+
+        let activePaths = plan.orderedPaths.filter { !isDismissedOrDeletedInMemory($0) }
+        guard !activePaths.isEmpty else { return ([], false, nil) }
+
+        let keptKeys = Set(activePaths.filter { path in
+            if case .prune = plan.resolutions[path] { return false }
+            return true
+        })
+        if !keptKeys.isEmpty {
+            mergeSliceWithPendingOverlay(plan.missingSlice, keys: keptKeys)
+            loadedLibraryFiles.formUnion(keptKeys)
+        }
+
+        var changed = false
         var collision: String?
-        for path in orderedPaths {
-            let missing = URL(fileURLWithPath: path)
-            switch resolutions[path] ?? .missing {
+        var unresolved: [URL] = []
+
+        for path in activePaths {
+            let missing = URL(fileURLWithPath: path).standardizedFileURL
+            switch plan.resolutions[path] ?? .missing {
             case .relink(let replacement):
-                if let problem = relinkProblem(missing, to: replacement) {
-                    if unmodifiedPaths.contains(path), MissingMediaResolver.sampleSubpath(from: path) != nil {
-                        removeSnapshotRecords(for: missing)
+                let canonicalReplacement = replacement.standardizedFileURL
+                let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
+                if let problem = relinkProblemLocal(
+                    missing,
+                    to: canonicalReplacement,
+                    targetPresence: plan.targetPresence[targetKey]
+                ) {
+                    if plan.unmodifiedPaths.contains(path), MissingMediaResolver.sampleSubpath(from: path) != nil {
+                        removeLibraryRecords(for: missing)
                         changed = true
                     } else {
                         collision = collision ?? problem
-                        missingFiles.append(missing)
+                        unresolved.append(missing)
                     }
                 } else {
-                    applyRelink(missing, to: replacement)
+                    applyRelink(missing, to: canonicalReplacement, bookmark: plan.targetBookmarks[targetKey])
                     changed = true
                 }
             case .prune:
-                removeSnapshotRecords(for: missing)
+                removeLibraryRecords(for: missing)
                 changed = true
             case .missing:
-                missingFiles.append(missing)
+                unresolved.append(missing)
             }
         }
-        await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
-        saveEnabled = true
-        libraryMarksLoaded = true
-        if changed {
-            libraryRevision += 1
-            scheduleLibraryWrite()
+
+        workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
+        return (Self.mergeMissingFileURLs(unresolved, []), changed, collision)
+    }
+
+    private nonisolated static func mergeMissingFileURLs(_ lhs: [URL], _ rhs: [URL]) -> [URL] {
+        var seen: Set<String> = []
+        var combined: [URL] = []
+        for url in lhs + rhs {
+            let standardized = url.standardizedFileURL
+            let key = LibraryPathKey.normalizedFilePath(standardized.path)
+            if seen.insert(key).inserted {
+                combined.append(standardized)
+            }
         }
-        if let collision { status = collision }
-        return true
+        return combined.sorted { $0.path < $1.path }
     }
 
     private nonisolated static func savedEditState(from edit: LibrarySnapshot.Edit) -> MissingMediaResolver.SavedEditState {
@@ -127,9 +656,14 @@ extension Workspace {
             shotGrades: edit.shotGrades,
             moments: edit.moments,
             audio: edit.audio,
-            rendering: edit.rendering
+            rendering: edit.rendering,
+            stabilisation: edit.stabilisation,
+            reelCover: edit.reelCover,
+            hasUnknownFields: !edit.unknownFields.isEmpty
         )
     }
+
+    // MARK: - Per-File Grade, Moments, Enhance & Place Names
 
     /// Every imported style at its loaded revision, by identity. Grades captured before a reload, such as undo history,
     /// pass through `Grade.refreshingStyles` with this so they render the current file.
@@ -154,7 +688,9 @@ extension Workspace {
     /// The grade a file starts with before any edit: its folder's input and Auto defaults. Enhance on Open compares
     /// against this to tell an untouched file from one that was edited during the session.
     func folderDefaultGrade(for file: URL) -> Grade {
-        let defaults = snapshot.inheritedDefaults?[file.path] ?? currentFolder.flatMap { snapshot.defaults[$0.path] }
+        let fileKey = LibraryPathKey.normalizedFilePath(file.path)
+        let defaults = librarySlice.inheritedDefaults[fileKey]
+            ?? currentFolder.flatMap { libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath($0.path)] }
         var result = Grade()
         result.layerStyles = importedLayerStyles
         result.input = PreviewMedia.defaultInput(
@@ -166,7 +702,8 @@ extension Workspace {
     }
 
     private func savedGrade(for file: URL) -> Grade? {
-        guard let edit = snapshot.edits[file.path] else { return nil }
+        let key = LibraryPathKey.normalizedFilePath(file.path)
+        guard let edit = librarySlice.edits[key] else { return nil }
         var restored = Grade()
         // Log profiles return for video and RAW scene development for a Sony RAW still.
         restored.input = (InputProfile(rawValue: edit.input) ?? .display).supported(for: file)
@@ -216,59 +753,129 @@ extension Workspace {
 
     func saveDecision(_ decision: Grade, for file: URL) {
         guard saveEnabled else { return }
-        let previous = snapshot.edits[file.path]
-        let bookmark = previous?.bookmark ?? (try? file.bookmarkData(options: .minimalBookmark))
-        var edit = libraryEdit(decision, bookmark: bookmark)
-        edit.moments = previous?.moments
-        snapshot.edits[file.path] = edit
+        let key = LibraryPathKey.normalizedFilePath(file.path)
+        let previous = librarySlice.edits[key]
+        let bookmark = previous?.bookmark ?? librarySlice.momentsByFile[key]?.bookmark
+        var edit = libraryEdit(decision, bookmark: bookmark, unknownFields: previous?.unknownFields ?? [:])
+        edit.moments = nil
+        librarySlice.edits[key] = edit
+        pendingLibraryMutations.setEdit(edit, forFilePath: key)
+        if bookmark == nil {
+            scheduleBookmarkCapture(for: file, updateEdit: true, updateMoments: false)
+        }
     }
 
     func clipMoments(for file: URL) -> ClipMoments {
-        snapshot.momentsByFile?[file.path]?.moments ?? snapshot.edits[file.path]?.moments ?? ClipMoments()
+        let key = LibraryPathKey.normalizedFilePath(file.path)
+        return librarySlice.momentsByFile[key]?.moments ?? librarySlice.edits[key]?.moments ?? ClipMoments()
     }
 
     func saveMoments(_ moments: ClipMoments, for file: URL) {
-        var records = snapshot.momentsByFile ?? [:]
+        let key = LibraryPathKey.normalizedFilePath(file.path)
         if moments.moments.isEmpty {
-            records[file.path] = nil
+            librarySlice.momentsByFile.removeValue(forKey: key)
+            pendingLibraryMutations.removeMoments(forFilePath: key)
         } else {
-            let bookmark = records[file.path]?.bookmark ?? snapshot.edits[file.path]?.bookmark
-                ?? (saveEnabled ? try? file.bookmarkData(options: .minimalBookmark) : nil)
-            records[file.path] = .init(moments: moments, bookmark: bookmark)
+            let bookmark = librarySlice.momentsByFile[key]?.bookmark ?? librarySlice.edits[key]?.bookmark
+            let record = LibrarySnapshot.MomentRecord(moments: moments, bookmark: bookmark)
+            librarySlice.momentsByFile[key] = record
+            pendingLibraryMutations.setMoments(record, forFilePath: key)
+            if bookmark == nil, saveEnabled {
+                scheduleBookmarkCapture(for: file, updateEdit: false, updateMoments: true)
+            }
         }
-        snapshot.momentsByFile = records.isEmpty ? nil : records
-        snapshot.edits[file.path]?.moments = nil
+        if var edit = librarySlice.edits[key], edit.moments != nil {
+            edit.moments = nil
+            librarySlice.edits[key] = edit
+            pendingLibraryMutations.setEdit(edit, forFilePath: key)
+        }
         if selection == file, let id = selectedMomentID,
            !moments.moments.contains(where: { $0.id == id && $0.state != .dismissed }) {
             selectedMomentID = nil
         }
     }
 
+    private func scheduleBookmarkCapture(for file: URL, updateEdit: Bool, updateMoments: Bool) {
+        guard saveEnabled, updateEdit || updateMoments else { return }
+        let standardized = file.standardizedFileURL
+        let key = LibraryPathKey.normalizedFilePath(standardized.path)
+        if var existing = libraryBookmarkTasks[key] {
+            existing.updateEdit = existing.updateEdit || updateEdit
+            existing.updateMoments = existing.updateMoments || updateMoments
+            libraryBookmarkTasks[key] = existing
+            return
+        }
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
+            let bookmark = await Task.detached(priority: .utility) {
+                try? standardized.bookmarkData(options: .minimalBookmark)
+            }.value
+            guard let self else { return }
+            guard let current = self.libraryBookmarkTasks[key], current.id == token else { return }
+            self.libraryBookmarkTasks.removeValue(forKey: key)
+            guard !Task.isCancelled, self.saveEnabled, let bookmark else { return }
+
+            let effective = self.effectivePendingLibraryMutations
+            var updated = false
+            if var edit = self.librarySlice.edits[key], edit.bookmark == nil {
+                edit.bookmark = bookmark
+                self.librarySlice.edits[key] = edit
+                self.pendingLibraryMutations.setEditBookmark(bookmark, forFilePath: key)
+                updated = true
+            } else if current.updateEdit, !self.loadedLibraryFiles.contains(key),
+                      !effective.deleteEdits.contains(key) {
+                self.pendingLibraryMutations.setEditBookmark(bookmark, forFilePath: key)
+                updated = true
+            }
+
+            if var record = self.librarySlice.momentsByFile[key], record.bookmark == nil {
+                record.bookmark = bookmark
+                self.librarySlice.momentsByFile[key] = record
+                self.pendingLibraryMutations.setMomentsBookmark(bookmark, forFilePath: key)
+                updated = true
+            } else if current.updateMoments, !self.loadedLibraryFiles.contains(key),
+                      !effective.deleteMoments.contains(key) {
+                self.pendingLibraryMutations.setMomentsBookmark(bookmark, forFilePath: key)
+                updated = true
+            }
+
+            if updated {
+                self.scheduleLibraryWrite()
+            }
+        }
+        libraryBookmarkTasks[key] = PendingBookmarkCapture(
+            id: token,
+            task: task,
+            updateEdit: updateEdit,
+            updateMoments: updateMoments
+        )
+    }
+
     /// A file's saved Enhance preferences. A dictionary read with no disk access, so views may call it per render.
     func enhanceRecord(for file: URL) -> EnhanceRecord? {
-        snapshot.enhanceByFile?[file.standardizedFileURL.path]
+        librarySlice.enhanceByFile[LibraryPathKey.normalizedFilePath(file.path)]
     }
 
     /// Declines or allows Enhance steps for a file. This is a preference, never an edit: Undo leaves it alone.
     /// It is kept in memory when the library cannot be saved, and written with the normal library schedule.
     func saveEnhanceDeclined(_ steps: Set<EnhanceStep>, to disabled: Bool, for file: URL) {
-        let key = file.standardizedFileURL.path
-        var records = snapshot.enhanceByFile ?? [:]
-        var record = records[key] ?? EnhanceRecord()
+        let key = LibraryPathKey.normalizedFilePath(file.path)
+        var record = librarySlice.enhanceByFile[key] ?? EnhanceRecord()
         let previous = record
         record.setDeclined(steps, to: disabled)
         guard record != previous else { return }
-        records[key] = record.isEmpty ? nil : record
-        snapshot.enhanceByFile = records.isEmpty ? nil : records
+        librarySlice.enhanceByFile[key] = record.isEmpty ? nil : record
+        pendingLibraryMutations.setEnhance(record, forFilePath: key)
         enhancePreferenceRevision += 1
         scheduleLibraryWrite()
     }
 
-    /// Saves resolved place names to the library snapshot. Separate from edits so Undo and rendering never read them.
+    /// Saves resolved place names to the library. Separate from edits so Undo and rendering never read them.
     func persistPlaceNames(_ dictionary: [String: String]?) {
         let normalized = dictionary.flatMap { $0.isEmpty ? nil : $0 }
-        guard snapshot.placeNames != normalized else { return }
-        snapshot.placeNames = normalized
+        guard libraryGlobal.placeNames != normalized else { return }
+        libraryGlobal.placeNames = normalized
+        pendingLibraryMutations.replacePlaceNames = .some(normalized)
         scheduleLibraryWrite()
     }
 
@@ -322,23 +929,37 @@ extension Workspace {
         return data
     }
 
-    private func libraryEdit(_ decision: Grade, bookmark: Data?) -> LibrarySnapshot.Edit {
-        .init(bookmark: bookmark, input: decision.input.rawValue,
+    private func libraryEdit(
+        _ decision: Grade,
+        bookmark: Data?,
+        unknownFields: [String: LibraryJSONValue] = [:]
+    ) -> LibrarySnapshot.Edit {
+        .init(
+            bookmark: bookmark,
+            input: decision.input.rawValue,
             look: styleToken(decision.look) ?? decision.unresolvedCreativeStyle,
             technical: styleToken(decision.technicalLook) ?? decision.unresolvedTechnicalStyle,
-            strength: decision.strength, crop: decision.crop.rawValue,
-            rectangle: decision.cropRectangle, customCropRatio: decision.customCropRatio,
+            strength: decision.strength,
+            crop: decision.crop.rawValue,
+            rectangle: decision.cropRectangle,
+            customCropRatio: decision.customCropRatio,
             cropVariants: decision.cropVariants.isEmpty ? nil : decision.cropVariants,
             geometry: decision.geometry.isIdentity ? nil : decision.geometry.normalized,
-            auto: decision.autoMode.rawValue, autoBias: decision.autoBias, shotMatch: decision.shotMatch,
+            auto: decision.autoMode.rawValue,
+            autoBias: decision.autoBias,
+            shotMatch: decision.shotMatch,
             picture: decision.picture,
             retouch: decision.retouch.isEmpty ? nil : decision.retouch,
-            styleLayers: decision.styleLayers, textOverlays: decision.textOverlays, timeline: decision.timeline,
+            styleLayers: decision.styleLayers,
+            textOverlays: decision.textOverlays,
+            timeline: decision.timeline,
             shotGrades: decision.shotGrades.isEmpty ? nil : decision.shotGrades,
             audio: decision.audio.isNeutral ? nil : decision.audio,
             rendering: decision.rendering == .standard ? nil : decision.rendering.rawValue,
             stabilisation: decision.stabilisation.isDefault ? nil : decision.stabilisation.clamped,
-            reelCover: decision.reelCover)
+            reelCover: decision.reelCover,
+            unknownFields: unknownFields
+        )
     }
 
     func updateSavedDecision() {
@@ -347,6 +968,8 @@ extension Workspace {
         scheduleLibraryWrite()
     }
 
+    // MARK: - Dirty-Row Write Scheduling & Flush
+
     func scheduleLibraryWrite() {
         // Every committed grade change, including undo and redo applied to an editor that is not on screen, comes
         // through here. A visible Unify tab plans again; unchanged fingerprints leave its storyboard alone.
@@ -354,22 +977,46 @@ extension Workspace {
         guard saveEnabled else { return }
         libraryRevision += 1
         guard !flushingLibrary else { return }
-        writeLibraryTask?.cancel()
+        let previousWrite = writeLibraryTask
+        previousWrite?.cancel()
         writeLibraryTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, let self else { return }
+            await previousWrite?.value
+            guard !Task.isCancelled else { return }
             _ = await self.writeLibraryRevision()
         }
     }
 
-    var hasDirtyLibrary: Bool { saveEnabled && savedLibraryRevision < libraryRevision }
+    var hasDirtyLibrary: Bool {
+        saveEnabled && (
+            savedLibraryRevision < libraryRevision
+                || inFlightLibraryMutations != nil
+                || !pendingLibraryMutations.isEmpty
+                || !libraryBookmarkTasks.isEmpty
+        )
+    }
 
     func flushLibrary() async -> Bool {
         guard hasDirtyLibrary else { return true }
         flushingLibrary = true
         defer { flushingLibrary = false }
-        writeLibraryTask?.cancel()
-        while hasDirtyLibrary {
+        if let existingWrite = writeLibraryTask {
+            existingWrite.cancel()
+            writeLibraryTask = nil
+            await existingWrite.value
+        }
+        while !libraryBookmarkTasks.isEmpty {
+            let activeTasks = libraryBookmarkTasks.values.map(\.task)
+            for task in activeTasks {
+                await task.value
+            }
+        }
+        while saveEnabled && (
+            savedLibraryRevision < libraryRevision
+                || inFlightLibraryMutations != nil
+                || !pendingLibraryMutations.isEmpty
+        ) {
             guard await writeLibraryRevision() else { return false }
         }
         return true
@@ -377,15 +1024,29 @@ extension Workspace {
 
     private func writeLibraryRevision() async -> Bool {
         let revision = libraryRevision
-        do {
-            try await LibraryStore.shared.save(snapshot)
+        let batch = pendingLibraryMutations
+        pendingLibraryMutations = LibraryMutationBatch()
+        guard !batch.isEmpty else {
             if revision > savedLibraryRevision {
                 savedLibraryRevision = revision
                 libraryWriteError = nil
-                finishPendingLegacyMarksCleanupIfNeeded()
+            }
+            return true
+        }
+        inFlightLibraryMutations = batch
+        do {
+            try await LibraryStore.shared.saveMutations(batch)
+            inFlightLibraryMutations = nil
+            if revision > savedLibraryRevision {
+                savedLibraryRevision = revision
+                libraryWriteError = nil
             }
             return true
         } catch {
+            var restored = batch
+            restored.merge(pendingLibraryMutations)
+            pendingLibraryMutations = restored
+            inFlightLibraryMutations = nil
             if !Task.isCancelled, (flushingLibrary || revision == libraryRevision), revision > savedLibraryRevision {
                 libraryWriteError = "Changes are still open in Lutty. " + error.localizedDescription
             }
@@ -393,13 +1054,17 @@ extension Workspace {
         }
     }
 
+    // MARK: - Folder Defaults & Relinking
+
     func saveFolderDefaults() {
         guard let currentFolder else { return }
-        // Update in place so the folder's Enhance on Open setting survives.
-        var settings = snapshot.defaults[currentFolder.path] ?? .init()
+        let folderKey = LibraryPathKey.normalizedFolderPath(currentFolder.path)
+        // Update in place so the folder's Enhance on Open and Analyse on Open settings survive.
+        var settings = libraryGlobal.defaults[folderKey] ?? .init()
         settings.input = grade.input.rawValue
         settings.auto = grade.autoMode.rawValue
-        snapshot.defaults[currentFolder.path] = settings
+        libraryGlobal.defaults[folderKey] = settings
+        pendingLibraryMutations.setFolderDefaults(settings, forFolderPath: folderKey)
         scheduleLibraryWrite()
         status = saveEnabled ? "Saved input and Auto defaults for new media." : "Set defaults for this session."
     }
@@ -408,51 +1073,128 @@ extension Workspace {
         guard saveEnabled else { return }
         let panel = NSOpenPanel()
         guard panel.runModal() == .OK, let replacement = panel.url?.standardizedFileURL else { return }
-        if let problem = relinkProblem(missing, to: replacement) {
+        Task { @MainActor [weak self] in
+            await self?.completeRelink(missing, to: replacement)
+        }
+    }
+
+    private func completeRelink(_ missing: URL, to replacement: URL) async {
+        guard saveEnabled else { return }
+        let canonicalMissing = missing.standardizedFileURL
+        let canonicalReplacement = replacement.standardizedFileURL
+        guard MediaFiles.isMedia(canonicalReplacement),
+              GradeEngine.isVideo(canonicalMissing) == GradeEngine.isVideo(canonicalReplacement),
+              canonicalMissing != canonicalReplacement else {
+            status = "Choose a different file of the same media type."
+            return
+        }
+
+        let missingKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
+        let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
+        func stillMissing() -> Bool {
+            missingFiles.contains { $0 == missing || $0.standardizedFileURL == canonicalMissing }
+        }
+        guard stillMissing() else { return }
+
+        let initialSourceSlice: LibraryFolderSlice
+        let initialTargetPresence: LibraryFileRecordPresence
+        do {
+            initialSourceSlice = try await LibraryStore.shared.loadFiles([missingKey])
+            initialTargetPresence = try await LibraryStore.shared.hasRecords(for: targetKey)
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        guard saveEnabled, stillMissing() else { return }
+
+        let initialSourceOverlaid = initialSourceSlice.applying(effectivePendingLibraryMutations) { $0 == missingKey }
+        if let problem = relinkProblemLocal(
+            canonicalMissing,
+            to: canonicalReplacement,
+            targetPresence: initialTargetPresence,
+            sourceDefaultsOverride: .some(initialSourceOverlaid.inheritedDefaults[missingKey])
+        ) {
             status = problem
             return
         }
-        applyRelink(missing, to: replacement)
-        missingFiles.removeAll { $0 == missing }
+
+        let bookmark = await Task.detached(priority: .utility) {
+            try? canonicalReplacement.bookmarkData(options: .minimalBookmark)
+        }.value
+        guard saveEnabled, stillMissing() else { return }
+
+        let freshSourceSlice: LibraryFolderSlice
+        let freshTargetPresence: LibraryFileRecordPresence
+        do {
+            freshSourceSlice = try await LibraryStore.shared.loadFiles([missingKey])
+            freshTargetPresence = try await LibraryStore.shared.hasRecords(for: targetKey)
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        guard saveEnabled, stillMissing() else { return }
+
+        let freshSourceOverlaid = freshSourceSlice.applying(effectivePendingLibraryMutations) { $0 == missingKey }
+        if let problem = relinkProblemLocal(
+            canonicalMissing,
+            to: canonicalReplacement,
+            targetPresence: freshTargetPresence,
+            sourceDefaultsOverride: .some(freshSourceOverlaid.inheritedDefaults[missingKey])
+        ) {
+            status = problem
+            return
+        }
+
+        mergeSliceWithPendingOverlay(freshSourceSlice, keys: [missingKey])
+        loadedLibraryFiles.insert(missingKey)
+
+        applyRelink(canonicalMissing, to: canonicalReplacement, bookmark: bookmark)
+        missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
+        sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == canonicalMissing }
         scheduleLibraryWrite()
-        add([replacement])
-        select(replacement)
+        add([canonicalReplacement], completion: { [weak self] in
+            self?.select(canonicalReplacement)
+        })
     }
 
-    /// Whether a missing media entry has user-modified edits, moments, marks, or enhance preferences.
+    /// Whether a missing media entry has user-modified edits, moments, marks, enhance preferences, or post notes.
     func hasSavedEdits(forMissing url: URL) -> Bool {
-        let rawPath = url.path
-        let standardizedPath = url.standardizedFileURL.path
-        let edit = snapshot.edits[rawPath] ?? snapshot.edits[standardizedPath]
-        let moments = snapshot.momentsByFile?[rawPath]?.moments ?? snapshot.momentsByFile?[standardizedPath]?.moments
-        let mark = snapshot.marks?[rawPath] ?? snapshot.marks?[standardizedPath] ?? workflow.mark(for: url)
-        let enhance = snapshot.enhanceByFile?[rawPath] ?? snapshot.enhanceByFile?[standardizedPath]
+        let key = LibraryPathKey.normalizedFilePath(url.path)
+        let effective = effectivePendingLibraryMutations
+        let edit = effective.upsertEdits[key] ?? (effective.deleteEdits.contains(key) ? nil : librarySlice.edits[key])
+        let moments = effective.upsertMoments[key]?.moments ?? (effective.deleteMoments.contains(key) ? nil : librarySlice.momentsByFile[key]?.moments)
+        let mark = effective.upsertMarks[key] ?? (effective.deleteMarks.contains(key) ? nil : (librarySlice.marks[key] ?? workflow.mark(for: url)))
+        let enhance = effective.upsertEnhance[key] ?? (effective.deleteEnhance.contains(key) ? nil : librarySlice.enhanceByFile[key])
+        let postNotes = effective.upsertPostNotes[key] ?? (effective.deletePostNotes.contains(key) ? nil : librarySlice.postNotes[key])
         return !MissingMediaResolver.isUnmodifiedSampleEdit(
-            path: standardizedPath,
+            path: key,
             edit: edit.map(Self.savedEditState(from:)),
             moments: moments,
             mark: mark,
-            enhance: enhance
+            enhance: enhance,
+            postNotes: postNotes
         )
     }
 
-    /// Removes one missing file entry and its orphaned snapshot records (plan 58).
+    /// Removes one missing file entry and its orphaned library records (plan 58).
     func dismissMissingFile(_ missing: URL) {
         let target = missing.standardizedFileURL
         guard missingFiles.contains(where: { $0 == missing || $0.standardizedFileURL == target }) else { return }
         missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
-        removeSnapshotRecords(for: missing)
+        sampleMissingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
+        removeLibraryRecords(for: missing)
         status = "Removed \(missing.lastPathComponent) from missing media."
         scheduleLibraryWrite()
     }
 
-    /// Removes every missing file entry and its orphaned snapshot records (plan 58).
+    /// Removes every missing file entry and its orphaned library records (plan 58).
     func clearMissingFiles() {
         guard !missingFiles.isEmpty else { return }
         let removed = missingFiles
         missingFiles.removeAll()
+        sampleMissingFiles.removeAll()
         for url in removed {
-            removeSnapshotRecords(for: url)
+            removeLibraryRecords(for: url)
         }
         status = removed.count == 1
             ? "Removed \(removed[0].lastPathComponent) from missing media."
@@ -460,27 +1202,33 @@ extension Workspace {
         scheduleLibraryWrite()
     }
 
-    private func removeSnapshotRecords(for missing: URL) {
+    private func removeLibraryRecords(for missing: URL) {
         let standardized = missing.standardizedFileURL
-        let keys = Set([missing.path, standardized.path])
-        for key in keys {
-            snapshot.edits.removeValue(forKey: key)
-            snapshot.momentsByFile?.removeValue(forKey: key)
-            snapshot.inheritedDefaults?.removeValue(forKey: key)
-            if snapshot.enhanceByFile?.removeValue(forKey: key) != nil {
-                enhancePreferenceRevision += 1
+        let key = LibraryPathKey.normalizedFilePath(standardized.path)
+        libraryBookmarkTasks.removeValue(forKey: key)?.task.cancel()
+        librarySlice.edits.removeValue(forKey: key)
+        librarySlice.momentsByFile.removeValue(forKey: key)
+        librarySlice.inheritedDefaults.removeValue(forKey: key)
+        if librarySlice.enhanceByFile.removeValue(forKey: key) != nil {
+            enhancePreferenceRevision += 1
+        }
+        if librarySlice.postNotes.removeValue(forKey: key) != nil {
+            postNotesRevision += 1
+        }
+        librarySlice.marks.removeValue(forKey: key)
+        pendingLibraryMutations.removeAllRecords(forFilePath: key)
+        if var pending = libraryGlobal.pendingMarkRelinks {
+            pending.removeAll {
+                LibraryPathKey.normalizedFilePath($0.source) == key
+                    || LibraryPathKey.normalizedFilePath($0.destination) == key
             }
-            snapshot.marks?.removeValue(forKey: key)
+            let normalized: [LibrarySnapshot.MarkRelink]? = pending.isEmpty ? nil : pending
+            if libraryGlobal.pendingMarkRelinks != normalized {
+                libraryGlobal.pendingMarkRelinks = normalized
+                pendingLibraryMutations.pendingMarkRelinks = .some(normalized)
+            }
         }
-        if snapshot.momentsByFile?.isEmpty == true { snapshot.momentsByFile = nil }
-        if snapshot.inheritedDefaults?.isEmpty == true { snapshot.inheritedDefaults = nil }
-        if snapshot.enhanceByFile?.isEmpty == true { snapshot.enhanceByFile = nil }
-        if snapshot.marks?.isEmpty == true { snapshot.marks = nil }
-        if var pending = snapshot.pendingMarkRelinks {
-            pending.removeAll { keys.contains($0.source) || keys.contains($0.destination) }
-            snapshot.pendingMarkRelinks = pending.isEmpty ? nil : pending
-        }
-        workflow.replaceMarks(snapshot.marks)
+        workflow.replaceMarks(librarySlice.marks.isEmpty ? nil : librarySlice.marks)
         decisions[missing] = nil
         decisions[standardized] = nil
         enhanceReceipts[missing] = nil
@@ -488,69 +1236,130 @@ extension Workspace {
         resetTextTokenMetadata(for: missing)
     }
 
-    private func relinkProblem(_ missing: URL, to replacement: URL) -> String? {
-        guard MediaFiles.isMedia(replacement), GradeEngine.isVideo(missing) == GradeEngine.isVideo(replacement),
-              missing.standardizedFileURL != replacement else {
+    func relinkProblemLocal(
+        _ missing: URL,
+        to replacement: URL,
+        targetPresence: LibraryFileRecordPresence? = nil,
+        sourceDefaultsOverride: LibrarySnapshot.FolderSettings?? = nil
+    ) -> String? {
+        let canonicalMissing = missing.standardizedFileURL
+        let canonicalReplacement = replacement.standardizedFileURL
+        guard MediaFiles.isMedia(canonicalReplacement),
+              GradeEngine.isVideo(canonicalMissing) == GradeEngine.isVideo(canonicalReplacement),
+              canonicalMissing != canonicalReplacement else {
             return "Choose a different file of the same media type."
         }
-        let target = replacement.path
-        let sourceDefaults = snapshot.inheritedDefaults?[missing.path]
-        let targetDefaults = snapshot.inheritedDefaults?[target]
-        let hasDifferentDefaults = targetDefaults != nil && targetDefaults != LibrarySnapshot.FolderSettings() &&
-            sourceDefaults != targetDefaults
-        guard !snapshot.edits.keys.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL == replacement }),
-              snapshot.momentsByFile?.keys.contains(where: {
-                  URL(fileURLWithPath: $0).standardizedFileURL == replacement
-              }) != true,
-              snapshot.enhanceByFile?.keys.contains(where: {
-                  URL(fileURLWithPath: $0).standardizedFileURL == replacement
-              }) != true,
-              snapshot.postNotes?.keys.contains(where: {
-                  URL(fileURLWithPath: $0).standardizedFileURL == replacement
-              }) != true,
-              !decisions.keys.contains(where: { $0.standardizedFileURL == replacement }),
-              !editHistory.entries.contains(where: { $0.media.contains(replacement) }),
-              workflow.mark(for: replacement) == .unmarked,
-              snapshot.marks?[target] == nil,
+        let sourceKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
+        let targetKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
+        let effective = effectivePendingLibraryMutations
+
+        let sourceDefaults: LibrarySnapshot.FolderSettings? = if let sourceDefaultsOverride {
+            sourceDefaultsOverride
+        } else {
+            librarySlice.inheritedDefaults[sourceKey]
+        }
+        let targetDefaults: LibrarySnapshot.FolderSettings?
+        if effective.deleteInheritedDefaults.contains(targetKey) {
+            targetDefaults = nil
+        } else {
+            targetDefaults = effective.upsertInheritedDefaults[targetKey]
+                ?? librarySlice.inheritedDefaults[targetKey]
+                ?? targetPresence?.inheritedDefaults
+        }
+        let hasDifferentDefaults = targetDefaults != nil
+            && targetDefaults != LibrarySnapshot.FolderSettings()
+            && sourceDefaults != targetDefaults
+
+        let targetHasEdit = effective.upsertEdits[targetKey] != nil
+            || librarySlice.edits[targetKey] != nil
+            || ((targetPresence?.hasEdit ?? false) && !effective.deleteEdits.contains(targetKey))
+        let targetHasMoments = effective.upsertMoments[targetKey] != nil
+            || librarySlice.momentsByFile[targetKey] != nil
+            || ((targetPresence?.hasMoments ?? false) && !effective.deleteMoments.contains(targetKey))
+        let targetHasEnhance = effective.upsertEnhance[targetKey] != nil
+            || librarySlice.enhanceByFile[targetKey] != nil
+            || ((targetPresence?.hasEnhance ?? false) && !effective.deleteEnhance.contains(targetKey))
+        let targetHasMark = workflow.mark(for: canonicalReplacement) != .unmarked
+            || (effective.upsertMarks[targetKey] != nil
+                && effective.upsertMarks[targetKey] != .unmarked)
+            || librarySlice.marks[targetKey] != nil
+            || ((targetPresence?.hasMark ?? false) && !effective.deleteMarks.contains(targetKey))
+        let targetHasPostNotes = effective.upsertPostNotes[targetKey] != nil
+            || librarySlice.postNotes[targetKey] != nil
+            || ((targetPresence?.hasPostNotes ?? false) && !effective.deletePostNotes.contains(targetKey))
+
+        guard !targetHasEdit,
+              !targetHasMoments,
+              !targetHasEnhance,
+              !decisions.keys.contains(where: { $0.standardizedFileURL == canonicalReplacement }),
+              !editHistory.entries.contains(where: { $0.media.contains(canonicalReplacement) }),
+              !targetHasMark,
+              !targetHasPostNotes,
               !hasDifferentDefaults,
-              !(snapshot.pendingMarkRelinks ?? []).contains(where: { $0.source == target || $0.destination == target }) else {
-            return "\(replacement.lastPathComponent) already has saved or open decisions. Choose another file to relink."
+              !(libraryGlobal.pendingMarkRelinks ?? []).contains(where: {
+                  LibraryPathKey.normalizedFilePath($0.source) == targetKey
+                      || LibraryPathKey.normalizedFilePath($0.destination) == targetKey
+              }) else {
+            return "\(canonicalReplacement.lastPathComponent) already has saved or open decisions. Choose another file to relink."
         }
         return nil
     }
 
-    private func applyRelink(_ missing: URL, to replacement: URL) {
-        if selection == replacement {
+    private func applyRelink(_ missing: URL, to replacement: URL, bookmark: Data?) {
+        let canonicalMissing = missing.standardizedFileURL
+        let canonicalReplacement = replacement.standardizedFileURL
+        let sourceKey = LibraryPathKey.normalizedFilePath(canonicalMissing.path)
+        let destKey = LibraryPathKey.normalizedFilePath(canonicalReplacement.path)
+        libraryBookmarkTasks.removeValue(forKey: sourceKey)?.task.cancel()
+        libraryBookmarkTasks.removeValue(forKey: destKey)?.task.cancel()
+        if selection == canonicalReplacement {
             select(nil)
-            decisions[replacement] = nil
-        } else if selection == missing {
+            decisions[canonicalReplacement] = nil
+        } else if selection == canonicalMissing {
             select(nil)
         }
-        editHistory.relink(from: missing.standardizedFileURL, to: replacement)
-        if var edit = snapshot.edits.removeValue(forKey: missing.path) {
-            edit.bookmark = (try? replacement.bookmarkData(options: .minimalBookmark)) ?? edit.bookmark
-            snapshot.edits[replacement.path] = edit
+        editHistory.relink(from: canonicalMissing, to: canonicalReplacement)
+        if var edit = librarySlice.edits.removeValue(forKey: sourceKey) {
+            edit.bookmark = bookmark ?? edit.bookmark
+            librarySlice.edits[destKey] = edit
+            pendingLibraryMutations.removeEdit(forFilePath: sourceKey)
+            pendingLibraryMutations.setEdit(edit, forFilePath: destKey)
+        } else {
+            pendingLibraryMutations.removeEdit(forFilePath: sourceKey)
         }
-        if var record = snapshot.momentsByFile?.removeValue(forKey: missing.path) {
-            record.bookmark = (try? replacement.bookmarkData(options: .minimalBookmark)) ?? record.bookmark
-            snapshot.momentsByFile?[replacement.path] = record
+        if var record = librarySlice.momentsByFile.removeValue(forKey: sourceKey) {
+            record.bookmark = bookmark ?? record.bookmark
+            librarySlice.momentsByFile[destKey] = record
+            pendingLibraryMutations.removeMoments(forFilePath: sourceKey)
+            pendingLibraryMutations.setMoments(record, forFilePath: destKey)
+        } else {
+            pendingLibraryMutations.removeMoments(forFilePath: sourceKey)
         }
-        if let decision = decisions.removeValue(forKey: missing.standardizedFileURL) {
-            decisions[replacement] = decision
+        if let decision = decisions.removeValue(forKey: canonicalMissing) {
+            decisions[canonicalReplacement] = decision
         }
-        if let inherited = snapshot.inheritedDefaults?.removeValue(forKey: missing.path) {
-            snapshot.inheritedDefaults?[replacement.path] = inherited
+        if let inherited = librarySlice.inheritedDefaults.removeValue(forKey: sourceKey) {
+            librarySlice.inheritedDefaults[destKey] = inherited
+            pendingLibraryMutations.removeInheritedDefaults(forFilePath: sourceKey)
+            pendingLibraryMutations.setInheritedDefaults(inherited, forFilePath: destKey)
+        } else {
+            pendingLibraryMutations.removeInheritedDefaults(forFilePath: sourceKey)
         }
-        // Enhance preferences follow the file. `relinkProblem` rejects a destination that already has its own.
-        if let record = snapshot.enhanceByFile?.removeValue(forKey: missing.standardizedFileURL.path) {
-            snapshot.enhanceByFile?[replacement.standardizedFileURL.path] = record
+        // Enhance preferences follow the file. `relinkProblemLocal` rejects a destination that already has its own.
+        if let record = librarySlice.enhanceByFile.removeValue(forKey: sourceKey) {
+            librarySlice.enhanceByFile[destKey] = record
+            pendingLibraryMutations.setEnhance(EnhanceRecord(), forFilePath: sourceKey)
+            pendingLibraryMutations.setEnhance(record, forFilePath: destKey)
             enhancePreferenceRevision += 1
+        } else {
+            pendingLibraryMutations.setEnhance(EnhanceRecord(), forFilePath: sourceKey)
         }
-        enhanceReceipts[missing.standardizedFileURL] = nil
-        resetTextTokenMetadata(for: missing)
-        resetTextTokenMetadata(for: replacement)
-        relinkMark(from: missing, to: replacement)
-        relinkPostNotes(from: missing, to: replacement)
-        relinkProfileGridOrder(from: missing, to: replacement)
+        loadedLibraryFiles.insert(destKey)
+        enhanceReceipts[canonicalMissing] = nil
+        resetTextTokenMetadata(for: canonicalMissing)
+        resetTextTokenMetadata(for: canonicalReplacement)
+        relinkMark(from: canonicalMissing, to: canonicalReplacement)
+        relinkPostNotes(from: canonicalMissing, to: canonicalReplacement)
+        relinkProfileGridOrder(from: canonicalMissing, to: canonicalReplacement)
     }
 }

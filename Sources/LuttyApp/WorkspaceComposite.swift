@@ -23,12 +23,26 @@ extension Workspace {
         composite.onCameraMomentsExtracted = { [weak self] cameraURL, extracted in
             guard let self, !extracted.moments.isEmpty else { return }
             let standardized = cameraURL.standardizedFileURL
-            var merged = self.clipMoments(for: standardized)
-            for moment in extracted.moments {
-                try? merged.upsert(moment)
+            let key = LibraryPathKey.normalizedFilePath(standardized.path)
+            if self.saveEnabled, !self.loadedLibraryFiles.contains(key) {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.loadLibrarySlice(forFiles: [standardized])
+                    var merged = self.clipMoments(for: standardized)
+                    for moment in extracted.moments {
+                        try? merged.upsert(moment)
+                    }
+                    self.saveMoments(merged, for: standardized)
+                    self.scheduleLibraryWrite()
+                }
+            } else {
+                var merged = self.clipMoments(for: standardized)
+                for moment in extracted.moments {
+                    try? merged.upsert(moment)
+                }
+                self.saveMoments(merged, for: standardized)
+                self.scheduleLibraryWrite()
             }
-            self.saveMoments(merged, for: standardized)
-            self.scheduleLibraryWrite()
         }
         recordSectionObserver = Publishers.CombineLatest(recordWorkspace.$section, recordWorkspace.$phase)
             .removeDuplicates { lhs, rhs in lhs.0 == rhs.0 && lhs.1 == rhs.1 }
@@ -36,7 +50,13 @@ extension Workspace {
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }
-        if let saved = snapshot.compositeProjects?.first {
+        if let saved = libraryGlobal.compositeProjects?.first {
+            let sourceURLs = compositeSourceURLs(from: [saved])
+            if !sourceURLs.isEmpty {
+                prefetchLibraryFiles(sourceURLs) { [weak self] in
+                    self?.record.composite.replan(notifyPersistence: false)
+                }
+            }
             composite.loadSavedProject(saved)
         }
     }
@@ -67,31 +87,44 @@ extension Workspace {
         reportWorkflowStatus(message)
     }
 
-    /// Loads persisted Composite projects from `LibrarySnapshot` once `loadLibrary()` finishes.
+    /// Loads persisted Composite projects from `libraryGlobal` once `loadLibrary()` finishes.
     func restoreCompositeProjectsFromLibrary() {
-        guard let saved = snapshot.compositeProjects?.first,
+        guard let saved = libraryGlobal.compositeProjects?.first,
               let record = RecordWorkspace.loaded else { return }
+        let sourceURLs = compositeSourceURLs(from: [saved])
+        if !sourceURLs.isEmpty {
+            prefetchLibraryFiles(sourceURLs) { [weak self] in
+                self?.record.composite.replan(notifyPersistence: false)
+            }
+        }
         // Only restore when the active project is still empty.
         if record.composite.project.sources.isEmpty && record.composite.project.scenes.count <= 1 {
             record.composite.loadSavedProject(saved)
         }
     }
 
-    /// Persists the active `CompositeProject` into `LibrarySnapshot.compositeProjects`.
+    /// Persists the active `CompositeProject` into `libraryGlobal.compositeProjects`.
     func persistCompositeProject(_ project: CompositeProject) {
-        var list = snapshot.compositeProjects ?? []
+        var list = libraryGlobal.compositeProjects ?? []
         if let idx = list.firstIndex(where: { $0.id == project.id }) {
             list[idx] = project
         } else {
             list.insert(project, at: 0)
         }
-        // Keep the 12 most recently touched Composite projects in the snapshot.
+        // Keep the 12 most recently touched Composite projects in the library.
         if list.count > 12 {
             list = Array(list.prefix(12))
         }
         let normalized: [CompositeProject]? = list.isEmpty ? nil : list
-        guard snapshot.compositeProjects != normalized else { return }
-        snapshot.compositeProjects = normalized
+        let sourceURLs = compositeSourceURLs(from: [project])
+        if !sourceURLs.isEmpty {
+            prefetchLibraryFiles(sourceURLs) { [weak self] in
+                self?.record.composite.replan(notifyPersistence: false)
+            }
+        }
+        guard libraryGlobal.compositeProjects != normalized else { return }
+        libraryGlobal.compositeProjects = normalized
+        pendingLibraryMutations.compositeProjects = .some(normalized)
         scheduleLibraryWrite()
     }
 
@@ -100,11 +133,16 @@ extension Workspace {
     func compositeSourceEdits(for sources: [CompositeSource]) -> [String: CompositeSourceEditOverrides] {
         var overrides: [String: CompositeSourceEditOverrides] = [:]
         let baseDir = record.composite.baseDirectory
+        var unloadedSources: [URL] = []
         for source in sources {
             let url = source.resolvedURL(relativeTo: baseDir)
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            if saveEnabled, !loadedLibraryFiles.contains(key) {
+                unloadedSources.append(url)
+            }
             let hasSavedEdit = (url == selection)
                 || decisions[url] != nil
-                || snapshot.edits[url.path] != nil
+                || librarySlice.edits[key] != nil
             guard hasSavedEdit else { continue }
             let resolved = resolvedGrade(for: url)
             let duration = record.composite.sourceDurations[source.id]
@@ -115,6 +153,11 @@ extension Workspace {
             )
             if !sourceOverrides.isEmpty {
                 overrides[source.id] = sourceOverrides
+            }
+        }
+        if !unloadedSources.isEmpty {
+            prefetchLibraryFiles(unloadedSources) { [weak self] in
+                self?.record.composite.replan(notifyPersistence: false)
             }
         }
         return overrides
