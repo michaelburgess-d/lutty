@@ -2448,7 +2448,7 @@ def export_quick(cli, root):
     )
     assert run_result["failures"] == 0 and len(run_result["jobs"]) == 1, run_result
     first_out = Path(run_result["jobs"][0]["output"])
-    assert first_out.parent == custom_dir.resolve() and first_out.suffix == ".png", first_out
+    assert first_out.resolve().parent == custom_dir.resolve() and first_out.suffix == ".png", first_out
     first_info = probe(first_out)
     assert first_info["width"] == 64 and first_info["height"] == 43, first_info
 
@@ -2466,16 +2466,16 @@ def export_quick(cli, root):
     assert not lock_file.exists(), "export quick --dry-run must be lock-free"
     assert digest(cli.workspace) == before_dry, "export quick --dry-run must not modify workspace"
     assert dry["preset"]["id"] == "custom", dry
-    assert len(dry["jobs"]) == 1 and dry["jobs"][0]["file"] == str(second.resolve()), dry
+    assert len(dry["jobs"]) == 1 and Path(dry["jobs"][0]["file"]).resolve() == second.resolve(), dry
     planned_out = Path(dry["jobs"][0]["output"])
-    assert planned_out.parent == custom_dir.resolve() and planned_out.suffix == ".png", planned_out
+    assert planned_out.resolve().parent == custom_dir.resolve() and planned_out.suffix == ".png", planned_out
     assert not planned_out.exists(), "export quick --dry-run must not write outputs"
 
     # Run export quick on second.png and verify same preset/dimensions rule without overwriting lastExport.
     quick_result = cli.call("export", "quick")
     assert quick_result["failures"] == 0 and len(quick_result["jobs"]) == 1, quick_result
     second_out = Path(quick_result["jobs"][0]["output"])
-    assert second_out.parent == custom_dir.resolve() and second_out.suffix == ".png", second_out
+    assert second_out.resolve().parent == custom_dir.resolve() and second_out.suffix == ".png", second_out
     second_info = probe(second_out)
     assert second_info["width"] == 64 and second_info["height"] == 32, second_info
     saved_after_quick = json.loads(cli.workspace.read_text())["state"]["lastExport"]
@@ -2493,7 +2493,7 @@ def export_quick(cli, root):
     social_quick = cli.call("export", "quick")
     assert social_quick["failures"] == 0 and len(social_quick["jobs"]) == 1, social_quick
     social_second_path = Path(social_quick["jobs"][0]["output"])
-    assert social_second_path.parent == social_dir.resolve() and "__instagram-feed" in social_second_path.stem
+    assert social_second_path.resolve().parent == social_dir.resolve() and "__instagram-feed" in social_second_path.stem
     social_second = probe(social_second_path)
     assert social_second["width"] == 1080 and social_second["height"] == 1350, social_second
 
