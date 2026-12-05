@@ -437,7 +437,9 @@ struct WorkspaceHistory: Codable {
                  "style layers move", "style layers remove",
                  "mask set", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
-            case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
+            case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split",
+                 "media moments keep-only":
+                self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
             case "media moments add", "media moments set", "media moments remove": self = .moments

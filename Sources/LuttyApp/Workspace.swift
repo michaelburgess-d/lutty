@@ -337,6 +337,7 @@ final class Workspace: ObservableObject {
         // Enhance: a run for the previous file is cancelled and never lands (WorkspaceEnhance.swift).
         didSet {
             if oldValue != selection {
+                lastMomentSkipTarget = nil
                 if page == .generation, generationLoaded, selection != nil { generation.clearJobPreview() }
                 enhanceSelectionChanged()
                 retouchSelectionChanged()
@@ -407,6 +408,12 @@ final class Workspace: ObservableObject {
     private(set) lazy var cull: CullController = CullController(workspace: self)
     /// Clip-version stacks (plan 53): duplicate & trim detection, confirmation, and stack browsing.
     private(set) lazy var versions: MediaVersionsController = MediaVersionsController(workspace: self)
+    /// Automatic Moments (plan 54): cached signal lookup, background analysis, and Play Moments Only.
+    private(set) var momentsLoaded = false
+    private(set) lazy var moments: MomentsController = {
+        momentsLoaded = true
+        return MomentsController(workspace: self)
+    }()
     /// Quick Look panel for unmodified original preview (`⌘Y`, plan 53 / 94).
     private(set) lazy var quickLookOriginal = QuickLookOriginalController(workspace: self)
     @Published var editHistory = EditHistory(
@@ -514,6 +521,9 @@ final class Workspace: ObservableObject {
         }
         // Name and Modified without a group or metadata filter keep the immediate scan-based order.
         if mediaCatalogNeeded { return catalogOrdered(filtered) }
+        if mediaSort == .interest || mediaSort == .moments {
+            return MediaGrouping.sort(mediaGroupingItems(filtered), by: mediaSort.order).map(\.url)
+        }
         return filtered.sorted { left, right in
             if mediaSort == .modified {
                 let a = mediaDates[left] ?? .distantPast
@@ -963,6 +973,7 @@ final class Workspace: ObservableObject {
     }
     @Published var selectedMomentID: UUID?
     var momentMarkerFocused = false
+    var lastMomentSkipTarget: Double?
     var gapFrame = false
     var showingTimelineGap: Bool { gapFrame }
 
@@ -1347,6 +1358,7 @@ final class Workspace: ObservableObject {
                 guard let self, self.isVideo, !self.scrubbing, !self.seeking, time.seconds.isFinite else { return }
                 let position = min(self.duration, max(0, time.seconds))
                 if self.playhead != position { self.playhead = position }
+                self.enforcePlayMomentsOnlyIfNeeded(at: position)
             }
         }
         loadExportSets()

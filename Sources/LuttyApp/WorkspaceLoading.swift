@@ -1040,15 +1040,19 @@ extension Workspace {
     private func adoptTaggedLogInput(_ descriptions: [CMFormatDescription], for url: URL) {
         let previous = resolvedGrade(for: url, includingSelection: false).input
         PreviewMedia.CameraLogTags.shared.record(descriptions, for: url)
+        let detectedInput = resolvedGrade(for: url, includingSelection: false).input
         // The clip may have been selected before or after library ingest read its tag, so its opening grade is
         // either default. Leave a grade the user has already changed while the clip was loading.
         let untagged = PreviewMedia.defaultInput(for: url, inherited: inheritedInput(for: url), detected: .some(nil))
-        guard selection == url, decisions[url] == nil, snapshot.edits[url.path] == nil,
-              grade.input == previous || grade.input == untagged else { return }
-        let opening = resolvedGrade(for: url, includingSelection: false).input
-        guard opening != grade.input else { return }
-        switchingMedia = true
-        defer { switchingMedia = false }
-        grade.input = opening
+        if selection == url, decisions[url] == nil, snapshot.edits[url.path] == nil,
+           grade.input == previous || grade.input == untagged,
+           detectedInput != grade.input {
+            switchingMedia = true
+            defer { switchingMedia = false }
+            grade.input = detectedInput
+        }
+        if detectedInput != previous, momentsLoaded {
+            moments.cameraLogTagsChanged(for: [url])
+        }
     }
 }

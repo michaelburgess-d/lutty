@@ -802,6 +802,171 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         sections = [Section(id: Self.firstSectionID, start: 0, disposition: .keep)]
     }
 
+    /// Selects which moments `keepOnlyMoments` retains.
+    public enum MomentKeepOnlyScope: String, Codable, CaseIterable, Hashable, Sendable {
+        case auto, kept, all
+    }
+
+    /// Extracts source-time ranges for `keepOnly` from a resolved moment list.
+    /// `.auto` uses kept moments when any exist, otherwise all suggestions.
+    public static func sourceRanges(for moments: [Moment], scope: MomentKeepOnlyScope) -> [Range<CMTime>] {
+        let selected: [Moment]
+        switch scope {
+        case .kept:
+            selected = moments.filter { $0.state == .kept }
+        case .all:
+            selected = moments.filter { $0.state == .kept || $0.state == .suggested }
+        case .auto:
+            let kept = moments.filter { $0.state == .kept }
+            selected = kept.isEmpty ? moments.filter { $0.state == .suggested } : kept
+        }
+        return selected.map { $0.sourceStart..<$0.sourceEnd }
+    }
+
+    /// Keeps only the specified source-time ranges within currently visible `.clip` footage,
+    /// marking every non-retained span `.remove` (ripple-deleted) while preserving existing speed rates.
+    /// Returns `false` if no retained range overlaps visible footage or the resulting timeline is unchanged.
+    @discardableResult
+    public mutating func keepOnly(sourceRanges: [Range<CMTime>], sourceDuration: CMTime) -> Bool {
+        guard TimelineTimeMath.isTimelineTime(sourceDuration), sourceDuration > .zero else { return false }
+        let clamped: [Range<CMTime>] = sourceRanges.compactMap { range in
+            guard TimelineTimeMath.isTimelineTime(range.lowerBound),
+                  TimelineTimeMath.isTimelineTime(range.upperBound) else { return nil }
+            let start = max(.zero, min(sourceDuration, range.lowerBound))
+            let end = max(.zero, min(sourceDuration, range.upperBound))
+            return start < end ? start..<end : nil
+        }.sorted { lhs, rhs in
+            lhs.lowerBound == rhs.lowerBound ? lhs.upperBound < rhs.upperBound : lhs.lowerBound < rhs.lowerBound
+        }
+        guard !clamped.isEmpty else { return false }
+
+        var merged: [Range<CMTime>] = []
+        for range in clamped {
+            if let last = merged.last, range.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+
+        struct SpanPiece {
+            let start: CMTime
+            let end: CMTime
+            let disposition: Disposition
+            let rate: RationalRate?
+            let hold: Hold?
+            let reuseID: UUID?
+            let wasRemoved: Bool
+        }
+
+        var rawPieces: [SpanPiece] = []
+        var retainedAny = false
+
+        for (index, section) in sections.enumerated() {
+            let start = index == 0 ? .zero : min(section.time(), sourceDuration)
+            let nextStart = index + 1 < sections.count ? min(sections[index + 1].time(), sourceDuration) : sourceDuration
+            guard start < nextStart else { continue }
+            guard section.disposition == .keep else {
+                rawPieces.append(SpanPiece(start: start, end: nextStart, disposition: .remove,
+                                           rate: nil, hold: nil,
+                                           reuseID: start == .zero ? Self.firstSectionID : section.id,
+                                           wasRemoved: section.disposition == .remove))
+                continue
+            }
+
+            var cursor = start
+            for keepRange in merged {
+                guard keepRange.upperBound > cursor else { continue }
+                if keepRange.lowerBound >= nextStart { break }
+                let overlapStart = max(cursor, keepRange.lowerBound)
+                let overlapEnd = min(nextStart, keepRange.upperBound)
+                guard overlapStart < overlapEnd else { continue }
+
+                if cursor < overlapStart {
+                    rawPieces.append(SpanPiece(start: cursor, end: overlapStart, disposition: .remove,
+                                               rate: nil, hold: nil, reuseID: cursor == .zero ? Self.firstSectionID : nil,
+                                               wasRemoved: false))
+                }
+                let atSectionStart = overlapStart == start
+                rawPieces.append(SpanPiece(start: overlapStart, end: overlapEnd, disposition: .keep,
+                                           rate: section.rate,
+                                           hold: atSectionStart ? section.hold : nil,
+                                           reuseID: atSectionStart ? section.id : nil,
+                                           wasRemoved: false))
+                retainedAny = true
+                cursor = overlapEnd
+            }
+            if cursor < nextStart {
+                rawPieces.append(SpanPiece(start: cursor, end: nextStart, disposition: .remove,
+                                           rate: nil, hold: nil, reuseID: cursor == .zero ? Self.firstSectionID : nil,
+                                           wasRemoved: false))
+            }
+        }
+
+        guard retainedAny else { return false }
+
+        // Coalesce adjacent `.remove` pieces only when both were already `.remove` so pre-existing
+        // section boundaries transitioning from `.keep`/`.gap` to `.remove` stay replayable in Automation.
+        var compacted: [SpanPiece] = []
+        for piece in rawPieces {
+            if piece.disposition == .remove, piece.wasRemoved,
+               let last = compacted.last, last.disposition == .remove, last.wasRemoved {
+                compacted[compacted.count - 1] = SpanPiece(start: last.start, end: piece.end, disposition: .remove,
+                                                           rate: nil, hold: nil, reuseID: last.reuseID,
+                                                           wasRemoved: true)
+            } else {
+                compacted.append(piece)
+            }
+        }
+
+        var next = self
+        var usedIDs: Set<UUID> = []
+        var rebuilt: [Section] = []
+        rebuilt.reserveCapacity(compacted.count)
+        for (index, piece) in compacted.enumerated() {
+            let id: UUID
+            if index == 0, piece.start == .zero, usedIDs.insert(Self.firstSectionID).inserted {
+                id = Self.firstSectionID
+            } else if let reuse = piece.reuseID, usedIDs.insert(reuse).inserted {
+                id = reuse
+            } else {
+                var fresh = UUID()
+                while !usedIDs.insert(fresh).inserted { fresh = UUID() }
+                id = fresh
+            }
+            var built = Section(id: id, start: piece.start.seconds, startTime: piece.start,
+                                disposition: piece.disposition, rate: piece.disposition == .keep ? piece.rate : nil)
+            if piece.disposition == .keep, let hold = piece.hold, usedIDs.insert(hold.id).inserted {
+                built.hold = hold
+            }
+            rebuilt.append(built)
+        }
+
+        next.sections = rebuilt
+        let resolvedBefore = segments(sourceDuration: sourceDuration)
+        let resolvedAfter = next.segments(sourceDuration: sourceDuration)
+        guard resolvedAfter.contains(where: { $0.kind == .clip }) else { return false }
+        if next.hasRetimeEdits, !next.hasExactSegments(resolvedAfter) { return false }
+
+        // No-op guard: if visible segments already match identically in source bounds, kind, and rate, return false.
+        let samePlayback = resolvedBefore.count == resolvedAfter.count && zip(resolvedBefore, resolvedAfter).allSatisfy { lhs, rhs in
+            lhs.kind == rhs.kind && lhs.sourceStartTime == rhs.sourceStartTime &&
+                lhs.sourceEndTime == rhs.sourceEndTime && lhs.rationalRate == rhs.rationalRate &&
+                lhs.startTime == rhs.startTime && lhs.endTime == rhs.endTime
+        }
+        guard !samePlayback else { return false }
+
+        self = next
+        return true
+    }
+
+    /// Convenience wrapper that keeps only the source ranges of `moments` matching `scope`.
+    @discardableResult
+    public mutating func keepOnlyMoments(_ moments: [Moment], scope: MomentKeepOnlyScope = .auto,
+                                         sourceDuration: CMTime) -> Bool {
+        keepOnly(sourceRanges: Self.sourceRanges(for: moments, scope: scope), sourceDuration: sourceDuration)
+    }
+
     // Scrub positions use edited time. Recorded cuts are stored in source time so earlier
     // deletions do not change the location of a later cut during replay.
     struct AutomationChange: Codable, Sendable {

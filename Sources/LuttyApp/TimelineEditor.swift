@@ -114,8 +114,8 @@ struct TimelineEditor: View {
                     Divider()
                     ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
                     Divider()
-                    Button("Add Moment at Playhead") { workspace.addMoment(at: workspace.playhead) }
-                        .disabled(!workspace.canAddMoment)
+                    MomentActionMenuItems(workspace: workspace, moments: workspace.moments)
+                    Divider()
                     Button("Reset All Cuts", action: workspace.resetTimeline)
                         .disabled(!workspace.grade.timeline.hasEdits)
                 }

@@ -20,6 +20,7 @@ final class AutomationWorkspace: ObservableObject {
         var styleAutoMethod: StyleAutoMethod? = nil
         var styleAutoControls: Set<StyleAutoControl> = []
         var moments: (before: ClipMoments, after: ClipMoments)?
+        var momentsAction: AutomationWorkflow.MomentsAction? = nil
         var enhance: EnhanceRecording?
     }
 
@@ -234,6 +235,15 @@ final class AutomationWorkspace: ObservableObject {
         LuttySectionRegistry.open("workflows.workflow")
     }
 
+    /// Records an automatic Moments step (version 12) such as Find Moments or Keep Only Moments.
+    func captureMomentsAction(asset: URL, action: AutomationWorkflow.MomentsAction, title: String) {
+        guard recordingAsset == asset else { return }
+        flushPending()
+        pending = Capture(before: Grade(), after: Grade(), title: title, mergeKey: nil, resetCuts: false,
+                          momentsAction: action)
+        flushPending()
+    }
+
     /// Queues a recorded edit. With `autoFrameMode`, the step reruns Auto Frame on each target instead of
     /// copying this asset's crop and geometry.
     /// With `holdsOpen`, the change belongs to a gesture still in progress: it merges with the pending step and no
@@ -324,6 +334,14 @@ final class AutomationWorkspace: ObservableObject {
                         throw LuttyError.message("This workflow has reached its step limit.")
                     }
                     let step = try await Task.detached(priority: .utility) { () throws -> AutomationStep? in
+                        if let action = capture.momentsAction {
+                            switch action {
+                            case .findMoments(let force):
+                                return try AutomationStep.findMomentsStep(title: capture.title, force: force)
+                            case .keepOnlyMoments(let scope):
+                                return try AutomationStep.keepOnlyMomentsStep(title: capture.title, scope: scope)
+                            }
+                        }
                         if case .run(let steps, let target) = capture.enhance {
                             return try AutomationStep.enhanceStep(title: capture.title, steps: steps,
                                                                    automaticLoudnessTarget: target)

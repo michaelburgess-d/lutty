@@ -19,11 +19,60 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
     /// Version 11 adds smart masks on style layers and Shot Match steps (clip-level and per-shot).
     /// Version 12 adds adjustment brush layers, tonal-range RGB controls, and Composite steps.
-    public static let currentVersion = 12
+    /// Version 13 adds automatic Moments actions (`findMoments` and `keepOnlyMoments`).
+    public static let currentVersion = 13
+
+    public enum MomentsAction: Codable, Equatable, Sendable {
+        case findMoments(force: Bool = false)
+        case keepOnlyMoments(scope: TimelineEdits.MomentKeepOnlyScope = .auto)
+
+        private enum Kind: String, Codable {
+            case findMoments, keepOnlyMoments
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case kind, force, scope
+        }
+
+        public init(from decoder: Decoder) throws {
+            let raw = try decoder.container(keyedBy: AutomationCodingKey.self)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let kind = try container.decode(Kind.self, forKey: .kind)
+            let allowed: Set<String> = switch kind {
+            case .findMoments: ["kind", "force"]
+            case .keepOnlyMoments: ["kind", "scope"]
+            }
+            if let unknown = raw.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
+                throw DecodingError.dataCorrupted(.init(codingPath: raw.codingPath + [unknown],
+                                                        debugDescription: "Unknown momentsAction field \(unknown.stringValue)."))
+            }
+            switch kind {
+            case .findMoments:
+                let force = try container.decodeIfPresent(Bool.self, forKey: .force) ?? false
+                self = .findMoments(force: force)
+            case .keepOnlyMoments:
+                let scope = try container.decodeIfPresent(TimelineEdits.MomentKeepOnlyScope.self, forKey: .scope) ?? .auto
+                self = .keepOnlyMoments(scope: scope)
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .findMoments(let force):
+                try container.encode(Kind.findMoments, forKey: .kind)
+                if force { try container.encode(force, forKey: .force) }
+            case .keepOnlyMoments(let scope):
+                try container.encode(Kind.keepOnlyMoments, forKey: .kind)
+                try container.encode(scope, forKey: .scope)
+            }
+        }
+    }
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: { $0.momentsAction != nil }) { return 13 }
         if !composite.isEmpty || steps.contains(where: { $0.usesAdjustmentLayers || $0.usesTonalRGB }) { return 12 }
         if steps.contains(where: { $0.usesSmartMasks || $0.changesShotMatch }) { return 11 }
         if !audioMatch.isEmpty { return 10 }
@@ -53,6 +102,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledAdjustmentLayers: Bool
     private let mislabelledTonalRGB: Bool
     private let mislabelledCompositeSteps: Bool
+    private let mislabelledMomentsActionSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -81,6 +131,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledAdjustmentLayers = false
         self.mislabelledTonalRGB = false
         self.mislabelledCompositeSteps = false
+        self.mislabelledMomentsActionSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -116,6 +167,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledAdjustmentLayers = false
             mislabelledTonalRGB = false
             mislabelledCompositeSteps = false
+            mislabelledMomentsActionSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -140,7 +192,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         audioMatch = try container.decodeIfPresent([AutomationAudioMatchStep].self, forKey: .audioMatch) ?? []
         composite = try container.decodeIfPresent([AutomationCompositeStep].self, forKey: .composite) ?? []
         mislabelledLUTRecords = declaredVersion < 3 && steps.contains(where: \.recordsLUTs)
-        mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: \.hasMomentOperations)
+        mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: { $0.moments != nil })
         mislabelledAutoBiasChanges = declaredVersion < 5 && steps.contains(where: \.changesAutoBias)
         mislabelledEnhanceSteps = declaredVersion < 6 && steps.contains(where: { $0.enhance != nil })
         mislabelledRetouchChanges = declaredVersion < 7 && steps.contains(where: \.changesRetouch)
@@ -152,6 +204,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledAdjustmentLayers = declaredVersion < 12 && steps.contains(where: \.usesAdjustmentLayers)
         mislabelledTonalRGB = declaredVersion < 12 && steps.contains(where: \.usesTonalRGB)
         mislabelledCompositeSteps = declaredVersion < 12 && !composite.isEmpty
+        mislabelledMomentsActionSteps = declaredVersion < 13 && steps.contains(where: { $0.momentsAction != nil })
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -240,6 +293,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledCompositeSteps else {
             throw LuttyError.message("Composite steps need a version 12 workflow.")
+        }
+        guard !mislabelledMomentsActionSteps else {
+            throw LuttyError.message("Automatic Moments steps need a version 13 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -388,6 +444,17 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                                    shotMatchCache: shotMatchCache).grade
         }
 
+        package func apply(to original: Grade, moments: ClipMoments, source: URL,
+                           sourceDuration: CMTime? = nil, enhanceDeclined: Set<EnhanceStep> = [],
+                           referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+                           shotMatchCache: AnalysisCache?) async throws -> ReplayResult {
+            try await apply(to: original, moments: moments, source: source,
+                            sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
+                            enhanceDeclined: enhanceDeclined,
+                            referenceGrade: referenceGrade,
+                            shotMatchCache: shotMatchCache)
+        }
+
         private func apply(to original: Grade, moments: ClipMoments, source: URL, sourceDuration: Double?,
                            exactSourceDuration: CMTime?, enhanceDeclined: Set<EnhanceStep>,
                            referenceGrade: (@Sendable (URL) -> Grade?)?,
@@ -395,6 +462,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             var result: ReplayResult = (original, moments, 0)
             let isVideo = GradeEngine.isVideo(source)
             var sharedEngine: GradeEngine?
+            var latestSuggestedMoments: [Moment]?
             func engine() -> GradeEngine {
                 if let sharedEngine { return sharedEngine }
                 let created = GradeEngine()
@@ -404,6 +472,68 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
                 do {
+                    if let action = step.momentsAction {
+                        guard isVideo else {
+                            // Stills skip automatic Moments steps gracefully.
+                            result.skippedMomentOperations += 1
+                            continue
+                        }
+                        switch action {
+                        case .findMoments(let force):
+                            let analysis = try await MomentAnalyzer.analyze(
+                                url: source,
+                                committed: result.moments,
+                                timeline: result.grade.timeline,
+                                inputProfile: result.grade.input,
+                                force: force,
+                                cache: shotMatchCache
+                            )
+                            latestSuggestedMoments = analysis.suggested
+                        case .keepOnlyMoments(let scope):
+                            guard let exactSourceDuration,
+                                  TimelineTimeMath.isTimelineTime(exactSourceDuration),
+                                  exactSourceDuration > .zero else {
+                                throw LuttyError.message("The clip's exact source duration is needed for Keep Only Moments.")
+                            }
+                            let needsSuggestions = scope == .all || (scope == .auto && !result.moments.moments.contains { $0.state == .kept })
+                            let suggested: [Moment]
+                            if needsSuggestions {
+                                if let latestSuggestedMoments {
+                                    suggested = latestSuggestedMoments
+                                } else if let cached = MomentAnalyzer.cachedResult(
+                                    for: source,
+                                    committed: result.moments,
+                                    timeline: result.grade.timeline,
+                                    inputProfile: result.grade.input,
+                                    cache: shotMatchCache
+                                ) {
+                                    suggested = cached.suggested
+                                    latestSuggestedMoments = suggested
+                                } else {
+                                    let analysis = try await MomentAnalyzer.analyze(
+                                        url: source,
+                                        committed: result.moments,
+                                        timeline: result.grade.timeline,
+                                        inputProfile: result.grade.input,
+                                        force: false,
+                                        cache: shotMatchCache
+                                    )
+                                    suggested = analysis.suggested
+                                    latestSuggestedMoments = suggested
+                                }
+                            } else {
+                                suggested = []
+                            }
+                            let resolved = ClipMoments.resolve(committed: result.moments, suggested: suggested)
+                            let previousTimeline = result.grade.timeline
+                            if result.grade.timeline.keepOnlyMoments(resolved, scope: scope, sourceDuration: exactSourceDuration) {
+                                TimelineEdits.syncShotGrades(&result.grade.shotGrades, from: previousTimeline, to: result.grade.timeline)
+                            } else {
+                                result.skippedMomentOperations += 1
+                            }
+                        }
+                        continue
+                    }
                     if let request = step.enhance {
                         let options = Enhance.Options(steps: request.steps, declined: enhanceDeclined,
                                                       automaticLoudnessTarget: request.automaticLoudnessTarget ?? .podcast)
@@ -487,6 +617,33 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             for (index, step) in steps.enumerated() {
                 try Task.checkCancellation()
                 do {
+                    if let action = step.momentsAction {
+                        guard isVideo else {
+                            result.skippedMomentOperations += 1
+                            continue
+                        }
+                        switch action {
+                        case .findMoments:
+                            throw LuttyError.message("Find Moments requires source media.")
+                        case .keepOnlyMoments(let scope):
+                            guard let exactSourceDuration,
+                                  TimelineTimeMath.isTimelineTime(exactSourceDuration),
+                                  exactSourceDuration > .zero else {
+                                throw LuttyError.message("The clip's exact source duration is needed for Keep Only Moments.")
+                            }
+                            let kept = result.moments.moments.filter { $0.state == .kept }
+                            guard scope == .kept || !kept.isEmpty else {
+                                throw LuttyError.message("Keep Only Moments requires source media or kept moments.")
+                            }
+                            let previousTimeline = result.grade.timeline
+                            if result.grade.timeline.keepOnlyMoments(kept, scope: scope, sourceDuration: exactSourceDuration) {
+                                TimelineEdits.syncShotGrades(&result.grade.shotGrades, from: previousTimeline, to: result.grade.timeline)
+                            } else {
+                                result.skippedMomentOperations += 1
+                            }
+                        }
+                        continue
+                    }
                     guard step.autoFrameRequest == nil else {
                         throw LuttyError.message("Auto Frame requires source media.")
                     }
@@ -537,6 +694,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public let shotMatch: ShotMatchAutomation?
     private let audio: AudioEdits.Change?
     fileprivate let moments: MomentAutomation?
+    /// Automatic Moments action (`findMoments` or `keepOnlyMoments`, version 13).
+    public let momentsAction: AutomationWorkflow.MomentsAction?
     /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
     private let styleAuto: StyleAutoRequest?
     /// The analyses to run against the target during replay.
@@ -548,7 +707,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey {
         case id, title, picture, crop, auto, autoBias, input, rendering, technical, look, strength
-        case styles, text, timeline, shotGrades, shotMatch, audio, moments, styleAuto, enhance, retouch, dependencyNames, lutDependencies
+        case styles, text, timeline, shotGrades, shotMatch, audio, moments, momentsAction, styleAuto, enhance, retouch, dependencyNames, lutDependencies
     }
 
     public init(from decoder: Decoder) throws {
@@ -585,6 +744,8 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         shotMatch = fields.contains(.shotMatch) ? try fields.decode(ShotMatchAutomation.self, forKey: .shotMatch) : nil
         audio = try fields.decodeIfPresent(AudioEdits.Change.self, forKey: .audio)
         moments = fields.contains(.moments) ? try fields.decode(MomentAutomation.self, forKey: .moments) : nil
+        momentsAction = fields.contains(.momentsAction)
+            ? try fields.decode(AutomationWorkflow.MomentsAction.self, forKey: .momentsAction) : nil
         styleAuto = try fields.decodeIfPresent(StyleAutoRequest.self, forKey: .styleAuto)
         dependencyNames = try fields.decode([String: String].self, forKey: .dependencyNames)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
@@ -723,7 +884,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     }
 
     public var requiresVideo: Bool {
-        timeline != nil || shotGrades != nil || audio != nil || hasMomentOperations ||
+        timeline != nil || shotGrades != nil || audio != nil || moments != nil ||
             input.flatMap(InputProfile.init(rawValue:))?.requiresVideo == true ||
             text?.upserts.contains { $0.start != nil || $0.end != nil } == true
     }
@@ -731,8 +892,13 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var requiresSourceDuration: Bool {
         timeline?.requiresSourceDuration == true || shotGrades?.requiresSourceDuration == true || requiresExactSourceDuration
     }
-    public var requiresExactSourceDuration: Bool { moments?.requiresSourceDuration == true }
-    public var hasMomentOperations: Bool { moments != nil }
+    public var requiresExactSourceDuration: Bool {
+        moments?.requiresSourceDuration == true || {
+            if case .keepOnlyMoments = momentsAction { return true }
+            return false
+        }()
+    }
+    public var hasMomentOperations: Bool { moments != nil || momentsAction != nil }
 
     public static func capture(id: UUID = UUID(), before: Grade, after: Grade, title: String,
                                availableStyles: [String: Cube] = [:], resetCuts: Bool = false) throws -> Self? {
@@ -763,6 +929,24 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         return step
     }
 
+    /// Creates a step that runs Find Moments on each video target (stills are skipped gracefully).
+    public static func findMomentsStep(id: UUID = UUID(), title: String = "Find Moments",
+                                       force: Bool = false) throws -> Self {
+        let step = try Self(id: id, before: Grade(), after: Grade(), title: title, availableStyles: [:],
+                            resetCuts: false, autoFrameMode: nil, momentsAction: .findMoments(force: force))
+        try step.validate()
+        return step
+    }
+
+    /// Creates a step that trims each video target down to its moments (stills are skipped gracefully).
+    public static func keepOnlyMomentsStep(id: UUID = UUID(), title: String = "Keep Only Moments",
+                                           scope: TimelineEdits.MomentKeepOnlyScope = .auto) throws -> Self {
+        let step = try Self(id: id, before: Grade(), after: Grade(), title: title, availableStyles: [:],
+                            resetCuts: false, autoFrameMode: nil, momentsAction: .keepOnlyMoments(scope: scope))
+        try step.validate()
+        return step
+    }
+
     /// Creates a step that applies, replaces, or clears a clip-level Shot Match layer.
     public static func shotMatchStep(id: UUID = UUID(), title: String = "Shot Match",
                                      layer: ShotMatchLayer?,
@@ -776,12 +960,14 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
 
     private init(id: UUID, before: Grade, after: Grade, title: String, availableStyles: [String: Cube],
                  resetCuts: Bool, autoFrameMode: String?, styleAuto: StyleAutoRequest? = nil,
-                 moments: MomentAutomation? = nil, enhance: EnhanceRequest? = nil,
+                 moments: MomentAutomation? = nil, momentsAction: AutomationWorkflow.MomentsAction? = nil,
+                 enhance: EnhanceRequest? = nil,
                  explicitShotMatch: ShotMatchAutomation? = nil) throws {
         self.id = id
         self.title = title
         self.styleAuto = styleAuto
         self.moments = moments
+        self.momentsAction = momentsAction
         self.enhance = enhance
         retouch = before.retouch == after.retouch ? nil : RetouchChange(before: before.retouch, after: after.retouch)
         let changedPicture = Self.pictureFields.compactMap { field -> (String, Double)? in
@@ -884,7 +1070,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             timeline != nil || shotGrades != nil || shotMatch != nil || audio != nil || styleAuto != nil || enhance != nil || changesRetouch
     }
 
-    private var isEmpty: Bool { !hasGradeOperations && moments == nil }
+    private var isEmpty: Bool { !hasGradeOperations && moments == nil && momentsAction == nil }
 
     fileprivate func validate() throws {
         guard !isEmpty, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 512,
@@ -912,6 +1098,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         }
         if let enhance, enhance.steps.isEmpty || Set(enhance.steps).count != enhance.steps.count {
             throw LuttyError.message("An Enhance step needs at least one distinct analysis.")
+        }
+        if momentsAction != nil {
+            guard !hasGradeOperations && moments == nil else {
+                throw LuttyError.message("Automatic Moments steps cannot be combined with grade or manual moment edits.")
+            }
         }
         if let picture {
             let valid = picture.allSatisfy { key, value in

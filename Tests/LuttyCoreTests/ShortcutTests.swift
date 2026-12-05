@@ -374,3 +374,22 @@ import Testing
     let decodedDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedDoc)
     #expect(decodedDoc == .composite)
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func autoMomentsShortcutsHaveNoConflictsAndRespectMigrationGuard() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.findMoments.defaults == [ShortcutChord("m", .shift)])
+    #expect(ShortcutAction.findMoments.scope == .video && ShortcutAction.findMoments.group == .timeline)
+    #expect(ShortcutAction.keepMoment.defaults.isEmpty && ShortcutAction.keepMoment.scope == .momentSelection)
+    #expect(ShortcutAction.keepOnlyMoments.defaults.isEmpty && ShortcutAction.keepOnlyMoments.scope == .video)
+    #expect(profile.conflicts(for: ShortcutChord("m", .shift), assigning: .findMoments).isEmpty)
+    #expect(profile.matching(ShortcutChord("m", .shift), in: [.video, .asset]) == .findMoments)
+
+    // Saved custom ⇧M binding wins on migration; findMoments loses its default.
+    var previous = ShortcutProfile()
+    previous.set(ShortcutChord("m", .shift), for: .split)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .split) == [ShortcutChord("m", .shift)])
+    #expect(migrated.bindings(for: .findMoments).isEmpty)
+}

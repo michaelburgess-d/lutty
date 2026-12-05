@@ -3,7 +3,13 @@ import Foundation
 /// Filters, orders and groups media using facts already collected by the caller.
 public enum MediaGrouping {
     public enum Sort: String, CaseIterable, Sendable {
-        case name, modified, captured, duration, size
+        case name, modified, captured, duration, size, interest, moments
+    }
+
+    public enum MomentFilter: String, CaseIterable, Codable, Hashable, Sendable {
+        case hasMoments = "has-moments"
+        case noMoments = "no-moments"
+        case notAnalyzed = "not-analyzed"
     }
 
     public enum Mode: String, CaseIterable, Sendable {
@@ -19,11 +25,13 @@ public enum MediaGrouping {
         public let hdr: Bool
         public let hasLocation: Bool
         public let flag: MediaMetadata.Flag?
+        public let moments: MomentFilter?
 
         /// Duration bounds are inclusive. A missing bound leaves that end open.
         public init(orientation: MediaMetadata.Orientation? = nil, minSeconds: Double? = nil,
                     maxSeconds: Double? = nil, hasAudio: Bool = false, hdr: Bool = false,
-                    hasLocation: Bool = false, flag: MediaMetadata.Flag? = nil) throws {
+                    hasLocation: Bool = false, flag: MediaMetadata.Flag? = nil,
+                    moments: MomentFilter? = nil) throws {
             if let minSeconds, !minSeconds.isFinite || minSeconds < 0 {
                 throw LuttyError.message("Minimum duration must be a finite, nonnegative number of seconds.")
             }
@@ -40,10 +48,11 @@ public enum MediaGrouping {
             self.hdr = hdr
             self.hasLocation = hasLocation
             self.flag = flag
+            self.moments = moments
         }
 
         public var isEmpty: Bool {
-            orientation == nil && minSeconds == nil && maxSeconds == nil && !hasAudio && !hdr && !hasLocation && flag == nil
+            orientation == nil && minSeconds == nil && maxSeconds == nil && !hasAudio && !hdr && !hasLocation && flag == nil && moments == nil
         }
 
         public func matches(_ item: Item) -> Bool {
@@ -60,6 +69,16 @@ public enum MediaGrouping {
             if hasAudio, metadata?.audioTracks?.isEmpty != false { return false }
             if hdr, metadata?.transfer?.isHDR != true { return false }
             if let flag, metadata?.flags.contains(flag) != true { return false }
+            if let moments {
+                switch moments {
+                case .hasMoments:
+                    guard (item.interest?.momentCount ?? 0) > 0 else { return false }
+                case .noMoments:
+                    guard let interest = item.interest, interest.momentCount == 0 else { return false }
+                case .notAnalyzed:
+                    guard item.interest == nil, MediaFormats.isVideo(item.url) else { return false }
+                }
+            }
             return !hasLocation || MediaPlaces.Coordinate(metadata) != nil
         }
     }
@@ -68,13 +87,16 @@ public enum MediaGrouping {
         public let url: URL
         public let modificationDate: Date?
         public let metadata: MediaMetadata?
+        public let interest: ClipInterest?
         fileprivate let name: String
         fileprivate let path: String
 
-        public init(url: URL, modificationDate: Date? = nil, metadata: MediaMetadata? = nil) {
+        public init(url: URL, modificationDate: Date? = nil, metadata: MediaMetadata? = nil,
+                    interest: ClipInterest? = nil) {
             self.url = url
             self.modificationDate = modificationDate
             self.metadata = metadata
+            self.interest = interest
             name = url.lastPathComponent
             path = url.path
         }
@@ -304,7 +326,29 @@ public enum MediaGrouping {
             return compare(left.duration, right.duration, descending: true)
         case .size:
             return compare(fileSize(left.metadata), fileSize(right.metadata), descending: true)
+        case .interest:
+            let leftScore = positiveInterest(left.interest)
+            let rightScore = positiveInterest(right.interest)
+            let primary = compare(leftScore, rightScore, descending: true)
+            if primary != .orderedSame { return primary }
+            return compare(positiveMomentCount(left.interest), positiveMomentCount(right.interest), descending: true)
+        case .moments:
+            let leftCount = positiveMomentCount(left.interest)
+            let rightCount = positiveMomentCount(right.interest)
+            let primary = compare(leftCount, rightCount, descending: true)
+            if primary != .orderedSame { return primary }
+            return compare(positiveInterest(left.interest), positiveInterest(right.interest), descending: true)
         }
+    }
+
+    private static func positiveInterest(_ interest: ClipInterest?) -> Double? {
+        guard let value = interest?.interest, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    private static func positiveMomentCount(_ interest: ClipInterest?) -> Int? {
+        guard let count = interest?.momentCount, count > 0 else { return nil }
+        return count
     }
 
     private static func finiteDate(_ date: Date?) -> Date? {

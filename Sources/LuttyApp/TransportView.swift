@@ -51,6 +51,7 @@ struct TransportView: View {
                     .sliderReset("Playback Speed", value: $workspace.speed, to: 1)
                     .frame(height: 27)
             }
+            TransportMomentsMenu(workspace: workspace)
         }
         .padding(.leading, 8)
         .padding(.trailing, compact ? 2 : 8)

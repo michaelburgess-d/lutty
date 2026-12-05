@@ -1380,6 +1380,168 @@ def automation_moments(cli, root):
     assert digest(cli.workspace) == before_batch
 
 
+def auto_moments(cli, root):
+    import zlib
+
+    burst = root / "a-burst.mov"
+    quiet = root / "b-quiet.mov"
+    still = root / "c-still.png"
+
+    # Generate an 18 s 64x36 clip with quiet ambient audio and a loud tone burst at 8..10 s
+    # so the long-clip detector produces a bounded sub-range (~6..11 s) for keep-only trimming.
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=0x1c1c1c:s=64x36:r=15:d=18",
+        "-f", "lavfi", "-i", "aevalsrc=exprs=if(between(t\\,8\\,10)\\,0.75*sin(2*PI*880*t)\\,0.01*sin(2*PI*200*t)):s=16000:d=18",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+        str(burst),
+    ], check=True)
+    # Generate a 3 s quiet static clip with no highlights.
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=0x202020:s=64x36:r=15:d=3",
+        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=3",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+        str(quiet),
+    ], check=True)
+
+    # Write a tiny 8x8 PNG still to verify v13 Automation skips stills gracefully.
+    def write_png(path):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes((64, 96, 128)) * 8 for _ in range(8))
+        ihdr = struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    write_png(still)
+
+    cli.call("workspace", "init")
+    cli.call("media", "open", root)
+    cli.call("media", "select", burst)
+
+    # 0. Before analysis: --moments not-analyzed lists both videos, and cold-cache keep-only --dry-run
+    # analyzes lock-free instead of returning a false no-op (R9).
+    before_cold = digest(cli.workspace)
+    not_analyzed = cli.call("media", "list", "--moments", "not-analyzed")["items"]
+    assert {item["path"] for item in not_analyzed} == {str(burst), str(quiet)}, not_analyzed
+    cold_dry = cli.call(
+        "media", "moments", "keep-only", "--dry-run",
+        env_overrides={"LUTTY_ANALYSIS_CACHE_DIR": str(root / "cold-cache")},
+    )
+    assert digest(cli.workspace) == before_cold
+    assert cold_dry["dryRun"] is True and cold_dry["changed"] is True, cold_dry
+    assert cold_dry["retainedMomentCount"] >= 1 and 0 < cold_dry["duration"] < cold_dry["sourceDuration"], cold_dry
+
+    # 1. Analyze all clips lock-free with --dump-signals.
+    before_analyze = digest(cli.workspace)
+    signals_dump = root / "signals.json"
+    analyzed = cli.call("media", "moments", "analyze", "--scope", "all", "--dump-signals", signals_dump)
+    assert digest(cli.workspace) == before_analyze
+    assert analyzed["analyzedCount"] == 2 and analyzed["skippedNonVideo"] == 1
+    assert signals_dump.is_file()
+    dump_payload = json.loads(signals_dump.read_text())
+    assert len(dump_payload["clips"]) == 2
+    assert cli.call("media", "list", "--moments", "not-analyzed")["items"] == []
+
+    # 2. List suggested moments on the burst clip (lock-free, deterministic ID).
+    suggested = cli.call("media", "moments", "list", "--state", "suggested")
+    assert digest(cli.workspace) == before_analyze
+    assert len(suggested["moments"]) >= 1, suggested
+    first_suggested = suggested["moments"][0]
+    suggested_id = first_suggested["id"]
+    assert first_suggested["state"] == "suggested" and first_suggested["origin"] == "auto"
+    assert suggested["interest"]["momentCount"] >= 1 and len(suggested["interest"]["heatBins"]) > 0
+
+    # 3. Adjust bounds on a suggested moment directly, undo, dismiss it, undo, then keep it by deterministic ID.
+    adj_start = max(0.0, first_suggested["sourceStart"] + 0.25)
+    adj_end = min(18.0, first_suggested["sourceEnd"] - 0.25)
+    if adj_start < first_suggested["sourceTime"] < adj_end:
+        adjusted_sugg = cli.call(
+            "media", "moments", "set", suggested_id,
+            "--start", f"{adj_start:.3f}", "--end", f"{adj_end:.3f}",
+        )["moment"]
+        assert adjusted_sugg["id"] == suggested_id
+        assert abs(adjusted_sugg["sourceStart"] - adj_start) < 0.05
+        assert abs(adjusted_sugg["sourceEnd"] - adj_end) < 0.05
+        cli.call("history", "undo")
+
+    dismissed = cli.call("media", "moments", "set", suggested_id, "--state", "dismissed")["moment"]
+    assert dismissed["id"] == suggested_id and dismissed["state"] == "dismissed"
+    assert cli.call("media", "moments", "list", "--state", "dismissed")["moments"][0]["id"] == suggested_id
+    assert all(m["id"] != suggested_id for m in cli.call("media", "moments", "list", "--state", "suggested")["moments"])
+    cli.call("history", "undo")
+
+    kept = cli.call("media", "moments", "set", suggested_id, "--state", "kept")["moment"]
+    assert kept["id"] == suggested_id and kept["state"] == "kept"
+    assert cli.call("media", "moments", "list", "--state", "kept")["moments"][0]["id"] == suggested_id
+
+    # R11: media moments analyze excludes already-kept moments from active suggestions.
+    reanalyzed = cli.call("media", "moments", "analyze", "--scope", "current")
+    assert all(m["id"] != suggested_id for m in reanalyzed["clips"][0]["suggested"]), reanalyzed
+    assert reanalyzed["suggestedCount"] == len(reanalyzed["clips"][0]["suggested"])
+
+    # 4. Media sort by interest & moments and --moments filter (all lock-free).
+    before_sort = digest(cli.workspace)
+    by_interest = cli.call("media", "list", "--sort", "interest")["items"]
+    by_moments = cli.call("media", "list", "--sort", "moments")["items"]
+    has_moments = cli.call("media", "list", "--moments", "has-moments")["items"]
+    no_moments = cli.call("media", "list", "--moments", "no-moments")["items"]
+    assert digest(cli.workspace) == before_sort
+    assert by_interest[0]["path"] == str(burst)
+    assert by_moments[0]["path"] == str(burst)
+    assert [item["path"] for item in has_moments] == [str(burst)]
+    assert [item["path"] for item in no_moments] == [str(quiet)]
+
+    # 5. keep-only --dry-run is lock-free and previews trimmed duration.
+    before_dry = digest(cli.workspace)
+    dry = cli.call("media", "moments", "keep-only", "--dry-run")
+    assert digest(cli.workspace) == before_dry
+    assert dry["dryRun"] is True and dry["changed"] is True
+    assert 0 < dry["duration"] < dry["sourceDuration"]
+
+    # 6. keep-only mutates timeline and is undoable / redoable under scope timeline.
+    applied = cli.call("media", "moments", "keep-only")
+    assert applied["changed"] is True and applied["dryRun"] is False
+    tl_after = cli.call("timeline", "list")
+    assert tl_after["duration"] < tl_after["sourceDuration"]
+    cli.call("history", "undo", "--scope", "timeline")
+    tl_undone = cli.call("timeline", "list")
+    assert abs(tl_undone["duration"] - tl_undone["sourceDuration"]) < 0.1
+    cli.call("history", "redo")
+    tl_redone = cli.call("timeline", "list")
+    assert abs(tl_redone["duration"] - tl_after["duration"]) < 0.05
+
+    # 7. Automation v13 workflow replays findMoments + keepOnlyMoments and skips stills gracefully (R4).
+    cli.call("timeline", "reset")
+    wf_bad_v12 = root / "auto-moments-v12-invalid.json"
+    wf_bad_v12.write_text(json.dumps({
+        "id": str(uuid4()),
+        "version": 12,
+        "name": "Invalid v12 Auto Moments",
+        "steps": [
+            {"id": str(uuid4()), "title": "Find Moments", "dependencyNames": {},
+             "momentsAction": {"kind": "findMoments"}},
+        ],
+    }))
+    cli.call("automation", "apply", wf_bad_v12, "--scope", "current", expected=("E_AUTOMATION", 1))
+
+    wf_path = root / "auto-moments-v13.json"
+    wf_path.write_text(json.dumps({
+        "id": str(uuid4()),
+        "version": 13,
+        "name": "Find and Keep Moments",
+        "steps": [
+            {"id": str(uuid4()), "title": "Find Moments", "dependencyNames": {},
+             "momentsAction": {"kind": "findMoments"}},
+            {"id": str(uuid4()), "title": "Keep Only Moments", "dependencyNames": {},
+             "momentsAction": {"kind": "keepOnlyMoments", "scope": "auto"}},
+        ],
+    }))
+    auto_applied = cli.call("automation", "apply", wf_path, "--scope", "all")
+    assert all(row["compatible"] for row in auto_applied["items"]), auto_applied
+    tl_workflow = cli.call("timeline", "list")
+    assert tl_workflow["duration"] < tl_workflow["sourceDuration"]
+
+
 def one_press_enhance(cli, root):
     photo = root / "portrait.jpg"
     silent = root / "silent.mp4"
@@ -6759,7 +6921,7 @@ def export_sets(cli, root):
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
-             command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
+             command_palette, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
              instagram_carousel, adjustment_brushes, updates_cli]
@@ -6797,12 +6959,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "export_sets"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "export_sets", "auto_moments"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

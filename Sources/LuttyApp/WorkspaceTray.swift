@@ -50,6 +50,7 @@ struct WorkspaceTray: View {
                                                            seek: { workspace.scrub(to: $0, precise: true) },
                                                            add: workspace.addMoment, setBounds: workspace.setMomentBounds,
                                                            remove: workspace.removeMoment, dismiss: workspace.dismissMoment,
+                                                           keep: workspace.keepMoment, cutToMoment: workspace.cutToMoment,
                                                            markerFocusChanged: { workspace.momentMarkerFocused = $0 }),
                                             addShortcut: .addMoment, previousShortcut: .previousMoment, nextShortcut: .nextMoment,
                                             allowsAdd: workspace.canAddMoment)

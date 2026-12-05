@@ -133,8 +133,10 @@ struct MomentsLaneActions {
     var remove: ((UUID) -> Void)? = nil
     /// Dismisses a moment so a later analysis does not suggest it again.
     var dismiss: ((UUID) -> Void)? = nil
-    /// Keeps a suggestion. Stage 2 and later.
+    /// Keeps a suggestion.
     var keep: ((UUID) -> Void)? = nil
+    /// Cuts the timeline down to just this moment.
+    var cutToMoment: ((UUID) -> Void)? = nil
     var markerFocusChanged: ((Bool) -> Void)? = nil
 }
 
@@ -523,12 +525,16 @@ struct MomentsLane: View {
         }
         let keep = entry.state == .suggested ? actions.keep : nil
         let dismiss = entry.state != .dismissed ? actions.dismiss : nil
-        if keep != nil || dismiss != nil || actions.remove != nil {
+        let remove = entry.state != .suggested ? actions.remove : nil
+        if keep != nil || dismiss != nil || actions.cutToMoment != nil || remove != nil {
             Divider()
         }
         if let keep { Button("Keep Moment") { keep(entry.id) } }
         if let dismiss { Button("Dismiss Moment") { dismiss(entry.id) } }
-        if let remove = actions.remove {
+        if let cutToMoment = actions.cutToMoment {
+            Button("Cut to This Moment") { cutToMoment(entry.id) }
+        }
+        if let remove {
             Button("Delete Moment", role: .destructive) { remove(entry.id) }
         }
     }
@@ -548,15 +554,24 @@ struct MomentsLane: View {
         if let dismiss = actions.dismiss, entry.state != .dismissed {
             Button("Dismiss Moment") { dismiss(entry.id) }
         }
-        if let remove = actions.remove {
+        if let remove = actions.remove, entry.state != .suggested {
             Button("Delete Moment") { remove(entry.id) }
         }
     }
 
-    /// Return or Space selects and jumps. Delete dismisses. Option-arrows move the start; Shift-arrows move the end.
+    /// Return keeps a focused suggestion (or jumps when already kept). Space selects and jumps. Delete dismisses.
+    /// Option-arrows move the start; Shift-arrows move the end.
     private func handleKey(_ press: KeyPress, entry: MomentsLaneEntry) -> KeyPress.Result {
         switch press.key {
-        case .return, .space:
+        case .return:
+            guard press.phase == .down, press.modifiers.isEmpty else { return .ignored }
+            if entry.state == .suggested, let keep = actions.keep {
+                keep(entry.id)
+            } else {
+                activate(entry)
+            }
+            return .handled
+        case .space:
             guard press.phase == .down else { return .ignored }
             activate(entry)
             return .handled

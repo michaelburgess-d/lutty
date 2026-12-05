@@ -35,7 +35,7 @@ extension Workspace {
         guard !pending.isEmpty else { return }
         Task { [weak self] in
             let changed = await PreviewMedia.CameraLogTags.shared.inspect(pending)
-            if !changed.isEmpty { self?.cameraTagsChanged() }
+            if !changed.isEmpty { self?.cameraTagsChanged(changed) }
         }
     }
 
@@ -47,14 +47,15 @@ extension Workspace {
         guard !pending.isEmpty else { return true }
         Task { [weak self] in
             let changed = await PreviewMedia.CameraLogTags.shared.inspect(pending)
-            if !changed.isEmpty { self?.cameraTagsChanged() }
+            if !changed.isEmpty { self?.cameraTagsChanged(changed) }
             work()
         }
         return false
     }
 
-    private func cameraTagsChanged() {
+    private func cameraTagsChanged(_ changed: [URL]) {
         if unifyLoaded, page == .unify { unify.gradesChanged() }
+        if momentsLoaded { moments.cameraLogTagsChanged(for: changed) }
     }
 }
 

@@ -90,9 +90,34 @@ extension WorkspaceOperation {
             )
             extraFlagAllowedPaths = Set(flagged.map(MediaVersions.normalizedPath))
         }
+        let needsMoments = order == .interest || order == .moments || metadataFilter.moments != nil
         let items = files.map { file in
             let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            return MediaGrouping.Item(url: file, modificationDate: modified, metadata: metadata[file])
+            let interest: ClipInterest?
+            if needsMoments {
+                let committed = state.moments(for: file.path)
+                if GradeEngine.isVideo(file) {
+                    let decision = state.decision(file.path)
+                    let cached = MomentAnalyzer.cachedResult(
+                        for: file,
+                        committed: committed,
+                        timeline: decision.timeline ?? TimelineEdits(),
+                        inputProfile: InputProfile(rawValue: decision.input),
+                        cache: .shared
+                    )
+                    if let cached {
+                        interest = cached.interest
+                    } else {
+                        let active = committed.moments.filter { $0.state != .dismissed }
+                        interest = active.isEmpty ? nil : ClipInterest.summarize(moments: active)
+                    }
+                } else {
+                    interest = nil
+                }
+            } else {
+                interest = nil
+            }
+            return MediaGrouping.Item(url: file, modificationDate: modified, metadata: metadata[file], interest: interest)
         }.filter { item in
             guard metadataFilter.matches(item) else { return false }
             if let extraFlagAllowedPaths, !extraFlagAllowedPaths.contains(MediaVersions.normalizedPath(item.url)) {
@@ -164,12 +189,19 @@ extension WorkspaceOperation {
             return seconds
         }
 
+        let momentsFilter = try command["moments"].map { value -> MediaGrouping.MomentFilter in
+            guard let parsed = MediaGrouping.MomentFilter(rawValue: value) else {
+                throw CLIError.usage("moments must be one of has-moments, no-moments, not-analyzed.")
+            }
+            return parsed
+        }
         let minimum = try durationBound("min-seconds")
         let maximum = try durationBound("max-seconds")
         do {
             let filter = try MediaGrouping.Filter(orientation: orientation, minSeconds: minimum, maxSeconds: maximum,
                                                   hasAudio: command["has-audio"] != nil, hdr: command["hdr"] != nil,
-                                                  hasLocation: command["has-location"] != nil, flag: metadataFlag)
+                                                  hasLocation: command["has-location"] != nil, flag: metadataFlag,
+                                                  moments: momentsFilter)
             return (filter, extraFlag)
         } catch {
             throw CLIError.usage(error.localizedDescription)

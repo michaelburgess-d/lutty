@@ -150,7 +150,7 @@ enum AutomationCommands {
             }
             let originalGrade = try original.grade(library: library)
             if workflow.hasMomentSteps {
-                let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoDuration(source) : nil
+                let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(source) : nil
                 let applied = try await prepared.apply(to: originalGrade, moments: moments, source: source,
                                                        sourceDuration: duration, enhanceDeclined: enhanceDeclined,
                                                        referenceGrade: referenceGrade)

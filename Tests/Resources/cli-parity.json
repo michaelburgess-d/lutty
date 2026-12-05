@@ -1350,7 +1350,7 @@
     {
       "kind": "shortcutAction",
       "id": "addMoment",
-      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
       "cli": [
         "media moments add"
       ],
@@ -1362,8 +1362,21 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "findMoments",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
+      "cli": [
+        "media moments analyze"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "previousMoment",
-      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
       "cli": [
         "media moments list",
         "transport seek"
@@ -1377,7 +1390,7 @@
     {
       "kind": "shortcutAction",
       "id": "nextMoment",
-      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
       "cli": [
         "media moments list",
         "transport seek"
@@ -1390,10 +1403,36 @@
     },
     {
       "kind": "shortcutAction",
-      "id": "dismissMoment",
-      "where": "Sources/LuttyCore/Shortcuts.swift:129",
+      "id": "keepMoment",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
       "cli": [
         "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "dismissMoment",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
+      "cli": [
+        "media moments set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "keepOnlyMoments",
+      "where": "Sources/LuttyCore/Shortcuts.swift:134",
+      "cli": [
+        "media moments keep-only"
       ],
       "status": "covered",
       "history": "recorded",
@@ -3246,11 +3285,26 @@
     {
       "kind": "automationStep",
       "id": "moments",
-      "where": "Sources/LuttyCore/AutomationWorkflow.swift:429",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:505",
       "cli": [
         "media moments add",
         "media moments set",
         "media moments remove",
+        "automation apply"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "automationStep",
+      "id": "momentsAction",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:507",
+      "cli": [
+        "media moments analyze",
+        "media moments keep-only",
         "automation apply"
       ],
       "status": "covered",
@@ -5111,6 +5165,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "media moments analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "media moments list",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -5127,6 +5186,11 @@
     },
     {
       "id": "media moments remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media moments keep-only",
       "inCapabilities": true,
       "inCLIdoc": true
     },

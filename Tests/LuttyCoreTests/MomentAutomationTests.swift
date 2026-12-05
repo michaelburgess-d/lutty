@@ -252,4 +252,130 @@ struct MomentAutomationTests {
         #expect(legacy["version"] as? Int == 1)
         #expect((legacy["steps"] as? [[String: Any]])?.first?["moments"] == nil)
     }
+
+    @Test func versionThirteenMomentsActionEncodesValidatesAndReplaysGracefullyOnStills() async throws {
+        let findStep = try AutomationStep.findMomentsStep(force: true)
+        let keepStep = try AutomationStep.keepOnlyMomentsStep(scope: .kept)
+        let workflow = AutomationWorkflow(name: "Auto Moments", steps: [findStep, keepStep])
+        #expect(AutomationWorkflow.currentVersion == 13)
+        #expect(workflow.version == 13)
+        #expect(workflow.hasMomentSteps)
+        #expect(!workflow.requiresVideo)
+        #expect(workflow.requiresSourceDuration && workflow.requiresExactSourceDuration)
+
+        let data = try JSONEncoder().encode(workflow)
+        let roundTripped = try JSONDecoder().decode(AutomationWorkflow.self, from: data)
+        try roundTripped.validate()
+        #expect(roundTripped.version == 13)
+        #expect(roundTripped.steps[0].momentsAction == .findMoments(force: true))
+        #expect(roundTripped.steps[1].momentsAction == .keepOnlyMoments(scope: .kept))
+
+        // R4: Version guard rejects v12 and v11 payloads carrying momentsAction.
+        for badVersion in [11, 12] {
+            var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            object["version"] = badVersion
+            let mislabelled = try JSONDecoder().decode(
+                AutomationWorkflow.self,
+                from: JSONSerialization.data(withJSONObject: object)
+            )
+            #expect(throws: LuttyError.self) { try mislabelled.validate() }
+        }
+
+        // R13: Reject any step mixing momentsAction with grade operations or manual moment edits.
+        var mixedGrade = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var mixedSteps = try #require(mixedGrade["steps"] as? [[String: Any]])
+        mixedSteps[0]["picture"] = ["exposure": 0.5]
+        mixedGrade["steps"] = [mixedSteps[0]]
+        let decodedMixedGrade = try JSONDecoder().decode(
+            AutomationWorkflow.self,
+            from: JSONSerialization.data(withJSONObject: mixedGrade)
+        )
+        #expect(throws: LuttyError.self) { try decodedMixedGrade.validate() }
+
+        let manualPoint = try stored(at: seconds(2), end: seconds(4))
+        let manualAdd = try step(empty, clip(manualPoint))
+        let manualData = try JSONEncoder().encode(AutomationWorkflow(name: "Manual", steps: [manualAdd]))
+        let manualRoot = try #require(try JSONSerialization.jsonObject(with: manualData) as? [String: Any])
+        let manualMomentsField = try #require((manualRoot["steps"] as? [[String: Any]])?.first?["moments"])
+        var mixedMoments = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var mixedMomentSteps = try #require(mixedMoments["steps"] as? [[String: Any]])
+        mixedMomentSteps[0]["moments"] = manualMomentsField
+        mixedMoments["steps"] = [mixedMomentSteps[0]]
+        let decodedMixedMoments = try JSONDecoder().decode(
+            AutomationWorkflow.self,
+            from: JSONSerialization.data(withJSONObject: mixedMoments)
+        )
+        #expect(throws: LuttyError.self) { try decodedMixedMoments.validate() }
+
+        // Replay keepOnlyMoments synchronously on video with kept moments trims the timeline.
+        let keepOnlyWorkflow = AutomationWorkflow(name: "Trim to Moments", steps: [keepStep])
+        let prepared = try keepOnlyWorkflow.prepared(availableStyles: [:])
+        let kept = try stored(at: seconds(3), start: seconds(2), end: seconds(5))
+        let videoResult = try prepared.apply(to: Grade(), moments: clip(kept), isVideo: true, sourceDuration: seconds(10))
+        let segments = videoResult.grade.timeline.segments(sourceDuration: seconds(10))
+        #expect(segments.count == 1)
+        #expect(segments[0].sourceStart == 2 && segments[0].sourceEnd == 5)
+        #expect(videoResult.skippedMomentOperations == 0)
+
+        // Replay on a still skips gracefully without failing.
+        let stillResult = try prepared.apply(to: Grade(), moments: empty, isVideo: false, sourceDuration: nil)
+        #expect(!stillResult.grade.timeline.hasEdits)
+        #expect(stillResult.skippedMomentOperations == 1)
+
+        // R4: Async replay of findMoments + keepOnlyMoments(scope: .auto) in one workflow
+        // passes discovered suggestions from Step 1 into Step 2 and trims the timeline.
+        let dir = FileManager.default.temporaryDirectory.appending(path: "lutty-moment-auto-replay-\(UUID().uuidString)",
+                                                                 directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dummyClip = dir.appending(path: "synthetic-replay.mov")
+        try Data("lutty-synthetic-clip-marker".utf8).write(to: dummyClip)
+        let cache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
+
+        let binCount = 36 // 18 s at 0.5 s/bin
+        var laughter = [Float](repeating: 0, count: binCount)
+        var novelty = [Float](repeating: 0, count: binCount)
+        laughter[18] = 0.92 // peak at 9.25 s -> ~[7.25..12.25]
+        novelty[18] = 0.85
+        let audioSignals = MomentAudioSignals(
+            duration: 18, binDuration: 0.5,
+            loudnessNovelty: novelty,
+            speech: [Float](repeating: 0, count: binCount),
+            laughter: laughter,
+            shout: [Float](repeating: 0, count: binCount),
+            noisePenalty: [Float](repeating: 0, count: binCount),
+            speechGapTimes: []
+        )
+        let visualSignals = MomentVisualSignals(
+            duration: 18, binDuration: 0.5,
+            cameraInstability: [Float](repeating: 0, count: binCount),
+            subjectMotion: [Float](repeating: 0, count: binCount),
+            facePresence: [Float](repeating: 0, count: binCount),
+            saliency: [Float](repeating: 0, count: binCount)
+        )
+        try MomentAnalyzer.seedCache(for: dummyClip, audio: audioSignals, visual: visualSignals,
+                                     inputProfile: .display, into: cache)
+
+        let combinedWorkflow = AutomationWorkflow(
+            name: "Find and Keep Auto",
+            steps: [
+                try AutomationStep.findMomentsStep(force: false),
+                try AutomationStep.keepOnlyMomentsStep(scope: .auto),
+            ]
+        )
+        let preparedCombined = try combinedWorkflow.prepared(availableStyles: [:])
+        let asyncResult = try await preparedCombined.apply(
+            to: Grade(),
+            moments: empty,
+            source: dummyClip,
+            sourceDuration: seconds(18),
+            shotMatchCache: cache
+        )
+        #expect(asyncResult.skippedMomentOperations == 0)
+        #expect(asyncResult.grade.timeline.hasEdits)
+        let trimmed = asyncResult.grade.timeline.segments(sourceDuration: seconds(18))
+        #expect(trimmed.count == 1)
+        #expect(trimmed[0].sourceStart > 5.0 && trimmed[0].sourceEnd < 15.0)
+        #expect(asyncResult.grade.timeline.duration(sourceDuration: 18) < 10.0)
+    }
 }

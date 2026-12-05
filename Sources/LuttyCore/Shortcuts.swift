@@ -139,7 +139,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     }
     case generationTab, automationTab, workflowsTab, focusGenerationPrompt, addGenerationReference, reviewGeneration
     case commandPalette, enhance
-    case addMoment, previousMoment, nextMoment, dismissMoment
+    case addMoment, findMoments, previousMoment, nextMoment, keepMoment, dismissMoment, keepOnlyMoments
     case cycleMediaSelector, toggleMediaSelector
     case toggleInspector, toggleTimelineLanes
     /// Reset UI (plan 57): the default layout, and later every section collapsed. A layout preference with no
@@ -190,7 +190,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .toggleSafeZoneGuide:
             .viewer
         case .split, .freezeFrame, .detectShots, .deleteSection, .rippleDelete, .resetCuts,
-             .addMoment, .previousMoment, .nextMoment, .dismissMoment, .toggleTimelineLanes:
+             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepMoment, .dismissMoment, .keepOnlyMoments,
+             .toggleTimelineLanes:
             .timeline
         case .crop, .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown,
              .nudgeLeft, .nudgeRight, .nudgeUp, .nudgeDown,
@@ -323,9 +324,12 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .commandPalette: "Command Palette"
         case .enhance: "Enhance"
         case .addMoment: "Add Moment at Playhead"
+        case .findMoments: "Find Moments"
         case .previousMoment: "Previous Moment"
         case .nextMoment: "Next Moment"
+        case .keepMoment: "Keep Selected Moment"
         case .dismissMoment: "Dismiss Selected Moment"
+        case .keepOnlyMoments: "Keep Only Moments"
         case .cycleMediaSelector: "Cycle Media Selector Size"
         case .toggleMediaSelector: "Hide or Show Media Selector"
         case .toggleInspector: "Hide or Show Inspector"
@@ -368,10 +372,10 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
             .asset
         case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster, .shuttleReverse, .shuttleForward,
              .fastReverse, .fastForward, .split, .freezeFrame, .detectShots, .rippleDelete, .resetCuts, .grabFrame, .copyFrame,
-             .addMoment, .previousMoment, .nextMoment:
+             .addMoment, .findMoments, .previousMoment, .nextMoment, .keepOnlyMoments:
             .video
         case .deleteSection: .timelineSelection
-        case .dismissMoment: .momentSelection
+        case .keepMoment, .dismissMoment: .momentSelection
         case .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry, .autoFrame, .resetPicture, .retouch:
             .picture
         case .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush: .retouch
@@ -488,6 +492,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .commandPalette: [.init("k", .command)]
         case .enhance: [.init("e")]
         case .addMoment: [.init("m")]
+        case .findMoments: [.init("m", .shift)]
         case .previousMoment: [.init(",", .option)]
         case .nextMoment: [.init(".", .option)]
         case .cycleMediaSelector: [.init("m", [.command, .shift])]
@@ -559,7 +564,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         // win when they already use one of the newly introduced defaults.
         for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
                        .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
-                       .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance,
+                       .addMoment, .findMoments, .previousMoment, .nextMoment, .dismissMoment, .enhance,
                        .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots,
                        .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
                        .markPick, .markReject, .clearMark,

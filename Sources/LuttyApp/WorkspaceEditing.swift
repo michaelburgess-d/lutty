@@ -173,6 +173,7 @@ extension Workspace {
         }
         for (url, moments) in application.moments {
             saveMoments(moments, for: url)
+            self.moments.notifyCommittedChanged(for: url)
         }
         if !application.marks.isEmpty {
             applyHistoryMarks(application.marks)
@@ -223,7 +224,10 @@ extension Workspace {
                 saveDecision(decision, for: url)
             }
         }
-        for (url, value) in moments { saveMoments(value, for: url) }
+        for (url, value) in moments {
+            saveMoments(value, for: url)
+            self.moments.notifyCommittedChanged(for: url)
+        }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
     }
@@ -421,6 +425,9 @@ extension Workspace {
                                              beforeMoments: originalMoments, afterMoments: afterMoments))
                     }
                     if grades.count == originals.count {
+                        if workflow.steps.contains(where: { $0.momentsAction != nil }) {
+                            self.moments.loadWarmCache(for: urls, forceReload: true)
+                        }
                         let oldTimeline = self.grade.timeline
                         let oldTime = oldTimeline.sourceTime(at: self.playhead, sourceDuration: self.sourceDuration)
                         self.applyGradeChanges(changes, grades: changedGrades, label: "Apply " + workflow.name,
