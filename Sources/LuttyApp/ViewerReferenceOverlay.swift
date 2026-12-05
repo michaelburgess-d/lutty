@@ -3,9 +3,10 @@ import CoreImage
 import LuttyCore
 import SwiftUI
 
-// Viewer reference comparison for Shot Match (Plan 31, Stage 3). The Renderer composites the frozen reference with
-// the live picture before the viewer's output transform, so both go through the same colour management and EDR
-// path. The comparison is monitoring state only: it never changes the Match Layer or its render key.
+// Viewer reference comparison for Shot Match (Plan 31, Stage 3). The Renderer converts each half (live, reference,
+// and divider) with `ViewerSurface.preparedForComposite` before compositing into `ViewerSurface.compositeOutput`,
+// so mixed HDR/SDR comparisons keep SDR halves clamped to SDR white and HDR halves in EDR light. The comparison is
+// monitoring state only: it never changes the Match Layer or its render key.
 
 /// What the Renderer composites for the reference comparison. Equality uses the image's identity, so a new preview
 /// (or a released one) re-renders while an unchanged one does not.
@@ -18,42 +19,65 @@ struct ViewerReferenceCompare: Equatable, Sendable {
 
     let image: CGImage
     let layout: Layout
-    let referenceIsHDR: Bool
+    let isHighDynamicRange: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.image === rhs.image && lhs.layout == rhs.layout && lhs.referenceIsHDR == rhs.referenceIsHDR
+        lhs.image === rhs.image && lhs.layout == rhs.layout && lhs.isHighDynamicRange == rhs.isHighDynamicRange
     }
 
-    /// Composites the live frame and the reference into the viewer's bounds (y up, drawable pixels).
-    /// Side by side renders the live picture into the right half with its own fit; the wipe overlays the reference,
-    /// fitted like the live picture, left of the handle.
+    /// Working-space composite used only for 8-bit `capturePixels` snapshots.
     static func image(frame: ViewerRenderFrame, compare: ViewerReferenceCompare?, engine: GradeEngine) -> CIImage {
         guard let compare, frame.exportPlan == nil else { return frame.image(using: engine) }
-        return composite(frame: frame, compare: compare, engine: engine, extendedLinear: nil)
+        return buildComposite(frame: frame, compare: compare, liveIsHDR: false, engine: engine) { working, _ in
+            working
+        }
     }
 
-    /// Composites the live frame, reference, and divider in extended linear light for an EDR surface, applying
-    /// `HDRTransform.extendedLinear` per side so an SDR reference and the divider never get the HDR inverse shoulder.
-    static func extendedLinearImage(
+    /// Converts live, reference, and divider halves via `ViewerSurface.preparedForComposite` and wraps the
+    /// result into `ViewerSurface.compositeOutput`.
+    static func output(
         frame: ViewerRenderFrame,
         compare: ViewerReferenceCompare,
         liveIsHDR: Bool,
+        surface: ViewerSurface,
+        headroom: CGFloat,
+        viewing: ViewingTransform,
+        compositeIsHDR: Bool,
         engine: GradeEngine
-    ) -> CIImage {
-        composite(frame: frame, compare: compare, engine: engine, extendedLinear: liveIsHDR)
+    ) -> ViewerOutput {
+        let composited = buildComposite(frame: frame, compare: compare, liveIsHDR: liveIsHDR, engine: engine) {
+            working, sourceIsHDR in
+            surface.preparedForComposite(
+                working,
+                sourceIsHDR: sourceIsHDR,
+                headroom: headroom,
+                viewing: viewing,
+                exportPlan: nil,
+                compositeIsHDR: compositeIsHDR
+            )
+        }
+        return surface.compositeOutput(composited, compositeIsHDR: compositeIsHDR)
     }
 
-    private static func composite(
+    private static func buildComposite(
         frame: ViewerRenderFrame,
         compare: ViewerReferenceCompare,
+        liveIsHDR: Bool,
         engine: GradeEngine,
-        extendedLinear liveIsHDR: Bool?
+        prepare: (_ working: CIImage, _ sourceIsHDR: Bool) -> CIImage
     ) -> CIImage {
         let bounds = frame.bounds
+        guard !bounds.isEmpty else { return frame.image(using: engine) }
         let divider = CIColor(red: 0.85, green: 0.86, blue: 0.88)
         let referenceCI = CIImage(cgImage: compare.image, options: [CIImageOption.colorSpace: GradeEngine.rec709])
-        func convert(_ image: CIImage, isHDR: Bool) -> CIImage {
-            liveIsHDR != nil ? HDRTransform.extendedLinear(image, sourceIsHDR: isHDR) : image
+        let dividerWidth = max(1, frame.backingScale.rounded())
+        func dividerLine(at splitX: CGFloat) -> CIImage? {
+            let maxOriginX = max(bounds.minX, bounds.maxX - dividerWidth)
+            let originX = min(max(bounds.minX, (splitX - dividerWidth / 2).rounded(.down)), maxOriginX)
+            let rect = CGRect(x: originX, y: bounds.minY, width: dividerWidth, height: bounds.height)
+                .intersection(bounds)
+            guard !rect.isEmpty else { return nil }
+            return prepare(CIImage(color: divider).cropped(to: rect), false)
         }
         switch compare.layout {
         case .sideBySide:
@@ -64,33 +88,38 @@ struct ViewerReferenceCompare: Equatable, Sendable {
                                               zoom: frame.zoom, pan: frame.pan, usesLanczos: frame.usesLanczos,
                                               exportPlan: nil, showFullCanvas: frame.showFullCanvas,
                                               sourceScale: frame.sourceScale, pictureAnchor: .center,
-                                              pictureOwner: frame.pictureOwner)
-            let live = convert(liveFrame.image(using: engine), isHDR: liveIsHDR ?? false)
-                .transformed(by: CGAffineTransform(translationX: half, y: 0))
-            let reference = convert(
-                engine.viewport(referenceCI, size: CGSize(width: half, height: bounds.height),
-                                zoom: frame.zoom, pan: frame.pan, anchor: .center),
-                isHDR: compare.referenceIsHDR
-            )
-            let line = convert(
-                CIImage(color: divider).cropped(to: CGRect(x: half - 1, y: 0, width: 2, height: bounds.height)),
-                isHDR: false
-            )
-            return line.composited(over: live.composited(over: reference)).cropped(to: bounds)
+                                              pictureOwner: frame.pictureOwner, backingScale: frame.backingScale)
+            let liveWorking = liveFrame.image(using: engine)
+                .transformed(by: CGAffineTransform(translationX: bounds.minX + half, y: bounds.minY))
+            var composite = prepare(liveWorking, liveIsHDR)
+            if half > 0 {
+                let referenceWorking = engine.viewport(referenceCI, size: CGSize(width: half, height: bounds.height),
+                                                       zoom: frame.zoom, pan: frame.pan, anchor: .center)
+                    .transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY))
+                let reference = prepare(referenceWorking, compare.isHighDynamicRange)
+                composite = composite.composited(over: reference)
+            }
+            if let line = dividerLine(at: bounds.minX + half) {
+                composite = line.composited(over: composite)
+            }
+            return composite.cropped(to: bounds)
         case .wipe(let position):
-            let live = convert(frame.image(using: engine), isHDR: liveIsHDR ?? false)
+            var composite = prepare(frame.image(using: engine), liveIsHDR)
             let x = (bounds.width * min(1, max(0, position))).rounded()
-            let reference = convert(
-                engine.viewport(referenceCI, size: bounds.size, zoom: frame.zoom, pan: frame.pan,
-                                anchor: frame.pictureAnchor)
-                    .cropped(to: CGRect(x: 0, y: 0, width: x, height: bounds.height)),
-                isHDR: compare.referenceIsHDR
-            )
-            let line = convert(
-                CIImage(color: divider).cropped(to: CGRect(x: x - 1, y: 0, width: 2, height: bounds.height)),
-                isHDR: false
-            )
-            return line.composited(over: reference.composited(over: live)).cropped(to: bounds)
+            let referenceRect = CGRect(x: bounds.minX, y: bounds.minY, width: x, height: bounds.height)
+                .intersection(bounds)
+            if !referenceRect.isEmpty {
+                let referenceWorking = engine.viewport(referenceCI, size: bounds.size, zoom: frame.zoom,
+                                                       pan: frame.pan, anchor: frame.pictureAnchor)
+                    .transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY))
+                    .cropped(to: referenceRect)
+                let reference = prepare(referenceWorking, compare.isHighDynamicRange)
+                composite = reference.composited(over: composite)
+            }
+            if let line = dividerLine(at: bounds.minX + x) {
+                composite = line.composited(over: composite)
+            }
+            return composite.cropped(to: bounds)
         }
     }
 }
@@ -106,9 +135,11 @@ extension Workspace {
         switch session.compareMode {
         case .off: return nil
         case .sideBySide:
-            return ViewerReferenceCompare(image: image, layout: .sideBySide, referenceIsHDR: session.referenceIsHDR)
+            return ViewerReferenceCompare(image: image, layout: .sideBySide,
+                                          isHighDynamicRange: session.referenceIsHDR)
         case .wipe(let position):
-            return ViewerReferenceCompare(image: image, layout: .wipe(position), referenceIsHDR: session.referenceIsHDR)
+            return ViewerReferenceCompare(image: image, layout: .wipe(position),
+                                          isHighDynamicRange: session.referenceIsHDR)
         }
     }
 

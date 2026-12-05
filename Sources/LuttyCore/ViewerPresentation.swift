@@ -156,7 +156,8 @@ public extension ViewerSurface {
                 headroom: CGFloat, viewing: ViewingTransform) -> ViewerOutput {
         if showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan) {
             let light = HDRTransform.extendedLinear(display, sourceIsHDR: true)
-            return extendedLinearOutput(light, headroom: headroom)
+            return ViewerOutput(image: ViewerHeadroom.clamp(light, to: headroom), colorSpace: GradeEngine.rec709,
+                                isClamped: false, isDithered: false, isHighDynamicRange: true)
         }
         return ViewerOutput(image: ViewingTransform.forViewer(viewing, exportPlan: exportPlan).apply(to: display),
                             colorSpace: layerColorSpace, isClamped: true, isDithered: isDithered,
@@ -201,13 +202,6 @@ public extension ViewerSurface {
         }
         return ViewerOutput(image: composite, colorSpace: layerColorSpace,
                             isClamped: true, isDithered: isDithered, isHighDynamicRange: false)
-    }
-
-    /// Packages an already-converted extended-linear Rec.709 image (e.g. a per-side HDR/SDR reference composite)
-    /// for an EDR drawable, clamping highlights to `headroom`.
-    func extendedLinearOutput(_ light: CIImage, headroom: CGFloat) -> ViewerOutput {
-        ViewerOutput(image: ViewerHeadroom.clamp(light, to: headroom), colorSpace: GradeEngine.rec709,
-                     isClamped: false, isDithered: false, isHighDynamicRange: true)
     }
 
     /// EDR headroom quantized for render keys, so small brightness changes do not re-render every frame.

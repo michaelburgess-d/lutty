@@ -36,7 +36,7 @@ struct MatchReferenceSession: Equatable {
     /// half-float `CGImage` capped to viewer backing size.
     var previewImage: CGImage?
     /// True when the reference frame itself has an HDR highlight shoulder (HLG/PQ video with non-log input).
-    var referenceIsHDR = false
+    var referenceIsHDR: Bool = false
     /// Compact thumbnail for the Styles inspector Match Layer card.
     var thumbnailImage: CGImage?
     var loadingPreview = false
@@ -1181,10 +1181,6 @@ extension Workspace {
             let asset = try await MediaFormats.prepareVideoAsset(url)
             let track = try await asset.loadTracks(withMediaType: .video).first
             let descriptions = (try? await track?.load(.formatDescriptions)) ?? []
-            referenceIsHDR = ViewerSurface.isHighDynamicRange(
-                sourceIsTaggedHDR: ViewerSurface.isHighDynamicRange(descriptions),
-                input: prepared.input
-            )
             let candidateTimes: [Double]
             if let frameTime, frameTime.isFinite {
                 candidateTimes = [max(0, frameTime)]
@@ -1223,6 +1219,10 @@ extension Workspace {
                     throw lastError ?? error
                 }
             }
+            referenceIsHDR = !frame.isGap && ViewerSurface.isHighDynamicRange(
+                sourceIsTaggedHDR: ViewerSurface.isHighDynamicRange(descriptions),
+                input: prepared.input
+            )
             let owner = shotSectionID ?? frame.pictureOwner
             rendered = engine.renderForShotMatchReference(
                 frame.image,

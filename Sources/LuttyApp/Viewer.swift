@@ -565,10 +565,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Chooses the drawable format for this GPU, display and source. See `ViewerSurface`.
     fileprivate func configureSurface(of view: MTKView) {
         let screen = view.window?.screen ?? NSScreen.main
+        let referenceIsHDR = workspace.viewerReferenceComparison?.isHighDynamicRange ?? false
         let chosen = ViewerSurface.choose(
             gpuSupportsFloatSurface: device.supportsFamily(.mac2),
             potentialHeadroom: screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1,
-            sourceIsHighDynamicRange: isHDRVideo(input: workspace.grade.input),
+            sourceIsHighDynamicRange: isHDRVideo(input: workspace.grade.input) || referenceIsHDR,
             preference: UserDefaults.standard.string(forKey: ViewerSurface.preferenceKey))
         guard !surfaceConfigured || chosen != surface else { return }
         surfaceConfigured = true
@@ -697,9 +698,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let sourceIsHDR = isHDRVideo(input: grade.input)
             && (workspace.lastPixels.map { GradeEngine.receivesHDRInputTransform($0, input: grade.input) }
                 ?? false)
-        let highDynamicRange = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: exportPlan)
+        let activeReferenceCompare = exportPlan == nil ? referenceCompare : nil
+        let referenceIsHDR = activeReferenceCompare?.isHighDynamicRange ?? false
+        let compositeIsHDR = surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR || referenceIsHDR,
+                                                           exportPlan: exportPlan)
         let screen = view.window?.screen ?? NSScreen.main
-        let headroom = highDynamicRange
+        let headroom = compositeIsHDR
             ? ViewerSurface.quantizedHeadroom(screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
         let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
         grade.textOverlays = overlays
@@ -736,9 +740,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
                             }, overlays: overlays, fullResolution: fullResolution,
-                            viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
+                            viewing: viewing, highDynamicRange: compositeIsHDR, headroom: headroom,
                             anchor: anchor, backingScale: backingScale,
-                            referenceCompare: exportPlan == nil ? referenceCompare : nil)
+                            referenceCompare: activeReferenceCompare)
         lastOverlayTime = time
         lastPan = pixelPan
         if requestedFrame != key {
@@ -847,13 +851,18 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let commands = submission.commands
                 let graphStart = trace.map { _ in DispatchTime.now().uptimeNanoseconds }
                 if trace != nil { profile?.record("viewer.queue", trace: trace, since: queuedAt, page: page) }
-                let compareEDR = frameCompare != nil && frame.exportPlan == nil
-                    && submission.surface.showsHighDynamicRange(sourceIsHDR: sourceIsHDR, exportPlan: frame.exportPlan)
                 let output: ViewerOutput
                 let snapshot: CGImage?
-                if compareEDR, let frameCompare {
-                    let light = ViewerReferenceCompare.extendedLinearImage(
-                        frame: frame, compare: frameCompare, liveIsHDR: sourceIsHDR, engine: engine
+                if let frameCompare, frame.exportPlan == nil {
+                    output = ViewerReferenceCompare.output(
+                        frame: frame,
+                        compare: frameCompare,
+                        liveIsHDR: sourceIsHDR,
+                        surface: submission.surface,
+                        headroom: headroom,
+                        viewing: viewing,
+                        compositeIsHDR: compositeIsHDR,
+                        engine: engine
                     )
                     guard renderVersion.withLock({ $0.source == version.source }) else {
                         if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
@@ -867,9 +876,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             from: bounds, format: .RGBA8, colorSpace: GradeEngine.sRGB
                         )
                         : nil
-                    output = submission.surface.extendedLinearOutput(light, headroom: headroom)
                 } else {
-                    let display = ViewerReferenceCompare.image(frame: frame, compare: frameCompare, engine: engine)
+                    let display = frame.image(using: engine)
                     guard renderVersion.withLock({ $0.source == version.source }) else {
                         if trace != nil { profile?.record("viewer.discard", trace: trace, since: queuedAt, outcome: "source changed") }
                         discard()
