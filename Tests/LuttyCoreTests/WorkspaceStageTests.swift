@@ -169,33 +169,52 @@ struct WorkspaceStageTests {
     }
 
     @Test func everyPageResolvesRegionsAndControlsConsistently() {
-        let pages = WorkspaceSurface.allPages + ["unknown", "workflows", "styles"]
-        for page in pages {
-            let expectedSurface = WorkspaceSurface(page: page) ?? .page
-            #expect(WorkspaceSurface.resolved(page: page) == expectedSurface, "\(page)")
-            #expect(WorkspaceSurface.hasPhotoStyleShelf(page: page) == (page == "media"), "\(page)")
+        let expectedPages: [(page: String, surface: WorkspaceSurface, role: TraySelectorRole,
+                             clipTransport: TrayTransport, stillTransport: TrayTransport,
+                             hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
+            ("media", .stage, .choose, .clip, .none, true, true),
+            ("looks", .stage, .choose, .clip, .none, false, true),
+            ("picture", .stage, .choose, .clip, .none, false, true),
+            ("audio", .stage, .choose, .clip, .none, false, true),
+            ("text", .stage, .choose, .clip, .none, false, true),
+            ("export", .stage, .choose, .clip, .none, false, true),
+            ("record", .stage, .choose, .clip, .none, false, true),
+            ("unify", .storyboard, .storyboardMembership, .storyboard, .storyboard, false, false),
+            ("batch", .stage, .choose, .clip, .none, false, true),
+            ("generation", .page, .choose, .clip, .none, false, false),
+            ("automation", .page, .choose, .clip, .none, false, false),
+            ("settings", .stage, .choose, .clip, .none, false, true),
+            ("help", .stage, .choose, .clip, .none, false, true),
+            ("unknown", .page, .choose, .clip, .none, false, false),
+            ("workflows", .page, .choose, .clip, .none, false, false),
+            ("styles", .page, .choose, .clip, .none, false, false),
+        ]
+        #expect(Array(expectedPages.prefix(WorkspaceSurface.allPages.count).map(\.page)) == WorkspaceSurface.allPages)
+        for row in expectedPages {
+            #expect(WorkspaceSurface.resolved(page: row.page) == row.surface, "\(row.page)")
+            #expect(WorkspaceSurface.hasPhotoStyleShelf(page: row.page) == row.hasStyleShelf, "\(row.page)")
             for media in PreviewMediaKind.allCases {
                 for hasLibraryMedia in [false, true] {
                     for mode in [PreviewMode.editor, .fullscreen] {
                         let regions = PreviewLayout.resolve(PreviewLayout.Inputs(
-                            page: page, mode: mode, media: media, hasLibraryMedia: hasLibraryMedia
+                            page: row.page, mode: mode, media: media, hasLibraryMedia: hasLibraryMedia
                         ))
-                        let label = "\(page) \(media) lib:\(hasLibraryMedia) \(mode)"
-                        #expect(regions.surface == expectedSurface, "\(label)")
-                        #expect(regions.selectorRole == (page == "unify" ? .storyboardMembership : .choose), "\(label)")
-                        #expect(regions.transport == expectedSurface.transport(video: media == .video), "\(label)")
-                        let expectedPlacement: PreviewControlsPlacement = if expectedSurface.showsStage {
+                        let label = "\(row.page) \(media) lib:\(hasLibraryMedia) \(mode)"
+                        let expectedTransport = media == .video ? row.clipTransport : row.stillTransport
+                        let expectedPlacement: PreviewControlsPlacement = if row.showsPreviewControls {
                             media == .video ? .clipTransport : .standaloneRow
                         } else {
                             .none
                         }
+                        #expect(regions.surface == row.surface, "\(label)")
+                        #expect(regions.selectorRole == row.role, "\(label)")
+                        #expect(regions.transport == expectedTransport, "\(label)")
                         #expect(regions.controlsPlacement == expectedPlacement, "\(label)")
-                        #expect(regions.showsPreviewControls == expectedSurface.showsStage, "\(label)")
-                        #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow
-                                                              ? PreviewLayout.transportHeight : 0), "\(label)")
-                        #expect(regions.showsStyleCarousel == (mode.showsEditorChrome && page == "media"
+                        #expect(regions.showsPreviewControls == row.showsPreviewControls, "\(label)")
+                        #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow ? 34 : 0), "\(label)")
+                        #expect(regions.showsStyleCarousel == (mode == .editor && row.hasStyleShelf
                                                                && media == .still), "\(label)")
-                        #expect(regions.showsLanes == (regions.transport == .clip), "\(label)")
+                        #expect(regions.showsLanes == (expectedTransport == .clip), "\(label)")
                     }
                 }
             }

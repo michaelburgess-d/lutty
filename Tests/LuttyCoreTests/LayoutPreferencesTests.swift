@@ -615,10 +615,13 @@ struct LayoutPreferencesTests {
     @Test func resolvedLayoutTableCoversMediaMomentsAndPreferences() {
         let size = CGSize(width: 840, height: 700)
         let pages = ["media", "looks", "record", "batch", "settings", "help", "unify", "generation", "automation"]
+        let stagePages: Set<String> = [
+            "media", "looks", "picture", "audio", "text", "export", "record", "batch", "settings", "help",
+        ]
         for page in pages {
             for media in PreviewMediaKind.allCases {
                 for hasLibraryMedia in [false, true] {
-                    for (hasStoredMoments, durationReady) in [(false, false), (true, false), (true, true)] {
+                    for (hasStoredMoments, durationReady) in [(false, false), (false, true), (true, false), (true, true)] {
                         for selector in SelectorSize.allCases {
                             for lanes in [true, false] {
                                 for inspector in [true, false] {
@@ -639,6 +642,7 @@ struct LayoutPreferencesTests {
                                         let label = "\(page) \(media) lib:\(hasLibraryMedia) m:\(hasStoredMoments)/\(durationReady) \(selector) lanes:\(lanes) insp:\(inspector) \(mode)"
 
                                         // Regions and measured layout agree on every shared field at normal height.
+                                        #expect(layout.regions == regions, "\(label)")
                                         #expect(layout.surface == regions.surface, "\(label)")
                                         #expect(layout.mode == regions.mode, "\(label)")
                                         #expect(layout.preferences == regions.preferences, "\(label)")
@@ -658,9 +662,11 @@ struct LayoutPreferencesTests {
                                         #expect(layout.showsPreviewControls == regions.showsPreviewControls, "\(label)")
                                         #expect(layout.controlsRowHeight == regions.controlsRowHeight, "\(label)")
                                         #expect(layout.selector == regions.selector, "\(label)")
+                                        #expect(layout.selectorEligible == regions.selectorEligible, "\(label)")
                                         #expect(layout.selectorCollapsed == regions.selectorCollapsed, "\(label)")
                                         #expect(layout.showsSelector == regions.showsSelector, "\(label)")
                                         #expect(layout.showsStyleCarousel == regions.showsStyleCarousel, "\(label)")
+                                        #expect(layout.showsTray == (layout.trayHeight > 0), "\(label)")
                                         #expect(layout.pictureAnchor == regions.pictureAnchor, "\(label)")
 
                                         // Height conservation and derived metrics.
@@ -671,8 +677,8 @@ struct LayoutPreferencesTests {
                                         #expect(layout.maximumGridHeight == layout.filmstripHeight + layout.canvasHeight
                                                 - PreviewLayout.minimumCanvasHeightWithGrid, "\(label)")
 
-                                        // Controls placement rule.
-                                        let expectedPlacement: PreviewControlsPlacement = if regions.surface.showsStage {
+                                        // Controls placement rule (derived from explicit stage-page list, not production helpers).
+                                        let expectedPlacement: PreviewControlsPlacement = if stagePages.contains(page) {
                                             media == .video ? .clipTransport : .standaloneRow
                                         } else {
                                             .none
@@ -799,7 +805,148 @@ struct LayoutPreferencesTests {
         }
     }
 
+    @Test func literalCoordinatesAtStandardColumnSize() {
+        let size = CGSize(width: 840, height: 700)
+
+        // (a) Media + still + strip
+        let mediaStill = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", preferences: .defaults, mode: .editor, media: .still, hasLibraryMedia: true
+        ))
+        #expect(mediaStill.surface == .stage && mediaStill.transport == .none)
+        #expect(mediaStill.controlsPlacement == .standaloneRow && mediaStill.controlsRowHeight == 34)
+        #expect(mediaStill.canvasHeight == 422 && mediaStill.shelfTop == 422 && mediaStill.previewControlsTop == 422)
+        #expect(mediaStill.styleCarouselHeight == 132 && mediaStill.styleCarouselTop == 456 && mediaStill.showsStyleCarousel)
+        #expect(mediaStill.videoControlsHeight == 0 && mediaStill.lanesHeight == 0 && mediaStill.momentsLaneHeight == 0)
+        #expect(mediaStill.filmstripHeight == 112 && mediaStill.showsSelector)
+        #expect(mediaStill.trayTop == 588 && mediaStill.transportTop == 588 && mediaStill.mediaSelectorTop == 588)
+        #expect(mediaStill.trayHeight == 112 && mediaStill.showsTray && mediaStill.columnHeight == 700)
+        #expect(mediaStill.lanesTop == nil && mediaStill.momentsLaneTop == nil
+                && mediaStill.timelineTop == nil && mediaStill.audioLaneTop == nil)
+        #expect(mediaStill.pictureAnchor == .bottom)
+
+        // (b) Media + video + strip + moments ready
+        let mediaVideoMoments = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", preferences: .defaults, mode: .editor, media: .video,
+            hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(mediaVideoMoments.surface == .stage && mediaVideoMoments.transport == .clip)
+        #expect(mediaVideoMoments.controlsPlacement == .clipTransport && mediaVideoMoments.controlsRowHeight == 0)
+        #expect(mediaVideoMoments.canvasHeight == 432 && mediaVideoMoments.shelfTop == 432)
+        #expect(mediaVideoMoments.styleCarouselHeight == 0 && !mediaVideoMoments.showsStyleCarousel)
+        #expect(mediaVideoMoments.trayTop == 432 && mediaVideoMoments.transportTop == 432
+                && mediaVideoMoments.previewControlsTop == 432)
+        #expect(mediaVideoMoments.momentsLaneHeight == 24 && mediaVideoMoments.lanesHeight == 122
+                && mediaVideoMoments.videoControlsHeight == 156)
+        #expect(mediaVideoMoments.lanesTop == 466 && mediaVideoMoments.momentsLaneTop == 466)
+        #expect(mediaVideoMoments.timelineTop == 490 && mediaVideoMoments.audioLaneTop == 530)
+        #expect(mediaVideoMoments.mediaSelectorTop == 588 && mediaVideoMoments.filmstripHeight == 112)
+        #expect(mediaVideoMoments.trayHeight == 268 && mediaVideoMoments.showsTray && mediaVideoMoments.columnHeight == 700)
+        #expect(mediaVideoMoments.pictureAnchor == .bottom)
+
+        // (c) Media + video + lanes off + selector hidden
+        let bareVideo = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", preferences: LayoutPreferences(selector: .hidden, lanes: false),
+            mode: .editor, media: .video, hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(bareVideo.surface == .stage && bareVideo.transport == .clip && bareVideo.controlsPlacement == .clipTransport)
+        #expect(bareVideo.momentsReady && !bareVideo.showsLanes && bareVideo.lanesCollapsed && !bareVideo.showsMomentsLane)
+        #expect(bareVideo.selectorEligible && bareVideo.selectorCollapsed && !bareVideo.showsSelector)
+        #expect(bareVideo.controlsRowHeight == 0 && bareVideo.styleCarouselHeight == 0)
+        #expect(bareVideo.videoControlsHeight == 34 && bareVideo.lanesHeight == 0 && bareVideo.momentsLaneHeight == 0)
+        #expect(bareVideo.filmstripHeight == 0 && bareVideo.canvasHeight == 666)
+        #expect(bareVideo.trayTop == 666 && bareVideo.transportTop == 666 && bareVideo.previewControlsTop == 666)
+        #expect(bareVideo.mediaSelectorTop == 700 && bareVideo.trayHeight == 34 && bareVideo.showsTray)
+        #expect(bareVideo.columnHeight == 700 && bareVideo.pictureAnchor == .center)
+        #expect(bareVideo.lanesTop == nil && bareVideo.momentsLaneTop == nil
+                && bareVideo.timelineTop == nil && bareVideo.audioLaneTop == nil)
+
+        // (d) Unify + video + strip
+        let unifyVideo = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "unify", preferences: .defaults, mode: .editor, media: .video,
+            hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(unifyVideo.surface == .storyboard && unifyVideo.selectorRole == .storyboardMembership)
+        #expect(unifyVideo.transport == .storyboard && unifyVideo.controlsPlacement == .none)
+        #expect(!unifyVideo.showsPreviewControls && unifyVideo.controlsRowHeight == 0 && unifyVideo.previewControlsTop == nil)
+        #expect(unifyVideo.momentsReady && !unifyVideo.showsLanes && !unifyVideo.lanesCollapsed && !unifyVideo.showsMomentsLane)
+        #expect(unifyVideo.videoControlsHeight == 34 && unifyVideo.lanesHeight == 0 && unifyVideo.momentsLaneHeight == 0)
+        #expect(unifyVideo.styleCarouselHeight == 0 && unifyVideo.filmstripHeight == 112 && unifyVideo.showsSelector)
+        #expect(unifyVideo.canvasHeight == 554 && unifyVideo.trayTop == 554 && unifyVideo.transportTop == 554)
+        #expect(unifyVideo.mediaSelectorTop == 588 && unifyVideo.trayHeight == 146 && unifyVideo.showsTray)
+        #expect(unifyVideo.columnHeight == 700 && unifyVideo.pictureAnchor == .bottom)
+        #expect(unifyVideo.lanesTop == nil && unifyVideo.momentsLaneTop == nil
+                && unifyVideo.timelineTop == nil && unifyVideo.audioLaneTop == nil)
+
+        // (e) Generation + still + hidden + no library media
+        let generationEmpty = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "generation", preferences: LayoutPreferences(selector: .hidden),
+            mode: .editor, media: .still, hasLibraryMedia: false
+        ))
+        #expect(generationEmpty.surface == .page && generationEmpty.transport == .none)
+        #expect(generationEmpty.controlsPlacement == .none && !generationEmpty.showsPreviewControls)
+        #expect(!generationEmpty.showsTransport && generationEmpty.videoControlsHeight == 0)
+        #expect(!generationEmpty.selectorEligible && !generationEmpty.selectorCollapsed && !generationEmpty.showsSelector)
+        #expect(generationEmpty.controlsRowHeight == 0 && generationEmpty.styleCarouselHeight == 0
+                && generationEmpty.filmstripHeight == 0)
+        #expect(generationEmpty.canvasHeight == 700 && generationEmpty.trayTop == 700
+                && generationEmpty.transportTop == 700 && generationEmpty.mediaSelectorTop == 700)
+        #expect(generationEmpty.trayHeight == 0 && !generationEmpty.showsTray && generationEmpty.columnHeight == 700)
+        #expect(generationEmpty.pictureAnchor == .center)
+
+        // (f) Unnormalized LayoutPreferences (gridFraction: .nan, gridFraction: 0.99, multiPerPage: 7)
+        let nanGrid = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "looks", preferences: LayoutPreferences(selector: .grid, gridFraction: .nan, multiPerPage: 7),
+            mode: .editor, media: .still, hasLibraryMedia: true
+        ))
+        #expect(nanGrid.preferences.gridFraction == 0.45 && nanGrid.preferences.multiPerPage == 6)
+        #expect(nanGrid.controlsRowHeight == 34 && nanGrid.styleCarouselHeight == 0)
+        #expect(nanGrid.filmstripHeight == 315 && nanGrid.canvasHeight == 351)
+        #expect(nanGrid.trayTop == 385 && nanGrid.mediaSelectorTop == 385 && nanGrid.trayHeight == 315)
+        #expect(nanGrid.columnHeight == 700)
+
+        let clampedGrid = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "looks", preferences: LayoutPreferences(selector: .grid, gridFraction: 0.99, multiPerPage: 7),
+            mode: .editor, media: .still, hasLibraryMedia: true
+        ))
+        #expect(clampedGrid.preferences.gridFraction == 0.8 && clampedGrid.preferences.multiPerPage == 6)
+        #expect(clampedGrid.controlsRowHeight == 34 && clampedGrid.styleCarouselHeight == 0)
+        #expect(clampedGrid.filmstripHeight == 546 && clampedGrid.canvasHeight == 120)
+        #expect(clampedGrid.trayTop == 154 && clampedGrid.mediaSelectorTop == 154 && clampedGrid.trayHeight == 546)
+        #expect(clampedGrid.columnHeight == 700)
+    }
+
     @Test func tinyColumnKeepsInvariantsWhenSelectorOrStyleShelfCollapses() {
+        // Explicit collapse at height 100 (Media still strip): selector collapses while style shelf fits partially.
+        let still100Inputs = PreviewLayout.Inputs(
+            page: "media", preferences: LayoutPreferences(selector: .strip),
+            media: .still, hasLibraryMedia: true
+        )
+        let still100Regions = PreviewLayout.resolve(still100Inputs)
+        let still100 = still100Regions.measured(in: CGSize(width: 300, height: 100))
+        #expect(still100Regions.showsSelector && !still100.showsSelector && still100.filmstripHeight == 0)
+        #expect(still100Regions.showsStyleCarousel && still100.showsStyleCarousel && still100.styleCarouselHeight == 65)
+        #expect(still100.canvasHeight == 1 && still100.controlsRowHeight == 34 && still100.columnHeight == 100)
+        #expect(!still100.showsTray && still100.pictureAnchor == .bottom)
+
+        // Explicit collapse at height 35 (Media still strip): both selector and style shelf collapse while policy stays true.
+        let still35 = still100Regions.measured(in: CGSize(width: 300, height: 35))
+        #expect(still100Regions.showsSelector && !still35.showsSelector && still35.filmstripHeight == 0)
+        #expect(still100Regions.showsStyleCarousel && !still35.showsStyleCarousel && still35.styleCarouselHeight == 0)
+        #expect(still35.canvasHeight == 1 && still35.controlsRowHeight == 34 && still35.columnHeight == 35)
+        #expect(!still35.showsTray && still35.pictureAnchor == .bottom)
+
+        // Explicit collapse at height 120 (Media video strip + moments): selector collapses and tray keeps fixed video slot.
+        let video120Inputs = PreviewLayout.Inputs(
+            page: "media", preferences: LayoutPreferences(selector: .strip),
+            media: .video, hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        )
+        let video120Regions = PreviewLayout.resolve(video120Inputs)
+        let video120 = video120Regions.measured(in: CGSize(width: 300, height: 120))
+        #expect(video120Regions.showsSelector && !video120.showsSelector && video120.filmstripHeight == 0)
+        #expect(video120.controlsRowHeight == 0 && video120.videoControlsHeight == 156)
+        #expect(video120.canvasHeight == 1 && video120.trayTop == 1 && video120.columnHeight == 157)
+        #expect(video120.showsTray && video120.pictureAnchor == .bottom)
+
         for height in [1.0, 20, 40, 100, 150] {
             let size = CGSize(width: 300, height: height)
             for media in PreviewMediaKind.allCases {
@@ -810,9 +957,15 @@ struct LayoutPreferencesTests {
                     )
                     let regions = PreviewLayout.resolve(inputs)
                     let layout = PreviewLayout(in: size, inputs: inputs)
+                    #expect(layout.regions == regions, "\(height) \(media) \(selector)")
                     #expect(layout.canvasHeight >= 1, "\(height) \(media) \(selector)")
-                    #expect(layout.showsSelector == (layout.filmstripHeight > 0), "\(height) \(media) \(selector)")
-                    #expect(layout.showsStyleCarousel == (layout.styleCarouselHeight > 0), "\(height) \(media) \(selector)")
+                    #expect(layout.filmstripHeight >= 0 && layout.styleCarouselHeight >= 0, "\(height) \(media) \(selector)")
+                    if !regions.showsSelector {
+                        #expect(layout.filmstripHeight == 0 && !layout.showsSelector, "\(height) \(media) \(selector)")
+                    }
+                    if !regions.showsStyleCarousel {
+                        #expect(layout.styleCarouselHeight == 0 && !layout.showsStyleCarousel, "\(height) \(media) \(selector)")
+                    }
                     #expect(layout.pictureAnchor == regions.pictureAnchor, "\(height) \(media) \(selector)")
                 }
             }

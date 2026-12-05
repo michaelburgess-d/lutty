@@ -71,48 +71,63 @@ public struct PreviewLayout {
     public static let audioLaneHeight: CGFloat = 58
     public static let videoShelfHeight = transportHeight + videoLaneHeight + audioLaneHeight
 
-    /// Surface resolved for the active page.
-    public let surface: WorkspaceSurface
-    /// Editor chrome vs full-screen preview.
-    public let mode: PreviewMode
-    /// Normalized layout preferences used to resolve this layout.
-    public let preferences: LayoutPreferences
-    /// What a click in the shared media selector does on the active page.
-    public let selectorRole: TraySelectorRole
-    /// Where the shared preview's controls sit on the active page and media.
-    public let controlsPlacement: PreviewControlsPlacement
-    /// Navigation rail and status line show (outside full-screen preview).
-    public let showsRail: Bool
-    /// Inspector shows (`showsRail && preferences.inspector`).
-    public let showsInspector: Bool
-    /// Clip has ready moments (`media == .video && hasStoredMoments && durationReady`), independent of `lanes`
-    /// preference and surface.
-    public let momentsReady: Bool
-
+    /// Bounds-independent region eligibility, control placement and picture anchor used to measure this layout.
+    public let regions: Regions
     /// Height of the primary content's canvas (or page) above any Media style carousel.
     public let canvasHeight: CGFloat
     public let filmstripHeight: CGFloat
     public let styleCarouselHeight: CGFloat
+
+    /// Surface resolved for the active page.
+    public var surface: WorkspaceSurface { regions.surface }
+    /// Editor chrome vs full-screen preview.
+    public var mode: PreviewMode { regions.mode }
+    /// Normalized layout preferences used to resolve this layout.
+    public var preferences: LayoutPreferences { regions.preferences }
+    /// What a click in the shared media selector does on the active page.
+    public var selectorRole: TraySelectorRole { regions.selectorRole }
+    /// Where the shared preview's controls sit on the active page and media.
+    public var controlsPlacement: PreviewControlsPlacement { regions.controlsPlacement }
+    /// Navigation rail and status line show (outside full-screen preview).
+    public var showsRail: Bool { regions.showsRail }
+    /// Inspector shows (`showsRail && preferences.inspector`).
+    public var showsInspector: Bool { regions.showsInspector }
+    /// Clip has ready moments (`media == .video && hasStoredMoments && durationReady`), independent of `lanes`
+    /// preference and surface.
+    public var momentsReady: Bool { regions.momentsReady }
     /// What the tray's transport slot shows.
-    public let transport: TrayTransport
+    public var transport: TrayTransport { regions.transport }
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
-    public let videoControlsHeight: CGFloat
-    public let momentsLaneHeight: CGFloat
+    public var videoControlsHeight: CGFloat { regions.videoControlsHeight }
+    public var momentsLaneHeight: CGFloat { regions.momentsLaneHeight }
     /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector is hidden, when there is
     /// no media and when the preview is full screen.
-    public let selector: SelectorSize
+    public var selector: SelectorSize { regions.selector }
     /// The clip's moments, video and audio lanes show below the transport row. False for every transport but
     /// `.clip`, and for a clip whose lanes the user collapsed.
-    public let showsLanes: Bool
+    public var showsLanes: Bool { regions.showsLanes }
+    /// The clip's lanes are hidden by preference. The transport row stays; the status line offers Show Timeline.
+    public var lanesCollapsed: Bool { regions.lanesCollapsed }
+    /// Height of the clip's lanes stack below the transport row (0 when lanes are hidden or transport != .clip).
+    public var lanesHeight: CGFloat { regions.lanesHeight }
+    /// Selector is eligible in this mode (`showsRail && hasLibraryMedia`).
+    public var selectorEligible: Bool { regions.selectorEligible }
     /// The media selector is hidden by preference while there is media to show. It takes no room; the window's
     /// status line offers Show Media.
-    public let selectorCollapsed: Bool
+    public var selectorCollapsed: Bool { regions.selectorCollapsed }
     /// The preview's controls are on screen: in the clip's transport row, or in their own row (`controlsRowHeight`).
-    public let showsPreviewControls: Bool
+    public var showsPreviewControls: Bool { regions.showsPreviewControls }
     /// Height of the preview's own controls row, directly below the canvas and above any Media style carousel: one
     /// transport row for a still or no media on a tab that shows the preview, and 0 otherwise. A clip's controls
     /// share its transport row, which is part of the tray.
-    public let controlsRowHeight: CGFloat
+    public var controlsRowHeight: CGFloat { regions.controlsRowHeight }
+    /// Tray transport slot is active (`transport != .none`).
+    public var showsTransport: Bool { regions.showsTransport }
+    /// Clip's moments lane is on screen (`momentsLaneHeight > 0`).
+    public var showsMomentsLane: Bool { regions.showsMomentsLane }
+    /// Where a fitted picture shorter than the canvas sits (plan 57): on the canvas's bottom edge while the tray
+    /// below it shows a region, and centred otherwise. Every fit of the preview's picture uses it (`PictureFit`).
+    public var pictureAnchor: PictureAnchor { regions.pictureAnchor }
 
     /// Top of the shared tray, measured from the top of the column.
     public var trayTop: CGFloat { canvasHeight + controlsRowHeight + styleCarouselHeight }
@@ -126,10 +141,10 @@ public struct PreviewLayout {
         case .standaloneRow: canvasHeight
         }
     }
-    /// The clip's lanes are hidden by preference. The transport row stays; the status line offers Show Timeline.
-    public var lanesCollapsed: Bool { transport == .clip && !showsLanes }
     /// Height of the shared tray: transport slot plus media selector.
     public var trayHeight: CGFloat { videoControlsHeight + filmstripHeight }
+    /// Shared tray has non-zero height (`trayHeight > 0`).
+    public var showsTray: Bool { trayHeight > 0 }
     /// Top of whatever sits directly below the canvas (the transport, the preview's controls row or the Media style
     /// carousel), from the top of the column.
     public var shelfTop: CGFloat { canvasHeight }
@@ -137,14 +152,9 @@ public struct PreviewLayout {
     public var transportTop: CGFloat { trayTop }
     /// Top of the media selector, measured from the top of the column.
     public var mediaSelectorTop: CGFloat { trayTop + videoControlsHeight }
-    /// Tray transport slot is active (`transport != .none`).
-    public var showsTransport: Bool { transport != .none }
-    /// Media tab's still style shelf is on screen (`styleCarouselHeight > 0`).
+    /// Media tab's still style shelf fits on screen (`styleCarouselHeight > 0`). This is the measured-fit flag;
+    /// `regions.showsStyleCarousel` holds the bounds-independent policy flag.
     public var showsStyleCarousel: Bool { styleCarouselHeight > 0 }
-    /// Clip's moments lane is on screen (`momentsLaneHeight > 0`).
-    public var showsMomentsLane: Bool { momentsLaneHeight > 0 }
-    /// Height of the clip's lanes stack below the transport row (0 when lanes are hidden or transport != .clip).
-    public var lanesHeight: CGFloat { showsLanes ? videoControlsHeight - Self.transportHeight : 0 }
     /// Top of the clip's moments lane, when it shows.
     public var momentsLaneTop: CGFloat? { showsMomentsLane ? lanesTop : nil }
     /// Top of the clip's video timeline lane, when clip lanes show.
@@ -188,32 +198,17 @@ public struct PreviewLayout {
 
     /// Measures heights and vertical offsets in a column of `bounds` for already-resolved `regions`.
     public init(in bounds: CGSize, regions: Regions) {
-        surface = regions.surface
-        mode = regions.mode
-        preferences = regions.preferences
-        selectorRole = regions.selectorRole
-        transport = regions.transport
-        controlsPlacement = regions.controlsPlacement
-        showsRail = regions.showsRail
-        showsInspector = regions.showsInspector
-        momentsReady = regions.momentsReady
-        selector = regions.selector
-        showsLanes = regions.showsLanes
-        momentsLaneHeight = regions.momentsLaneHeight
-        videoControlsHeight = regions.videoControlsHeight
-        showsPreviewControls = regions.showsPreviewControls
-        controlsRowHeight = regions.controlsRowHeight
-        selectorCollapsed = regions.selectorCollapsed
-        let usable = max(1, bounds.height - videoControlsHeight - controlsRowHeight)
+        self.regions = regions
+        let usable = max(1, bounds.height - regions.videoControlsHeight - regions.controlsRowHeight)
         let reserve = regions.showsStyleCarousel ? Self.videoShelfHeight : 0
         let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
         let strip: CGFloat
         if !regions.showsSelector {
             strip = 0
-        } else if preferences.selector == .grid {
+        } else if regions.preferences.selector == .grid {
             // A share of the whole column, not of the room left by the transport slot, so the grid's top edge
             // stays put between stills and clips and on Unify, as the strip's does.
-            let share = max(Self.minimumGridSelectorHeight, CGFloat(preferences.gridFraction) * bounds.height)
+            let share = max(Self.minimumGridSelectorHeight, CGFloat(regions.preferences.gridFraction) * bounds.height)
             strip = max(fixed, min(share, usable - reserve - Self.minimumCanvasHeightWithGrid))
         } else {
             strip = fixed
@@ -221,7 +216,6 @@ public struct PreviewLayout {
         styleCarouselHeight = regions.showsStyleCarousel ? max(0, min(Self.videoShelfHeight, usable - strip - 1)) : 0
         canvasHeight = max(1, usable - strip - styleCarouselHeight)
         filmstripHeight = strip
-        pictureAnchor = regions.pictureAnchor
     }
 
     /// The column for the user's layout preferences.
@@ -257,14 +251,11 @@ public struct PreviewLayout {
         self.init(in: bounds, regions: regions)
     }
 
-    /// The media selector's thumbnails are on screen.
+    /// The media selector's thumbnails fit on screen (`filmstripHeight > 0`). This is the measured-fit flag;
+    /// `regions.showsSelector` holds the bounds-independent policy flag.
     public var showsSelector: Bool { filmstripHeight > 0 }
     /// Top of the clip's lanes (moments, then video, then audio), when they show.
     public var lanesTop: CGFloat? { showsLanes ? transportTop + Self.transportHeight : nil }
-
-    /// Where a fitted picture shorter than the canvas sits (plan 57): on the canvas's bottom edge while the tray
-    /// below it shows a region, and centred otherwise. Every fit of the preview's picture uses it (`PictureFit`).
-    public let pictureAnchor: PictureAnchor
 
     /// The picture placement rule, for callers that need it without measuring a column (the viewer and its
     /// overlays, and the CLI's `view render`). A layout made from the same facts reports the same anchor.

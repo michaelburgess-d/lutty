@@ -161,14 +161,16 @@ final class Workspace: ObservableObject {
 
     /// Explicit workspace facts fed to the shared Core column-layout resolver (`LuttyCore.PreviewLayout`).
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
-        LuttyCore.PreviewLayout.Inputs(
+        let media = PreviewMediaKind(url: selection)
+        let durationReady = media == .video && isSourceDurationReady
+        return LuttyCore.PreviewLayout.Inputs(
             page: page.automationName,
             preferences: layout,
             mode: previewMode,
-            media: PreviewMediaKind(url: selection),
+            media: media,
             hasLibraryMedia: showsTraySelector,
-            hasStoredMoments: hasStoredVisibleMoments,
-            durationReady: isSourceDurationReady
+            hasStoredMoments: durationReady && hasStoredVisibleMoments,
+            durationReady: durationReady
         )
     }
 
@@ -179,30 +181,31 @@ final class Workspace: ObservableObject {
 
     var hasPhotoStyles: Bool { columnRegions.showsStyleCarousel }
 
-    /// The layout of the left-hand column shared by every tab: primary content above one tray. The tray depends
-    /// on the media, gallery and what its transport drives (the clip, or the Unify storyboard), never on the tab's
-    /// own content, so the media selector and transport stay put when switching tabs.
-    func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
-        columnRegions.measured(in: size)
-    }
-
     /// Where the fitted picture sits on the canvas (plan 57): on its bottom edge while the tray shows the clip's
     /// lanes or the media selector, and centred when it shows neither, with no media and in full-screen preview.
-    /// The same rule as `previewLayout(in:).pictureAnchor`, from the same facts, without measuring the column. The
-    /// viewer, the crop, brush, text and Retouch overlays and the Export frame all read it.
-    var pictureAnchor: PictureAnchor { columnRegions.pictureAnchor }
+    /// Resolved through `LuttyCore.PreviewLayout.resolve` without evaluating stored moments (which do not affect
+    /// `pictureAnchor`), so `Viewer.draw(in:)` never touches moment lookup. The viewer, the crop, brush, text and
+    /// Retouch overlays and the Export frame all read it.
+    var pictureAnchor: PictureAnchor {
+        LuttyCore.PreviewLayout.resolve(LuttyCore.PreviewLayout.Inputs(
+            page: page.automationName,
+            preferences: layout,
+            mode: previewMode,
+            media: PreviewMediaKind(url: selection),
+            hasLibraryMedia: showsTraySelector
+        )).pictureAnchor
+    }
 
-    /// What the shared tray's transport controls on the current tab.
-    var trayTransport: TrayTransport { columnRegions.transport }
-
-    /// What a click in the shared media selector does on the current tab. Resolved directly from Core's
-    /// `TraySelectorRole(page:)` (the same rule `columnRegions.selectorRole` uses) because `showsTraySelector`
-    /// reads `trayMedia` when `media` is empty and must not re-enter `columnRegions`.
+    /// What a click in the shared media selector does on the current tab.
     var traySelectorRole: TraySelectorRole { TraySelectorRole(page: page.automationName) }
 
-    /// The selector strip is shown whenever the library has media, whatever the current tab's filters, so it
-    /// keeps its place; a tab whose filters match nothing shows an empty strip.
-    var showsTraySelector: Bool { !media.isEmpty || !trayMedia.isEmpty }
+    /// The selector strip is shown whenever the library has media (or Unify has visible bundled examples),
+    /// whatever the current tab's filters, so it keeps its place; a tab whose filters match nothing shows an empty
+    /// strip.
+    var showsTraySelector: Bool {
+        if !media.isEmpty { return true }
+        return page == .unify && showExamples && !workflow.visibleMarkedMedia(visibleExamples).isEmpty
+    }
 
     /// The media the shared selector lists on the current tab, in order: the library filter's files everywhere but
     /// Unify, whose browser keeps its own filters.

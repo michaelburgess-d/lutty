@@ -486,7 +486,7 @@ struct WorkspaceState: Codable {
         let preferences = view.layoutPreferences
         let files = multiPreviewFiles
         let pictureEditing = view.page == "picture" && current != nil
-        guard WorkspaceSurface(page: view.page) == .stage,
+        guard WorkspaceSurface.resolved(page: view.page) == .stage,
               MultiPreviewLayout.isEffective(arrangement: preferences.arrangement, fileCount: files.count,
                                              singleCanvasToolActive: singleCanvasToolActive || pictureEditing,
                                              currentIsSelected: current.map(selected.contains) ?? true)

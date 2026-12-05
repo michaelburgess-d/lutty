@@ -40,7 +40,8 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
+                    workspaceContent(regions: regions,
+                                     inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
                     if regions.showsRail {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                             .ignoresSafeArea(.container, edges: chromeBleed)
@@ -69,7 +70,8 @@ struct WorkspaceView: View {
             if regions.showsRail {
                 Divider()
                 StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
-                           recovery: recovery, exporting: workspace.exporting, toggles: workspace.statusToggles,
+                           recovery: recovery, exporting: workspace.exporting,
+                           toggles: workspace.statusToggles(for: regions),
                            resetUI: workspace.resetUI)
                     .devLabel("StatusLine")
             }
@@ -118,19 +120,18 @@ struct WorkspaceView: View {
     /// under its content; the inspector keeps the full height. Hiding the inspector (`LayoutPreferences.inspector`,
     /// Expand Preview below the preview) gives its width to the column on every tab, the full pages included; the
     /// rail stays.
-    private func workspaceContent(inspectorWidth: CGFloat) -> some View {
+    private func workspaceContent(regions: LuttyCore.PreviewLayout.Regions, inspectorWidth: CGFloat) -> some View {
         GeometryReader { geometry in
-            let regions = workspace.columnRegions
             let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
             let layout = regions.measured(in: CGSize(width: columnWidth, height: geometry.size.height))
             ZStack(alignment: .bottomLeading) {
-                tabContent(inspectorWidth: inspectorWidth, showsInspector: layout.showsInspector)
+                tabContent(surface: layout.surface, inspectorWidth: inspectorWidth, showsInspector: layout.showsInspector)
                     .environment(\.workspaceTrayInset, layout.trayHeight)
                     .environment(\.workspaceShowsInspector, layout.showsInspector)
                     .environment(\.workspaceStyleShelfHeight, layout.styleCarouselHeight)
                     .environment(\.workspacePreviewControlsHeight, layout.controlsRowHeight)
                     .frame(width: geometry.size.width, height: geometry.size.height)
-                if layout.trayHeight > 0 {
+                if layout.showsTray {
                     WorkspaceTray(workspace: workspace, layout: layout)
                         .frame(width: columnWidth, height: layout.trayHeight)
                         .devLabel("WorkspaceTray")
@@ -140,8 +141,8 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder
-    private func tabContent(inspectorWidth: CGFloat, showsInspector: Bool) -> some View {
-        switch workspace.page.surface {
+    private func tabContent(surface: WorkspaceSurface, inspectorWidth: CGFloat, showsInspector: Bool) -> some View {
+        switch surface {
         case .page:
             fullPage(fullPageContent(inspectorWidth: inspectorWidth))
         case .stage, .storyboard:
@@ -341,8 +342,9 @@ extension Workspace {
     /// The status line's toggles, always in the same order at its left end, so the place to hide or show a region
     /// never moves: Timeline, then Media, then Inspector on the tabs that have no preview controls (elsewhere
     /// Expand Preview, beside Full Screen, does that). A hidden region takes no room of its own.
-    var statusToggles: [StatusToggle] {
-        let regions = columnRegions
+    var statusToggles: [StatusToggle] { statusToggles(for: columnRegions) }
+
+    func statusToggles(for regions: LuttyCore.PreviewLayout.Regions) -> [StatusToggle] {
         guard regions.showsRail else { return [] }
         let lanes = regions.preferences.lanes
         let clip = regions.transport == .clip

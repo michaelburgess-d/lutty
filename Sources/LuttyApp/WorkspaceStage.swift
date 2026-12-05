@@ -126,7 +126,7 @@ struct WorkspaceStage: View {
                     LuttyIconButton(title: "Add Media Files", systemImage: "plus", detail: "Choose photos or videos from disk.",
                                     shortcut: .importMedia, showsTitle: true, action: workspace.importMedia)
                 }
-                if !nothingOpen && workspace.layout.selector == .hidden {
+                if workspace.columnRegions.selectorCollapsed {
                     LuttyIconButton(title: "Show Media Selector", systemImage: MediaSelector.symbol(.strip),
                                     detail: "Show the media selector in the tray, as Show Media in the status line "
                                         + "does. Applies on every tab.",

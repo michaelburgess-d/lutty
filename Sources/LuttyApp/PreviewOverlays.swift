@@ -184,6 +184,7 @@ struct PreviewControls: View {
     @AppStorage(EnhancePreferences.videoKey) private var enhanceVideoSteps: String?
 
     var body: some View {
+        let regions = workspace.columnRegions
         HStack(spacing: 2) {
             if showsPaging, workspace.multiPreviewEffective {
                 MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: true)
@@ -194,14 +195,14 @@ struct PreviewControls: View {
                                                                    videoSteps: enhanceVideoSteps),
                                compact: compact)
             }
-            if !workspace.previewFullscreen, workspace.page != .settings {
+            if regions.showsRail, workspace.page != .settings {
                 TrayIconButton(title: "Clean Up", systemImage: "sparkles",
                                detail: "Open AI Clean Up for the selected media: edit a photo, a frame or a clip "
                                    + "with a prompt.",
                                action: workspace.openCleanup)
                     .disabled(workspace.selection == nil)
             }
-            if !workspace.previewFullscreen { expandButton }
+            if regions.showsRail { expandButton(showsInspector: regions.showsInspector) }
             if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
                 PreviewFullscreenButton(workspace: workspace)
             }
@@ -243,8 +244,8 @@ struct PreviewControls: View {
 
     /// Expand Preview hides the inspector so the preview takes its width, and shows it again
     /// (`LayoutPreferences.inspector`), as View ▸ Hide Inspector and its shortcut do. The rail stays.
-    private var expandButton: some View {
-        let expanded = !workspace.layout.inspector
+    private func expandButton(showsInspector: Bool) -> some View {
+        let expanded = !showsInspector
         return TrayIconButton(title: "Expand Preview", systemImage: "arrow.left.and.right",
                               detail: expanded ? "The inspector is hidden. Click to show it beside the preview again."
                                   : "Hide the inspector so the preview takes its width. The rail stays. Click again "
