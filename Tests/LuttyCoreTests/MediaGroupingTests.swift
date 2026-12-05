@@ -359,7 +359,7 @@ struct MediaGroupingTests {
         #expect(groups.count == 1)
         #expect(groups.first?.center == expectedCenter)
         #expect(groups.first?.key == .place(center: expectedCenter, anchor: expectedAnchor))
-        #expect(groups.first.map { paths($0.items) } == [["/east.mov", "/west.mov"]])
+        #expect(groups.first.map { paths($0.items) } == ["/east.mov", "/west.mov"])
     }
 
     @Test func placeGroupsRetainDistinctClustersWithCoincidingRoundedCentroids() throws {
