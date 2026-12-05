@@ -86,10 +86,6 @@ struct MediaPanel: View {
                     "\(ExportTarget(rawValue: $0.preset)?.title ?? $0.preset) · \($0.destination?.path ?? "Beside source")"
                 } ?? "Choose an export preset first.", shortcut: .quickExport, action: workspace.quickExport)
                     .disabled(workspace.selection == nil)
-                LuttyIconButton(title: "Reset Edits", systemImage: "arrow.counterclockwise",
-                                detail: "Restore the current media item’s original edit settings.",
-                                shortcut: .resetEdits, action: workspace.resetCurrentEdits)
-                    .disabled(workspace.selection == nil)
             }
             if workspace.matroskaOpenFailed {
                 LuttyIconButton(title: "Retry Opening MKV", systemImage: "arrow.clockwise", action: workspace.retryMatroska)
@@ -216,13 +212,14 @@ struct MediaPanel: View {
         }
         if !workspace.missingFiles.isEmpty {
             LuttyDisclosure("Missing Media", id: "media.missing", detail: "\(workspace.missingFiles.count)") {
-                ForEach(workspace.missingFiles, id: \.self) { url in
+                if workspace.missingFiles.count > 1 {
                     HStack {
-                        Text(url.lastPathComponent).lineLimit(1)
-                        Spacer()
-                        LuttyIconButton(title: "Relink \(url.lastPathComponent)", systemImage: "link",
-                                        detail: "Locate a replacement for this missing file.") { workspace.relink(url) }
+                        Spacer(minLength: 0)
+                        ClearMissingMediaButton(workspace: workspace)
                     }
+                }
+                ForEach(workspace.missingFiles, id: \.self) { url in
+                    MissingMediaRow(workspace: workspace, url: url)
                 }
             }
         }
@@ -539,6 +536,98 @@ struct PlaceNameLookupPrompt: View {
             content.accessibilityLabel("Place names are off")
         } else {
             content
+        }
+    }
+}
+
+/// Destructive `Clear Missing` action with a confirmation popover (plan 58).
+private struct ClearMissingMediaButton: View {
+    @ObservedObject var workspace: Workspace
+    @StateObject private var state = ConfirmationState()
+
+    @MainActor private final class ConfirmationState: ObservableObject {
+        @Published var confirming = false
+    }
+
+    var body: some View {
+        LuttyIconButton(title: "Clear Missing", systemImage: "trash",
+                        detail: "Forget all missing media entries and their orphaned saved state.",
+                        role: .destructive, showsTitle: true) {
+            state.confirming = true
+        }
+        .accessibilityIdentifier("lutty.media.missing.clear")
+        .popover(isPresented: $state.confirming, arrowEdge: .bottom) {
+            let total = workspace.missingFiles.count
+            let editedCount = workspace.missingFiles.count(where: { workspace.hasSavedEdits(forMissing: $0) })
+            let editNote = editedCount > 0
+                ? " Saved edits, moments, and marks for \(editedCount == total ? "them" : "\(editedCount) edited \(editedCount == 1 ? "item" : "items")") will be permanently forgotten."
+                : " Any orphaned saved state will be permanently forgotten."
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Remove all \(total) missing media \(total == 1 ? "item" : "items")?\(editNote)")
+                    .font(LuttyTheme.secondaryFont)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { state.confirming = false }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Clear Missing", role: .destructive) {
+                        state.confirming = false
+                        workspace.clearMissingFiles()
+                    }
+                }
+            }
+            .padding(12)
+            .frame(width: 280)
+        }
+    }
+}
+
+/// One missing media row with Relink and Remove; Remove confirms when saved edits, moments, or marks exist.
+private struct MissingMediaRow: View {
+    @ObservedObject var workspace: Workspace
+    let url: URL
+    @StateObject private var state = ConfirmationState()
+
+    @MainActor private final class ConfirmationState: ObservableObject {
+        @Published var confirming = false
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(url.lastPathComponent).lineLimit(1)
+                .help(url.path)
+            Spacer(minLength: 0)
+            LuttyIconButton(title: "Relink \(url.lastPathComponent)", systemImage: "link",
+                            detail: "Locate a replacement for this missing file.") {
+                workspace.relink(url)
+            }
+            LuttyIconButton(title: "Remove \(url.lastPathComponent)", systemImage: "xmark",
+                            detail: "Forget this missing file and its orphaned saved state.",
+                            role: .destructive) {
+                if workspace.hasSavedEdits(forMissing: url) {
+                    state.confirming = true
+                } else {
+                    workspace.dismissMissingFile(url)
+                }
+            }
+            .popover(isPresented: $state.confirming, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Remove \(url.lastPathComponent) from Missing Media? Its saved edits, moments, and marks will be permanently forgotten.")
+                        .font(LuttyTheme.secondaryFont)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { state.confirming = false }
+                            .keyboardShortcut(.cancelAction)
+                        Button("Remove", role: .destructive) {
+                            state.confirming = false
+                            workspace.dismissMissingFile(url)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(width: 280)
+            }
         }
     }
 }

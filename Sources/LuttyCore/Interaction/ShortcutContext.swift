@@ -1,0 +1,355 @@
+import Foundation
+
+/// Pure, value-type workspace state facts that govern keyboard shortcut scope resolution
+/// and shortcut/palette availability across both `LuttyApp` and `LuttyCLI`.
+public struct ShortcutContext: Equatable, Sendable {
+    public var page: String
+    public var hasSelection: Bool
+    public var isVideo: Bool
+    public var isStill: Bool
+    public var isNativeVideo: Bool
+    public var cropEditing: Bool
+    public var retouchEditing: Bool
+    public var selectedTimelineSegment: Bool
+    public var selectedTextOverlay: Bool
+    public var hasSelectedMoment: Bool
+    public var hasMoments: Bool
+    public var unifyHasPlan: Bool
+    public var recordCompositeActive: Bool
+    public var cullMode: Bool
+    public var cullInGroup: Bool
+    public var cullCompareWithBest: Bool
+    public var cullCanCompareWithBest: Bool
+    public var multiPreviewActive: Bool
+    public var markTargetsEmpty: Bool
+    public var libraryMarksLoaded: Bool
+    public var hasShotMatch: Bool
+    public var isComparingMatchReference: Bool
+    public var viewerReferenceCompareAllowed: Bool
+    public var shotMatchRunning: Bool
+    public var canEditActiveShotMatch: Bool
+
+    public init(
+        page: String = "media",
+        hasSelection: Bool = false,
+        isVideo: Bool = false,
+        isStill: Bool = false,
+        isNativeVideo: Bool = false,
+        cropEditing: Bool = false,
+        retouchEditing: Bool = false,
+        selectedTimelineSegment: Bool = false,
+        selectedTextOverlay: Bool = false,
+        hasSelectedMoment: Bool = false,
+        hasMoments: Bool = false,
+        unifyHasPlan: Bool = false,
+        recordCompositeActive: Bool = false,
+        cullMode: Bool = false,
+        cullInGroup: Bool = false,
+        cullCompareWithBest: Bool = false,
+        cullCanCompareWithBest: Bool = false,
+        multiPreviewActive: Bool = false,
+        markTargetsEmpty: Bool = true,
+        libraryMarksLoaded: Bool = true,
+        hasShotMatch: Bool = false,
+        isComparingMatchReference: Bool = false,
+        viewerReferenceCompareAllowed: Bool = false,
+        shotMatchRunning: Bool = false,
+        canEditActiveShotMatch: Bool = false
+    ) {
+        self.page = page
+        self.hasSelection = hasSelection
+        self.isVideo = isVideo
+        self.isStill = isStill
+        self.isNativeVideo = isNativeVideo
+        self.cropEditing = cropEditing
+        self.retouchEditing = retouchEditing
+        self.selectedTimelineSegment = selectedTimelineSegment
+        self.selectedTextOverlay = selectedTextOverlay
+        self.hasSelectedMoment = hasSelectedMoment
+        self.hasMoments = hasMoments
+        self.unifyHasPlan = unifyHasPlan
+        self.recordCompositeActive = recordCompositeActive
+        self.cullMode = cullMode
+        self.cullInGroup = cullInGroup
+        self.cullCompareWithBest = cullCompareWithBest
+        self.cullCanCompareWithBest = cullCanCompareWithBest
+        self.multiPreviewActive = multiPreviewActive
+        self.markTargetsEmpty = markTargetsEmpty
+        self.libraryMarksLoaded = libraryMarksLoaded
+        self.hasShotMatch = hasShotMatch
+        self.isComparingMatchReference = isComparingMatchReference
+        self.viewerReferenceCompareAllowed = viewerReferenceCompareAllowed
+        self.shotMatchRunning = shotMatchRunning
+        self.canEditActiveShotMatch = canEditActiveShotMatch
+    }
+
+    /// Canonical tab shortcut-to-page mapping shared by the app, CLI, and command palette.
+    public static let shortcutPages: [ShortcutAction: String] = [
+        .mediaTab: "media",
+        .stylesTab: "looks",
+        .pictureTab: "picture",
+        .audioTab: "audio",
+        .textTab: "text",
+        .exportTab: "export",
+        .unifyTab: "unify",
+        .batchTab: "batch",
+        .generationTab: "generation",
+        .automationTab: "automation",
+        .workflowsTab: "automation",
+        .settingsTab: "settings",
+        .recordTab: "record",
+    ]
+
+    /// Deterministic rail-order list of tab shortcuts (excluding the alternate `.workflowsTab` alias).
+    public static let canonicalTabShortcuts: [(action: ShortcutAction, page: String)] = [
+        (.mediaTab, "media"),
+        (.stylesTab, "looks"),
+        (.pictureTab, "picture"),
+        (.audioTab, "audio"),
+        (.textTab, "text"),
+        (.exportTab, "export"),
+        (.recordTab, "record"),
+        (.unifyTab, "unify"),
+        (.batchTab, "batch"),
+        (.generationTab, "generation"),
+        (.automationTab, "automation"),
+        (.settingsTab, "settings"),
+    ]
+
+    /// Editing tabs (plus Batch) that carry `.asset` when media is selected.
+    public static let editingTabPages: Set<String> = [
+        "media", "looks", "picture", "audio", "text", "export", "batch",
+    ]
+
+    /// Cull mode shortcuts (plan 51).
+    public static let cullShortcutActions: Set<ShortcutAction> = [
+        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay,
+        .compareGroupBest, .previousInGroup, .nextInGroup,
+    ]
+
+    /// Cull mode is on and Media is showing it.
+    public var cullActive: Bool { page == "media" && cullMode }
+
+    /// Canonical active shortcut scopes for the current workspace state.
+    /// Shared by `WorkspaceShortcuts.swift` and `UIActions.swift`.
+    public func activeScopes() -> Set<ShortcutScope> {
+        var scopes: Set<ShortcutScope> = [.global, .browser]
+        switch page {
+        case "unify":
+            // Space plays and pauses the storyboard; other transport keys are refused in canPerform checks.
+            if unifyHasPlan { scopes.insert(.video) }
+            return scopes
+        case "generation":
+            scopes.insert(.generation)
+            if isVideo { scopes.insert(.video) }
+            return scopes
+        case "record":
+            scopes.insert(.record)
+            if recordCompositeActive {
+                scopes.insert(.composite)
+                return scopes
+            }
+            if isVideo { scopes.insert(.video) }
+            return scopes
+        case "automation", "settings", "help", "updates":
+            if isVideo { scopes.insert(.video) }
+            return scopes
+        case "media":
+            scopes.insert(.media)
+        case "looks":
+            scopes.insert(.styles)
+        case "picture":
+            scopes.insert(.picture)
+        case "audio":
+            scopes.insert(.audio)
+        case "text":
+            scopes.insert(.text)
+        case "export":
+            scopes.insert(.export)
+        case "batch":
+            scopes.insert(.batch)
+        default:
+            if let tabScope = ShortcutScope(rawValue: page) { scopes.insert(tabScope) }
+        }
+        if hasSelection { scopes.insert(.asset) }
+        if cropEditing { scopes.insert(.crop) }
+        if retouchEditing { scopes.insert(.retouch) }
+        if isVideo {
+            scopes.insert(.video)
+            if selectedTimelineSegment && page != "text" { scopes.insert(.timelineSelection) }
+        }
+        if page == "text" && selectedTextOverlay { scopes.insert(.overlaySelection) }
+        if hasSelectedMoment { scopes.insert(.momentSelection) }
+        return scopes
+    }
+
+    public var enhanceUnavailableReason: String? {
+        guard hasSelection else { return "Select media first" }
+        guard WorkspaceSurface.stagePages.contains(page) else {
+            return "Open Media, Styles, Picture, Audio, Text or Export"
+        }
+        return nil
+    }
+
+    public var markUnavailableReason: String? {
+        guard libraryMarksLoaded else { return "Loading library…" }
+        guard page == "media" || page == "batch" else {
+            return "Only on the Media or Batch tab"
+        }
+        guard !markTargetsEmpty else { return "Select media first" }
+        return nil
+    }
+
+    public var shotDetectionUnavailableReason: String? {
+        isNativeVideo ? nil : "Needs a native video clip"
+    }
+
+    public func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
+        switch action {
+        case .toggleCullMode: page == "media"
+        case .toggleGroupStacks, .toggleCullOverlay: cullActive
+        case .toggleFaceLoupe: cullActive && hasSelection
+        case .compareGroupBest: cullActive && (cullCompareWithBest || cullCanCompareWithBest)
+        case .previousInGroup, .nextInGroup: cullActive && cullInGroup
+        default: false
+        }
+    }
+
+    public func cullShortcutUnavailableReason(_ action: ShortcutAction) -> String {
+        guard page == "media" else { return "Only on the Media tab" }
+        guard cullMode else { return "Only in Cull mode" }
+        return switch action {
+        case .compareGroupBest:
+            if multiPreviewActive {
+                "Only in single preview"
+            } else {
+                !cullInGroup ? "Needs a shot in a burst group" : "Already the best in its group"
+            }
+        case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
+        default: "Needs selected media"
+        }
+    }
+
+    /// Whether the headless CLI interaction runner should accept `action` in the current context.
+    public func canPerformHeadlessShortcut(_ action: ShortcutAction) -> Bool {
+        if page == "unify", action.scope == .video {
+            return action == .playPause && unifyHasPlan
+        }
+        if action == .enhance { return enhanceUnavailableReason == nil }
+        if action == .detectShots { return shotDetectionUnavailableReason == nil }
+        if action == .markPick || action == .markReject || action == .clearMark {
+            return markUnavailableReason == nil
+        }
+        if Self.cullShortcutActions.contains(action) {
+            return canPerformCullShortcut(action)
+        }
+        if action == .matchToReference { return hasSelection }
+        if action == .toggleMatchReference { return isComparingMatchReference || hasShotMatch }
+        return true
+    }
+
+    /// Why a shortcut action is unavailable in the headless CLI command palette. `nil` means available.
+    public func headlessPaletteUnavailableReason(for action: ShortcutAction) -> String? {
+        if Self.shortcutPages[action] != nil { return nil }
+        if action.holds { return "Hold the shortcut to compare" }
+        if Self.cullShortcutActions.contains(action) {
+            return canPerformCullShortcut(action) ? nil : cullShortcutUnavailableReason(action)
+        }
+        let scopes = activeScopes()
+        if !scopes.contains(action.scope) {
+            if page == "unify", action.scope == .video {
+                return "Select a video in an editing tab"
+            }
+            // `.asset` is strictly omitted from `activeScopes()` when `!hasSelection`.
+            // On editing tabs, return the specific selection-required reasons for headless palette rows.
+            if action.scope == .asset, !hasSelection, Self.editingTabPages.contains(page) {
+                switch action {
+                case .enhance: return enhanceUnavailableReason
+                case .markPick, .markReject, .clearMark: return markUnavailableReason
+                case .matchToReference: return "Select media first"
+                case .toggleMatchReference: return "Apply a Shot Match first"
+                default: return "Available in the app"
+                }
+            }
+            return action.scope == .video
+                ? "Select a video in an editing tab"
+                : "Open the relevant tab or select its target"
+        }
+        if page == "unify", action.scope == .video {
+            return action == .playPause ? nil : "Select a video in an editing tab"
+        }
+        switch action {
+        case .enhance:
+            return enhanceUnavailableReason
+        case .freezeFrame:
+            return isNativeVideo ? nil : "Needs a native video clip"
+        case .detectShots:
+            return shotDetectionUnavailableReason
+        case .markPick, .markReject, .clearMark:
+            return markUnavailableReason
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
+             .autoFrame, .resetEdits,
+             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
+            return hasSelection ? nil : "Select media first"
+        case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop,
+             .undo, .redo, .showHistory, .addMoment, .dismissMoment,
+             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI:
+            return nil
+        case .matchToReference:
+            return hasSelection ? nil : "Select media first"
+        case .toggleMatchReference:
+            return hasShotMatch ? nil : "Apply a Shot Match first"
+        case .previousMoment, .nextMoment:
+            return hasMoments ? nil : "Needs a clip with moments"
+        default:
+            return "Available in the app"
+        }
+    }
+
+    /// Pure decision for context-determined actions in `LuttyApp`.
+    /// Returns `nil` for actions that require live AppKit/workspace runtime checks
+    /// (`editHistory`, `exportJobs`, `generation.canReview`, `record.canToggleRecording`,
+    /// `retouch`, `styleLayers`, `focusSearch`, `toggleGroupStacks` version stacks, etc.).
+    public func canPerformAppShortcut(_ action: ShortcutAction) -> Bool? {
+        if page == "unify", action.scope == .video {
+            return action == .playPause ? nil : false
+        }
+        return switch action {
+        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
+            page == "media" && hasSelection
+        case .markPick, .markReject, .clearMark:
+            markUnavailableReason == nil
+        case .previousMoment, .nextMoment:
+            hasMoments
+        case .dismissMoment:
+            hasSelectedMoment
+        case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
+             .resetGeometry, .autoFrame, .resetPicture, .resetEdits, .quickLookOriginal:
+            hasSelection
+        case .addGenerationReference:
+            hasSelection && isStill
+        case .enhance:
+            enhanceUnavailableReason == nil ? nil : false
+        case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
+             .previousInGroup, .nextInGroup:
+            canPerformCullShortcut(action)
+        case .matchToReference:
+            hasSelection && canEditActiveShotMatch && !shotMatchRunning
+        case .toggleMatchReference:
+            isComparingMatchReference || (viewerReferenceCompareAllowed && !shotMatchRunning && hasShotMatch)
+        case .focusSearch, .deleteSection, .freezeFrame, .detectShots, .addMoment,
+             .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
+             .undo, .redo, .revealOutput, .reviewGeneration,
+             .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious,
+             .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,
+             .startRecording,
+             .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
+             .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
+             .compositeNextFocus, .compositeCutScene,
+             .toggleGroupStacks:
+            nil
+        default:
+            true
+        }
+    }
+}

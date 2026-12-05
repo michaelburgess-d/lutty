@@ -26,56 +26,40 @@ extension Workspace {
         }
     }
 
+    /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
+    var shortcutContext: ShortcutContext {
+        let cullOn = cull.isCullMode
+        return ShortcutContext(
+            page: page.automationName,
+            hasSelection: selection != nil,
+            isVideo: isVideo,
+            isStill: selection.map(GradeEngine.isStill) ?? false,
+            isNativeVideo: selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false,
+            cropEditing: cropEditing,
+            retouchEditing: retouchEditing,
+            selectedTimelineSegment: selectedTimelineSegment != nil,
+            selectedTextOverlay: selectedTextOverlay != nil,
+            hasSelectedMoment: hasSelectedMoment,
+            hasMoments: hasMomentLane,
+            unifyHasPlan: page == .unify ? (unify.plan != nil) : (unifyLoaded && unify.plan != nil),
+            recordCompositeActive: isCompositeActive,
+            cullMode: cullOn,
+            cullInGroup: cullOn && selection.flatMap(cull.group(for:)) != nil,
+            cullCompareWithBest: cullOn && cull.compareWithBest,
+            cullCanCompareWithBest: cullOn && canCompareWithBest,
+            multiPreviewActive: multiPreviewEffective,
+            markTargetsEmpty: markTargets.isEmpty,
+            libraryMarksLoaded: libraryMarksLoaded,
+            hasShotMatch: activeShotMatch?.reference.path?.isEmpty == false,
+            isComparingMatchReference: isComparingMatchReference,
+            viewerReferenceCompareAllowed: viewerReferenceCompareAllowed,
+            shotMatchRunning: shotMatchState.isRunning,
+            canEditActiveShotMatch: canEditActiveShotMatch
+        )
+    }
+
     private var shortcutScopes: Set<ShortcutScope> {
-        var scopes: Set<ShortcutScope> = [.global]
-        switch page {
-        case .media: scopes.insert(.media)
-        case .looks: scopes.insert(.styles)
-        case .picture: scopes.insert(.picture)
-        case .audio: scopes.insert(.audio)
-        case .text: scopes.insert(.text)
-        case .export: scopes.insert(.export)
-        case .batch: scopes.insert(.batch)
-        case .unify:
-            // Space plays and pauses the storyboard; the other transport keys are refused in canPerformShortcut.
-            scopes.insert(.browser)
-            if unify.plan != nil { scopes.insert(.video) }
-            return scopes
-        case .generation:
-            // The shared tray, its transport and the one selection are on screen on every tab, so their keys
-            // follow it. Select Shown and Clear Selection have no default chord, so they never take a text key.
-            scopes.formUnion([.generation, .browser])
-            if isVideo { scopes.insert(.video) }
-            return scopes
-        case .automation, .settings, .help, .updates:
-            scopes.insert(.browser)
-            if isVideo { scopes.insert(.video) }
-            return scopes
-        case .record:
-            // ⌘Return records and ⌃1–⌃3 switch subtabs. In Composite, `.composite` owns `1`–`9`, `n`, and `b`
-            // without `.video` or `.asset` overlapping them; Space routes to Composite playback in `handleKey`.
-            if record.section == .composite {
-                scopes.formUnion([.record, .composite, .browser])
-                return scopes
-            }
-            // Otherwise, the shared tray's keys work as on the other non-editing tabs.
-            scopes.formUnion([.record, .browser])
-            if isVideo { scopes.insert(.video) }
-            return scopes
-        }
-        // Select Shown and Clear Selection act on the one selection, which the tray shows on every tab with it.
-        scopes.insert(.browser)
-        if selection != nil { scopes.insert(.asset) }
-        if cropEditing { scopes.insert(.crop) }
-        if retouchEditing { scopes.insert(.retouch) }
-        // Batch shows the shared canvas and tray too, so the transport keys work there as on the editing tabs.
-        if isVideo {
-            scopes.insert(.video)
-            if selectedTimelineSegment != nil && page != .text { scopes.insert(.timelineSelection) }
-        }
-        if page == .text && selectedTextOverlay != nil { scopes.insert(.overlaySelection) }
-        if hasSelectedMoment { scopes.insert(.momentSelection) }
-        return scopes
+        shortcutContext.activeScopes()
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -152,25 +136,18 @@ extension Workspace {
     }
 
     private func canPerformShortcut(_ action: ShortcutAction) -> Bool {
-        if page == .unify, action.scope == .video { return action == .playPause && unify.canTogglePlayback }
+        let context = shortcutContext
+        if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
+        case .playPause: page == .unify ? unify.canTogglePlayback : true
         // Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
         case .focusSearch: page == .media || page == .looks || showsTraySelector
-        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
-            page == .media && selection != nil
-        case .markPick, .markReject, .clearMark:
-            libraryMarksLoaded && (page == .media || page == .batch) && !markTargets.isEmpty
         case .deleteSection: canDeleteTimelineSegment
         case .freezeFrame: canInsertFreezeFrame
         case .detectShots: canDetectShots
         case .addMoment: canAddMoment
-        case .previousMoment, .nextMoment: hasMomentLane
-        case .dismissMoment: hasSelectedMoment
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
-        case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
-             .resetGeometry, .autoFrame, .resetPicture, .resetEdits:
-            selection != nil
         // On Unify, Undo and Redo apply to the reel; in Record › Composite they apply to the Composite project.
         case .undo:
             switch historyDocument {
@@ -185,7 +162,6 @@ extension Workspace {
             case .edits: editHistory.availability(.redo).canApply
             }
         case .revealOutput: exportJobs.contains { $0.status == .done }
-        case .addGenerationReference: selection.map(GradeEngine.isStill) == true
         case .reviewGeneration: generation.canReview
         // Declined keys fall through to the focused control and the standard Edit menu.
         case .copyEdits: page.hasEditTargets && selection != nil
@@ -205,41 +181,26 @@ extension Workspace {
         // Cull mode's single keys and ⌥ chords act only in Cull mode on Media (WorkspaceCull.swift);
         // G also toggles clip-version stacks on Media, Batch, or when the Grid selector is open.
         case .toggleGroupStacks:
-            canPerformCullShortcut(.toggleGroupStacks)
-                || (!cullActive && !versions.stacks.isEmpty
+            context.canPerformCullShortcut(.toggleGroupStacks)
+                || (!context.cullActive && !versions.stacks.isEmpty
                     && (page == .media || page == .batch || layout.selector == .grid))
-        case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
-             .previousInGroup, .nextInGroup:
-            canPerformCullShortcut(action)
-        case .quickLookOriginal:
-            selection != nil
-        case .matchToReference: selection != nil && canEditActiveShotMatch && !shotMatchState.isRunning
-        case .toggleMatchReference:
-            isComparingMatchReference
-                || (viewerReferenceCompareAllowed && !shotMatchState.isRunning
-                    && activeShotMatch?.reference.path?.isEmpty == false)
         default: true
         }
     }
 
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
+        case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+             .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
+             .settingsTab, .recordTab:
+            if let targetPage = ShortcutContext.shortcutPages[action],
+               let destination = Page.allCases.first(where: { $0.automationName == targetPage }) {
+                page = destination
+            }
         case .openFolder: openFolder()
         case .importMedia: importMedia()
         case .importStyles: importLooks()
-        case .mediaTab: page = .media
-        case .stylesTab: page = .looks
-        case .pictureTab, .openInPicture: page = .picture
-        case .audioTab: page = .audio
-        case .textTab: page = .text
-        case .exportTab: page = .export
-        case .unifyTab: page = .unify
-        case .batchTab: page = .batch
-        case .generationTab: page = .generation
-        case .automationTab: page = .automation
-        case .workflowsTab: page = .automation
-        case .settingsTab: page = .settings
-        case .recordTab: page = .record
+        case .openInPicture: page = .picture
         case .startRecording: record.toggleRecording()
         case .recordCaptureTab: record.section = .capture
         case .recordCompositeTab: record.section = .composite
@@ -463,7 +424,7 @@ extension Workspace {
                     : "Only in Cull mode or when clip version stacks exist")
         case .toggleCullMode, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
              .previousInGroup, .nextInGroup:
-            cullShortcutUnavailableReason(action)
+            shortcutContext.cullShortcutUnavailableReason(action)
         case .quickLookOriginal:
             selection == nil ? "Needs selected media" : nil
         case .matchToReference: shotMatchState.isRunning ? "Wait for the current match to finish"

@@ -1,19 +1,19 @@
 import LuttyCore
 import SwiftUI
 
-struct HistoryBar: View {
+/// Edit History status-bar item (plan 58): opens the Edit History popover anchored above the lower-left status bar.
+struct HistoryStatusItem: View {
     let history: EditHistory
     let scope: EditScope?
-    /// The Unify reel when the tab's Undo and Redo act on it. The arrows then show and change the reel's history,
-    /// as the Edit menu and keyboard do there; the history panel still lists the media's edits.
+    /// The Unify reel when the tab's Undo and Redo act on it. The quick Undo/Redo buttons and tooltip follow
+    /// the reel's history, matching the Edit menu and keyboard; the step list still browses media edits.
     var reel: UnifyWorkspace? = nil
     /// The Composite project when Record › Composite's Undo and Redo are active.
     var composite: CompositeWorkspace? = nil
     @Binding var showHistory: Bool
-    let canReset: Bool
-    let reset: () -> Void
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var navigation = Navigation()
 
     @MainActor private final class Navigation: ObservableObject {
@@ -23,48 +23,54 @@ struct HistoryBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            Button {
-                open(.undo)
-            } label: {
-                RailIcon(symbol: "clock.arrow.circlepath", selected: showHistory)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Edit History")
-            .optionTooltip("Edit History", detail: "Choose all edits, the current tab, or the timeline in the history panel.",
-                           placement: .left, action: .showHistory)
-            Button(action: reset) {
-                RailIcon(symbol: "arrow.counterclockwise", dimmed: !canReset)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canReset)
-            .accessibilityLabel("Reset Edits")
-            .optionTooltip("Reset Edits", detail: "Restore the original edit settings. Undo can restore your edits.",
-                           placement: .left, action: .resetEdits)
-            HStack(spacing: 2) {
-                if let reel {
-                    ReelHistoryArrows(unify: reel, apply: { apply($0, nil, nil) }, open: open)
-                } else if let composite {
-                    CompositeHistoryArrows(composite: composite, apply: { apply($0, nil, nil) }, open: open)
-                } else {
-                    arrow(.undo, icon: "arrow.uturn.backward")
-                    arrow(.redo, icon: "arrow.uturn.forward")
-                }
+        Group {
+            if let reel {
+                ReelHistoryTrigger(unify: reel, showHistory: showHistory, toggle: toggle)
+            } else if let composite {
+                CompositeHistoryTrigger(composite: composite, showHistory: showHistory, toggle: toggle)
+            } else {
+                StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                           active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                           tooltip: "Edit History", detail: editTooltipDetail,
+                           shortcut: .showHistory, action: toggle)
             }
         }
-        .controlSize(.small)
-        .popover(isPresented: $showHistory, arrowEdge: .leading) { historyPanel }
+        .popover(isPresented: $showHistory, arrowEdge: .top) { historyPanel }
         .onChange(of: scope) { _, current in
             if navigation.scope != current, navigation.scope != .timeline { navigation.scope = nil }
         }
     }
 
-    private func arrow(_ direction: EditDirection, icon: String) -> some View {
-        let availability = history.availability(direction)
-        let detail = availability.reason ?? availability.entry.map { "\(direction.title) \($0.label). Hold to view history." }
-            ?? "Hold to view history."
-        return HistoryArrow(direction: direction, icon: icon, canApply: availability.canApply, detail: detail,
-                            apply: { apply(direction, nil, nil) }, open: { open(direction) })
+    private func toggle() {
+        OptionTooltips.dismissAll()
+        if showHistory {
+            showHistory = false
+        } else {
+            open(.undo)
+        }
+    }
+
+    fileprivate static func shortcutHint(for action: ShortcutAction, shortcuts: ShortcutProfile) -> String {
+        shortcuts.bindings(for: action).first.map { " (\($0.display))" } ?? ""
+    }
+
+    private var editTooltipDetail: String {
+        let undo = history.availability(.undo)
+        let redo = history.availability(.redo)
+        let undoKey = Self.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = Self.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        var parts: [String] = []
+        if let entry = undo.entry {
+            parts.append("Undo \(entry.label)\(undoKey)")
+        } else {
+            parts.append("Undo\(undoKey)")
+        }
+        if let entry = redo.entry {
+            parts.append("Redo \(entry.label)\(redoKey)")
+        } else {
+            parts.append("Redo\(redoKey)")
+        }
+        return parts.joined(separator: " · ") + ". Click to browse edit history."
     }
 
     private var historyPanel: some View {
@@ -75,12 +81,21 @@ struct HistoryBar: View {
             navigation.scope == nil ? nil : history.availability(navigation.direction, scope: navigation.scope, target: target).reason
         }
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                LuttySegments(title: "History direction", selection: $navigation.direction,
-                              choices: [.init(.undo, "Undo"), .init(.redo, "Redo")],
-                              symbol: { $0 == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward" })
+            HStack(spacing: 6) {
+                if let reel {
+                    ReelHistoryQuickButtons(unify: reel) { apply($0, nil, nil) }
+                } else if let composite {
+                    CompositeHistoryQuickButtons(composite: composite) { apply($0, nil, nil) }
+                } else {
+                    quickButton(.undo, icon: "arrow.uturn.backward")
+                    quickButton(.redo, icon: "arrow.uturn.forward")
+                }
+                Spacer(minLength: 4)
                 LuttyPicker("History scope", selection: $navigation.scope, choices: scopes, showsTitle: false)
             }
+            LuttySegments(title: "History direction", selection: $navigation.direction,
+                          choices: [.init(.undo, "Undo"), .init(.redo, "Redo")],
+                          symbol: { $0 == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward" })
 
             if choices.isEmpty {
                 Text("No edits to \(navigation.direction.title.lowercased()).")
@@ -137,6 +152,17 @@ struct HistoryBar: View {
         .onChange(of: navigation.scope) { _, _ in navigation.target = nil }
     }
 
+    private func quickButton(_ direction: EditDirection, icon: String) -> some View {
+        let availability = history.availability(direction)
+        let detail = availability.reason ?? availability.entry.map { "\(direction.title) \($0.label)." }
+            ?? "No edits to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction, nil, nil)
+        }
+        .disabled(!availability.canApply)
+    }
+
     private var scopes: [LuttyChoice<EditScope?>] {
         var choices: [LuttyChoice<EditScope?>] = [.init(nil, "All Edits")]
         if let scope { choices.append(.init(scope, scope.title)) }
@@ -159,68 +185,92 @@ struct HistoryBar: View {
     }
 }
 
-/// One rail Undo or Redo arrow: a click applies, a hold opens the history panel.
-private struct HistoryArrow: View {
-    let direction: EditDirection
-    let icon: String
-    let canApply: Bool
-    let detail: String
-    let apply: () -> Void
-    let open: () -> Void
+/// Observes `UnifyWorkspace` when the active tab uses reel history so the status bar's History tooltip stays live.
+private struct ReelHistoryTrigger: View {
+    @ObservedObject var unify: UnifyWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
+    let showHistory: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        Button(action: apply) {
-            RailIcon(symbol: icon, dimmed: !canApply, compact: true)
-        }
-        .buttonStyle(.plain)
-        .disabled(!canApply)
-        .accessibilityLabel(direction.title)
-        .overlay {
-            EditorClicks(single: { _ in
-                if canApply { apply() }
-            }, hold: open)
-            .accessibilityHidden(true)
-        }
-        .optionTooltip(direction.title, detail: detail, placement: .left, action: direction == .undo ? .undo : .redo)
+        StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                   active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+    }
+
+    private var detail: String {
+        let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        let undo = unify.canUndo ? "\(unify.undoTitle ?? "Undo Unify Change")\(undoKey)" : "Undo\(undoKey)"
+        let redo = unify.canRedo ? "\(unify.redoTitle ?? "Redo Unify Change")\(redoKey)" : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse media edit history."
     }
 }
 
-/// The rail arrows on Unify, following the reel's own history so they match the Edit menu and the keyboard.
-private struct ReelHistoryArrows: View {
+/// Quick Undo/Redo buttons inside the History popover while on Unify, following the reel's own history.
+private struct ReelHistoryQuickButtons: View {
     @ObservedObject var unify: UnifyWorkspace
     let apply: (EditDirection) -> Void
-    let open: (EditDirection) -> Void
 
     var body: some View {
-        arrow(.undo, icon: "arrow.uturn.backward", canApply: unify.canUndo, title: unify.undoTitle)
-        arrow(.redo, icon: "arrow.uturn.forward", canApply: unify.canRedo, title: unify.redoTitle)
+        button(.undo, icon: "arrow.uturn.backward", canApply: unify.canUndo, title: unify.undoTitle)
+        button(.redo, icon: "arrow.uturn.forward", canApply: unify.canRedo, title: unify.redoTitle)
     }
 
-    private func arrow(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+    private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
         let detail = canApply
-            ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs. Hold to view edit history."
-            : "No Unify change to \(direction.title.lowercased()). Hold to view edit history."
-        return HistoryArrow(direction: direction, icon: icon, canApply: canApply, detail: detail,
-                            apply: { apply(direction) }, open: { open(direction) })
+            ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs."
+            : "No Unify change to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+        .disabled(!canApply)
     }
 }
 
-/// The rail arrows in Record › Composite, following the Composite project's own history.
-private struct CompositeHistoryArrows: View {
+/// Observes `CompositeWorkspace` when Record › Composite uses its own history so the status bar's History
+/// tooltip stays live.
+private struct CompositeHistoryTrigger: View {
     @ObservedObject var composite: CompositeWorkspace
-    let apply: (EditDirection) -> Void
-    let open: (EditDirection) -> Void
+    @ObservedObject private var settings = LuttySettings.shared
+    let showHistory: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        arrow(.undo, icon: "arrow.uturn.backward", canApply: composite.canUndo, title: composite.undoTitle)
-        arrow(.redo, icon: "arrow.uturn.forward", canApply: composite.canRedo, title: composite.redoTitle)
+        StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                   active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
     }
 
-    private func arrow(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+    private var detail: String {
+        let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        let undo = composite.canUndo ? "\(composite.undoTitle ?? "Undo Composite Change")\(undoKey)" : "Undo\(undoKey)"
+        let redo = composite.canRedo ? "\(composite.redoTitle ?? "Redo Composite Change")\(redoKey)" : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse media edit history."
+    }
+}
+
+/// Quick Undo/Redo buttons inside the History popover in Record › Composite, following the Composite project's
+/// own history.
+private struct CompositeHistoryQuickButtons: View {
+    @ObservedObject var composite: CompositeWorkspace
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        button(.undo, icon: "arrow.uturn.backward", canApply: composite.canUndo, title: composite.undoTitle)
+        button(.redo, icon: "arrow.uturn.forward", canApply: composite.canRedo, title: composite.redoTitle)
+    }
+
+    private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
         let detail = canApply
-            ? "\(title ?? "\(direction.title) Composite Change"). Hold to view edit history."
-            : "No Composite change to \(direction.title.lowercased()). Hold to view edit history."
-        return HistoryArrow(direction: direction, icon: icon, canApply: canApply, detail: detail,
-                            apply: { apply(direction) }, open: { open(direction) })
+            ? "\(title ?? "\(direction.title) Composite Change")."
+            : "No Composite change to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+        .disabled(!canApply)
     }
 }

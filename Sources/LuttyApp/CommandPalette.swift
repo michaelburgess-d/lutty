@@ -224,15 +224,8 @@ final class CommandPaletteModel: ObservableObject {
                 let id = "media:\(url.path)"
                 guard files[id] == nil else { continue }
                 files[id] = url
-                let parent = url.deletingLastPathComponent()
-                let keywords = if let folder = source.folder, parent.path != folder.path,
-                                  parent.path.hasPrefix(folder.path.hasSuffix("/") ? folder.path : folder.path + "/") {
-                    [parent.lastPathComponent]
-                } else {
-                    [String]()
-                }
-                entries.append(PaletteEntry(id: id, kind: .media, title: url.lastPathComponent,
-                                            keywords: keywords, suggestedAction: "Select"))
+                let descriptor = PaletteCatalog.MediaDescriptor(url: url, folder: source.folder)
+                entries.append(PaletteCatalog.mediaEntry(descriptor))
             }
             index = PaletteIndex(entries: entries)
             self.files = files
@@ -401,8 +394,15 @@ extension Workspace {
         if destination == .vignette && isEditingAdjustmentLayer {
             selectWholeImageTarget()
         }
-        if page != target { page = target } else { leavePreviewFullscreen() }
-        showLayoutRegion(.inspector)
+        let plan = WorkspaceNavigationReducer.paletteJumpPlan(
+            currentPage: page.automationName,
+            targetPage: target.automationName,
+            isFullscreen: previewFullscreen,
+            inspectorShown: layout.isShown(.inspector)
+        )
+        if plan.shouldSwitchPage { page = target }
+        if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
+        if plan.shouldRevealInspector { showLayoutRegion(.inspector) }
         paletteJump.begin(destination, page: target, selection: selection)
     }
 
@@ -458,59 +458,107 @@ extension Workspace {
     /// Every entry except media, in provider priority order. Availability is recorded now and checked again on run.
     private func paletteEntries() -> [(PaletteEntry, PaletteCommand)] {
         var entries: [(PaletteEntry, PaletteCommand)] = []
-        func add(_ entry: PaletteEntry, _ command: PaletteCommand) {
-            entries.append((PaletteEntry(id: entry.id, kind: entry.kind, title: entry.title, keywords: entry.keywords,
-                                         shortcutText: entry.shortcutText, suggestedAction: entry.suggestedAction,
-                                         disabledReason: paletteUnavailableReason(command),
-                                         shortcutAction: entry.shortcutAction), command))
-        }
         let profile = LuttySettings.shared.shortcuts
-        for entry in PaletteIndex.shortcutEntries(profile: profile) {
-            if let action = entry.shortcutAction { add(entry, .action(action)) }
+
+        for entry in PaletteCatalog.shortcutEntries(
+            profile: profile,
+            disabledReason: { paletteUnavailableReason(.action($0)) }
+        ) {
+            if let action = entry.shortcutAction { entries.append((entry, .action(action))) }
         }
-        for target in Page.allCases {
+
+        let tabPages = Page.allCases
+        let tabEntries = PaletteCatalog.tabEntries(tabPages.map { target in
             let keys = target.shortcut.map { profile.bindings(for: $0).map(\.display) } ?? []
-            add(PaletteEntry(id: "tab:\(target.automationName)", kind: .tab, title: target.rawValue,
-                             keywords: [target.sectionTitle, "tab", "page"] + target.paletteKeywords,
-                             shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "), suggestedAction: "Open"),
-                .tab(target))
+            return PaletteCatalog.TabDescriptor(
+                pageName: target.automationName,
+                title: target.rawValue,
+                keywords: [target.sectionTitle, "tab", "page"] + target.paletteKeywords,
+                shortcutText: keys.isEmpty ? nil : keys.joined(separator: ", "),
+                disabledReason: paletteUnavailableReason(.tab(target))
+            )
+        })
+        entries.append(contentsOf: zip(tabEntries, tabPages.map(PaletteCommand.tab)))
+
+        let destinations = PaletteDestination.allCases
+        let controlEntries = PaletteCatalog.controlEntries(
+            hasSelection: selection != nil,
+            isVideo: isVideo,
+            disabledReason: { self.paletteUnavailableReason(.control($0)) }
+        )
+        entries.append(contentsOf: zip(controlEntries, destinations.map(PaletteCommand.control)))
+
+        let validStyles: [(look: Cube, token: String)] = (stockStyles + looks).compactMap { look in
+            styleToken(look).map { (look, $0) }
         }
-        for destination in PaletteDestination.allCases {
-            add(destination.entry(hasSelection: selection != nil, isVideo: isVideo), .control(destination))
-        }
-        for look in stockStyles + looks {
-            guard let token = styleToken(look) else { continue }
-            add(PaletteEntry(id: "style:\(token)", kind: .style, title: look.title,
-                             keywords: look.kind == .stock ? ["style", "look"] : ["style", "look", "imported"],
-                             suggestedAction: "Apply"),
-                .style(look))
-        }
-        for recipe in workflow.recipes {
-            add(PaletteEntry(id: "recipe:\(recipe.id.uuidString)", kind: .recipe, title: recipe.name,
-                             keywords: ["recipe"] + recipe.groups.map(\.title), suggestedAction: "Apply"),
-                .recipe(recipe.id))
-        }
-        for target in ExportTarget.allCases {
-            add(PaletteEntry(id: "export:\(target.rawValue)", kind: .exportPreset, title: target.title,
-                             keywords: [target.summary, "export", "preset"], suggestedAction: "Export Current Media"),
-                .exportPreset(target))
-        }
-        for preset in TextPreset.allCases {
-            add(PaletteEntry(id: "text:\(preset.rawValue)", kind: .textPreset, title: preset.title,
-                             keywords: [preset.kind.title, "text", "overlay"], suggestedAction: "Add"),
-                .textPreset(preset))
-        }
-        for style in UnifyStyle.allCases {
-            add(PaletteEntry(id: "unify:\(style.rawValue)", kind: .unifyStyle, title: style.title,
-                             keywords: ["Unify", "reel", "vibe"], suggestedAction: "Use"),
-                .unifyStyle(style))
-        }
-        for folder in recentFolders {
-            add(PaletteEntry(id: "folder:\(folder.standardizedFileURL.path)", kind: .recentFolder,
-                             title: folder.lastPathComponent, keywords: ["recent folder", folder.path],
-                             suggestedAction: "Open"),
-                .recentFolder(folder))
-        }
+        let styleEntries = PaletteCatalog.styleEntries(validStyles.map { item in
+            PaletteCatalog.StyleDescriptor(
+                token: item.token,
+                title: item.look.title,
+                keywords: item.look.kind == .stock ? ["style", "look"] : ["style", "look", "imported"],
+                disabledReason: paletteUnavailableReason(.style(item.look))
+            )
+        })
+        entries.append(contentsOf: zip(styleEntries, validStyles.map { .style($0.look) }))
+
+        let recipes = workflow.recipes
+        let recipeEntries = PaletteCatalog.recipeEntries(recipes.map { recipe in
+            PaletteCatalog.RecipeDescriptor(
+                id: recipe.id,
+                name: recipe.name,
+                groupTitles: recipe.groups.map(\.title),
+                disabledReason: paletteUnavailableReason(.recipe(recipe.id))
+            )
+        })
+        entries.append(contentsOf: zip(recipeEntries, recipes.map { .recipe($0.id) }))
+
+        let exportTargets = ExportTarget.allCases
+        let exportEntries = PaletteCatalog.exportPresetEntries(exportTargets.map { target in
+            PaletteCatalog.PresetDescriptor(
+                idPrefix: "export",
+                id: target.rawValue,
+                title: target.title,
+                keywords: [target.summary, "export", "preset"],
+                suggestedAction: "Export Current Media",
+                disabledReason: paletteUnavailableReason(.exportPreset(target))
+            )
+        })
+        entries.append(contentsOf: zip(exportEntries, exportTargets.map(PaletteCommand.exportPreset)))
+
+        let textPresets = TextPreset.allCases
+        let textEntries = PaletteCatalog.textPresetEntries(textPresets.map { preset in
+            PaletteCatalog.TextPresetDescriptor(
+                idPrefix: "text",
+                id: preset.rawValue,
+                title: preset.title,
+                keywords: [preset.kind.title, "text", "overlay"],
+                disabledReason: paletteUnavailableReason(.textPreset(preset))
+            )
+        })
+        entries.append(contentsOf: zip(textEntries, textPresets.map(PaletteCommand.textPreset)))
+
+        let unifyStyles = UnifyStyle.allCases
+        let unifyEntries = PaletteCatalog.unifyStyleEntries(unifyStyles.map { style in
+            PaletteCatalog.UnifyStyleDescriptor(
+                rawValue: style.rawValue,
+                title: style.title,
+                disabledReason: paletteUnavailableReason(.unifyStyle(style))
+            )
+        })
+        entries.append(contentsOf: zip(unifyEntries, unifyStyles.map(PaletteCommand.unifyStyle)))
+
+        let folders = recentFolders
+        let folderEntries = PaletteCatalog.folderEntries(folders.map { folder in
+            PaletteCatalog.FolderDescriptor(
+                idPrefix: "folder",
+                path: folder.standardizedFileURL.path,
+                title: folder.lastPathComponent,
+                keywords: ["recent folder", folder.path],
+                disabledReason: paletteUnavailableReason(.recentFolder(folder))
+            )
+        })
+        entries.append(contentsOf: zip(folderEntries, folders.map(PaletteCommand.recentFolder)))
+
         return entries
     }
 

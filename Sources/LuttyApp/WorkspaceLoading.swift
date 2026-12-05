@@ -37,8 +37,13 @@ extension Workspace {
         captureReceipt = value("--capture-receipt").map { URL(fileURLWithPath: $0) }
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
+        let samples = if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
+            URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+        } else {
+            Bundle.main.resourceURL?.appending(path: "Samples")
+        }
         if captureReceipt == nil {
-            await loadLibrary()
+            await loadLibrary(samplesDirectory: samples)
         } else {
             libraryMarksLoaded = true
         }
@@ -50,11 +55,6 @@ extension Workspace {
            let sectionName = value("--capture-section"),
            let section = RecordSection(rawValue: sectionName.lowercased()) {
             record.section = section
-        }
-        let samples = if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
-            URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
-        } else {
-            Bundle.main.resourceURL?.appending(path: "Samples")
         }
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
             let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]

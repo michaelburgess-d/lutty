@@ -6439,13 +6439,170 @@ def instagram_carousel(cli, root):
     )
 
 
+def media_missing(cli, root):
+    media_dir = root / "media"
+    media_dir.mkdir()
+    a = media_dir / "shot-a.jpg"
+    b = media_dir / "shot-b.jpg"
+    c = media_dir / "shot-c.jpg"
+    d = media_dir / "shot-d.jpg"
+    replacement = media_dir / "shot-a-relinked.jpg"
+    orphan_replacement = media_dir / "orphan-relinked.jpg"
+    for target in (a, b, c, d, replacement, orphan_replacement):
+        write_jpeg_with_camera(target, make="Sony", model="ILCE-7M4")
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", a, b, c, d)
+    cli.call("media", "select", a)
+    cli.call("look", "select", "warm")
+    # Leave a pending redo entry for `a` before relinking so we prove relink preserves redo stack.
+    cli.call("history", "undo")
+    assert len(cli.call("history", "list")["redo"]) == 1
+
+    # Remove `a` and relink -> pending redo must survive and migrate to `replacement`.
+    a.unlink()
+    relinked = cli.call("media", "missing", "relink", a, replacement)
+    assert relinked["old"] == str(a.resolve()) and relinked["new"] == str(replacement.resolve())
+    pending_history = cli.call("history", "list")
+    assert len(pending_history["redo"]) == 1, pending_history
+    assert pending_history["redo"][0]["files"] == [str(replacement.resolve())], pending_history
+    cli.call("history", "redo")
+    grade = cli.call("grade", "show", "--file", replacement)
+    assert grade["look"] == "warm", grade
+
+    # Edit `b` (creating a history entry) and mark it; leave `c` and `d` unmarked/unedited.
+    cli.call("media", "select", b)
+    cli.call("look", "select", "cool")
+    cli.call("media", "mark", "pick", "--scope", "current")
+
+    assert cli.call("media", "missing", "list")["count"] == 0
+
+    # Remove b, c, d from disk so they become missing media entries.
+    b.unlink()
+    c.unlink()
+    d.unlink()
+
+    listed = cli.call("media", "missing", "list")
+    assert listed["count"] == 3, listed
+    by_name = {item["name"]: item for item in listed["missing"]}
+    assert by_name["shot-b.jpg"]["hasEdits"] is True and by_name["shot-b.jpg"]["hasMark"] is True
+    assert by_name["shot-c.jpg"]["hasEdits"] is False and by_name["shot-c.jpg"]["hasMark"] is False
+    assert by_name["shot-d.jpg"]["hasEdits"] is False and by_name["shot-d.jpg"]["hasMark"] is False
+
+    # Dismiss argument validation: require exactly one of PATH or --all, and reject on-disk files clearly.
+    cli.call("media", "missing", "dismiss", expected=("E_USAGE", 2))
+    cli.call("media", "missing", "dismiss", b, "--all", expected=("E_USAGE", 2))
+    cli.call("media", "missing", "dismiss", root / "does-not-exist.jpg", expected=("E_MEDIA", 1))
+    existing_err = cli.call("media", "missing", "dismiss", replacement, expected=("E_MEDIA", 1))
+    assert "still exists on disk" in existing_err, existing_err
+
+    # Dismiss edited missing item `b`: must strip stale history references so `history undo` succeeds
+    # without E_HISTORY, and relinking another missing item (`d`) to `b`'s path succeeds cleanly.
+    dismissed_one = cli.call("media", "missing", "dismiss", b)
+    assert dismissed_one["dismissed"] == [str(b.resolve())]
+    assert set(dismissed_one["remaining"]) == {str(c.resolve()), str(d.resolve())}
+    assert cli.call("media", "missing", "list")["count"] == 2
+
+    undone = cli.call("history", "undo")
+    assert undone["action"] == "undo", undone
+    assert undone["edits"][0]["files"] == [str(replacement.resolve())], undone
+    cli.call("history", "redo")
+    assert cli.call("grade", "show", "--file", replacement)["look"] == "warm"
+
+    write_jpeg_with_camera(b, make="Sony", model="ILCE-7M4")
+    relinked_to_dismissed = cli.call("media", "missing", "relink", d, b)
+    assert relinked_to_dismissed["new"] == str(b.resolve())
+    assert cli.call("media", "missing", "list")["count"] == 1
+
+    # Dismiss all remaining missing items (`c`).
+    dismissed_all = cli.call("media", "missing", "dismiss", "--all")
+    assert dismissed_all["dismissed"] == [str(c.resolve())]
+    assert dismissed_all["remaining"] == []
+    assert cli.call("media", "missing", "list")["count"] == 0
+
+    # Relink a missing path that exists only in decisions/marks (not in `state.files`):
+    # replacement must be added to `state.files` so `grade show --file <replacement>` succeeds.
+    orphan_path = str((media_dir / "orphan-only.jpg").resolve())
+    ws_data = json.loads(cli.workspace.read_text())
+    ws_data["state"].setdefault("decisions", {})[orphan_path] = {
+        "input": "display", "look": "vibrant", "strength": 1, "crop": "original", "auto": "default"
+    }
+    ws_data["state"].setdefault("marks", {})[orphan_path] = "pick"
+    cli.workspace.write_text(json.dumps(ws_data))
+
+    orphan_relink = cli.call("media", "missing", "relink", orphan_path, orphan_replacement)
+    assert orphan_relink["old"] == orphan_path and orphan_relink["new"] == str(orphan_replacement.resolve())
+    orphan_grade = cli.call("grade", "show", "--file", orphan_replacement)
+    assert orphan_grade["look"] == "vibrant", orphan_grade
+
+    # Status tray CLI ui action parity: reset-edits, history, and jobs without --value,
+    # raw JSON null vs quoted "\"null\"" string, unify reel history, and active/failed jobs counts.
+    cli.call("media", "select", replacement)
+    history_state = cli.call("ui", "action", "history")["state"]
+    assert history_state["historyTray"]["open"] is True
+    assert history_state["historyTray"]["document"] == "edits"
+    assert history_state["historyTray"]["entryCount"] == 0
+
+    cli.call("ui", "action", "history", "--value", '"null"', expected=("E_USAGE", 2))
+    cli.call("ui", "action", "jobs", "--value", '"null"', expected=("E_USAGE", 2))
+    assert cli.call("ui", "action", "history", "--value", "null")["state"]["historyTray"]["open"] is True
+    assert cli.call("ui", "action", "jobs", "--value", "null")["state"]["jobsTray"]["open"] is True
+
+    jobs_state = cli.call("ui", "action", "jobs")["state"]
+    assert jobs_state["jobsTray"]["open"] is True
+    assert jobs_state["jobsTray"]["activeCount"] == 0
+    assert jobs_state["jobsTray"]["failedCount"] == 0
+
+    reset_state = cli.call("ui", "action", "reset-edits")["state"]
+    assert reset_state.get("committedLook") is None
+    assert any(entry["label"] == "Reset Edits" for entry in reset_state["history"])
+
+    tray_seq = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "click-style", "value": {"style": "cool", "clicks": 1}},
+        {"action": "reset-edits", "value": None},
+        {"action": "history", "value": "on"},
+        {"action": "jobs", "value": "on"},
+    ]))["state"]
+    assert tray_seq["historyTray"]["open"] is True
+    assert tray_seq["historyTray"]["canUndo"] is True
+    assert tray_seq["historyTray"]["undoLabel"] == "Reset Edits"
+    assert tray_seq["jobsTray"]["open"] is True
+
+    # `ui action history` on Unify switches document to `"reel"`.
+    unify_history = cli.call("ui", "action", "sequence", "--value", json.dumps([
+        {"action": "unify", "value": {"add": [str(replacement.resolve())]}},
+        {"action": "history", "value": "on"},
+    ]))["state"]
+    assert unify_history["page"] == "unify"
+    assert unify_history["historyTray"]["open"] is True
+    assert unify_history["historyTray"]["document"] == "reel"
+    assert unify_history["historyTray"]["canUndo"] is True
+
+    # `ui action jobs` counts waiting, rendering, and publishing as active alongside failed jobs.
+    ws_data = json.loads(cli.workspace.read_text())
+    sample_file = str(replacement.resolve())
+    ws_data["state"]["jobs"] = [
+        {"id": "j1", "file": sample_file, "output": str(root / "out1.jpg"), "status": "waiting"},
+        {"id": "j2", "file": sample_file, "output": str(root / "out2.jpg"), "status": "rendering"},
+        {"id": "j3", "file": sample_file, "output": str(root / "out3.jpg"), "status": "publishing"},
+        {"id": "j4", "file": sample_file, "output": str(root / "out4.jpg"), "status": "failed", "error": "Disk full"},
+        {"id": "j5", "file": sample_file, "output": str(root / "out5.jpg"), "status": "done"},
+    ]
+    cli.workspace.write_text(json.dumps(ws_data))
+    seeded_jobs = cli.call("ui", "action", "jobs")["state"]["jobsTray"]
+    assert seeded_jobs["open"] is True
+    assert seeded_jobs["activeCount"] == 3, seeded_jobs
+    assert seeded_jobs["failedCount"] == 1, seeded_jobs
+    assert seeded_jobs["totalCount"] == 5, seeded_jobs
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
-             instagram_carousel, adjustment_brushes, updates_cli]
+             instagram_carousel, adjustment_brushes, updates_cli, media_missing]
 
 
 def main():
@@ -6480,8 +6637,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "media_missing"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

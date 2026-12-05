@@ -63,11 +63,7 @@ enum WorkspaceInteraction {
     }
 
     /// A Multi page to show: a one-based page number, or the next or previous page.
-    enum MultiPageRequest {
-        case number(Int)
-        case next
-        case previous
-    }
+    typealias MultiPageRequest = MultiPageStep
 
     struct History: Decodable {
         let direction: String
@@ -99,6 +95,10 @@ enum WorkspaceInteraction {
     case maskSelect(StyleMaskChoice, LayerRef?)
     case maskOverlay(MaskOverlayMode)
     case resetEdits
+    /// Opens, closes, or toggles the Edit History status-bar tray (`ui action history`, matching `.showHistory`).
+    case showHistory(String)
+    /// Opens, closes, or toggles the Background Jobs status-bar tray (`ui action jobs`).
+    case showJobs(String)
     case deleteOverlay(Int)
     case timelineCut(Double)
     case timelineDelete(TimelineDelete)
@@ -152,6 +152,23 @@ struct WorkspaceInteractionSnapshot: Encodable {
         let groupCount: Int
     }
 
+    struct HistoryTraySnapshot: Encodable {
+        let open: Bool
+        let document: String
+        let canUndo: Bool
+        let canRedo: Bool
+        let undoLabel: String?
+        let redoLabel: String?
+        let entryCount: Int
+    }
+
+    struct JobsTraySnapshot: Encodable {
+        let open: Bool
+        let activeCount: Int
+        let failedCount: Int
+        let totalCount: Int
+    }
+
     let folder: String?
     let page: String
     let recordSection: String?
@@ -203,51 +220,39 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let unify: UnifyReelSnapshot?
     /// Cull mode state (plan 51): mode, stack grouping, viewer toggles, auto-advance, and cached burst group count.
     let cull: CullSnapshot
+    /// Lower-left status bar Edit History tray state (plan 58).
+    let historyTray: HistoryTraySnapshot
+    /// Lower-left status bar Background Jobs tray state (plan 58).
+    let jobsTray: JobsTraySnapshot
 }
 
 struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var state: WorkspaceState
     private let shortcuts: ShortcutProfile
     private var edits = UIActionEdits()
-    private var previewLook: String?
+    private var nav = WorkspaceNavigationState()
     private var committedStyle = false
-    private var compare: String?
-    private var cropDraft: CGRect?
-    /// Geometry suggested by Auto Frame for `draftFile`. Like the app, a suggestion waits in the crop draft
-    /// until Return applies it or Escape discards it.
-    private var geometryDraft: PictureGeometry?
-    private var draftFile: String?
     private var shortcutAction: ShortcutAction?
     private var paletteDestination: PaletteDestination?
     private var selectedMoment: (file: String, id: UUID)?
-    private var selectionAnchor: String?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
     private var maskOverlay: MaskOverlayMode?
-    /// The file whose Match to… picker is open, and the file whose reference comparison shows. Like the app, both
-    /// end when another file becomes current.
-    private var matchPickerFile: String?
-    private var matchReferenceFile: String?
+    private var compareKey: String?
+    private var comparePhysicalCode: UInt16?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
     private var reel = HeadlessUnifyReel()
     /// Cull mode session state (plan 51), matching `CullController` defaults.
-    private var cullMode = false
     private var cullStacks = true
     private var cullAutoAdvance = true
     private var cullShowOverlay = true
     private var cullShowFaceLoupe = true
-    private var cullCompareWithBest = false
     private var cullExpandedGroups: Set<String> = []
     private var cullLoupeDismissed: URL?
     private var cullAnalyses: [URL: CullAnalysis] = [:]
     private var cullGroups: [CullGroup] = []
     private var cullMembership: [URL: CullGroup] = [:]
     private var cullLoadedFiles: [String]?
-
-    private static let cullShortcutActions: Set<ShortcutAction> = [
-        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay,
-        .compareGroupBest, .previousInGroup, .nextInGroup,
-    ]
 
     init(state: WorkspaceState, shortcuts: ShortcutProfile) {
         self.state = state
@@ -272,14 +277,37 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let committedLook = layers.last(where: { $0.enabled && $0.styleKey != nil })?.styleKey ?? legacy
         let preferences = state.view.layoutPreferences
         let multi = multiPreview
+        let onUnify = state.view.page == "unify"
+        let historyTray: WorkspaceInteractionSnapshot.HistoryTraySnapshot = if onUnify {
+            .init(open: nav.historyTrayOpen, document: "reel",
+                  canUndo: !reel.snapshot.undo.isEmpty, canRedo: !reel.snapshot.redo.isEmpty,
+                  undoLabel: reel.snapshot.undo.first, redoLabel: reel.snapshot.redo.first,
+                  entryCount: edits.entries.count)
+        } else {
+            {
+                let undo = edits.history.availability(.undo)
+                let redo = edits.history.availability(.redo)
+                return .init(open: nav.historyTrayOpen, document: "edits",
+                             canUndo: undo.canApply, canRedo: redo.canApply,
+                             undoLabel: undo.entry?.label, redoLabel: redo.entry?.label,
+                             entryCount: edits.entries.count)
+            }()
+        }
+        let activeStatuses: Set<String> = ["queued", "running", "cancelling", "waiting", "rendering", "publishing"]
+        let jobsTray = WorkspaceInteractionSnapshot.JobsTraySnapshot(
+            open: nav.jobsTrayOpen,
+            activeCount: state.jobs.count { activeStatuses.contains($0.status.lowercased()) },
+            failedCount: state.jobs.count { $0.status.lowercased() == "failed" },
+            totalCount: state.jobs.count
+        )
         return WorkspaceInteractionSnapshot(
             folder: state.folder, page: state.view.page, recordSection: state.view.recordSection, mediaCount: state.files.count,
             current: state.current, mark: source.map { edits.mark(for: $0, in: state) },
             marks: edits.marks(in: state), selected: state.selected,
-            previewLook: previewLook, committedLook: committedLook,
-            lookCommitted: committedStyle, compare: compare,
-            crop: cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: cropDraft != nil,
-            cropGeometry: geometryDraft,
+            previewLook: nav.previewLook, committedLook: committedLook,
+            lookCommitted: committedStyle, compare: nav.compare,
+            crop: nav.cropDraft.map { [$0.minX, $0.minY, $0.width, $0.height] }, cropEdited: nav.cropDraft != nil,
+            cropGeometry: nav.geometryDraft,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             paletteDestination: paletteDestination?.entryID,
             styleLayers: layers, maskOverlay: maskOverlay, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
@@ -292,20 +320,112 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewArrangement: preferences.arrangement, multiPerPage: preferences.multiPerPage,
             multiPage: multi.map { $0.0.page + 1 }, multiPages: multi.map { $0.0.pageCount }, multiFiles: multi.map { $0.1 },
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
-            matchPicker: matchPickerFile != nil && matchPickerFile == state.current,
-            matchReference: matchReferenceFile != nil && matchReferenceFile == state.current && currentHasShotMatch
+            matchPicker: nav.matchPickerFile != nil && nav.matchPickerFile == state.current,
+            matchReference: nav.matchReferenceFile != nil && nav.matchReferenceFile == state.current && currentHasShotMatch
                 ? "side-by-side" : nil,
             unify: state.view.page == "unify" || reel.isChanged ? reel.snapshot : nil,
-            cull: .init(enabled: cullMode, active: cullActive, stacks: cullStacks, overlay: cullShowOverlay,
-                        faceLoupe: cullShowFaceLoupe, compareBest: cullCompareWithBest,
-                        autoAdvance: cullAutoAdvance, groupCount: cullGroups.count)
+            cull: .init(enabled: nav.cullMode, active: shortcutContext.cullActive, stacks: cullStacks, overlay: cullShowOverlay,
+                        faceLoupe: cullShowFaceLoupe, compareBest: nav.cullCompareWithBest,
+                        autoAdvance: cullAutoAdvance, groupCount: cullGroups.count),
+            historyTray: historyTray,
+            jobsTray: jobsTray
         )
     }
 
     /// The Multi preview, when it shows. Cropping needs the one canvas, so a crop draft shows Single, as Picture
     /// with a current file does (`WorkspaceState.multiPreview`). The cell frames do not matter here, only the page.
     private var multiPreview: (MultiPreviewLayout, [String])? {
-        state.multiPreview(in: CGSize(width: 800, height: 450), singleCanvasToolActive: cropDraft != nil)
+        state.multiPreview(in: CGSize(width: 800, height: 450), singleCanvasToolActive: nav.cropDraft != nil)
+    }
+
+    private var shortcutContext: ShortcutContext {
+        let url = state.current.map { URL(fileURLWithPath: $0) }
+        let isVideo = url.map(GradeEngine.isVideo) ?? false
+        let isStill = url.map(GradeEngine.isStill) ?? false
+        let isNativeVideo = (try? state.video()).map { !MediaFormats.isMatroska($0) } ?? false
+        let hasMoments = url.map {
+            edits.moments(for: $0, in: state).moments.contains { $0.state != .dismissed }
+        } ?? false
+        let multiActive = multiPreview != nil
+        return ShortcutContext(
+            page: state.view.page,
+            hasSelection: state.current != nil,
+            isVideo: isVideo,
+            isStill: isStill,
+            isNativeVideo: isNativeVideo,
+            cropEditing: nav.cropDraft != nil,
+            retouchEditing: false,
+            selectedTimelineSegment: false,
+            selectedTextOverlay: false,
+            hasSelectedMoment: selectedMomentID != nil,
+            hasMoments: hasMoments,
+            unifyHasPlan: !reel.commit.files.isEmpty,
+            recordCompositeActive: state.view.page == "record" && state.view.recordSection == "composite",
+            cullMode: nav.cullMode,
+            cullInGroup: currentURL.flatMap { cullMembership[$0] } != nil,
+            cullCompareWithBest: nav.cullCompareWithBest,
+            cullCanCompareWithBest: canCompareWithBest,
+            multiPreviewActive: multiActive,
+            markTargetsEmpty: markTargets.isEmpty,
+            libraryMarksLoaded: true,
+            hasShotMatch: currentHasShotMatch,
+            isComparingMatchReference: nav.matchReferenceFile != nil && nav.matchReferenceFile == state.current,
+            viewerReferenceCompareAllowed: nav.cropDraft == nil && !multiActive
+                && state.view.page != "export" && state.view.page != "text" && state.current != nil,
+            shotMatchRunning: false,
+            canEditActiveShotMatch: state.current != nil
+        )
+    }
+
+    @discardableResult
+    private mutating func applyNavigation(_ action: WorkspaceNavigationAction) async throws -> [WorkspaceNavigationEffect] {
+        nav.page = state.view.page
+        nav.previewMode = state.view.previewMode
+        let previousLayout = state.view.layoutPreferences
+        nav.layout = previousLayout
+        nav.previewGallery = state.view.previewGallery
+        nav.multiPage = state.view.multiPage
+        nav.currentFile = state.current
+        nav.selectedFiles = state.selected
+        nav.playing = state.transport.playing
+
+        let effects: [WorkspaceNavigationEffect]
+        do {
+            effects = try WorkspaceNavigationReducer.reduce(state: &nav, action: action)
+        } catch let error as WorkspaceNavigationError {
+            throw CLIError.usage(error.message)
+        }
+
+        state.view.page = nav.page
+        state.view.previewMode = nav.previewMode
+        if nav.layout != previousLayout || nav.previewGallery != state.view.previewGallery || action == .resetUI {
+            state.view.layout = nav.layout
+            state.view.previewGallery = nav.previewGallery
+        }
+        state.view.multiPage = nav.multiPage
+        state.selected = nav.selectedFiles
+        state.transport.playing = nav.playing
+
+        for effect in effects {
+            switch effect {
+            case .activateFile(let path):
+                state.activate(path)
+                cullSelectionChanged()
+            case .unifyAddVisible:
+                try reel.perform(.add(state.files))
+            case .unifyClear:
+                try reel.perform(.clear)
+            case .loadCullCache(let activateFirst):
+                await ensureCullCacheLoaded()
+                if activateFirst, let first = cullTiles.first?.url.path ?? state.filtered().first {
+                    state.activate(first)
+                    cullSelectionChanged()
+                }
+            case .escapeHandled, .paletteJumped:
+                break
+            }
+        }
+        return effects
     }
 
     mutating func perform(_ interaction: WorkspaceInteraction) async throws {
@@ -313,9 +433,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         paletteDestination = nil
         switch interaction {
         case .drop(let paths):
-            previewLook = nil
+            nav.previewLook = nil
             try state.add(paths, drop: true)
-            if cullMode { await ensureCullCacheLoaded() }
+            if nav.cullMode { await ensureCullCacheLoaded() }
         case .key(let key):
             try await handleKey(key)
         case .palette(let request):
@@ -333,24 +453,22 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
             state.transport.playing = false
         case .dragCrop(let rectangle):
-            if draftFile != state.current { geometryDraft = nil }
-            cropDraft = rectangle
-            draftFile = state.current
-            state.view.navigate(to: "picture")
-            state.transport.playing = false
+            try await applyNavigation(.dragCrop(rectangle))
         case .styleClick(let click):
-            previewLook = nil
+            nav.previewLook = nil
             committedStyle = try edits.style(click.style, clicks: click.clicks, in: state)
         case .maskSelect(let choice, let layer):
-            previewLook = nil
+            nav.previewLook = nil
             try edits.selectMask(choice, layer: layer, in: state)
         case .maskOverlay(let mode):
             maskOverlay = mode
         case .resetEdits:
-            previewLook = nil
-            discardCropDraft()
-            matchReferenceFile = nil
+            try await applyNavigation(.resetEditsCleanup(clearCropDraft: true))
             try edits.reset(in: state)
+        case .showHistory(let choice):
+            try await applyNavigation(.setHistoryTray(ToggleChoice(rawValue: choice) ?? .off))
+        case .showJobs(let choice):
+            try await applyNavigation(.setJobsTray(ToggleChoice(rawValue: choice) ?? .off))
         case .deleteOverlay(let index):
             try edits.deleteOverlay(index: index, in: state)
         case .timelineCut(let time):
@@ -362,49 +480,30 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .detectShots: try await edits.detectShots(in: state)
         case .acceptShotSplits: try await edits.acceptShotSplits(in: state)
         case .fullscreen(let choice):
-            let show = choice == "on" || (choice == "toggle" && state.view.previewMode != .fullscreen)
-            if show, state.current == nil { throw CLIError.usage("Select media before opening full-screen preview.") }
-            state.view.setFullscreen(show)
+            try await applyNavigation(.fullscreen(ToggleChoice(rawValue: choice) ?? .off))
         case .cullMode(let choice):
-            let on = choice == "on" || (choice == "toggle" && !cullMode)
-            await setCullMode(on)
+            try await applyNavigation(.setCullMode(ToggleChoice(rawValue: choice) ?? .off))
         case .previewDoubleClick:
-            if state.view.page == "media", state.current != nil {
-                state.view.setFullscreen(state.view.previewMode != .fullscreen)
-            }
+            try await applyNavigation(.previewDoubleClick)
         case .previewSingleClick:
-            if state.view.page == "media", let current = state.current, GradeEngine.isVideo(URL(fileURLWithPath: current)) {
-                state.transport.playing.toggle()
-                if state.transport.playing && cullCompareWithBest { cullCompareWithBest = false }
-            }
+            let isCurrentVideo = state.current.map { GradeEngine.isVideo(URL(fileURLWithPath: $0)) } ?? false
+            try await applyNavigation(.previewSingleClick(isCurrentVideo: isCurrentVideo))
         case .toggleMediaGrid:
-            // The media selector is part of the shared tray on every tab, so its toggle works on every tab.
-            // It toggles the strip and the two rows; from Hidden or Grid it shows the rows.
-            let next: SelectorSize = state.view.layoutPreferences.selector == .rows ? .strip : .rows
-            state.view.updateLayout { $0.setSelector(next) }
+            try await applyNavigation(.toggleMediaGrid)
         case .setSelector(let size):
-            state.view.updateLayout { $0.setSelector(size) }
+            try await applyNavigation(.setSelector(size))
         case .toggleLanes:
-            state.view.updateLayout { $0.toggle(.lanes) }
+            try await applyNavigation(.toggleLanes)
         case .toggleInspector:
-            state.view.updateLayout { $0.toggle(.inspector) }
+            try await applyNavigation(.toggleInspector)
         case .setSafeZoneGuide(let guide):
-            state.view.updateLayout { $0.setSafeZoneGuide(guide) }
+            try await applyNavigation(.setSafeZoneGuide(guide))
         case .resetUI:
-            state.view.resetLayout()
+            try await applyNavigation(.resetUI)
         case .setArrangement(let arrangement):
-            state.view.updateLayout { $0.setArrangement(arrangement) }
+            try await applyNavigation(.setArrangement(arrangement))
         case .multiPage(let request):
-            let files = state.multiPreviewFiles.count
-            let preferences = state.view.layoutPreferences
-            let pages = max(1, (files + preferences.multiPerPage - 1) / preferences.multiPerPage)
-            let current = min(max(1, state.view.multiPage ?? 1), pages)
-            let page = switch request {
-            case .number(let number): number
-            case .next: current + 1
-            case .previous: current - 1
-            }
-            state.view.multiPage = min(max(1, page), pages)
+            try await applyNavigation(.multiPage(request, fileCount: state.multiPreviewFiles.count))
         case .openCleanup:
             let file = try state.item()
             let source = URL(fileURLWithPath: file)
@@ -415,12 +514,12 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 let duration = try await GradeEngine.videoInfo(source).duration
                 cleanupSourceTime = timeline.sourceTime(at: state.transport.time, sourceDuration: duration)
             }
-            state.view.navigate(to: "generation")
-            state.transport.playing = false
+            try await applyNavigation(.navigate(page: "generation"))
+            try await applyNavigation(.stopPlayback)
         case .openMatchPicker:
-            try openMatchPicker()
+            try await applyNavigation(.openMatchPicker)
         case .toggleMatchReference:
-            toggleMatchReference()
+            try await applyNavigation(.toggleMatchReference(currentHasShotMatch: currentHasShotMatch))
         case .history(let request):
             let scope = request.scope.flatMap(EditScope.init(rawValue:))
             try edits.apply(request.direction == "undo" ? .undo : .redo, scope: scope, through: request.through, in: state)
@@ -428,8 +527,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 state.transport.time = min(state.transport.time, duration)
             }
         case .unify(let edit):
-            state.view.navigate(to: "unify")
-            state.transport.playing = false
+            try await applyNavigation(.navigate(page: "unify"))
+            try await applyNavigation(.stopPlayback)
             try reel.perform(edit)
         case .sequence(let steps):
             for step in steps { try await perform(step) }
@@ -441,44 +540,30 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         if event.phase == .up {
             if event.chords.contains(where: { $0.key == compareKey }) ||
                 (comparePhysicalCode != nil && event.physicalCode == comparePhysicalCode) {
-                compare = nil
+                nav.compare = nil
             }
             return
         }
         guard event.modal != true, event.composingText != true else { return }
         if event.chords.contains(ShortcutChord("escape")) {
-            if state.view.previewMode == .fullscreen {
-                state.view.setFullscreen(false)
-                return
-            }
-            if event.editingText != true,
-               cropDraft == nil,
-               state.view.page != "export", state.view.page != "text",
-               multiPreview == nil,
-               matchReferenceFile != nil, matchReferenceFile == state.current {
-                matchReferenceFile = nil
-                return
-            }
+            let effects = try await applyNavigation(.escape(editingText: event.editingText == true,
+                                                            multiPreviewActive: multiPreview != nil))
+            if effects.contains(.escapeHandled) { return }
         }
         if let file = event.file, event.editingText != true {
             let path = WorkspaceState.path(file)
             if !state.files.contains(path) { try state.add([path], drop: false) }
             state.select([try state.item(path)], extend: event.shift == true)
-            if cullMode {
+            if nav.cullMode {
                 await ensureCullCacheLoaded()
                 cullSelectionChanged()
             }
         }
-        let scopes = shortcutScopes
+        let context = shortcutContext
+        let scopes = context.activeScopes()
         let matched = event.chords.compactMap { chord in
             shortcuts.matching(chord, in: scopes) { action in
-                if action == .enhance, enhanceUnavailableReason != nil { return false }
-                if action == .detectShots, shotDetectionUnavailableReason != nil { return false }
-                if [.markPick, .markReject, .clearMark].contains(action), markUnavailableReason != nil { return false }
-                if Self.cullShortcutActions.contains(action), !canPerformCullShortcut(action) { return false }
-                if action == .matchToReference, state.current == nil { return false }
-                if action == .toggleMatchReference,
-                   !(matchReferenceFile == state.current || currentHasShotMatch) { return false }
+                guard context.canPerformHeadlessShortcut(action) else { return false }
                 return event.editingText != true || (chord.modifiers.contains(.command) && action.worksWhileTyping)
             }
         }.first
@@ -488,21 +573,20 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
     private mutating func runShortcut(_ matched: ShortcutAction, event: WorkspaceInteraction.Key? = nil) async throws {
         shortcutAction = matched
-        if let page = shortcutPages[matched] {
-            state.view.navigate(to: page)
-            compare = nil
-            previewLook = nil
+        if ShortcutContext.shortcutPages[matched] != nil {
+            try await applyNavigation(.tabShortcut(matched))
             return
         }
+        let context = shortcutContext
         switch matched {
         case .openInPicture:
-            if state.current != nil, state.view.page == "media" { state.view.navigate(to: "picture") }
+            try await applyNavigation(.openInPicture)
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia:
             let files = state.filtered()
             guard state.view.page == "media", let current = state.current else { return }
             let offset = matched == .previousMedia || matched == .extendPreviousMedia ? -1 : 1
             let target: String
-            if cullActive {
+            if context.cullActive {
                 await ensureCullCacheLoaded()
                 guard let next = CullBrowsing.advanceTarget(
                     from: URL(fileURLWithPath: current).standardizedFileURL,
@@ -513,33 +597,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 guard let index = files.firstIndex(of: current) else { return }
                 target = files[min(files.count - 1, max(0, index + offset))]
             }
-            if matched == .extendPreviousMedia || matched == .extendNextMedia {
-                let shown = cullActive ? cullTiles.map(\.url.path) : files
-                let selected = LibrarySelection.toggling(target, in: Set(state.selected), shown: shown,
-                                                         anchor: selectionAnchor ?? current, extends: true)
-                state.selected = LibrarySelection.ordered(selected, shown: shown, library: state.files)
-                selectionAnchor = target
-            }
-            state.activate(target)
-            cullSelectionChanged()
+            let shown = context.cullActive ? cullTiles.map(\.url.path) : files
+            let extending = matched == .extendPreviousMedia || matched == .extendNextMedia
+            try await applyNavigation(.moveSelection(target: target, extending: extending, shown: shown, library: state.files))
         case .selectVisible:
-            if state.view.page == "unify" {
-                try reel.perform(.add(state.files))
-            } else {
-                let selected = Set(state.selected)
-                let shown = cullActive ? cullTiles.map(\.url.path) : state.filtered()
-                state.selected.append(contentsOf: shown.filter { !selected.contains($0) })
-            }
+            let shown = context.cullActive ? cullTiles.map(\.url.path) : state.filtered()
+            try await applyNavigation(.selectVisible(shown: shown))
         case .clearSelection:
-            if state.view.page == "unify" { try reel.perform(.clear) }
-            else {
-                state.selected = []
-                selectionAnchor = nil
-            }
+            try await applyNavigation(.clearSelection)
         case .playPause:
-            state.transport.playing.toggle()
-            if state.transport.playing && cullCompareWithBest { cullCompareWithBest = false }
-        case .stop: state.transport.playing = false
+            try await applyNavigation(.togglePlayPause)
+        case .stop:
+            try await applyNavigation(.stopPlayback)
         case .split:
             if let cut = try await edits.cut(at: state.transport.time, in: state) { state.transport.time = cut }
         case .freezeFrame:
@@ -565,60 +634,58 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 try edits.dismissMoment(id, in: state)
             }
         case .compareCreative, .compareNormalized:
-            compare = matched == .compareCreative ? "creative" : "normalized"
+            nav.compare = matched == .compareCreative ? "creative" : "normalized"
             compareKey = event?.chords.last?.key
             comparePhysicalCode = event?.physicalCode
         case .markPick, .markReject, .clearMark:
-            guard markUnavailableReason == nil else { return }
+            guard context.markUnavailableReason == nil else { return }
             let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
             let targets = markTargets.map { URL(fileURLWithPath: $0).standardizedFileURL }
             edits.setMark(mark, files: targets, in: state)
             await cullAfterMarking(targets: targets)
         case .toggleCullMode:
-            guard canPerformCullShortcut(.toggleCullMode) else { return }
-            await setCullMode(!cullMode)
+            guard context.canPerformCullShortcut(.toggleCullMode) else { return }
+            try await applyNavigation(.setCullMode(.toggle))
         case .toggleGroupStacks:
-            guard canPerformCullShortcut(.toggleGroupStacks) else { return }
+            guard context.canPerformCullShortcut(.toggleGroupStacks) else { return }
             cullStacks.toggle()
         case .toggleFaceLoupe:
-            guard canPerformCullShortcut(.toggleFaceLoupe) else { return }
+            guard context.canPerformCullShortcut(.toggleFaceLoupe) else { return }
             toggleFaceLoupe()
         case .toggleCullOverlay:
-            guard canPerformCullShortcut(.toggleCullOverlay) else { return }
+            guard context.canPerformCullShortcut(.toggleCullOverlay) else { return }
             cullShowOverlay.toggle()
         case .compareGroupBest:
-            guard canPerformCullShortcut(.compareGroupBest) else { return }
-            cullCompareWithBest = cullCompareWithBest ? false : canCompareWithBest
+            guard context.canPerformCullShortcut(.compareGroupBest) else { return }
+            nav.cullCompareWithBest = nav.cullCompareWithBest ? false : canCompareWithBest
         case .previousInGroup, .nextInGroup:
-            guard canPerformCullShortcut(matched) else { return }
+            guard context.canPerformCullShortcut(matched) else { return }
             await stepInCullGroup(matched == .previousInGroup ? -1 : 1)
         case .enhance:
             if state.current != nil {
-                try await edits.enhance(in: state, keepingCropDraft: draftFile == state.current)
+                try await edits.enhance(in: state, keepingCropDraft: nav.draftFile == state.current)
             }
         case .autoFrame:
             // As in the app, the suggestion goes into the crop draft: Return applies it and Escape discards it.
             if let file = state.current {
                 let grade = try state.decision(file).grade(library: state.styleURLs)
-                state.view.navigate(to: "picture")
-                state.transport.playing = false
+                try await applyNavigation(.navigate(page: "picture"))
+                try await applyNavigation(.stopPlayback)
                 guard let proposal = try await GradeEngine().suggestFrame(for: URL(fileURLWithPath: file), grade: grade) else { return }
-                cropDraft = proposal.rectangle
-                geometryDraft = proposal.geometry.normalized
-                draftFile = file
+                try await applyNavigation(.setCropDraft(proposal.rectangle, geometry: proposal.geometry.normalized, file: file))
             }
         case .commitCrop:
-            if let file = state.current, file == draftFile, let rectangle = cropDraft {
+            if let file = state.current, file == nav.draftFile, let rectangle = nav.cropDraft {
                 var decision = state.decision(file)
                 var grade = try decision.grade(library: state.styleURLs)
-                if let geometryDraft { grade.geometry = geometryDraft }
+                if let geometryDraft = nav.geometryDraft { grade.geometry = geometryDraft }
                 grade.cropRectangle = rectangle
                 store(grade, in: &decision)
                 state.decisions[file] = decision
             }
-            discardCropDraft()
+            try await applyNavigation(.discardCropDraft)
         case .cancelCrop:
-            discardCropDraft()
+            try await applyNavigation(.discardCropDraft)
         case .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
             if let file = state.current {
                 var decision = state.decision(file)
@@ -642,31 +709,29 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "unify" { reel.undo() } else { try edits.apply(.undo, scope: nil, through: nil, in: state) }
         case .redo:
             if state.view.page == "unify" { reel.redo() } else { try edits.apply(.redo, scope: nil, through: nil, in: state) }
+        case .showHistory:
+            try await applyNavigation(.setHistoryTray(.on))
         case .resetEdits:
             if state.current != nil {
-                matchReferenceFile = nil
+                try await applyNavigation(.resetEditsCleanup(clearCropDraft: false))
                 try edits.reset(in: state)
             }
-        // The selector's size is a layout preference, as `set-selector` and the app's View menu set it.
         case .cycleMediaSelector:
-            state.view.updateLayout { $0.cycleSelector() }
+            try await applyNavigation(.cycleSelector)
         case .toggleMediaSelector:
-            state.view.updateLayout { $0.toggle(.selector) }
-        // Layout preferences, as `toggle-inspector` and `toggle-lanes` and the app's View menu set them.
+            try await applyNavigation(.toggleSelector)
         case .toggleInspector:
-            state.view.updateLayout { $0.toggle(.inspector) }
+            try await applyNavigation(.toggleInspector)
         case .toggleTimelineLanes:
-            state.view.updateLayout { $0.toggle(.lanes) }
-        // As `reset-ui`: the view layout's defaults. Section state is app-only.
+            try await applyNavigation(.toggleLanes)
         case .resetUI:
-            state.view.resetLayout()
-        // As `open-match-picker` and `toggle-match-reference`.
+            try await applyNavigation(.resetUI)
         case .matchToReference:
-            if state.current != nil { try openMatchPicker() }
+            if state.current != nil { try await applyNavigation(.openMatchPicker) }
         case .toggleMatchReference:
-            toggleMatchReference()
+            try await applyNavigation(.toggleMatchReference(currentHasShotMatch: currentHasShotMatch))
         case .toggleSafeZoneGuide:
-            state.view.updateLayout { $0.cycleSafeZoneGuide() }
+            try await applyNavigation(.cycleSafeZoneGuide)
         case .recordCaptureTab:
             if state.view.page == "record" { state.view.recordSection = "capture" }
         case .recordCompositeTab:
@@ -678,52 +743,37 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     }
 
     func paletteResults(_ query: String, limit: Int) -> [PaletteEntry] {
-        let actions = PaletteIndex.shortcutEntries(profile: shortcuts, disabledReason: shortcutUnavailableInPalette)
-        // ⌘9's Go to Workflows (Alternate) opens the same page as ⌘8, so the page is listed once.
-        let tabs = shortcutPages.filter { $0.key != .workflowsTab }.map { action, page in
-            PaletteEntry(id: "tab:\(page)", kind: .tab, title: String(action.title.dropFirst("Go to ".count)),
-                         shortcutText: shortcuts.bindings(for: action).first?.display,
-                         suggestedAction: "Open", shortcutAction: action)
-        } + [
-            PaletteEntry(id: "tab:help", kind: .tab, title: "Help",
-                         keywords: ["tutorials", "guide", "learn"], suggestedAction: "Open"),
-            PaletteEntry(id: "tab:updates", kind: .tab, title: "Updates",
-                         keywords: ["changelog", "release notes", "what's new", "releases", "version", "history"],
-                         suggestedAction: "Open"),
-        ]
-        let needsSelection = state.current == nil ? "Select media first" : nil
-        let stock = StockLook.allCases.map { style in
-            PaletteEntry(id: "style:\(style.rawValue)", kind: .style, title: style.title,
-                         suggestedAction: "Apply", disabledReason: needsSelection)
-        }
+        let context = shortcutContext
+        let needsSelection = context.hasSelection ? nil : "Select media first"
         let imported = state.looks.map { look in
             let ready = ["ready", "partial"].contains(look.status) && look.role != "input"
-            return PaletteEntry(id: "style:\(look.path)", kind: .style, title: look.title, suggestedAction: "Apply",
-                                disabledReason: ready ? needsSelection : (look.reason ?? "This creative style is unavailable"))
-        }
-        let media = state.files.map { path in
-            PaletteEntry(id: "media:\(path)", kind: .media, title: URL(fileURLWithPath: path).lastPathComponent,
-                         suggestedAction: "Select")
-        }
-        let folders = (state.recentFolders ?? []).map { path in
-            PaletteEntry(id: "recentFolder:\(path)", kind: .recentFolder, title: URL(fileURLWithPath: path).lastPathComponent,
-                         suggestedAction: "Open")
+            return PaletteCatalog.StyleDescriptor(
+                token: look.path,
+                title: look.title,
+                disabledReason: ready ? needsSelection : (look.reason ?? "This creative style is unavailable")
+            )
         }
         let presets = Preset.all.map { preset in
-            PaletteEntry(id: "exportPreset:\(preset.id)", kind: .exportPreset, title: preset.title, suggestedAction: "Export",
-                         disabledReason: "Use export run with a destination")
+            PaletteCatalog.PresetDescriptor(
+                idPrefix: "exportPreset",
+                id: preset.id,
+                title: preset.title,
+                suggestedAction: "Export",
+                disabledReason: "Use export run with a destination"
+            )
         }
-        let text = TextPreset.allCases.map { preset in
-            PaletteEntry(id: "textPreset:\(preset.rawValue)", kind: .textPreset, title: preset.title, suggestedAction: "Add",
-                         disabledReason: "Available in the app")
-        }
-        let selected = state.current.map { URL(fileURLWithPath: $0) }
-        let hasVideo = selected.map(GradeEngine.isVideo) ?? false
-        let controls = PaletteDestination.allCases.map {
-            $0.entry(hasSelection: selected != nil, isVideo: hasVideo)
-        }
-        return PaletteIndex(entries: actions + tabs + stock + imported + media + folders + presets + text + controls)
-            .search(query, limit: limit)
+        return PaletteCatalog.searchCLI(
+            query,
+            inputs: .init(
+                context: context,
+                shortcuts: shortcuts,
+                importedStyles: imported,
+                mediaPaths: state.files,
+                recentFolders: state.recentFolders ?? [],
+                exportPresets: presets
+            ),
+            limit: limit
+        )
     }
 
     /// Whether the current file has a clip-level or per-shot Match Layer, with this session's edits.
@@ -736,59 +786,12 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         return grade.shotMatch != nil || grade.shotGrades.sectionIDs.contains { grade.shotGrades.shotMatch(for: $0) != nil }
     }
 
-    /// Opens Styles with the Match to… picker, as the app's `Workspace.openMatchPicker()`.
-    private mutating func openMatchPicker() throws {
-        guard let file = state.current else { throw CLIError.usage("Select media before opening the Match picker.") }
-        state.view.navigate(to: "looks")
-        if !state.view.layoutPreferences.inspector {
-            state.view.updateLayout { $0.inspector = true }
-        }
-        state.transport.playing = false
-        compare = nil
-        previewLook = nil
-        matchPickerFile = file
-    }
-
-    /// Shows or hides the reference comparison, as the app's `Workspace.toggleMatchReferenceComparison()`: without
-    /// a Match Layer there is nothing to compare, so it stays off.
-    private mutating func toggleMatchReference() {
-        guard let file = state.current else { return }
-        if matchReferenceFile == file {
-            matchReferenceFile = nil
-        } else if currentHasShotMatch {
-            matchReferenceFile = file
-        }
-    }
-
-    private var shotDetectionUnavailableReason: String? {
-        guard let video = try? state.video(), !MediaFormats.isMatroska(video) else { return "Needs a native video clip" }
-        return nil
-    }
-
     private var markTargets: [String] {
         if state.view.page == "batch" { return state.selected }
         let current = state.current.map { URL(fileURLWithPath: $0) }
         let selected = Set(state.selected.map { URL(fileURLWithPath: $0) })
         return LibrarySelection.targets(current: current, selection: selected).map(\.path).sorted()
     }
-
-    private var markUnavailableReason: String? {
-        guard state.view.page == "media" || state.view.page == "batch" else {
-            return "Only on the Media or Batch tab"
-        }
-        guard !markTargets.isEmpty else { return "Select media first" }
-        return nil
-    }
-
-    private var enhanceUnavailableReason: String? {
-        guard state.current != nil else { return "Select media first" }
-        guard WorkspaceSurface.stagePages.contains(state.view.page) else {
-            return "Open Media, Styles, Picture, Audio, Text or Export"
-        }
-        return nil
-    }
-
-    private var cullActive: Bool { state.view.page == "media" && cullMode }
 
     private var currentURL: URL? {
         state.current.map { URL(fileURLWithPath: $0).standardizedFileURL }
@@ -803,22 +806,6 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         let order = state.filtered().map { URL(fileURLWithPath: $0).standardizedFileURL }
         return CullBrowsing.tiles(order: order, membership: cullMembership, stacksEnabled: cullStacks,
                                   expanded: cullExpandedGroups, include: { _ in true })
-    }
-
-    private mutating func setCullMode(_ on: Bool) async {
-        let changed = cullMode != on
-        cullMode = on
-        if on {
-            state.view.navigate(to: "media")
-            await ensureCullCacheLoaded()
-            if changed, state.current == nil,
-               let first = cullTiles.first?.url.path ?? state.filtered().first {
-                state.activate(first)
-                cullSelectionChanged()
-            }
-        } else {
-            cullCompareWithBest = false
-        }
     }
 
     private mutating func ensureCullCacheLoaded() async {
@@ -854,9 +841,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         keysToFetch.reserveCapacity(lookups.count * 2)
         for entry in lookups {
             keysToFetch.append(entry.key)
-            if let fpKey = entry.featurePrintKey {
-                keysToFetch.append(fpKey)
-            }
+            if let fpKey = entry.featurePrintKey { keysToFetch.append(fpKey) }
         }
         guard !keysToFetch.isEmpty, let snapshot = try? cache.get(keysToFetch, touchLRU: false) else { return [:] }
         let decoder = JSONDecoder()
@@ -878,7 +863,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     }
 
     private mutating func cullAfterMarking(targets: [URL]) async {
-        guard cullActive, cullAutoAdvance, let current = currentURL, targets.count == 1,
+        guard shortcutContext.cullActive, cullAutoAdvance, let current = currentURL, targets.count == 1,
               targets[0].standardizedFileURL == current else { return }
         await ensureCullCacheLoaded()
         guard let next = CullBrowsing.advanceTarget(from: current, tiles: cullTiles, membership: cullMembership) else {
@@ -889,10 +874,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     }
 
     private mutating func cullSelectionChanged() {
-        guard cullMode else { return }
-        if cullCompareWithBest, let current = currentURL,
+        guard nav.cullMode else { return }
+        if nav.cullCompareWithBest, let current = currentURL,
            cullMembership[current].map({ $0.bestURL == current }) ?? true {
-            cullCompareWithBest = false
+            nav.cullCompareWithBest = false
         }
     }
 
@@ -922,72 +907,6 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                                   showLoupe: cullShowFaceLoupe, dismissed: cullLoupeDismissed)
     }
 
-    private func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
-        switch action {
-        case .toggleCullMode: state.view.page == "media"
-        case .toggleGroupStacks, .toggleCullOverlay: cullActive
-        case .toggleFaceLoupe: cullActive && state.current != nil
-        case .compareGroupBest: cullActive && (cullCompareWithBest || canCompareWithBest)
-        case .previousInGroup, .nextInGroup: cullActive && currentURL.flatMap({ cullMembership[$0] }) != nil
-        default: false
-        }
-    }
-
-    private func cullShortcutUnavailableReason(_ action: ShortcutAction) -> String {
-        guard state.view.page == "media" else { return "Only on the Media tab" }
-        guard cullMode else { return "Only in Cull mode" }
-        return switch action {
-        case .compareGroupBest:
-            if multiPreview != nil {
-                "Only in single preview"
-            } else {
-                currentURL.flatMap({ cullMembership[$0] }) == nil
-                    ? "Needs a shot in a burst group"
-                    : "Already the best in its group"
-            }
-        case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
-        default: "Needs selected media"
-        }
-    }
-
-    private func shortcutUnavailableInPalette(_ action: ShortcutAction) -> String? {
-        if shortcutPages[action] != nil { return nil }
-        if action.holds { return "Hold the shortcut to compare" }
-        if Self.cullShortcutActions.contains(action) {
-            return canPerformCullShortcut(action) ? nil : cullShortcutUnavailableReason(action)
-        }
-        guard shortcutScopes.contains(action.scope) else {
-            return action.scope == .video ? "Select a video in an editing tab" : "Open the relevant tab or select its target"
-        }
-        switch action {
-        case .enhance:
-            return enhanceUnavailableReason
-        case .freezeFrame:
-            guard let file = try? state.video(), !MediaFormats.isMatroska(file) else { return "Needs a native video clip" }
-            return nil
-        case .detectShots: return shotDetectionUnavailableReason
-        case .markPick, .markReject, .clearMark:
-            return markUnavailableReason
-        case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture,
-             .autoFrame, .resetEdits,
-             .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical, .resetGeometry:
-            return state.current == nil ? "Select media first" : nil
-        case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop, .undo, .redo, .addMoment, .dismissMoment,
-             .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes, .resetUI:
-            return nil
-        case .matchToReference:
-            return state.current == nil ? "Select media first" : nil
-        case .toggleMatchReference:
-            return currentHasShotMatch ? nil : "Apply a Shot Match first"
-        case .previousMoment, .nextMoment:
-            guard let current = state.current, edits.moments(for: URL(fileURLWithPath: current), in: state)
-                .moments.contains(where: { $0.state != .dismissed }) else { return "Needs a clip with moments" }
-            return nil
-        default:
-            return "Available in the app"
-        }
-    }
-
     private mutating func runPaletteResult(_ request: WorkspaceInteraction.PaletteRequest) async throws {
         let results = paletteResults(request.query, limit: request.run + 1)
         guard results.indices.contains(request.run) else { throw CLIError.failed("E_UI", "Palette result is out of range.") }
@@ -1001,43 +920,29 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
         let target = String(entry.id.dropFirst(entry.kind.rawValue.count + 1))
         switch entry.kind {
-        case .tab: state.view.navigate(to: target)
+        case .tab:
+            try await applyNavigation(.navigate(page: target))
         case .control, .setting:
             guard let destination = PaletteDestination(rawValue: target) else {
                 throw CLIError.failed("E_UI", "That palette destination is unavailable.")
             }
             paletteDestination = destination
-            // As in the app: a jump on the open tab leaves full screen, and the inspector the control or Settings
-            // section lives in is shown. Tab-only jumps above leave the inspector as it is.
-            if state.view.page == destination.pageName { state.view.setFullscreen(false) }
-            state.view.navigate(to: destination.pageName)
-            if !state.view.layoutPreferences.isShown(.inspector) {
-                state.view.updateLayout { $0.setShown(true, .inspector) }
-            }
+            try await applyNavigation(.jumpToPaletteDestination(pageName: destination.pageName))
         case .style:
-            previewLook = nil
+            nav.previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)
         case .media:
             state.activate(try state.item(target))
             cullSelectionChanged()
         case .recentFolder:
-            previewLook = nil
+            nav.previewLook = nil
             try state.open(target, recursive: false)
-            if cullMode {
+            if nav.cullMode {
                 await ensureCullCacheLoaded()
                 cullSelectionChanged()
             }
         default: throw CLIError.failed("E_UI", "That palette result cannot run in a headless session.")
         }
-    }
-
-    private var compareKey: String?
-    private var comparePhysicalCode: UInt16?
-
-    private mutating func discardCropDraft() {
-        cropDraft = nil
-        geometryDraft = nil
-        draftFile = nil
     }
 
     /// Writes a picture's framing into its decision. Turns and flips carry the saved crops with the picture.
@@ -1050,47 +955,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
     }
 
-    private let shortcutPages: [ShortcutAction: String] = [
-        .mediaTab: "media", .stylesTab: "looks", .pictureTab: "picture", .audioTab: "audio", .textTab: "text",
-        .exportTab: "export", .unifyTab: "unify", .batchTab: "batch", .generationTab: "generation", .automationTab: "automation",
-        .workflowsTab: "automation", .settingsTab: "settings", .recordTab: "record",
-    ]
-
-    private var shortcutScopes: Set<ShortcutScope> {
-        let page = state.view.page == "looks" ? "styles" : state.view.page
-        var scopes: Set<ShortcutScope> = [.global, .browser]
-        if let tab = ShortcutScope(rawValue: page) { scopes.insert(tab) }
-        if page == "unify" { return scopes }
-        // Record (plan 82) shows its own stage and holds no media edits, like the utility pages.
-        if ["settings", "generation", "automation", "help", "updates", "record"].contains(page) {
-            if page == "record", state.view.recordSection == "composite" {
-                scopes.insert(.composite)
-                return scopes
-            }
-            if (try? state.video()) != nil { scopes.insert(.video) }
-            return scopes
-        }
-        if let current = state.current {
-            scopes.insert(.asset)
-            if GradeEngine.isVideo(URL(fileURLWithPath: current)) { scopes.insert(.video) }
-        } else {
-            scopes.insert(.asset)
-        }
-        if cropDraft != nil { scopes.insert(.crop) }
-        if selectedMomentID != nil { scopes.insert(.momentSelection) }
-        return scopes
-    }
-
     private mutating func hoverLook(_ name: String) throws {
         if let stock = StockLook(name: name) {
-            previewLook = stock.rawValue
+            nav.previewLook = stock.rawValue
             return
         }
         if let imported = try? state.look(name) {
             guard ["ready", "partial"].contains(imported.status) else {
                 throw CLIError.failed("E_LOOK", imported.reason ?? "This look cannot be previewed.")
             }
-            previewLook = imported.path
+            nav.previewLook = imported.path
             return
         }
         let url = URL(fileURLWithPath: WorkspaceState.path(name))
@@ -1101,7 +975,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         guard let look = try preview.importLooks([url.path]).first, ["ready", "partial"].contains(look.status) else {
             throw CLIError.failed("E_LOOK", "This look cannot be previewed.")
         }
-        previewLook = look.path
+        nav.previewLook = look.path
     }
 }
 
@@ -1161,6 +1035,9 @@ extension AdditionalCommands {
         if action == "toggle-lanes", command["value"] == nil { return .toggleLanes }
         if action == "toggle-inspector", command["value"] == nil { return .toggleInspector }
         if action == "reset-ui", command["value"] == nil { return .resetUI }
+        if action == "reset-edits", command["value"] == nil { return .resetEdits }
+        if action == "history", command["value"] == nil { return .showHistory("toggle") }
+        if action == "jobs", command["value"] == nil { return .showJobs("toggle") }
         if action == "detect-shots", command["value"] == nil { return .detectShots }
         if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
@@ -1171,6 +1048,12 @@ extension AdditionalCommands {
     private static func jsonString(_ data: Data) -> String? {
         if let value = try? JSONDecoder().decode(String.self, from: data) { return value }
         return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True when raw `--value` payload is empty or JSON `null` (not the quoted JSON string `"null"`).
+    private static func isRawNullOrEmpty(_ data: Data) -> Bool {
+        if data.isEmpty { return true }
+        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) == "null"
     }
 
     private static func uiInteraction(action: String, data: Data, command: Invocation) throws -> WorkspaceInteraction {
@@ -1270,12 +1153,28 @@ extension AdditionalCommands {
             }
             return .timelineDelete(deletion)
         case "history":
-            guard let history = try? decoder.decode(WorkspaceInteraction.History.self, from: data),
-                  ["undo", "redo"].contains(history.direction),
-                  history.scope == nil || history.scope.flatMap(EditScope.init(rawValue:)) != nil else {
-                throw CLIError.usage("History takes an undo or redo direction, optional scope, and optional through sequence.")
+            if let history = try? decoder.decode(WorkspaceInteraction.History.self, from: data) {
+                guard ["undo", "redo"].contains(history.direction),
+                      history.scope == nil || history.scope.flatMap(EditScope.init(rawValue:)) != nil else {
+                    throw CLIError.usage("History takes an undo or redo direction, optional scope, and optional through sequence.")
+                }
+                return .history(history)
             }
-            return .history(history)
+            if isRawNullOrEmpty(data) {
+                return .showHistory("toggle")
+            }
+            if let choice = jsonString(data), ["on", "off", "toggle"].contains(choice) {
+                return .showHistory(choice)
+            }
+            throw CLIError.usage("History takes an undo or redo direction, optional scope, and optional through sequence, or \"on\", \"off\", or \"toggle\".")
+        case "jobs":
+            if isRawNullOrEmpty(data) {
+                return .showJobs("toggle")
+            }
+            guard let choice = jsonString(data), ["on", "off", "toggle"].contains(choice) else {
+                throw CLIError.usage("Jobs needs \"on\", \"off\", or \"toggle\".")
+            }
+            return .showJobs(choice)
         case "unify":
             return .unify(try HeadlessUnifyReel.edit(from: data))
         case "fullscreen":
