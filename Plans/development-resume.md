@@ -1,6 +1,6 @@
 # Resume Lutty development on the Mac mini
 
-Use the `v0.7.0` tag as the release baseline and update from `origin/main` before assigning new work. The Mac mini checkout is `~/repo/lutty`. The SSH alias is `mjb.mini`. The verified debug setup is Apple silicon, 12 cores, 24 GiB of memory, CLT 27.2, Apple Swift 6.4.2, and SDK build `26B118`. The release toolchain is still CLT 27.0 with SDK build `26A425`; build and sign release bundles on the Mac that has it.
+Use the `v0.7.0` tag as the release baseline and update from `origin/main` before assigning new work. The Mac mini checkout is `~/repo/lutty`. The SSH alias is `mjb.mini`. Both debug and release builds are now verified and pinned to `mjb.mini` (Apple silicon, 12 cores, 24 GiB of memory, CLT 27.2, Apple Swift 6.4.2.1.9, and SDK build `26B118`).
 
 ## Picking up the work
 

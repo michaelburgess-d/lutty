@@ -115,6 +115,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPhotoLibraryAddUsageDescription</key><string>Save the files you choose from Lutty’s export queue as new items in Photos.</string>
+    <key>NSCameraUsageDescription</key><string>Record camera footage in Lutty’s Capture workspace.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Record microphone audio in Lutty’s Capture workspace.</string>
 </dict>
 </plist>
 PLIST

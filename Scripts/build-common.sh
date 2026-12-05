@@ -4,8 +4,8 @@ lutty_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 lutty_clt=/Library/Developer/CommandLineTools
 lutty_testing_plugins="$lutty_clt/usr/lib/swift/host/plugins/testing"
 lutty_swift_flags=(--jobs 4 -Xswiftc -plugin-path -Xswiftc "$lutty_testing_plugins")
-lutty_release_compiler='swiftlang-6.4.0.34.1 clang-2100.3.34.1'
-lutty_release_sdk_build=26A425
+lutty_release_compiler='swiftlang-6.4.2.1.9 clang-2100.4.1.1'
+lutty_release_sdk_build=26B118
 lutty_release_build_args=(-c release --arch arm64)
 
 lutty_lock_build() {
@@ -93,7 +93,7 @@ lutty_pin_release_toolchain() {
     sdk_build=$(/usr/bin/xcrun --sdk macosx --show-sdk-build-version) || return
     if [[ "$compiler_version" != *"($lutty_release_compiler)"* ||
           "$sdk_build" != "$lutty_release_sdk_build" ]]; then
-        printf '%s\n' 'Lutty release builds require CLT 27.0 (Swift 6.4.0.34.1, macOS SDK build 26A425).' \
+        printf '%s\n' 'Lutty release builds require CLT 27.2 (Swift 6.4.2.1.9, macOS SDK build 26B118).' \
             "$compiler_version" "Selected SDK build: $sdk_build" >&2
         return 1
     fi
