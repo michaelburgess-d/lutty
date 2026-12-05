@@ -73,7 +73,7 @@ Plans 22, 30, 82 and the current 95 tranche stay in the [development handoff](de
 | [71 · Unify Storyboard Tweaks](71-unify-storyboard-tweaks.md) | Adjust an automatic cut: slip, trim, swap, lock or remove one segment, and keep the project between launches. | Unify inspector › Segment, storyboard | Existing Unify engine | 70 for excerpts; 54 for swap | Owned by the Unify thread; Unify undo review | M |
 | [82 · Record](82-record.md) | Record webcam, microphone and screen as separate synced files in one press, ready for Composite. Stage 1 (Capture subtab, review, CLI) is built; hand-over waits for plan 80 stage 1. | New Record tab and its Capture subtab: device pickers, live layout preview, floating control strip, review | ScreenCaptureKit, AVFoundation capture | 80 stage 1 for review and hand-over; 54 for marks; 22 for the primary-track rule | Camera, microphone and screen permissions; ad hoc signing; frame-rate policy for irregular screen frames | L |
 | [91 · Copy and Paste Edits](91-copy-paste-edits.md) | Copy edits between items, or apply the previous item's edits with one key. | Edit menu, tile menus, Batch toolbar | Existing recipes | — | — | S |
-| [95 · CLI Parity Pass](95-cli-parity-pass.md) | Make every committed edit possible from the command line, and keep it that way with a check. | `lutty-cli`: picture, text, style layers, history, jobs | — | The feature plans it covers | Inventory, report-only check and `export quick` done | M–L |
+| [95 · CLI Parity Pass](95-cli-parity-pass.md) | Make every committed edit possible from the command line, and keep it that way with a check. | `lutty-cli`: picture, text, style layers, history, jobs | — | The feature plans it covers | Inventory, report-only check, `export quick` and compound CLI history done | M–L |
 
 In-flight names are from the planning queue. Rational time, exact frame-rate policy and pending B work are inputs. B5 technical LUTs use the A3/B2 path described in the queue. B6, B1 and the preset research need no new work for these features.
 
@@ -101,7 +101,7 @@ Copy and Paste Edits, the command palette, One-Press Enhance, Personal Auto and 
 
 Explicit HLG input now works in the shared ingest and delivery path. [Open issues](../OPEN_ISSUES.md) records the remaining HLG checks for Unify and display hardware.
 
-Export Sets, text tokens, Analyse on Open and Share are in the [next workflow additions](../NEXT-FEATURES.md#next-workflow-additions). Fit Music to Length stays with Unify.
+Share… and Tokens in text are implemented (remaining live GUI checks are tracked in [Open issues](../OPEN_ISSUES.md)); Export Sets and Analyse on Open stay in the [next workflow additions](../NEXT-FEATURES.md#next-workflow-additions). Fit Music to Length stays with Unify.
 
 ## The Record tab
 

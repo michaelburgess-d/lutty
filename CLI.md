@@ -378,7 +378,7 @@ fixture="$scratch/unify-fixture"
 
 ## Parity inventory
 
-Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 335 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 173 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
+Plan 95 checks that every committed app edit is also available from the CLI. The full inventory is in `Tests/Resources/cli-parity.json`. It lists 335 app-side items (shortcut actions, `ui action` entries, workspace methods that record history, Automation step kinds, saved-edit fields and project types) against the 180 contract commands. Each row has a status (covered, partial or none), whether the CLI records undo history, and a proposed decision. Exemptions are proposals until the owner confirms them. Summary as of 5 December 2026:
 
 | Area | App action | CLI | Status | Decision |
 |---|---|---|---|---|
