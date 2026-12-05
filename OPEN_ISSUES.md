@@ -417,6 +417,10 @@ The review also identified repeated picture placement math and separate app and 
 - Go to Picture leaves the inspector hidden.
 - Retina alignment of crop, brush, retouch, text and the Export outline (already listed under Sections, Reset UI and Help).
 
+**Slice G (workstream F, 5 Dec 2026).** The Enhance control and its popover read one `EnhancePresentation` value: availability and its reason, run state and spinner, chips, the per-file notice and the step choices. They invoke the existing Workspace commands through it, so a run is still one scoped, undoable edit that Automation records. `EnhancePreferences` owns the stored step keys, whose strings are unchanged. No appearance or behaviour change is intended. There is no app test target, so the value has no unit test. Headless: build, `EnhanceAutomationTests` and related suites (39 tests in 4 suites), and CLI `one_press_enhance`, `automation_enhance` and `command_palette` passed.
+
+*Needs hands-on checks:* Press Enhance and confirm the popover opens with results when the run ends, and stays closed if the selection changes mid-run. On a slow file, the spinner appears after about 500 ms. The arrow target opens the popover. Chip toggles, owner arrows, Enhance Settings… and Enhance Again all work. Changing the steps in Settings updates "Runs on…" live. Run Enhance, then Undo. Check compact width and VoiceOver labels on both targets.
+
 *Owner question:* Go to Settings with the inspector hidden still shows an empty Settings page, because tab jumps stay tab-only, as the proposal specifies. Should Go to Settings show the inspector?
 
 ## v0.3.0 execution record
