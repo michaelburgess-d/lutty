@@ -2,6 +2,37 @@ import Foundation
 import LuttyCore
 
 enum CullCommands {
+    /// Resolves any explicit per-file or folder-default `InputProfile` from `WorkspaceState`,
+    /// returning `nil` when none is explicitly set so container camera-log tags run first.
+    static func explicitInputProfile(for url: URL, in state: WorkspaceState) -> InputProfile? {
+        let path = url.standardizedFileURL.path
+        if let raw = state.decisions[path]?.input {
+            return InputProfile(rawValue: raw)
+        }
+        if let raw = state.inheritedDefaults?[path]?.input {
+            return InputProfile(rawValue: raw)
+        }
+        if let raw = state.folderDefaults?[state.folder ?? ""]?.input {
+            return InputProfile(rawValue: raw)
+        }
+        return nil
+    }
+
+    static func inputProfileResolver(for urls: [URL], state: WorkspaceState) -> @Sendable (URL) -> InputProfile? {
+        state.seedCameraLogTags()
+        var overrides: [URL: InputProfile] = [:]
+        for url in urls {
+            if let explicit = explicitInputProfile(for: url, in: state) {
+                overrides[url] = explicit
+                overrides[url.standardizedFileURL] = explicit
+            }
+        }
+        let snapshot = overrides
+        return { url in
+            snapshot[url] ?? snapshot[url.standardizedFileURL]
+        }
+    }
+
     /// Warms `AnalysisCache` on an unlocked workspace snapshot before taking `WorkspaceLock`
     /// for mutating cull commands (`auto-pick` and `reject-flagged`).
     static func warmCache(_ command: Invocation, state: WorkspaceState) async throws {
@@ -11,7 +42,11 @@ enum CullCommands {
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         guard !urls.isEmpty else { return }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
-        _ = try await analyzer.analyzeBatch(urls, force: false)
+        _ = try await analyzer.analyzeBatch(
+            urls,
+            force: false,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
     }
 
     static func run(_ command: Invocation, state: WorkspaceState) async throws -> (Any, WorkspaceState?) {
@@ -43,7 +78,11 @@ enum CullCommands {
         let files = try state.scope(scopeName)
         let urls = files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
-        let analyses = try await analyzer.analyzeBatch(urls, force: force)
+        let analyses = try await analyzer.analyzeBatch(
+            urls,
+            force: force,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
         let groupMap = groupLookup(from: burstGroups)
 
@@ -90,7 +129,11 @@ enum CullCommands {
 
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
-        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let analyses = try await analyzer.analyzeBatch(
+            urls,
+            force: false,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
         let groupMap = groupLookup(from: burstGroups)
 
@@ -171,7 +214,11 @@ enum CullCommands {
         let sensitivity = try parseSensitivity(command["sensitivity"])
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
-        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let analyses = try await analyzer.analyzeBatch(
+            urls,
+            force: false,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
 
         let groupEntries: [[String: Any]] = burstGroups.map { group in
@@ -209,7 +256,11 @@ enum CullCommands {
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
-        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let analyses = try await analyzer.analyzeBatch(
+            urls,
+            force: false,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
 
         let changes = CullActions.autoPickChanges(
@@ -269,7 +320,11 @@ enum CullCommands {
         let urls = state.files.map { URL(fileURLWithPath: $0) }
         let analyzer = CullAnalyzer(cache: AnalysisCache.shared)
         // Reads from AnalysisCache warmed before locking; only analyzes items that became uncached or changed.
-        let analyses = try await analyzer.analyzeBatch(urls, force: false)
+        let analyses = try await analyzer.analyzeBatch(
+            urls,
+            force: false,
+            inputProfileForURL: inputProfileResolver(for: urls, state: state)
+        )
 
         let changes = CullActions.rejectFlaggedChanges(
             urls: urls,

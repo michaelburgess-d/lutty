@@ -18,11 +18,7 @@ public actor CullAnalyzer {
 
     private let cache: AnalysisCache?
     private let maxConcurrency: Int
-
-    private final class EngineBox: @unchecked Sendable {
-        let engine = GradeEngine()
-    }
-    private let engineBox = EngineBox()
+    private let engine = GradeEngine()
 
     public init(maxConcurrency: Int = 2) {
         self.cache = AnalysisCache.shared
@@ -34,15 +30,33 @@ public actor CullAnalyzer {
         self.maxConcurrency = max(1, min(maxConcurrency, 4))
     }
 
+    /// Resolves the effective `InputProfile` for a media URL before cache lookup and decoding.
+    ///
+    /// For videos, always inspects container camera-log tags (`CameraLogTags.shared.inspect`) first so
+    /// container-tagged Apple Log clips are detected even before the viewer opens them.
+    public static func resolvedInputProfile(for url: URL, inherited: InputProfile?) async -> InputProfile {
+        let standardized = url.standardizedFileURL
+        if MediaFormats.isVideo(standardized) {
+            await PreviewMedia.CameraLogTags.shared.inspect(standardized)
+        }
+        return PreviewMedia.defaultInput(for: standardized, inherited: inherited)
+    }
+
     /// Analyzes a single still or video file, reusing `AnalysisCache` unless `force` is true.
     ///
     /// Per-item decoding or Vision errors return a `CullAnalysis.failed(...)` result rather than throwing,
     /// while task cancellation propagates as `CancellationError`.
-    public func analyze(_ url: URL, force: Bool = false) async throws -> CullAnalysis {
+    public func analyze(
+        _ url: URL,
+        force: Bool = false,
+        inputProfile: InputProfile? = nil
+    ) async throws -> CullAnalysis {
         try Task.checkCancellation()
         let standardized = url.standardizedFileURL
+        let resolvedInput = await Self.resolvedInputProfile(for: standardized, inherited: inputProfile)
+        try Task.checkCancellation()
         let fingerprint = SourceFingerprint(standardized)
-        let key = fingerprint.flatMap(Self.cacheKey(for:))
+        let key = fingerprint.flatMap { Self.cacheKey(for: $0, inputProfile: resolvedInput) }
 
         let generation: String?
         if !force, let cache, let key, let snapshot = try? cache.get([key]) {
@@ -59,7 +73,11 @@ public actor CullAnalyzer {
         }
 
         try Task.checkCancellation()
-        let analysis = try await Self.computeAnalysis(for: standardized, engineBox: engineBox)
+        let analysis = try await Self.computeAnalysis(
+            for: standardized,
+            inputProfile: resolvedInput,
+            engine: engine
+        )
         try Task.checkCancellation()
 
         if !analysis.analysisFailed,
@@ -78,6 +96,7 @@ public actor CullAnalyzer {
     public func analyzeBatch(
         _ urls: [URL],
         force: Bool = false,
+        inputProfileForURL: (@Sendable (URL) -> InputProfile?)? = nil,
         onProgress: (@Sendable (Int, Int, URL, CullAnalysis) -> Void)? = nil
     ) async throws -> [URL: CullAnalysis] {
         try Task.checkCancellation()
@@ -87,13 +106,24 @@ public actor CullAnalyzer {
         var results: [URL: CullAnalysis] = [:]
         results.reserveCapacity(total)
 
+        // Resolve each URL's effective InputProfile before cache lookup so reads, writes, and decode agree.
+        var resolvedInputs: [URL: InputProfile] = [:]
+        resolvedInputs.reserveCapacity(total)
+        for url in urls {
+            try Task.checkCancellation()
+            let inherited = inputProfileForURL?(url)
+            resolvedInputs[url] = await Self.resolvedInputProfile(for: url, inherited: inherited)
+        }
+
         // Pre-compute fingerprints and cache keys once.
         var lookups: [URL: (fingerprint: SourceFingerprint, key: AnalysisCacheKey)] = [:]
         if cache != nil {
             for url in urls {
                 try Task.checkCancellation()
                 let standardized = url.standardizedFileURL
-                if let fp = SourceFingerprint(standardized), let key = Self.cacheKey(for: fp) {
+                let profile = resolvedInputs[url] ?? .display
+                if let fp = SourceFingerprint(standardized),
+                   let key = Self.cacheKey(for: fp, inputProfile: profile) {
                     lookups[url] = (fp, key)
                 }
             }
@@ -125,7 +155,7 @@ public actor CullAnalyzer {
         guard !misses.isEmpty else { return results }
 
         let workerLimit = min(maxConcurrency, misses.count)
-        let box = engineBox
+        let engineHandle = engine
         let cacheHandle = cache
         let cacheGeneration = generation
 
@@ -137,9 +167,14 @@ public actor CullAnalyzer {
                 let target = misses[nextIndex]
                 nextIndex += 1
                 let lookup = lookups[target]
+                let resolvedInput = resolvedInputs[target] ?? .display
                 group.addTask {
                     try Task.checkCancellation()
-                    let analysis = try await Self.computeAnalysis(for: target.standardizedFileURL, engineBox: box)
+                    let analysis = try await Self.computeAnalysis(
+                        for: target.standardizedFileURL,
+                        inputProfile: resolvedInput,
+                        engine: engineHandle
+                    )
                     try Task.checkCancellation()
                     if !analysis.analysisFailed,
                        let cacheHandle, let lookup, let cacheGeneration,
@@ -352,7 +387,9 @@ public actor CullAnalyzer {
         let longEdge: Int
         let minimumEmbeddedLongEdge: Int
         let videoSamplePositions: [Double]
+        let inputProfile: String
         let featurePrintRevision: Int
+        let faceRectanglesRevision: Int
         let faceQualityRevision: Int
         let faceLandmarksRevision: Int
         let aestheticsAvailable: Bool
@@ -362,15 +399,20 @@ public actor CullAnalyzer {
     private static let modelVersion: String = {
         let os = ProcessInfo.processInfo.operatingSystemVersion
         let aes = CullScoring.isAestheticsAvailable ? 1 : 0
-        return "macOS-\(os.majorVersion).\(os.minorVersion)-fp2-fcq3-fl3-aes\(aes)"
+        return "macOS-\(os.majorVersion).\(os.minorVersion)-fp2-fr3-fcq3-fl3-aes\(aes)"
     }()
 
-    package static func cacheKey(for fingerprint: SourceFingerprint) -> AnalysisCacheKey? {
+    package static func cacheKey(
+        for fingerprint: SourceFingerprint,
+        inputProfile: InputProfile = .display
+    ) -> AnalysisCacheKey? {
         let params = CacheParameters(
             longEdge: analysisLongEdge,
             minimumEmbeddedLongEdge: minimumEmbeddedLongEdge,
             videoSamplePositions: videoSamplePositions,
+            inputProfile: inputProfile.rawValue,
             featurePrintRevision: VNGenerateImageFeaturePrintRequestRevision2,
+            faceRectanglesRevision: VNDetectFaceRectanglesRequestRevision3,
             faceQualityRevision: VNDetectFaceCaptureQualityRequestRevision3,
             faceLandmarksRevision: VNDetectFaceLandmarksRequestRevision3,
             aestheticsAvailable: CullScoring.isAestheticsAvailable,
@@ -388,7 +430,11 @@ public actor CullAnalyzer {
 
     // MARK: - Media Analysis
 
-    private static func computeAnalysis(for url: URL, engineBox: EngineBox) async throws -> CullAnalysis {
+    private static func computeAnalysis(
+        for url: URL,
+        inputProfile: InputProfile,
+        engine: GradeEngine
+    ) async throws -> CullAnalysis {
         try Task.checkCancellation()
         let captureDate = await resolveCaptureDate(for: url)
         try Task.checkCancellation()
@@ -399,9 +445,14 @@ public actor CullAnalyzer {
 
         do {
             if MediaFormats.isVideo(url) {
-                return try await analyzeVideo(url, captureDate: captureDate, engineBox: engineBox)
+                return try await analyzeVideo(
+                    url,
+                    captureDate: captureDate,
+                    inputProfile: inputProfile,
+                    engine: engine
+                )
             } else if MediaFormats.isStill(url) {
-                return try await analyzeStill(url, captureDate: captureDate, engineBox: engineBox)
+                return try await analyzeStill(url, captureDate: captureDate, engine: engine)
             } else {
                 return .failed(captureDate: captureDate, reason: "Unsupported media format.")
             }
@@ -424,7 +475,7 @@ public actor CullAnalyzer {
     private static func analyzeStill(
         _ url: URL,
         captureDate: Date?,
-        engineBox: EngineBox
+        engine: GradeEngine
     ) async throws -> CullAnalysis {
         try Task.checkCancellation()
         let poster = try await PreviewMedia.poster(from: url, longEdge: analysisLongEdge)
@@ -436,9 +487,9 @@ public actor CullAnalyzer {
             let posterLongEdge = max(posterExtent.width, posterExtent.height)
 
             if posterLongEdge < CGFloat(minimumEmbeddedLongEdge),
-               let fallback = decodeFallbackStill(url, existingLongEdge: posterLongEdge, context: engineBox.engine.context) {
+               let fallback = decodeFallbackStill(url, existingLongEdge: posterLongEdge, context: engine.context) {
                 image = fallback
-            } else if let rendered = renderToSRGBCGImage(poster.image, context: engineBox.engine.context) {
+            } else if let rendered = renderToSRGBCGImage(poster.image, context: engine.context) {
                 image = rendered
             } else {
                 throw LuttyError.message("Could not render preview image for \(url.lastPathComponent).")
@@ -508,19 +559,32 @@ public actor CullAnalyzer {
     private static func analyzeVideo(
         _ url: URL,
         captureDate: Date?,
-        engineBox: EngineBox
+        inputProfile: InputProfile,
+        engine: GradeEngine
     ) async throws -> CullAnalysis {
         try Task.checkCancellation()
-        let asset = try await MediaFormats.prepareVideoAsset(url)
-        let duration = try await asset.load(.duration)
-        let durationSeconds = duration.seconds
-        guard duration.isNumeric, durationSeconds.isFinite, durationSeconds > 0 else {
+        let timeline = try await VideoFrameTimeline.load(from: url)
+        let durationSeconds = timeline.duration
+        guard durationSeconds.isFinite, durationSeconds > 0 else {
             throw LuttyError.message("Video duration is unavailable for \(url.lastPathComponent).")
         }
 
-        await PreviewMedia.CameraLogTags.shared.inspect(url)
-        let inputProfile = PreviewMedia.defaultInput(for: url, inherited: nil)
         let isLog = inputProfile.isLog
+        let isHDRToneMapped: Bool
+        if inputProfile.hdrTransferOverride != nil {
+            isHDRToneMapped = true
+        } else if inputProfile == .display {
+            let asset = try? await MediaFormats.prepareVideoAsset(url)
+            if let track = try? await asset?.loadTracks(withMediaType: .video).first,
+               let transfer = try? await VideoTransfer.of(track) {
+                isHDRToneMapped = transfer.isHDR
+            } else {
+                isHDRToneMapped = false
+            }
+        } else {
+            isHDRToneMapped = false
+        }
+
         var logGrade = Grade()
         if isLog {
             logGrade.input = inputProfile
@@ -528,37 +592,40 @@ public actor CullAnalyzer {
             logGrade.autoMode = .off
         }
 
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: analysisLongEdge, height: analysisLongEdge)
-        let toleranceSeconds = min(0.5, durationSeconds * 0.04)
-        let tolerance = CMTime(seconds: toleranceSeconds, preferredTimescale: 600)
-        generator.requestedTimeToleranceBefore = tolerance
-        generator.requestedTimeToleranceAfter = tolerance
+        let maxSampleSeconds = max(0, durationSeconds - 1.0 / max(timeline.fps, 1.0))
 
         var frameAnalyses: [CullAnalysis] = []
         frameAnalyses.reserveCapacity(videoSamplePositions.count)
 
         for fraction in videoSamplePositions {
             try Task.checkCancellation()
-            let sampleTime = CMTime(seconds: durationSeconds * fraction, preferredTimescale: 600)
-            guard let rawFrame = try? await generator.image(at: sampleTime).image else {
+            let sampleSeconds = min(max(0, durationSeconds * fraction), maxSampleSeconds)
+            guard let previewFrame = try? await timeline.frame(
+                at: sampleSeconds,
+                input: inputProfile,
+                longEdge: analysisLongEdge
+            ) else {
                 continue
             }
             try Task.checkCancellation()
             let frameResult: CullAnalysis? = autoreleasepool {
-                let preparedFrame: CGImage
+                let scaled = PreviewMedia.scaled(previewFrame.image, longEdge: analysisLongEdge)
+                let outputCI: CIImage
                 if isLog {
-                    let ciInput = CIImage(cgImage: rawFrame)
-                    let rendered = engineBox.engine.render(ciInput, with: logGrade, includeText: false)
-                    guard let displayImage = renderToSRGBCGImage(rendered, context: engineBox.engine.context) else {
-                        return nil
-                    }
-                    preparedFrame = displayImage
+                    outputCI = engine.render(scaled, with: logGrade, includeText: false)
                 } else {
-                    preparedFrame = rawFrame
+                    // For .display, .hlg, and .pq, VideoFrameTimeline / GradeEngine.videoFrame
+                    // already applies canonical Rec.709 decode or HDRTransform.working BT.2408 shoulder.
+                    outputCI = scaled
                 }
-                return try? analyzeCGImageSync(preparedFrame, captureDate: captureDate)
+                guard let displayImage = renderToSRGBCGImage(outputCI, context: engine.context) else {
+                    return nil
+                }
+                return try? analyzeCGImageSync(
+                    displayImage,
+                    captureDate: captureDate,
+                    isHDRToneMapped: isHDRToneMapped
+                )
             }
             if let frameResult {
                 frameAnalyses.append(frameResult)
@@ -684,7 +751,8 @@ public actor CullAnalyzer {
     private static func analyzeCGImageSync(
         _ cgImage: CGImage,
         captureDate: Date?,
-        useAesthetics: Bool = true
+        useAesthetics: Bool = true,
+        isHDRToneMapped: Bool = false
     ) throws -> CullAnalysis {
         let width = cgImage.width
         let height = cgImage.height
@@ -822,7 +890,8 @@ public actor CullAnalyzer {
         let pixelMetrics = try computeVImageMetrics(
             cgImage: cgImage,
             primaryFaceBox: primaryEntry?.face.boundingBox,
-            primaryFaceEntries: primaryFaceEntries
+            primaryFaceEntries: primaryFaceEntries,
+            isHDRToneMapped: isHDRToneMapped
         )
 
         // On macOS 14 / fallback when Vision aesthetics is unavailable, populate utility signal via lightweight heuristic.
@@ -1166,7 +1235,8 @@ public actor CullAnalyzer {
     private static func computeVImageMetrics(
         cgImage: CGImage,
         primaryFaceBox: CGRect?,
-        primaryFaceEntries: [DetectedFaceEntry]
+        primaryFaceEntries: [DetectedFaceEntry],
+        isHDRToneMapped: Bool = false
     ) throws -> PixelMetrics {
         var raster = try rasterizeToSRGBAndLuma(cgImage: cgImage)
         let width = raster.width
@@ -1175,6 +1245,10 @@ public actor CullAnalyzer {
         let total = Double(pixelCount)
 
         // Per-channel RGB highlight clipping & shadow crush directly from XRGB8888 buffer.
+        // For BT.2408 HDR-tonemapped frames (HLG/PQ), 700-950 nit speculars compress into 252-254
+        // below the 1000-nit peak, so only full-scale 255 counts as clipped.
+        let anyChannelClipThreshold: UInt8 = isHDRToneMapped ? 255 : 253
+        let achromaticClipThreshold: UInt8 = isHDRToneMapped ? 255 : 252
         var anyChannelClippedCount = 0
         var achromaticClippedCount = 0
         var crushedCount = 0
@@ -1187,8 +1261,8 @@ public actor CullAnalyzer {
                 let b = ptr[idx + 3]
                 let maxC = max(r, max(g, b))
                 let minC = min(r, min(g, b))
-                if maxC >= 253 { anyChannelClippedCount += 1 }
-                if minC >= 252 { achromaticClippedCount += 1 }
+                if maxC >= anyChannelClipThreshold { anyChannelClippedCount += 1 }
+                if minC >= achromaticClipThreshold { achromaticClippedCount += 1 }
                 if maxC <= 3 { crushedCount += 1 }
                 idx += 4
             }
@@ -1250,7 +1324,7 @@ public actor CullAnalyzer {
                                 faceHist[Int(luma[pIdx])] += 1
                                 let bIdx = pIdx * 4
                                 let maxC = max(argb[bIdx + 1], max(argb[bIdx + 2], argb[bIdx + 3]))
-                                if maxC >= 253 {
+                                if maxC >= anyChannelClipThreshold {
                                     faceClippedCount += 1
                                 }
                             }

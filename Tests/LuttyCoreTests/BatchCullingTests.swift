@@ -1,11 +1,15 @@
+import AVFoundation
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import CoreText
+import CoreVideo
 import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
 import Vision
+import simd
 @testable import LuttyCore
 
 @Suite(.timeLimit(.minutes(1)), .fastTest)
@@ -1185,6 +1189,288 @@ struct BatchCullingTests {
         // Second call loads identical result from cache
         let goodCached = try await analyzer.analyze(goodURL, force: false)
         #expect(goodCached == goodFirst)
+    }
+
+    // MARK: - Canonical Video Decode & InputProfile Cache Key (Stage 3 / Imaging #7)
+
+    private enum SyntheticVideoTag {
+        case untagged
+        case appleLog
+        case hlg
+    }
+
+    private static func write10BitProResClip(
+        to url: URL,
+        width: Int = 256,
+        height: Int = 144,
+        frames: Int = 10,
+        fps: Int32 = 10,
+        tag: SyntheticVideoTag,
+        lumaCodeAt: (_ x: Int, _ y: Int) -> UInt16
+    ) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        var outputSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.proRes422,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ]
+        if tag == .hlg {
+            outputSettings[AVVideoColorPropertiesKey] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+            ]
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? LuttyError.message("Could not start ProRes writer.")
+        }
+        writer.startSession(atSourceTime: .zero)
+        defer { if writer.status == .writing { writer.cancelWriting() } }
+
+        var lumaTemplate = [UInt16](repeating: 0, count: width * height)
+        for y in 0..<height {
+            let rowStart = y * width
+            for x in 0..<width {
+                let code = min(UInt16(1023), lumaCodeAt(x, y))
+                lumaTemplate[rowStart + x] = code << 6
+            }
+        }
+        let neutralChroma: UInt16 = 512 << 6
+
+        for index in 0..<frames {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing, ContinuousClock.now < deadline else {
+                    throw writer.error ?? LuttyError.message("ProRes writer stalled at frame \(index).")
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            var created: CVPixelBuffer?
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+                &created
+            )
+            guard status == kCVReturnSuccess, let buffer = created else {
+                throw LuttyError.message("Could not allocate 10-bit YCbCr pixel buffer (\(status)).")
+            }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
+                let yRowBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+                lumaTemplate.withUnsafeBufferPointer { src in
+                    for y in 0..<height {
+                        let dstRow = yBase.advanced(by: y * yRowBytes).assumingMemoryBound(to: UInt16.self)
+                        dstRow.update(from: src.baseAddress!.advanced(by: y * width), count: width)
+                    }
+                }
+            }
+            if let uvBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) {
+                let uvRowBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+                let uvWidth = CVPixelBufferGetWidthOfPlane(buffer, 1)
+                let uvHeight = CVPixelBufferGetHeightOfPlane(buffer, 1)
+                for y in 0..<uvHeight {
+                    let row = uvBase.advanced(by: y * uvRowBytes).assumingMemoryBound(to: UInt16.self)
+                    for i in 0..<(uvWidth * 2) {
+                        row[i] = neutralChroma
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+
+            switch tag {
+            case .untagged:
+                break
+            case .appleLog:
+                if #available(macOS 14.2, *) {
+                    CVBufferSetAttachment(buffer, kCVImageBufferLogTransferFunctionKey,
+                                          kCVImageBufferLogTransferFunction_AppleLog, .shouldPropagate)
+                }
+                CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
+                                      kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+                                      kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey,
+                                      kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            case .hlg:
+                CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
+                                      kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+                                      kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey,
+                                      kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            }
+
+            let pts = CMTime(value: CMTimeValue(index), timescale: fps)
+            guard adaptor.append(buffer, withPresentationTime: pts) else {
+                throw writer.error ?? LuttyError.message("Could not append ProRes frame \(index).")
+            }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw writer.error ?? LuttyError.message("ProRes writer did not finish.")
+        }
+    }
+
+    private static func groundTruthVideoAnalysis(
+        url: URL,
+        input: InputProfile
+    ) async throws -> CullAnalysis {
+        let engine = GradeEngine()
+        let decoded = try await engine.videoFrame(from: url, at: 0.5, input: input).image
+        let scaled = PreviewMedia.scaled(decoded, longEdge: CullAnalyzer.analysisLongEdge)
+        let rendered: CIImage
+        if input.isLog {
+            var grade = Grade()
+            grade.input = input
+            grade.rendering = .standard
+            grade.autoMode = .off
+            rendered = engine.render(scaled, with: grade, includeText: false)
+        } else {
+            rendered = scaled
+        }
+        let extent = rendered.extent.integral
+        let cgImage = try #require(
+            engine.context.createCGImage(rendered, from: extent, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        )
+        return try CullAnalyzer.analyzeImage(cgImage)
+    }
+
+    @Test func videoDecodeMatchesCanonicalSLog3AndInvalidatesCacheOnInputSwitch() async throws {
+        let workspace = try TempWorkspace()
+        defer { workspace.cleanup() }
+
+        let clipURL = workspace.directory.appendingPathComponent("untagged-slog3.mov")
+        // 18% mid-grey + 90% diffuse white + 150% highlight pattern: flat in raw S-Log3 (.display),
+        // rich display contrast through canonical S-Log3 (.slog3Cine) rendering.
+        let midCode = UInt16((HDRMath.slog3Encode(0.18) * 1023.0).rounded())
+        let whiteCode = UInt16((HDRMath.slog3Encode(0.90) * 1023.0).rounded())
+        let highCode = UInt16((HDRMath.slog3Encode(1.50) * 1023.0).rounded())
+
+        try await Self.write10BitProResClip(to: clipURL, tag: .untagged) { x, y in
+            let cell = ((x / 16) + (y / 16)) % 3
+            switch cell {
+            case 0: return midCode
+            case 1: return whiteCode
+            default: return highCode
+            }
+        }
+
+        // Changing InputProfile must produce distinct cache keys.
+        let fp = try #require(SourceFingerprint(clipURL))
+        let keys: [AnalysisCacheKey] = try [InputProfile.display, .slog3Cine, .hlg, .pq].map {
+            try #require(CullAnalyzer.cacheKey(for: fp, inputProfile: $0))
+        }
+        #expect(Set(keys).count == 4)
+
+        let analyzer = CullAnalyzer(cache: workspace.cache, maxConcurrency: 2)
+        let slogAnalysis = try await analyzer.analyze(clipURL, force: false, inputProfile: .slog3Cine)
+        let groundTruth = try await Self.groundTruthVideoAnalysis(url: clipURL, input: .slog3Cine)
+
+        #expect(!slogAnalysis.analysisFailed)
+        #expect(abs(slogAnalysis.meanLuminance - groundTruth.meanLuminance) < 0.02)
+        #expect(abs(slogAnalysis.sharpnessScore - groundTruth.sharpnessScore) < 0.03)
+        #expect(!slogAnalysis.isBlurry)
+
+        // Switching to .display misses the prior cache entry and yields visibly flatter/different metrics.
+        let displayAnalysis = try await analyzer.analyze(clipURL, force: false, inputProfile: .display)
+        #expect(!displayAnalysis.analysisFailed)
+        #expect(abs(slogAnalysis.meanLuminance - displayAnalysis.meanLuminance) > 0.05)
+
+        let stats = try workspace.cache.stats(feature: CullAnalyzer.featureID)
+        #expect(stats.entries == 2)
+
+        // Batch API with per-URL InputProfile closure hits the matching cached entry.
+        let batchSLog = try await analyzer.analyzeBatch([clipURL], force: false, inputProfileForURL: { _ in .slog3Cine })
+        #expect(batchSLog[clipURL] == slogAnalysis)
+    }
+
+    @Test func videoDecodeAutoDetectsTaggedAppleLogWithoutDoubleColorMatching() async throws {
+        guard #available(macOS 14.2, *) else { return }
+        let workspace = try TempWorkspace()
+        defer { workspace.cleanup() }
+
+        let clipURL = workspace.directory.appendingPathComponent("tagged-apple-log.mov")
+        let darkCode = UInt16((64.0 + 876.0 * Double(HDRMath.appleLogEncode(0.04))).rounded())
+        let midCode = UInt16((64.0 + 876.0 * Double(HDRMath.appleLogEncode(0.18))).rounded())
+        let brightCode = UInt16((64.0 + 876.0 * Double(HDRMath.appleLogEncode(0.72))).rounded())
+
+        try await Self.write10BitProResClip(to: clipURL, tag: .appleLog) { x, y in
+            let cell = ((x / 16) + (y / 16)) % 3
+            switch cell {
+            case 0: return darkCode
+            case 1: return midCode
+            default: return brightCode
+            }
+        }
+
+        let resolved = await CullAnalyzer.resolvedInputProfile(for: clipURL, inherited: nil)
+        #expect(resolved == .appleLog)
+
+        let analyzer = CullAnalyzer(cache: workspace.cache, maxConcurrency: 2)
+        let autoAnalysis = try await analyzer.analyze(clipURL, force: false, inputProfile: nil)
+        let groundTruth = try await Self.groundTruthVideoAnalysis(url: clipURL, input: .appleLog)
+
+        #expect(!autoAnalysis.analysisFailed)
+        #expect(abs(autoAnalysis.meanLuminance - groundTruth.meanLuminance) < 0.02)
+        #expect(abs(autoAnalysis.sharpnessScore - groundTruth.sharpnessScore) < 0.03)
+        #expect(!autoAnalysis.isBlurry)
+
+        // Forcing .display skips Apple Log rendering and produces a distinct cache entry and luminance.
+        let displayAnalysis = try await analyzer.analyze(clipURL, force: false, inputProfile: .display)
+        #expect(!displayAnalysis.analysisFailed)
+        #expect(abs(autoAnalysis.meanLuminance - displayAnalysis.meanLuminance) > 0.03)
+    }
+
+    @Test func videoDecodeAppliesHLGShoulderWithoutFalseOverexposure() async throws {
+        let workspace = try TempWorkspace()
+        defer { workspace.cleanup() }
+
+        let clipURL = workspace.directory.appendingPathComponent("hlg-specular.mov")
+        let width = 256
+        let height = 144
+        let specularRows = Int((Double(height) * 0.20).rounded()) // 20% area HDR specular patch
+        let greySignal = HDRMath.hlgSignal(displayNits: SIMD3(repeating: 26.1)).x
+        let refWhiteSignal = HDRMath.hlgSignal(displayNits: SIMD3(repeating: 203.0)).x
+        let specularSignal = HDRMath.hlgSignal(displayNits: SIMD3(repeating: 900.0)).x
+
+        let greyCode = UInt16((64.0 + 876.0 * Double(greySignal)).rounded())
+        let refWhiteCode = UInt16((64.0 + 876.0 * Double(refWhiteSignal)).rounded())
+        let specularCode = UInt16((64.0 + 876.0 * Double(specularSignal)).rounded())
+
+        try await Self.write10BitProResClip(to: clipURL, width: width, height: height, tag: .hlg) { x, y in
+            if y < specularRows {
+                return specularCode
+            }
+            return ((x / 16) + (y / 16)) % 2 == 0 ? refWhiteCode : greyCode
+        }
+
+        let track = try #require(try await AVURLAsset(url: clipURL).loadTracks(withMediaType: .video).first)
+        #expect(try await VideoTransfer.of(track) == .hlg)
+
+        let analyzer = CullAnalyzer(cache: workspace.cache, maxConcurrency: 2)
+        let hlgAuto = try await analyzer.analyze(clipURL, force: false, inputProfile: nil)
+        let groundTruth = try await Self.groundTruthVideoAnalysis(url: clipURL, input: .display)
+
+        #expect(!hlgAuto.analysisFailed)
+        #expect(!hlgAuto.isOverexposed)
+        #expect(hlgAuto.clippedHighlights <= CullScoring.overexposedClippedThreshold)
+        #expect(!hlgAuto.isBlurry)
+        #expect(abs(hlgAuto.meanLuminance - groundTruth.meanLuminance) < 0.02)
+        #expect(abs(hlgAuto.sharpnessScore - groundTruth.sharpnessScore) < 0.03)
+
+        // Explicit .hlg override also avoids false overexposure and writes its own cache entry.
+        let hlgExplicit = try await analyzer.analyze(clipURL, force: false, inputProfile: .hlg)
+        #expect(!hlgExplicit.analysisFailed)
+        #expect(!hlgExplicit.isOverexposed)
+        #expect(try workspace.cache.stats(feature: CullAnalyzer.featureID).entries == 2)
     }
 
     // MARK: - macOS 15+ Aesthetics

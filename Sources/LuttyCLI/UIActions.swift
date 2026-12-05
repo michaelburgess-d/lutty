@@ -287,7 +287,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .drop(let paths):
             previewLook = nil
             try state.add(paths, drop: true)
-            if cullMode { ensureCullCacheLoaded() }
+            if cullMode { await ensureCullCacheLoaded() }
         case .key(let key):
             try await handleKey(key)
         case .palette(let request):
@@ -333,7 +333,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             state.view.setFullscreen(show)
         case .cullMode(let choice):
             let on = choice == "on" || (choice == "toggle" && !cullMode)
-            setCullMode(on)
+            await setCullMode(on)
         case .previewDoubleClick:
             if state.view.page == "media", state.current != nil {
                 state.view.setFullscreen(state.view.previewMode != .fullscreen)
@@ -415,7 +415,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if !state.files.contains(path) { try state.add([path], drop: false) }
             state.select([try state.item(path)], extend: event.shift == true)
             if cullMode {
-                ensureCullCacheLoaded()
+                await ensureCullCacheLoaded()
                 cullSelectionChanged()
             }
         }
@@ -450,7 +450,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let offset = matched == .previousMedia || matched == .extendPreviousMedia ? -1 : 1
             let target: String
             if cullActive {
-                ensureCullCacheLoaded()
+                await ensureCullCacheLoaded()
                 guard let next = CullBrowsing.advanceTarget(
                     from: URL(fileURLWithPath: current).standardizedFileURL,
                     tiles: cullTiles, membership: cullMembership, step: offset
@@ -520,10 +520,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             let mark: MediaMark = matched == .markPick ? .pick : (matched == .markReject ? .reject : .unmarked)
             let targets = markTargets.map { URL(fileURLWithPath: $0).standardizedFileURL }
             edits.setMark(mark, files: targets, in: state)
-            cullAfterMarking(targets: targets)
+            await cullAfterMarking(targets: targets)
         case .toggleCullMode:
             guard canPerformCullShortcut(.toggleCullMode) else { return }
-            setCullMode(!cullMode)
+            await setCullMode(!cullMode)
         case .toggleGroupStacks:
             guard canPerformCullShortcut(.toggleGroupStacks) else { return }
             cullStacks.toggle()
@@ -538,7 +538,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             cullCompareWithBest = cullCompareWithBest ? false : canCompareWithBest
         case .previousInGroup, .nextInGroup:
             guard canPerformCullShortcut(matched) else { return }
-            stepInCullGroup(matched == .previousInGroup ? -1 : 1)
+            await stepInCullGroup(matched == .previousInGroup ? -1 : 1)
         case .enhance:
             if state.current != nil {
                 try await edits.enhance(in: state, keepingCropDraft: draftFile == state.current)
@@ -696,12 +696,12 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                                   expanded: cullExpandedGroups, include: { _ in true })
     }
 
-    private mutating func setCullMode(_ on: Bool) {
+    private mutating func setCullMode(_ on: Bool) async {
         let changed = cullMode != on
         cullMode = on
         if on {
             state.view.navigate(to: "media")
-            ensureCullCacheLoaded()
+            await ensureCullCacheLoaded()
             if changed, state.current == nil,
                let first = cullTiles.first?.url.path ?? state.filtered().first {
                 state.activate(first)
@@ -712,11 +712,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
     }
 
-    private mutating func ensureCullCacheLoaded() {
+    private mutating func ensureCullCacheLoaded() async {
         guard cullLoadedFiles != state.files else { return }
         cullLoadedFiles = state.files
         let urls = state.files.map { URL(fileURLWithPath: $0).standardizedFileURL }
-        cullAnalyses = Self.loadCachedCullAnalyses(for: urls)
+        cullAnalyses = await Self.loadCachedCullAnalyses(for: urls, state: state)
         cullGroups = CullGrouper.group(urls: urls, analyses: cullAnalyses, sensitivity: .normal)
         cullMembership = CullBrowsing.membership(cullGroups)
         let keys = Set(cullGroups.map(CullBrowsing.groupKey))
@@ -724,12 +724,19 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     }
 
     /// Reads already-cached `media.cull` entries from `AnalysisCache.shared` without running Vision.
-    private static func loadCachedCullAnalyses(for urls: [URL]) -> [URL: CullAnalysis] {
+    private static func loadCachedCullAnalyses(
+        for urls: [URL],
+        state: WorkspaceState
+    ) async -> [URL: CullAnalysis] {
         guard let cache = AnalysisCache.shared, !urls.isEmpty else { return [:] }
+        state.seedCameraLogTags()
         var lookups: [(url: URL, fingerprint: SourceFingerprint, key: AnalysisCacheKey)] = []
         lookups.reserveCapacity(urls.count)
         for url in urls {
-            if let fp = SourceFingerprint(url), let key = CullAnalyzer.cacheKey(for: fp) {
+            let inherited = CullCommands.explicitInputProfile(for: url, in: state)
+            let resolvedInput = await CullAnalyzer.resolvedInputProfile(for: url, inherited: inherited)
+            if let fp = SourceFingerprint(url),
+               let key = CullAnalyzer.cacheKey(for: fp, inputProfile: resolvedInput) {
                 lookups.append((url, fp, key))
             }
         }
@@ -747,10 +754,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         return results
     }
 
-    private mutating func cullAfterMarking(targets: [URL]) {
+    private mutating func cullAfterMarking(targets: [URL]) async {
         guard cullActive, cullAutoAdvance, let current = currentURL, targets.count == 1,
               targets[0].standardizedFileURL == current else { return }
-        ensureCullCacheLoaded()
+        await ensureCullCacheLoaded()
         guard let next = CullBrowsing.advanceTarget(from: current, tiles: cullTiles, membership: cullMembership) else {
             return
         }
@@ -766,8 +773,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         }
     }
 
-    private mutating func stepInCullGroup(_ step: Int) {
-        ensureCullCacheLoaded()
+    private mutating func stepInCullGroup(_ step: Int) async {
+        await ensureCullCacheLoaded()
         let order = state.filtered().map { URL(fileURLWithPath: $0).standardizedFileURL }
         guard let current = currentURL, let group = cullMembership[current],
               let target = CullBrowsing.stepInGroup(from: current, group: group, order: order,
@@ -890,7 +897,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewLook = nil
             try state.open(target, recursive: false)
             if cullMode {
-                ensureCullCacheLoaded()
+                await ensureCullCacheLoaded()
                 cullSelectionChanged()
             }
         default: throw CLIError.failed("E_UI", "That palette result cannot run in a headless session.")

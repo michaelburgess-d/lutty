@@ -409,6 +409,16 @@ final class CullController: ObservableObject {
         }
     }
 
+    /// Returns an explicit per-file or folder-default `InputProfile` override for `url`, or `nil` when `url`
+    /// should follow its container camera-log tag / media default via `CullAnalyzer.resolvedInputProfile`.
+    private func explicitInputProfile(for url: URL) -> InputProfile? {
+        guard let workspace else { return nil }
+        if workspace.inputFollowsCameraTag(url) {
+            return nil
+        }
+        return workspace.resolvedGrade(for: url).input
+    }
+
     private func analyze(_ todo: Set<URL>, run: UUID) async {
         var queue = CullAnalysisQueue(order: workspace?.visibleMedia ?? analyzedMedia, pending: todo)
         while !queue.isEmpty {
@@ -416,9 +426,17 @@ final class CullController: ObservableObject {
             guard await waitWhileBusy(run: run) else { return }
             let chunk = queue.next(limit: Self.chunkSize, around: workspace?.selection)
             guard !chunk.isEmpty else { break }
+            let chunkProfiles: [URL: InputProfile] = Dictionary(
+                uniqueKeysWithValues: chunk.compactMap { url in
+                    explicitInputProfile(for: url).map { (url, $0) }
+                }
+            )
             let results: [URL: CullAnalysis]
             do {
-                results = try await analyzer.analyzeBatch(chunk)
+                results = try await analyzer.analyzeBatch(
+                    chunk,
+                    inputProfileForURL: { chunkProfiles[$0] }
+                )
             } catch is CancellationError {
                 return
             } catch {
@@ -637,35 +655,44 @@ final class CullController: ObservableObject {
     }
 
     /// Loads an unedited preview of `url` for Compare Best. The camera's embedded preview for stills, the first
-    /// frame (tone-mapped when camera log) for clips.
+    /// frame decoded through Lutty's canonical video pipeline (tone-mapped when camera log or HDR) for clips.
     func requestPreview(_ url: URL) {
         guard previews[url] == nil, previewTasks[url] == nil else { return }
         let engine = workspace?.previewEngine
         let resolvedGrade = workspace?.resolvedGrade(for: url)
-        let inheritedInput = resolvedGrade?.input
+        let inheritedInput = explicitInputProfile(for: url)
         let rendering = resolvedGrade?.rendering ?? .standard
         previewTasks[url] = Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard !Task.isCancelled,
-                      let poster = try? await PreviewMedia.poster(from: url, longEdge: 1600) else { return nil }
                 guard !Task.isCancelled else { return nil }
-                var output = poster.image
+                let output: CIImage
+                let context: CIContext
                 if GradeEngine.isVideo(url) {
-                    await PreviewMedia.CameraLogTags.shared.inspect(url)
-                    let inputProfile = PreviewMedia.defaultInput(for: url, inherited: inheritedInput)
+                    let inputProfile = await CullAnalyzer.resolvedInputProfile(for: url, inherited: inheritedInput)
+                    guard !Task.isCancelled,
+                          let frame = try? await VideoScrubber(source: url, longEdge: 1600, input: inputProfile)
+                              .frame(at: 0, precision: .exact) else { return nil }
+                    let renderEngine = engine ?? GradeEngine()
+                    context = renderEngine.context
                     if inputProfile.isLog {
                         var logGrade = Grade()
                         logGrade.input = inputProfile
                         logGrade.rendering = rendering
                         logGrade.autoMode = .off
-                        output = (engine ?? GradeEngine()).render(output, with: logGrade, includeText: false)
+                        output = renderEngine.render(frame.image, with: logGrade, includeText: false)
+                    } else {
+                        output = frame.image
                     }
+                } else {
+                    guard let poster = try? await PreviewMedia.poster(from: url, longEdge: 1600) else { return nil }
+                    output = poster.image
+                    context = Self.renderContext
                 }
                 guard !Task.isCancelled else { return nil }
                 let extent = output.extent.integral
                 guard !extent.isEmpty, !extent.isInfinite else { return nil }
-                return Self.renderContext.createCGImage(output, from: extent,
-                                                        format: .RGBA8, colorSpace: GradeEngine.sRGB)
+                return context.createCGImage(output, from: extent,
+                                             format: .RGBA8, colorSpace: GradeEngine.sRGB)
             }.value
             guard let self else { return }
             previewTasks[url] = nil
