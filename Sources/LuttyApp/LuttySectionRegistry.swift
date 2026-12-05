@@ -59,13 +59,18 @@ struct LuttySectionEntry: Hashable, Sendable {
     let scope: LuttySectionScope
     let level: Level
     let storage: Storage
+    let isPrefix: Bool
 
     static func section(_ id: String, _ scope: LuttySectionScope, _ storage: Storage = .settings) -> Self {
-        Self(id: id, scope: scope, level: .section, storage: storage)
+        Self(id: id, scope: scope, level: .section, storage: storage, isPrefix: false)
     }
 
     static func group(_ id: String, _ scope: LuttySectionScope, _ storage: Storage = .settings) -> Self {
-        Self(id: id, scope: scope, level: .group, storage: storage)
+        Self(id: id, scope: scope, level: .group, storage: storage, isPrefix: false)
+    }
+
+    static func dynamicSection(prefix: String, _ scope: LuttySectionScope, _ storage: Storage = .settings) -> Self {
+        Self(id: prefix, scope: scope, level: .section, storage: storage, isPrefix: true)
     }
 }
 
@@ -78,7 +83,7 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, picture, audio, text, export, record, unify, batch, generation, workflows, help, settings,
+        media, styles, picture, audio, text, export, record, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
@@ -203,6 +208,10 @@ enum LuttySectionRegistry {
         .section("help.feedback", .page(.help)),
     ]
 
+    private static let updates: [LuttySectionEntry] = [
+        .dynamicSection(prefix: "updates.release.", .page(.updates)),
+    ]
+
     /// Settings, per subsection. Keys and AI groups follow a search with a transient `expanded:` binding; while
     /// mounted they apply `LuttySectionCommand` to it, besides the saved state written here.
     private static let settings: [LuttySectionEntry] = {
@@ -232,9 +241,12 @@ enum LuttySectionRegistry {
     }()
 
     private static let byID: [String: LuttySectionEntry] =
-        Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        Dictionary(entries.filter { !$0.isPrefix }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    private static let dynamicEntries: [LuttySectionEntry] = entries.filter(\.isPrefix)
 
-    static func entry(_ id: String) -> LuttySectionEntry? { byID[id] }
+    static func entry(_ id: String) -> LuttySectionEntry? {
+        byID[id] ?? dynamicEntries.first { id.hasPrefix($0.id) }
+    }
 
     /// The top-level sections Collapse All acts on in `scope`, in panel order.
     static func sections(in scope: LuttySectionScope) -> [LuttySectionEntry] {
@@ -256,7 +268,10 @@ enum LuttySectionRegistry {
     @MainActor
     static func setAll(_ expanded: Bool, in scope: LuttySectionScope, settings: LuttySettings? = nil) {
         let settings = settings ?? .shared
-        settings.setSections(sections(in: scope).filter { $0.storage == .settings }.map(\.id), expanded: expanded)
+        settings.setSections(
+            sections(in: scope).filter { !$0.isPrefix && $0.storage == .settings }.map(\.id),
+            expanded: expanded
+        )
         settings.sendSectionCommand(expanded ? .expandAll : .collapseAll, scope: scope)
     }
 

@@ -235,6 +235,7 @@ struct LuttyCLI {
         case "export presets": return try json(Preset.all)
         case "export preset": return try json(Preset.named(command.arguments[0]))
         case "tutorial list", "tutorial show", "tutorial verify": return try TutorialCommands.run(command)
+        case "updates list", "updates show": return try UpdatesCommands.run(command)
         case "ui screenshot": return try await Screenshot.capture(command)
         case "ui action":
             let state: WorkspaceState? = if let workspace { try await WorkspaceLock.acquire(workspace).load() } else { nil }

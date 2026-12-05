@@ -23,11 +23,13 @@ enum Page: String, CaseIterable {
     case automation = "Workflows"
     case settings = "Settings"
     case help = "Help"
+    case updates = "Updates"
 
     var railPage: Page {
         switch self {
         case .generation: .media
         case .automation: .batch
+        case .updates: .help
         default: self
         }
     }
@@ -36,6 +38,7 @@ enum Page: String, CaseIterable {
         switch railPage {
         case .media: [.media, .generation]
         case .batch: [.batch, .automation]
+        case .help: [.help, .updates]
         default: []
         }
     }
@@ -52,6 +55,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .generation: "AI, generate media"
         case .automation: "Workflows, record and run saved workflows"
+        case .updates: "Updates, what is new in each release"
         default: rawValue
         }
     }
@@ -71,6 +75,7 @@ enum Page: String, CaseIterable {
         case .automation: "flowchart"
         case .settings: "gearshape"
         case .help: "questionmark.circle"
+        case .updates: "list.bullet.rectangle"
         }
     }
 
@@ -90,6 +95,7 @@ enum Page: String, CaseIterable {
             + "or the Unify reel."
         case .settings: "Configure shortcuts, the interface, editing tools and AI models."
         case .help: "Learn Lutty with step-by-step tutorials."
+        case .updates: "See what is new in each Lutty release."
         }
     }
 
@@ -99,6 +105,8 @@ enum Page: String, CaseIterable {
         case .batch:
             "Apply edits to the selected files and export them. Also here, from the title: Workflows (record and "
                 + "run saved workflows)."
+        case .help:
+            "Learn Lutty with step-by-step tutorials. Also here, from the title: Updates (what is new in each release)."
         default: detail
         }
     }
@@ -108,6 +116,8 @@ enum Page: String, CaseIterable {
         switch self {
         case .automation: ["automation", "repeat", "workflow"]
         case .record: ["record", "capture", "composite", "stream", "camera", "screen recording"]
+        case .help: ["tutorials", "guide", "learn"]
+        case .updates: ["changelog", "release notes", "what's new", "releases", "version", "history"]
         default: []
         }
     }
@@ -140,6 +150,7 @@ enum Page: String, CaseIterable {
         case .automation: .automationTab
         case .settings: .settingsTab
         case .help: nil
+        case .updates: nil
         }
     }
 }

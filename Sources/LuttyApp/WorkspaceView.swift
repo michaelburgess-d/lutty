@@ -146,7 +146,7 @@ struct WorkspaceView: View {
             // probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
             let needsCaptureProbe = workspace.page == .record
                 || (!workspace.multiPreviewEffective
-                    && [.settings, .help, .batch, .generation, .automation].contains(workspace.page)
+                    && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
                     && (workspace.selection == nil || workspace.showingGenerationJobPreview))
             if workspace.awaitingCapture && needsCaptureProbe {
                 SettingsCaptureProbe(workspace: workspace)
@@ -193,6 +193,8 @@ struct WorkspaceView: View {
         case .help:
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
             TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
+        case .updates:
+            UpdatesPanel().devLabel("UpdatesPanel", .above)
         case .record:
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         }

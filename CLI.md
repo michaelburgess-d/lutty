@@ -58,7 +58,8 @@ Success payloads are stable for tests. `media list` includes `items`, `count`, a
 | Auto Frame | `picture auto-frame --dry-run` returns a proposed decision and its reason. When Auto Frame declines, `summary` gives the reason from the analysis. Omit the flag to save the edit. Use `--mode level`, `frame` or `compose` to select a heuristic. Video analysis samples retained footage and requires agreement across samples. In simulated UI actions an Auto Frame suggestion stays in the crop draft until Return applies it or Escape discards it. Recording an unchanged suggestion preserves its mode and shape so each replay target gets its own analysis. |
 | Recipes | `recipe save NAME OUTPUT` captures portable edit groups. Add `--groups crop --auto-frame` to analyze each target when applying the recipe. `edit recipe` applies either the portable file or a legacy JSON edit object. `edit reset` clears edits while preserving the capture's default input interpretation and leaving Auto off. |
 | Timeline | `timeline list/split/speed/freeze/delete/reset` uses edited seconds. Delete a section by ID. Add `--keep-gap` to retain black video and silence. |
-| Viewer | `view page/status/zoom/pan/render` and `view safe-zone`. Use `unify` for the Unify tab, `record` (with optional `--section capture|composite|stream`) for the Record tab, `styles` or the compatible `looks` identifier for Styles, `automation` (or its alias `workflows`) for the Workflows page, or `help` for tutorials. `view fullscreen on|off|toggle` changes the preview presentation. `view layout --width POINTS --height POINTS [--preset ID]` reports the canvas, transport, and active safe-zone positions for the supplied preview area. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
+| Viewer | `view page/status/zoom/pan/render` and `view safe-zone`. Use `unify` for the Unify tab, `record` (with optional `--section capture|composite|stream`) for the Record tab, `styles` or the compatible `looks` identifier for Styles, `automation` (or its alias `workflows`) for the Workflows page, `help` for tutorials, or `updates` (or its alias `changelog`) for release notes. `view fullscreen on|off|toggle` changes the preview presentation. `view layout --width POINTS --height POINTS [--preset ID]` reports the canvas, transport, and active safe-zone positions for the supplied preview area. Zoom accepts fit, actual, toggle, or a factor from 1 to 8. Pan is in viewport pixels, with positive Y up. |
+| Release changelog | `updates list` and `updates show VERSION` read `CHANGELOG.md` and return concise per-release bullet summaries for Help \| Updates (`VERSION` accepts `latest`, `v0.9.0`, `0.9.0`, or `unreleased`). |
 | Transport | `transport status/seek/scrub/step/speed/play/pause`. Seek and scrub report the decoded timestamp and scrub can write an image. Step uses track sample timestamps. Playback returns observed times for a bounded interval. Positive rates include 0.1× and 0.33×. Reverse and 4×/8× use stepped playback when the player cannot deliver frames directly. |
 | Record & Composite | `record devices/plan/run/session show/session recover` and `composite layouts/new/source/scene/audio/output/plan/frame/run` manage multi-stream recording, Capture → Composite handover, scenes/layouts/title cards, and multi-source export. See [Record and Composite](#record-and-composite). |
 | Unify | `unify styles/plan/frame/run` packages ordered photos and videos into one MP4 with a style ("vibe"), pacing, transitions, cards, captions and an audio mix. See [Unify videos](#unify-videos). |
@@ -455,15 +456,19 @@ The store lives in `~/Library/Application Support/Lutty/Models`, shared with the
 
 `analysis status [--feature FEATURE]` reports the shared cache’s row count, payload bytes and byte limit. `analysis clear [--feature FEATURE]` removes cached records and returns the number removed. Both commands work without a workspace. Use `--feature media.metadata` for capture metadata. The default directory is `~/Library/Caches/Lutty/Analysis`. Set `LUTTY_ANALYSIS_CACHE_DIR` to another directory or to `off`. Storage errors in these commands use `E_ANALYSIS_CACHE`.
 
-## Guided tutorials
+## Guided tutorials and updates
 
 ```sh
 dist/lutty-cli tutorial list
 dist/lutty-cli tutorial show video
 dist/lutty-cli tutorial verify video events.json
+dist/lutty-cli updates list
+dist/lutty-cli updates show latest
 ```
 
 `tutorial show` returns the numbered steps, exact action IDs, and completion recap used by Help in the app. Guide IDs are `video`, `photo`, `batch`, `workflows`, `unify`, `cull` and `shot-match`. Steps that work on bundled examples list their base names in `samples`.
+
+`updates list` summarizes each release section from `CHANGELOG.md` (with `version`, optional `date`/`displayDate`, `isUnreleased`, and `changeCount`). `updates show VERSION` accepts `latest` (first released version), `v0.9.0` or `0.9.0`, or `unreleased`, and returns its concise change titles and summaries as shown under **Help | Updates**. These commands run without a workspace or a visible app window.
 
 `tutorial verify` reads a JSON array of observed action IDs, such as `["tab:media", "example:video", "play"]` or, for Batch, `["tab:batch", "select:2", "apply-kind:Enhance", "apply"]`. Count steps such as `select:2` and `reel-add:3` record that the selection or reel holds that many of the step's samples. Only the action expected at the current step advances the sequence. The result gives the completed step count, ignored event count, next step when pending, and completion status. Send the final `export` event after the output is ready to match the app’s completion behavior. These commands run without a workspace or a visible app window.
 

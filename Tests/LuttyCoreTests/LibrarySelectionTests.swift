@@ -7,7 +7,7 @@ struct LibrarySelectionTests {
     @Test func everyTabButUnifyChoosesInTheTray() {
         #expect(TraySelectorRole.allCases == [.choose, .storyboardMembership])
         for page in ["media", "looks", "picture", "audio", "text", "export", "batch", "generation", "automation",
-                     "workflows", "settings", "help"] {
+                     "workflows", "settings", "help", "updates"] {
             #expect(TraySelectorRole(page: page) == .choose, "\(page)")
         }
         #expect(TraySelectorRole(page: "unify") == .storyboardMembership)

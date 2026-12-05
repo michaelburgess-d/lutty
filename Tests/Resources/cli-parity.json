@@ -5801,6 +5801,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "updates list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "updates show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "unify styles",
       "inCapabilities": true,
       "inCLIdoc": true

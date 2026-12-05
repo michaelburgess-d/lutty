@@ -47,7 +47,7 @@ extension Workspace {
             scopes.formUnion([.generation, .browser])
             if isVideo { scopes.insert(.video) }
             return scopes
-        case .automation, .settings, .help:
+        case .automation, .settings, .help, .updates:
             scopes.insert(.browser)
             if isVideo { scopes.insert(.video) }
             return scopes

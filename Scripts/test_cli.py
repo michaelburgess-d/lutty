@@ -622,7 +622,7 @@ def media_preview_layout(cli, root):
     tray_keys = ("canvasHeight", "transportTop", "timelineTop", "filmstripHeight", "mediaSelectorTop",
                  "trayTop", "trayHeight")
     other_tabs = ("media", "looks", "picture", "audio", "text", "export",
-                  "batch", "generation", "automation", "settings", "help")
+                  "batch", "generation", "automation", "settings", "help", "updates")
     cli.call("media", "select", clip)
     for page in other_tabs:
         assert cli.call("view", "page", page)["page"] == page
@@ -691,7 +691,7 @@ def custom_layout(cli, root):
     """Layout preferences: selector sizes, lanes, inspector, Single and Multi, the Info overlay, reset and the gallery
     alias."""
     pages = ("media", "looks", "picture", "audio", "text", "export", "unify", "batch", "generation", "automation",
-             "settings", "help")
+             "settings", "help", "updates")
     # Info is the only overlay: the preview's controls sit in a row below the preview and do not move.
     default_overlays = {"info": {"anchor": "bottomLeading", "hidden": True}}
 
@@ -889,7 +889,7 @@ def custom_layout(cli, root):
     cli.call("view", "preview", "multi", "--per-page", 5, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--page", 0, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--per-page", 4)
-    for page in ("batch", "generation", "automation", "settings", "help"):
+    for page in ("batch", "generation", "automation", "settings", "help", "updates"):
         cli.call("view", "page", page)
         assert layout()["multiPages"] == 2, page
     for page in ("unify",):
@@ -1117,6 +1117,7 @@ def visual(cli, root, app):
         "automation": None,
         "settings": bundled / "Extra/Lavender-Rec709.mp4",
         "help": None,
+        "updates": None,
     }
     for page, source in files.items():
         png = root / f"{page}.png"
@@ -5740,12 +5741,35 @@ def instagram_workflow(cli, root):
     assert layout_reset["safeZoneGuide"] == "off" and layout_reset["safeZoneActive"] is False
 
 
+def updates_cli(cli, root):
+    cli.call("workspace", "init")
+    assert cli.call("view", "page", "updates")["page"] == "updates"
+    assert cli.call("view", "page", "changelog")["page"] == "updates"
+
+    palette = cli.call("palette", "search", "changelog", without_workspace=True)
+    assert any(entry["id"] == "tab:updates" and entry["kind"] == "tab" for entry in palette), palette
+
+    listing = cli.call("updates", "list", without_workspace=True)
+    releases = listing["releases"]
+    assert releases and any(r["version"] == "v0.9.0" for r in releases), releases
+
+    latest = cli.call("updates", "show", "latest", without_workspace=True)
+    assert latest["version"] == "v0.9.0" and not latest["isUnreleased"]
+    assert len(latest["changes"]) == next(r["changeCount"] for r in releases if r["version"] == "v0.9.0")
+
+    explicit = cli.call("updates", "show", "0.9.0", without_workspace=True)
+    assert explicit == latest
+
+    cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick,
-             cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow]
+             cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
+             updates_cli]
 
 
 def main():
@@ -5780,8 +5804,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "updates_cli"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

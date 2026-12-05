@@ -8,13 +8,15 @@ struct WorkspaceStageTests {
     @Test func everyPageHasExactlyOneSurface() {
         let pages = WorkspaceSurface.allPages
         #expect(Set(pages).count == pages.count)
-        #expect(pages.count == 13)
+        #expect(pages.count == 14)
         // Workflows and Repeat are one page, named `automation`; the CLI accepts `workflows` as an alias for it.
         #expect(WorkspaceSurface.previewPages.contains("generation"))
         #expect(WorkspaceSurface.previewPages.contains("automation"))
+        #expect(WorkspaceSurface.previewPages.contains("updates"))
         #expect(Set(WorkspaceSurface.previewPages + WorkspaceSurface.storyboardPages) == Set(pages))
         #expect(WorkspaceSurface.previewPages.count + WorkspaceSurface.storyboardPages.count == pages.count)
         #expect(WorkspaceSurface(page: "workflows") == nil)
+        #expect(WorkspaceSurface(page: "changelog") == nil)
         #expect(WorkspaceSurface.stagePages == ["media", "looks", "picture", "audio", "text", "export"])
         for page in WorkspaceSurface.previewPages { #expect(WorkspaceSurface(page: page) == .stage) }
         #expect(WorkspaceSurface(page: "batch") == .stage)
@@ -22,6 +24,7 @@ struct WorkspaceStageTests {
         #expect(WorkspaceSurface(page: "automation") == .stage)
         #expect(WorkspaceSurface(page: "settings") == .stage)
         #expect(WorkspaceSurface(page: "help") == .stage)
+        #expect(WorkspaceSurface(page: "updates") == .stage)
         #expect(WorkspaceSurface(page: "record") == .stage)
         #expect(WorkspaceSurface(page: "unify") == .storyboard)
         #expect(WorkspaceSurface(page: "styles") == nil)
@@ -192,6 +195,7 @@ struct WorkspaceStageTests {
             ("automation", .stage, .choose, .clip, .none, false, true),
             ("settings", .stage, .choose, .clip, .none, false, true),
             ("help", .stage, .choose, .clip, .none, false, true),
+            ("updates", .stage, .choose, .clip, .none, false, true),
             ("unknown", .page, .choose, .clip, .none, false, false),
             ("workflows", .page, .choose, .clip, .none, false, false),
             ("styles", .page, .choose, .clip, .none, false, false),

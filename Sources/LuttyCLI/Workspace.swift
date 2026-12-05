@@ -209,7 +209,7 @@ struct WorkspaceState: Codable {
         static let recordSections = ["capture", "composite", "stream"]
         /// Other names `view page` and `ui screenshot --page` accept: Styles is `looks`, and the former Workflows
         /// page is now part of the Workflows page named `automation`.
-        static let pageAliases = ["styles": "looks", "workflows": "automation"]
+        static let pageAliases = ["styles": "looks", "workflows": "automation", "changelog": "updates"]
 
         static func page(named name: String) -> String { pageAliases[name] ?? name }
 
