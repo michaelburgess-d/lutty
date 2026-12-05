@@ -60,6 +60,8 @@ struct LibrarySnapshot: Codable, Sendable {
     /// Saved place names keyed by canonical rounded coordinate (`MediaPlaces.RoundedCoordinate.storageKey`).
     /// Nil when empty so older libraries decode unchanged.
     var placeNames: [String: String]? = nil
+    /// Pick/Reject marks keyed by standardized file path (plan 51). Nil when empty or in older snapshots.
+    var marks: [String: MediaMark]? = nil
 }
 
 actor LibraryStore {

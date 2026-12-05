@@ -1045,6 +1045,7 @@ final class Workspace: ObservableObject {
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
     var snapshot = LibrarySnapshot()
+    var pendingLegacyMarksMigrationCleanup = false
     var writeLibraryTask: Task<Void, Never>?
     var flushingLibrary = false
     var libraryRevision = 0
@@ -1085,6 +1086,10 @@ final class Workspace: ObservableObject {
         placeNames.onPersist = { [weak self] dictionary in
             guard let self, !self.isCaptureSession, !launchedForCapture else { return }
             self.persistPlaceNames(dictionary)
+        }
+        workflow.onMarksChanged = { [weak self] marks in
+            guard let self, !self.isCaptureSession, !launchedForCapture else { return }
+            self.persistMarks(marks)
         }
         placeNames.setLookupEnabled(!launchedForCapture && !isCaptureSession && LuttySettings.shared.lookUpPlaceNames)
         placeNameSettingsObserver = LuttySettings.shared.$lookUpPlaceNames.dropFirst().removeDuplicates()

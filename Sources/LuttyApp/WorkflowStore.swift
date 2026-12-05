@@ -9,11 +9,15 @@ final class WorkflowStore {
         var marks: [String: MediaMark] = [:]
         var recipes: [PortableEditRecipe] = []
         var lastExport: QuickExportConfiguration?
+        var marksMigrated: Bool? = nil
     }
 
     private static let defaultsKey = "lutty.workflow.v1"
     private let defaults: UserDefaults
     private var saved: Saved
+    private var marksTable: MediaMarkTable
+    /// Invoked when live marks change via `applyMarks(_:)` or `mark(_:urls:)` so the library persists them.
+    var onMarksChanged: (([String: MediaMark]?) -> Void)?
     let recoveryMessage: String?
     /// The one library filter's mark (`Workspace.libraryFilter`). Session-only, like search and kind.
     var mediaMarkFilter: MediaMark? {
@@ -36,12 +40,15 @@ final class WorkflowStore {
                     throw LuttyError.message("A saved recipe requires a newer version of Lutty.")
                 }
                 saved = decoded
+                marksTable = decoded.marksMigrated == true ? MediaMarkTable() : MediaMarkTable(decoded.marks)
             } else {
                 saved = Saved()
+                marksTable = MediaMarkTable()
             }
             recoveryMessage = nil
         } catch {
             saved = Saved()
+            marksTable = MediaMarkTable()
             recoveryMessage = "Could not read saved recipes and marks. Workflow changes last only for this session. "
                 + error.localizedDescription
         }
@@ -78,39 +85,57 @@ final class WorkflowStore {
         batchRecipeGroups = batchRecipe?.groups ?? []
     }
 
-    func mark(for url: URL) -> MediaMark { saved.marks[url.standardizedFileURL.path] ?? .unmarked }
+    var persistedMarks: [String: MediaMark]? { marksTable.persistedMarks }
+    var legacyMarksForMigration: [String: MediaMark]? { recoveryMessage == nil ? saved.marks : nil }
+    var legacyMarksAlreadyMigrated: Bool { saved.marksMigrated == true }
+
+    func mark(for url: URL) -> MediaMark { marksTable.mark(for: url) }
 
     func visibleMarkedMedia(_ urls: [URL]) -> [URL] {
         guard let filter = mediaMarkFilter else { return urls }
         return urls.filter { mark(for: $0) == filter }
     }
 
-    func mark(_ mark: MediaMark, urls: Set<URL>) {
-        guard !urls.isEmpty else { return }
-        var updated = saved.marks
-        for url in urls {
-            let path = url.standardizedFileURL.path
-            updated[path] = mark == .unmarked ? nil : mark
-        }
-        guard updated != saved.marks else { return }
-        saved.marks = updated
+    /// Applies each mark in `changes` and returns the previous mark for every URL whose mark changed.
+    @discardableResult
+    func applyMarks(_ changes: [URL: MediaMark]) -> [URL: MediaMark] {
+        let previous = marksTable.applyMarks(changes)
+        guard !previous.isEmpty else { return [:] }
         markRevision += 1
-        save()
+        onMarksChanged?(marksTable.persistedMarks)
+        return previous
     }
 
-    /// Runs only after SQLite has committed the corresponding edit move. Keep the source mark if either
-    /// workflow record has changed in the meantime.
-    func completeRelink(_ move: LibrarySnapshot.MarkRelink) -> Bool {
-        guard recoveryMessage == nil else { return false }
-        guard let source = saved.marks[move.source] else { return true }
-        guard source == move.mark, saved.marks[move.destination] == nil else { return false }
-        var updated = saved
-        updated.marks[move.source] = nil
-        updated.marks[move.destination] = source
-        guard persist(updated) else { return false }
-        saved = updated
+    func mark(_ mark: MediaMark, urls: Set<URL>) {
+        guard !urls.isEmpty else { return }
+        _ = applyMarks(Dictionary(uniqueKeysWithValues: urls.map { ($0, mark) }))
+    }
+
+    /// Replaces the live observable mark projection from `LibrarySnapshot.marks` without triggering a write.
+    func replaceMarks(_ persisted: [String: MediaMark]?) {
+        let updated = MediaMarkTable(persisted)
+        guard updated != marksTable else { return }
+        marksTable = updated
+        markRevision += 1
+    }
+
+    /// Moves a mark during relink in the live projection; the caller persists the updated library snapshot.
+    @discardableResult
+    func relinkMark(from old: URL, to replacement: URL) -> Bool {
+        guard marksTable.relink(from: old, to: replacement) else { return false }
         markRevision += 1
         return true
+    }
+
+    /// Clears legacy `UserDefaults` marks once `library.sqlite` owns them so a future empty library never
+    /// resurrects pre-migration flags.
+    func completeLegacyMarksMigration() {
+        guard recoveryMessage == nil else { return }
+        let hadStoredValue = defaults.object(forKey: Self.defaultsKey) != nil
+        guard !saved.marks.isEmpty || (hadStoredValue && saved.marksMigrated != true) else { return }
+        saved.marks = [:]
+        saved.marksMigrated = true
+        save()
     }
 
     private func save() {

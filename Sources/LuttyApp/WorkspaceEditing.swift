@@ -131,7 +131,8 @@ extension Workspace {
         var history = editHistory
         guard let application = history.perform(direction, scope: scope, through: target,
                                                 current: { resolvedGrade(for: $0) },
-                                                currentMoments: { clipMoments(for: $0) }) else { return }
+                                                currentMoments: { clipMoments(for: $0) },
+                                                currentMark: { workflow.mark(for: $0) }) else { return }
         editHistory = history
         if let target = automation.recordingAsset {
             let updatedGrade = application.grades[target]
@@ -163,7 +164,10 @@ extension Workspace {
         for (url, moments) in application.moments {
             saveMoments(moments, for: url)
         }
-        let affected = Set(application.grades.keys).union(application.moments.keys)
+        if !application.marks.isEmpty {
+            applyHistoryMarks(application.marks)
+        }
+        let affected = Set(application.grades.keys).union(application.moments.keys).union(application.marks.keys)
         if let currentSelection, application.grades[currentSelection] != nil,
            isVideo, grade.timeline != originalTimeline {
             let time = originalTime.flatMap { grade.timeline.editedTime(forSourceTime: $0, sourceDuration: sourceDuration) }

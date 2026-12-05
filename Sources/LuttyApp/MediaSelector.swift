@@ -705,7 +705,7 @@ struct MediaSelector: View {
             Button("Make Reel from Selection") { workspace.makeReelFromSelection() }
                 .disabled(workspace.batchSelection.isEmpty)
             Divider()
-            MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.workflow.mark($0, urls: [url]) }
+            MediaMarkMenu(current: workspace.workflow.mark(for: url)) { workspace.markMedia($0, urls: [url]) }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url, targets: workspace.editPasteTargets(clicked: url))
         }

@@ -21,6 +21,7 @@ extension Workspace {
         }
         snapshot = loaded
         placeNames.load(from: loaded.placeNames)
+        var changed = loadLibraryMarks()
         recentFolders = loaded.recentFolders.map { URL(fileURLWithPath: $0) }
         let moves = await Task.detached(priority: .utility) {
             let momentPaths = loaded.momentsByFile.map { Array($0.keys) } ?? []
@@ -38,7 +39,6 @@ extension Workspace {
                 return (path, nil)
             }
         }.value
-        var changed = completeMarkRelinks(loaded.pendingMarkRelinks ?? [])
         let destinations = Dictionary(grouping: moves.compactMap { $0.1 }, by: { $0 })
         var collision: String?
         for (path, replacement) in moves {
@@ -285,13 +285,12 @@ extension Workspace {
 
     private func writeLibraryRevision() async -> Bool {
         let revision = libraryRevision
-        let pending = snapshot.pendingMarkRelinks ?? []
         do {
             try await LibraryStore.shared.save(snapshot)
             if revision > savedLibraryRevision {
                 savedLibraryRevision = revision
                 libraryWriteError = nil
-                if completeMarkRelinks(pending) { scheduleLibraryWrite() }
+                finishPendingLegacyMarksCleanupIfNeeded()
             }
             return true
         } catch {
@@ -329,7 +328,6 @@ extension Workspace {
     }
 
     private func relinkProblem(_ missing: URL, to replacement: URL) -> String? {
-        if let message = workflow.recoveryMessage { return message }
         guard MediaFiles.isMedia(replacement), GradeEngine.isVideo(missing) == GradeEngine.isVideo(replacement),
               missing.standardizedFileURL != replacement else {
             return "Choose a different file of the same media type."
@@ -349,6 +347,7 @@ extension Workspace {
               !decisions.keys.contains(where: { $0.standardizedFileURL == replacement }),
               !editHistory.entries.contains(where: { $0.media.contains(replacement) }),
               workflow.mark(for: replacement) == .unmarked,
+              snapshot.marks?[target] == nil,
               !hasDifferentDefaults,
               !(snapshot.pendingMarkRelinks ?? []).contains(where: { $0.source == target || $0.destination == target }) else {
             return "\(replacement.lastPathComponent) already has saved or open decisions. Choose another file to relink."
@@ -384,27 +383,6 @@ extension Workspace {
             enhancePreferenceRevision += 1
         }
         enhanceReceipts[missing.standardizedFileURL] = nil
-        let mark = workflow.mark(for: missing)
-        if mark != .unmarked {
-            var pending = snapshot.pendingMarkRelinks ?? []
-            pending.append(.init(source: missing.standardizedFileURL.path, destination: replacement.path, mark: mark))
-            snapshot.pendingMarkRelinks = pending
-        }
-    }
-
-    private func completeMarkRelinks(_ committed: [LibrarySnapshot.MarkRelink]) -> Bool {
-        guard let pending = snapshot.pendingMarkRelinks else { return false }
-        let remaining = pending.filter { move in
-            guard committed.contains(move) else { return true }
-            if workflow.completeRelink(move) { return false }
-            if workflow.recoveryMessage == nil {
-                status = "Could not move the mark to \(URL(fileURLWithPath: move.destination).lastPathComponent). "
-                    + "The original mark was kept."
-            }
-            return true
-        }
-        guard remaining != pending else { return false }
-        snapshot.pendingMarkRelinks = remaining.isEmpty ? nil : remaining
-        return true
+        relinkMark(from: missing, to: replacement)
     }
 }

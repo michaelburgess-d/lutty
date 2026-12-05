@@ -328,7 +328,7 @@ private struct MediaTile: View {
                 Button(selected ? "Deselect" : "Select") { workspace.toggleSelection(url, extends: false) }
                 Divider()
             }
-            MediaMarkMenu(current: mark) { workspace.workflow.mark($0, urls: [url]) }
+            MediaMarkMenu(current: mark) { workspace.markMedia($0, urls: [url]) }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,
                                    targets: selectable ? workspace.editPasteTargets(clicked: url) : [])

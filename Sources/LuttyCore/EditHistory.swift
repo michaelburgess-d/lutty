@@ -108,11 +108,23 @@ public struct EditHistoryChange: Sendable {
     }
 }
 
+public struct EditHistoryMarkChange: Equatable, Sendable {
+    public let media: URL
+    public let before: MediaMark
+    public let after: MediaMark
+
+    public init(media: URL, before: MediaMark, after: MediaMark) {
+        self.media = media
+        self.before = before
+        self.after = after
+    }
+}
+
 public struct EditHistoryEntry: Identifiable, Sendable {
     public let id: UUID
     public let sequence: UInt64
     public let scope: EditScope
-    public let label: String
+    public fileprivate(set) var label: String
     public fileprivate(set) var media: [URL]
     public fileprivate(set) var isApplied: Bool
 }
@@ -129,6 +141,8 @@ public struct EditHistoryApplication: Sendable {
     public let grades: [URL: Grade]
     /// Complete committed moments for each affected clip. An empty value clears its moments.
     public let moments: [URL: ClipMoments]
+    /// Updated marks for items whose patches changed their pick/reject mark.
+    public let marks: [URL: MediaMark]
 }
 
 /// One in-memory journal for global and selective undo. Patches contain only committed edit values.
@@ -152,7 +166,25 @@ public struct EditHistory: Sendable {
         _ changes: [EditHistoryChange], label: String, scope: EditScope, coalescingKey: String? = nil,
         gesture: UInt64? = nil, at time: ContinuousClock.Instant = .now
     ) -> Bool {
-        let patches = changes.compactMap(MediaPatch.init)
+        recordPatches(changes.compactMap(MediaPatch.init), label: label, scope: scope,
+                      coalescingKey: coalescingKey, gesture: gesture, updateLabelOnCoalesce: false, at: time)
+    }
+
+    /// Records a committed single-item or bulk Pick/Reject/Unmarked change. Rapid repeated single-item marks
+    /// sharing the same `coalescingKey` within 650 ms coalesce into one entry whose label reflects the latest mark.
+    @discardableResult
+    public mutating func record(
+        _ changes: [EditHistoryMarkChange], label: String, scope: EditScope = .media,
+        coalescingKey: String? = nil, at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        recordPatches(changes.compactMap(MediaPatch.init), label: label, scope: scope,
+                      coalescingKey: coalescingKey, gesture: nil, updateLabelOnCoalesce: true, at: time)
+    }
+
+    private mutating func recordPatches(
+        _ patches: [MediaPatch], label: String, scope: EditScope, coalescingKey: String?,
+        gesture: UInt64?, updateLabelOnCoalesce: Bool, at time: ContinuousClock.Instant
+    ) -> Bool {
         guard !patches.isEmpty, Set(patches.map(\.media)).count == patches.count else { return false }
 
         if transactions.allSatisfy({ $0.entry.isApplied }), let key = coalescingKey, let last = transactions.last,
@@ -164,6 +196,7 @@ public struct EditHistory: Sendable {
             if !merged.isEmpty {
                 var entry = last.entry
                 entry.media = merged.map(\.media)
+                if updateLabelOnCoalesce { entry.label = label }
                 transactions.append(Transaction(entry: entry, patches: merged, key: key, gesture: gesture, time: time))
             }
             return true
@@ -201,11 +234,22 @@ public struct EditHistory: Sendable {
         perform(direction, scope: scope, through: through, current: current, currentMoments: { _ in nil })
     }
 
-    /// Validate the whole operation before advancing the journal.
-    /// Return an empty `ClipMoments` for a clip with no committed moments, or `nil` when its moments are unavailable.
+    /// Apply an operation using grade and moment access.
     public mutating func perform(
         _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
         current: (URL) -> Grade?, currentMoments: (URL) -> ClipMoments?
+    ) -> EditHistoryApplication? {
+        perform(direction, scope: scope, through: through, current: current,
+                currentMoments: currentMoments, currentMark: { _ in nil })
+    }
+
+    /// Validate the whole operation before advancing the journal.
+    /// Return an empty `ClipMoments` for a clip with no committed moments, `.unmarked` for an unmarked item,
+    /// or `nil` when the state is unavailable.
+    public mutating func perform(
+        _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
+        current: (URL) -> Grade?, currentMoments: (URL) -> ClipMoments?,
+        currentMark: (URL) -> MediaMark?
     ) -> EditHistoryApplication? {
         let candidates = indices(for: direction, scope: scope)
         let selected: [Int]
@@ -219,6 +263,7 @@ public struct EditHistory: Sendable {
 
         var grades: [URL: Grade] = [:]
         var moments: [URL: ClipMoments] = [:]
+        var marks: [URL: MediaMark] = [:]
         // Global undo walks newest first. Conflicting entries must have been undone in that
         // order, so reversing undo order also replays their dependencies first.
         for index in selected {
@@ -235,6 +280,12 @@ public struct EditHistory: Sendable {
                           value == expected else { return nil }
                     moments[patch.media] = direction == .undo ? delta.before : delta.after
                 }
+                if let delta = patch.mark {
+                    let expected = direction == .undo ? delta.after : delta.before
+                    guard let value = marks[patch.media] ?? currentMark(patch.media),
+                          value == expected else { return nil }
+                    marks[patch.media] = direction == .undo ? delta.before : delta.after
+                }
             }
         }
 
@@ -248,7 +299,8 @@ public struct EditHistory: Sendable {
                 transactions[index].undoOrder = nil
             }
         }
-        return EditHistoryApplication(entries: selected.map { transactions[$0].entry }, grades: grades, moments: moments)
+        return EditHistoryApplication(entries: selected.map { transactions[$0].entry },
+                                      grades: grades, moments: moments, marks: marks)
     }
 
     /// Retarget an asset's journal entries after the caller has checked for decision collisions.
@@ -257,7 +309,7 @@ public struct EditHistory: Sendable {
         for index in transactions.indices where transactions[index].entry.media.contains(old) {
             let previous = transactions[index]
             let patches = previous.patches.map { patch in
-                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas, moments: patch.moments) : patch
+                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas, moments: patch.moments, mark: patch.mark) : patch
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
@@ -315,8 +367,17 @@ public struct EditHistory: Sendable {
             default:
                 return nil
             }
-            if !merged.isEmpty || moments != nil {
-                result.append(MediaPatch(media: a.media, deltas: merged, moments: moments))
+            let mark: MarkDelta?
+            switch (a.mark, b.mark) {
+            case (nil, nil):
+                mark = nil
+            case let (first?, second?) where first.after == second.before:
+                mark = first.before == second.after ? nil : MarkDelta(before: first.before, after: second.after)
+            default:
+                return nil
+            }
+            if !merged.isEmpty || moments != nil || mark != nil {
+                result.append(MediaPatch(media: a.media, deltas: merged, moments: moments, mark: mark))
             }
         }
         return result
@@ -352,11 +413,13 @@ private struct MediaPatch: Sendable {
     let media: URL
     let deltas: [FieldDelta]
     let moments: MomentsDelta?
+    let mark: MarkDelta?
 
-    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?) {
+    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil) {
         self.media = media
         self.deltas = deltas
         self.moments = moments
+        self.mark = mark
     }
 
     init?(_ change: EditHistoryChange) {
@@ -371,9 +434,16 @@ private struct MediaPatch: Sendable {
         self.init(media: change.media, deltas: deltas, moments: moments)
     }
 
+    init?(_ change: EditHistoryMarkChange) {
+        guard change.before != change.after else { return nil }
+        self.init(media: change.media, deltas: [], moments: nil,
+                  mark: MarkDelta(before: change.before, after: change.after))
+    }
+
     func conflicts(with other: Self) -> Bool {
         guard media == other.media else { return false }
         if moments != nil, other.moments != nil { return true }
+        if mark != nil, other.mark != nil { return true }
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
@@ -392,6 +462,11 @@ private struct MediaPatch: Sendable {
         }
         return true
     }
+}
+
+private struct MarkDelta: Sendable, Equatable {
+    let before: MediaMark
+    let after: MediaMark
 }
 
 private struct MomentsDelta: Sendable {

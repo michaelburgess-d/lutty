@@ -24,7 +24,10 @@ extension Workspace {
 
     /// Marks the selection on Batch; elsewhere the selection when the current file is in it, or the current file.
     func markCurrent(_ mark: MediaMark) {
-        workflow.mark(mark, urls: page == .batch ? batchSelection : selectedTargets)
+        let targets = page == .batch ? batchSelection : selectedTargets
+        guard !targets.isEmpty else { return }
+        markMedia(mark, urls: targets)
+        afterMarkingCurrent(mark, targets: targets)
     }
 
     func saveCurrentFrame() {

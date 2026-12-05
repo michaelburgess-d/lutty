@@ -360,6 +360,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nextMedia: [.init("right"), .init("down")]
         case .extendPreviousMedia: [.init("left", .shift), .init("up", .shift)]
         case .extendNextMedia: [.init("right", .shift), .init("down", .shift)]
+        case .markPick: [.init("p")]
+        case .markReject: [.init("x")]
+        case .clearMark: [.init("u")]
         case .playPause: [.init("space")]
         case .stop: [.init("k")]
         case .previousFrame: [.init(",")]
@@ -460,7 +463,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious, .commandPalette,
                        .addMoment, .previousMoment, .nextMoment, .dismissMoment, .enhance,
                        .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush, .freezeFrame, .detectShots,
-                       .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes]
+                       .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .toggleTimelineLanes,
+                       .markPick, .markReject, .clearMark]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

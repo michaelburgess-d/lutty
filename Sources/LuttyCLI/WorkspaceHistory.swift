@@ -30,7 +30,7 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, moments
+        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, moments, mark
 
         var scope: EditScope {
             switch self {
@@ -39,6 +39,7 @@ struct WorkspaceHistory: Codable {
             case .text: .text
             case .audio: .audio
             case .timeline, .moments: .timeline
+            case .mark: .media
             }
         }
 
@@ -60,6 +61,7 @@ struct WorkspaceHistory: Codable {
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades
             case "media moments add", "media moments set", "media moments remove": self = .moments
+            case "media mark": self = .mark
             default: return nil
             }
         }
@@ -76,6 +78,7 @@ struct WorkspaceHistory: Codable {
             case .timeline: .timeline(decision.timeline)
             case .shotGrades: .shotGrades(decision.shotGrades)
             case .moments: .moments(state.moments(for: file))
+            case .mark: .mark(state.mark(for: file))
             }
         }
     }
@@ -90,6 +93,7 @@ struct WorkspaceHistory: Codable {
         case timeline(TimelineEdits?)
         case shotGrades(ShotGrades?)
         case moments(ClipMoments)
+        case mark(MediaMark)
 
         func apply(to state: inout WorkspaceState, file: String, removeIfDefault: Bool,
                    companionShotGrades: ShotGrades?? = nil) {
@@ -107,6 +111,9 @@ struct WorkspaceHistory: Codable {
             case .shotGrades(let shotGrades): decision.shotGrades = shotGrades
             case .moments(let moments):
                 state.setMoments(moments, for: file)
+                return
+            case .mark(let mark):
+                state.setMark(mark, files: [file])
                 return
             }
             if removeIfDefault, decision == AdditionalCommands.defaultDecision(file, state: state) {
@@ -172,7 +179,7 @@ struct WorkspaceHistory: Codable {
         guard let field = Field(command: command) else {
             // A change outside this journal can invalidate the assumptions of a pending redo.
             if after.history?.undone.isEmpty == false,
-               before.decisions != after.decisions || before.momentsByFile != after.momentsByFile {
+               before.decisions != after.decisions || before.momentsByFile != after.momentsByFile || before.marks != after.marks {
                 after.history?.undone.removeAll()
             }
             return
@@ -181,6 +188,10 @@ struct WorkspaceHistory: Codable {
         if field == .moments {
             if let before = before.momentsByFile { files.formUnion(before.keys) }
             if let after = after.momentsByFile { files.formUnion(after.keys) }
+        }
+        if field == .mark {
+            if let before = before.marks { files.formUnion(before.keys) }
+            if let after = after.marks { files.formUnion(after.keys) }
         }
         let patches = files.sorted().compactMap { file -> Patch? in
             let old = field.value(for: file, in: before)
