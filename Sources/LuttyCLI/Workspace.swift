@@ -129,10 +129,12 @@ struct WorkspaceState: Codable {
     var transport = Transport()
     var jobs: [Job] = []
     var pausedExportVolumes: Set<String>?
+    var lastExport: QuickExportConfiguration?
 
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
+        case lastExport
     }
 
     struct Filter: Codable {

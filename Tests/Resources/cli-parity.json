@@ -989,12 +989,14 @@
       "kind": "shortcutAction",
       "id": "quickExport",
       "where": "Sources/LuttyCore/Shortcuts.swift:115",
-      "cli": [],
-      "status": "none",
+      "cli": [
+        "export quick"
+      ],
+      "status": "covered",
       "history": "n/a",
-      "missing": "No export quick command and no persisted lastExport configuration in CLI WorkspaceState.",
-      "decision": "add",
-      "reason": "Proposal: add export quick [--scope SCOPE] [--dry-run] [--enqueue] backed by persisted QuickExportConfiguration on WorkspaceState."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -5135,7 +5137,7 @@
     {
       "id": "picture variant",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "picture geometry",
@@ -5309,6 +5311,11 @@
     },
     {
       "id": "export run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export quick",
       "inCapabilities": true,
       "inCLIdoc": true
     },

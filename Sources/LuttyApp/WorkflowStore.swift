@@ -3,20 +3,6 @@ import Foundation
 import LuttyCore
 import Observation
 
-struct QuickExportConfiguration: Codable {
-    var preset: String
-    var aspect: String
-    var location: Bool
-    var settings: [String: String]
-    var destination: URL?
-    var stillSettings: [String: String]? = nil
-    var videoSettings: [String: String]? = nil
-
-    func settings(for source: URL) -> [String: String] {
-        (GradeEngine.isVideo(source) ? videoSettings : stillSettings) ?? settings
-    }
-}
-
 @MainActor @Observable
 final class WorkflowStore {
     private struct Saved: Codable {

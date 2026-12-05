@@ -282,7 +282,7 @@ struct WorkspaceOperation {
         case "transport status", "transport seek", "transport scrub", "transport step",
              "transport speed", "transport play", "transport pause":
             return try await transport()
-        case "export plan", "export run", "export batch", "export queue", "automation run":
+        case "export plan", "export run", "export quick", "export batch", "export queue", "automation run":
             return try await export()
         case "export cancel":
             return (try json(ExportQueue.cancel(args[0], state: &state)), state)

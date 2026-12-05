@@ -225,6 +225,8 @@ struct Command {
               0...1, values: ["preset", "scope", "aspect", "location", "settings"]),
         .init("export run [DIRECTORY] [--preset ID] [--scope SCOPE] [--aspect keep|set] [--location include|omit] [--settings JSON] [--enqueue]",
               0...1, values: ["preset", "scope", "aspect", "location", "settings"], flags: ["enqueue"]),
+        .init("export quick [--scope SCOPE] [--dry-run | --enqueue]",
+              values: ["scope"], flags: ["dry-run", "enqueue"]),
         .init("export batch [DIRECTORY] [--preset ID] [--scope SCOPE | --files-from PATH] [--recipe JSON | --recipe-file PATH | --workflow-file PATH | --workflow NAME_OR_ID] [--library PATH] [--groups LIST] [--settings JSON | --settings-file PATH] [--aspect keep|set] [--location include|omit] [--dry-run | --enqueue]",
               0...1, values: ["preset", "scope", "files-from", "recipe", "recipe-file", "workflow-file", "workflow", "library", "groups",
                             "settings", "settings-file", "aspect", "location"],

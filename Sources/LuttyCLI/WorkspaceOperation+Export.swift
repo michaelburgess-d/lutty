@@ -83,11 +83,53 @@ extension WorkspaceOperation {
     mutating func export() async throws -> (Any, WorkspaceState?) {
         if id == "export queue" { return (try json(state.jobs), nil) }
         let automationRun = id == "automation run"
+        let quickExport = id == "export quick"
         let batch = id == "export batch" || automationRun
-        let preset = try Preset.named(command["preset"] ?? (batch ? "custom" : nil))
         let planning = id == "export plan" || command["dry-run"] != nil
         guard !planning || command["enqueue"] == nil else {
             throw CLIError.usage("Choose either --dry-run or --enqueue.")
+        }
+        let quickConfiguration: QuickExportConfiguration?
+        let preset: Preset
+        let aspect: String
+        let location: String
+        let settings: [String: Any]
+        let chosenDirectory: URL?
+        let stringSettings: [String: String]
+        if quickExport {
+            guard let savedExport = state.lastExport else {
+                throw CLIError.failed("E_EXPORT", "No previous export is saved in this workspace. Run export run first.")
+            }
+            do {
+                preset = try Preset.named(savedExport.preset)
+            } catch {
+                throw CLIError.failed("E_EXPORT", "The saved quick export preset \(savedExport.preset) is unavailable.")
+            }
+            guard ["keep", "set"].contains(savedExport.aspect) else {
+                throw CLIError.failed("E_EXPORT", "The saved quick export aspect \(savedExport.aspect) is invalid.")
+            }
+            if let destination = savedExport.destination {
+                var isDirectory: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory)
+                guard exists, isDirectory.boolValue, FileManager.default.isWritableFile(atPath: destination.path) else {
+                    throw CLIError.failed("E_EXPORT", "The saved export destination is not writable: \(destination.path).")
+                }
+            }
+            quickConfiguration = savedExport
+            aspect = savedExport.aspect
+            location = savedExport.location ? "include" : "omit"
+            settings = savedExport.settings
+            chosenDirectory = savedExport.destination
+            stringSettings = savedExport.settings
+        } else {
+            quickConfiguration = nil
+            preset = try Preset.named(command["preset"] ?? (batch ? "custom" : nil))
+            aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+            location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+            settings = try exportSettings()
+            let directoryArgument = automationRun ? args.dropFirst().first : args.first
+            chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+            stringSettings = settings.mapValues { String(describing: $0) }
         }
         let files = try manifestFiles ??
             state.scope(command["scope"] ?? (batch ? "selection" : "current"))
@@ -113,12 +155,6 @@ extension WorkspaceOperation {
         }
         let recipeInput = try BatchInput.jsonOption(command, name: "recipe")
         let recipe = try recipeInput.map { try EditRecipe($0, groups: command["groups"], state: state) }
-        let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
-        let location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
-        let settings = try exportSettings()
-        let directoryArgument = automationRun ? args.dropFirst().first : args.first
-        let chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
-        let stringSettings = settings.mapValues { String(describing: $0) }
         var names = ExportNames(jobs: state.jobs)
         let library = state.styleURLs
         let automation = try (saved ?? portable).map { reference in
@@ -130,6 +166,7 @@ extension WorkspaceOperation {
             let input: URL
             let destination: URL
             let formats: [String]
+            let settings: [String: String]
             var decision: Decision
         }
         let libraryPaths = library.map(\.path)
@@ -151,9 +188,23 @@ extension WorkspaceOperation {
             }
             let destination = chosenDirectory ?? input.deletingLastPathComponent()
                 .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
+            if quickConfiguration != nil, chosenDirectory == nil {
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory) {
+                    guard isDirectory.boolValue, FileManager.default.isWritableFile(atPath: destination.path) else {
+                        throw CLIError.failed("E_EXPORT", "The export destination is not writable: \(destination.path).")
+                    }
+                } else {
+                    let parent = destination.deletingLastPathComponent()
+                    guard FileManager.default.isWritableFile(atPath: parent.path) else {
+                        throw CLIError.failed("E_EXPORT", "The export destination is not writable: \(destination.path).")
+                    }
+                }
+            }
+            let itemSettings = quickConfiguration?.settings(for: input) ?? stringSettings
             let original = state.decision(file)
             let formats = preset.id == "prototype" ? (GradeEngine.isVideo(input) ? preset.video : preset.still)
-                : try ProductionExport.outputExtensions(source: input, preset: preset.id, settings: stringSettings)
+                : try ProductionExport.outputExtensions(source: input, preset: preset.id, settings: itemSettings)
             guard !formats.isEmpty else {
                 skipped.append(file)
                 if automation != nil {
@@ -182,6 +233,7 @@ extension WorkspaceOperation {
                 input: input,
                 destination: destination,
                 formats: formats,
+                settings: itemSettings,
                 decision: decision
             ))
         }
@@ -221,7 +273,7 @@ extension WorkspaceOperation {
                 let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
                 jobs.append(.init(file: item.file, output: output.path, status: "waiting",
                                   recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
-                                                       settings: stringSettings, decision: item.decision, library: libraryPaths)))
+                                                       settings: item.settings, decision: item.decision, library: libraryPaths)))
             }
         }
         if planning {
@@ -230,9 +282,10 @@ extension WorkspaceOperation {
                 for job in jobs {
                     do {
                         let decision = job.recipe?.decision ?? state.decision(job.file)
+                        let jobSettings = job.recipe?.settings ?? stringSettings
                         let plan = try await ProductionExport.plan(source: URL(fileURLWithPath: job.file),
                             grade: decision.grade(library: library), destination: URL(fileURLWithPath: job.output),
-                            preset: preset.id, aspect: aspect, settings: stringSettings)
+                            preset: preset.id, aspect: aspect, settings: jobSettings)
                         details.append(["output": job.output, "plan": try json(plan)])
                     } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
                 }
@@ -251,10 +304,21 @@ extension WorkspaceOperation {
             return (result, nil)
         }
         if preset.id == "prototype" && location != "omit" { throw CLIError.pending("export.metadata.location") }
-        if preset.id == "prototype" && !settings.isEmpty { throw CLIError.pending("export.settings") }
+        if preset.id == "prototype" && (!settings.isEmpty || jobs.contains { $0.recipe?.settings.isEmpty == false }) {
+            throw CLIError.pending("export.settings")
+        }
         let folders = Set(jobs.map { URL(fileURLWithPath: $0.output).deletingLastPathComponent() })
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         state.jobs += jobs
+        if !batch && !quickExport && !jobs.isEmpty {
+            state.lastExport = QuickExportConfiguration(
+                preset: preset.id,
+                aspect: aspect,
+                location: location == "include",
+                settings: stringSettings,
+                destination: chosenDirectory
+            )
+        }
         var result: [String: Any] = ["jobs": try json(jobs), "failures": 0, "skipped": skipped]
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)

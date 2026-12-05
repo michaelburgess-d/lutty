@@ -2341,11 +2341,184 @@ def audio_match(cli, root):
     assert not still_out.exists()
 
 
+def cli_parity(cli, root):
+    inventory = cli.call("capabilities", without_workspace=True)
+    raw_commands = inventory.get("commands")
+    assert isinstance(raw_commands, list) and raw_commands, inventory
+    cap_list = [entry["command"] for entry in raw_commands]
+    assert all(isinstance(cid, str) and cid for cid in cap_list), raw_commands
+    assert len(cap_list) == len(set(cap_list)), "duplicate command ids in capabilities"
+    cap_ids = set(cap_list)
+
+    parity = json.loads((ROOT / "Tests/Resources/cli-parity.json").read_text())
+    json_commands = parity["commands"]
+    json_ids = {entry["id"] for entry in json_commands}
+
+    doc_text = (ROOT / "CLI.md").read_text()
+    # Exclude the Parity inventory gap table so planned-command mentions do not count as command docs.
+    doc_body = re.sub(r"(?ms)^## Parity inventory\b.*?(?=^## |\Z)", "", doc_text)
+    expanded = set()
+    for match in re.finditer(r"`([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)\s+([a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)+)`", doc_body):
+        prefix = match.group(1)
+        for verb in match.group(2).split("/"):
+            expanded.add(f"{prefix} {verb}")
+    list_re = re.compile(
+        r"`([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*)?)\s+([a-z][a-z0-9-]*)(?:\s+[^`]*)?`"
+        r"((?:(?:\s*,\s*|\s+and\s+)`[a-z][a-z0-9-]*(?:\s+[^`]*)?`)+)"
+    )
+    for match in list_re.finditer(doc_body):
+        prefix = match.group(1)
+        expanded.add(f"{prefix} {match.group(2)}")
+        for verb in re.findall(r"`([a-z][a-z0-9-]*)(?:\s+[^`]*)?`", match.group(3)):
+            expanded.add(f"{prefix} {verb}")
+
+    def in_cli_doc(cmd_id):
+        if cmd_id in expanded:
+            return True
+        if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(cmd_id) + r"(?![A-Za-z0-9_-])", doc_body):
+            return True
+        parts = cmd_id.split()
+        prefix = " ".join(parts[:-1])
+        verb = parts[-1]
+        for match in re.finditer(r"(?<![A-Za-z0-9_-])" + re.escape(prefix) + r"\s+([a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)+)", doc_body):
+            if verb in match.group(1).split("/"):
+                return True
+        return False
+
+    in_cap_not_json = sorted(cap_ids - json_ids)
+    in_json_not_cap = sorted(json_ids - cap_ids)
+    json_cap_mismatch = sorted(entry["id"] for entry in json_commands if entry["inCapabilities"] != (entry["id"] in cap_ids))
+    in_cap_not_doc = sorted(cid for cid in cap_ids if not in_cli_doc(cid))
+    json_doc_mismatch = sorted(entry["id"] for entry in json_commands if entry["inCLIdoc"] != in_cli_doc(entry["id"]))
+
+    strict = os.environ.get("LUTTY_PARITY_STRICT") == "1"
+    print(
+        f"cli_parity ({'strict' if strict else 'report-only'}; capabilities={len(cap_ids)}, json={len(json_ids)}):\n"
+        f"  inCapabilitiesNotInJSON ({len(in_cap_not_json)}): {in_cap_not_json}\n"
+        f"  inJSONNotInCapabilities ({len(in_json_not_cap)}): {in_json_not_cap}\n"
+        f"  jsonInCapabilitiesMismatch ({len(json_cap_mismatch)}): {json_cap_mismatch}\n"
+        f"  inCapabilitiesNotInCLIdoc ({len(in_cap_not_doc)}): {in_cap_not_doc}\n"
+        f"  jsonInCLIdocMismatch ({len(json_doc_mismatch)}): {json_doc_mismatch}",
+        flush=True,
+    )
+    if strict:
+        assert not in_cap_not_json, f"capabilities missing from cli-parity.json: {in_cap_not_json}"
+        assert not in_json_not_cap, f"cli-parity.json commands missing from capabilities: {in_json_not_cap}"
+        assert not json_cap_mismatch, f"cli-parity.json inCapabilities mismatch: {json_cap_mismatch}"
+        assert not in_cap_not_doc, f"capabilities commands missing from CLI.md: {in_cap_not_doc}"
+        assert not json_doc_mismatch, f"cli-parity.json inCLIdoc mismatch: {json_doc_mismatch}"
+
+
+def export_quick(cli, root):
+    import zlib
+
+    def write_solid_png(path, width, height, rgb):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    first = root / "first.png"
+    second = root / "second.png"
+    write_solid_png(first, 120, 80, (40, 120, 200))
+    write_solid_png(second, 160, 80, (200, 110, 40))
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", first, second)
+    cli.call("media", "select", first)
+
+    # Fresh workspace JSON has no lastExport and fails cleanly with E_EXPORT.
+    initial_payload = json.loads(cli.workspace.read_text())
+    assert "lastExport" not in initial_payload["state"], initial_payload["state"]
+    cli.call("export", "quick", expected=("E_EXPORT", 1))
+
+    lock_file = Path(str(cli.workspace) + ".lock")
+    if lock_file.exists():
+        lock_file.unlink()
+    cli.call("export", "quick", "--dry-run", expected=("E_EXPORT", 1))
+    assert not lock_file.exists(), "dry-run should not acquire the workspace lock"
+
+    # Run a custom preset export with explicit dimensions/format and destination.
+    custom_dir = root / "quick-custom"
+    run_result = cli.call(
+        "export", "run", custom_dir,
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":64}',
+    )
+    assert run_result["failures"] == 0 and len(run_result["jobs"]) == 1, run_result
+    first_out = Path(run_result["jobs"][0]["output"])
+    assert first_out.parent == custom_dir.resolve() and first_out.suffix == ".png", first_out
+    first_info = probe(first_out)
+    assert first_info["width"] == 64 and first_info["height"] == 43, first_info
+
+    saved_before_quick = json.loads(cli.workspace.read_text())["state"]["lastExport"]
+    assert saved_before_quick["preset"] == "custom", saved_before_quick
+    assert saved_before_quick["settings"]["format"] == "png", saved_before_quick
+    assert saved_before_quick["settings"]["longEdge"] == "64", saved_before_quick
+
+    # Switch to the second item and verify --dry-run writes nothing and takes no lock.
+    cli.call("media", "select", second)
+    if lock_file.exists():
+        lock_file.unlink()
+    before_dry = digest(cli.workspace)
+    dry = cli.call("export", "quick", "--dry-run")
+    assert not lock_file.exists(), "export quick --dry-run must be lock-free"
+    assert digest(cli.workspace) == before_dry, "export quick --dry-run must not modify workspace"
+    assert dry["preset"]["id"] == "custom", dry
+    assert len(dry["jobs"]) == 1 and dry["jobs"][0]["file"] == str(second.resolve()), dry
+    planned_out = Path(dry["jobs"][0]["output"])
+    assert planned_out.parent == custom_dir.resolve() and planned_out.suffix == ".png", planned_out
+    assert not planned_out.exists(), "export quick --dry-run must not write outputs"
+
+    # Run export quick on second.png and verify same preset/dimensions rule without overwriting lastExport.
+    quick_result = cli.call("export", "quick")
+    assert quick_result["failures"] == 0 and len(quick_result["jobs"]) == 1, quick_result
+    second_out = Path(quick_result["jobs"][0]["output"])
+    assert second_out.parent == custom_dir.resolve() and second_out.suffix == ".png", second_out
+    second_info = probe(second_out)
+    assert second_info["width"] == 64 and second_info["height"] == 32, second_info
+    saved_after_quick = json.loads(cli.workspace.read_text())["state"]["lastExport"]
+    assert saved_after_quick == saved_before_quick, (saved_after_quick, saved_before_quick)
+
+    # Verify a named social preset (instagram-feed) with --aspect set carries across items.
+    social_dir = root / "quick-social"
+    cli.call("media", "select", first)
+    social_run = cli.call("export", "run", social_dir, "--preset", "instagram-feed", "--aspect", "set")
+    assert social_run["failures"] == 0 and len(social_run["jobs"]) == 1, social_run
+    social_first = probe(Path(social_run["jobs"][0]["output"]))
+    assert social_first["width"] == 1080 and social_first["height"] == 1350, social_first
+
+    cli.call("media", "select", second)
+    social_quick = cli.call("export", "quick")
+    assert social_quick["failures"] == 0 and len(social_quick["jobs"]) == 1, social_quick
+    social_second_path = Path(social_quick["jobs"][0]["output"])
+    assert social_second_path.parent == social_dir.resolve() and "__instagram-feed" in social_second_path.stem
+    social_second = probe(social_second_path)
+    assert social_second["width"] == 1080 and social_second["height"] == 1350, social_second
+
+    # Unwritable destination must fail with E_EXPORT on both normal and --dry-run calls.
+    os.chmod(social_dir, 0o555)
+    try:
+        cli.call("export", "quick", expected=("E_EXPORT", 1))
+        cli.call("export", "quick", "--dry-run", expected=("E_EXPORT", 1))
+    finally:
+        os.chmod(social_dir, 0o755)
+
+    # Old workspace JSON without the lastExport key still loads cleanly.
+    stripped = json.loads(cli.workspace.read_text())
+    del stripped["state"]["lastExport"]
+    cli.workspace.write_text(json.dumps(stripped))
+    status = cli.call("workspace", "status")
+    assert "lastExport" not in status, status
+    cli.call("export", "quick", expected=("E_EXPORT", 1))
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
-             personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places]
+             personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places, cli_parity, export_quick]
 
 
 def main():

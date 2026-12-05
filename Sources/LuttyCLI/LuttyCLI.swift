@@ -239,7 +239,7 @@ struct LuttyCLI {
             id == "media moments list" || id == "picture retouch list" ||
             id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "history list" ||
             id == "audio profile" ||
-            (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match"].contains(id) && command["dry-run"] != nil) {
+            (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick"].contains(id) && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot).run().0
         }
@@ -278,7 +278,7 @@ struct LuttyCLI {
             result = output
         }
         if id == "export retry" { try ExportQueue.kick(path) }
-        if id == "export run" || batchExport, command["dry-run"] == nil, let response = result as? [String: Any],
+        if id == "export run" || id == "export quick" || batchExport, command["dry-run"] == nil, let response = result as? [String: Any],
            let ids = (response["jobs"] as? [[String: Any]])?.compactMap({ $0["id"] as? String }), !ids.isEmpty {
             try ExportQueue.kick(path)
             if command["enqueue"] == nil {
