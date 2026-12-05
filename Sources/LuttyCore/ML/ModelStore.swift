@@ -248,27 +248,8 @@ package actor ModelStore {
     }
 
     package static func defaultAvailableDiskSpace(at directory: URL) throws -> Int64 {
-        var candidate = directory.resolvingSymlinksInPath()
-        let fm = FileManager.default
-        while !fm.fileExists(atPath: candidate.path) {
-            let parent = candidate.deletingLastPathComponent()
-            if parent == candidate { break }
-            candidate = parent
-        }
-        let values = try candidate.resourceValues(forKeys: [
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey,
-        ])
-        let important = values.volumeAvailableCapacityForImportantUsage
-        let standard = values.volumeAvailableCapacity.map(Int64.init)
-        if let important, important > 0 {
-            return important
-        }
-        if let standard {
-            return standard
-        }
-        if let important {
-            return important
+        if let available = VolumeSpace.availableBytes(for: directory) {
+            return available
         }
         throw ModelStoreError.ioFailed("Could not determine available disk space for \(Self.redactedPath(directory)).")
     }
@@ -1550,21 +1531,7 @@ package actor ModelStore {
     }
 
     package nonisolated static func redactedPath(_ url: URL) -> String {
-        let standardized = url.standardizedFileURL
-        let components = standardized.pathComponents.filter { $0 != "/" }
-        guard let name = components.last, !name.isEmpty else { return "<path>" }
-        if components.count >= 2 {
-            let parent = components[components.count - 2]
-            let nameIsUsersHome = components.count == 2 && components[0] == "Users"
-            if nameIsUsersHome {
-                return "~"
-            }
-            let parentIsUsersHome = components.count == 3 && components[0] == "Users"
-            if !parentIsUsersHome, !parent.isEmpty, parent != "." {
-                return "\(parent)/\(name)"
-            }
-        }
-        return name
+        LuttyLog.redactedPath(url)
     }
 
     private nonisolated static func ensureDirectoryOrMissingIsNotSymlink(at url: URL, label: String) throws {

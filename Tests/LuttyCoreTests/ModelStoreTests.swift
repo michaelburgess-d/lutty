@@ -1571,14 +1571,49 @@ struct ModelStoreTests {
         #expect(!partialDesc.contains(fixture.root.path))
         #expect(!partialDesc.contains(FileManager.default.temporaryDirectory.path))
         #expect(!partialDesc.contains(FileManager.default.homeDirectoryForCurrentUser.path))
-        #expect(partialDesc.contains(".downloads/tiny-model-1.0-test-TinyNet-0.partial"))
+        #expect(!partialDesc.contains("/Users/"))
+        #expect(partialDesc.contains(LuttyLog.redactedPath(symlinkPartial)))
+        #expect(partialDesc.contains("tiny-model-1.0-test-TinyNet-0.partial#"))
 
-        let redactedHome = ModelStore.redactedPath(URL(fileURLWithPath: "/Users/alice/Library/Application Support/Lutty/Models/.downloads/x.partial"))
+        let homeFileURL = URL(fileURLWithPath: "/Users/alice/Library/Application Support/Lutty/Models/.downloads/x.partial")
+        let redactedHome = ModelStore.redactedPath(homeFileURL)
+        #expect(redactedHome == LuttyLog.redactedPath(homeFileURL))
         #expect(!redactedHome.contains("/Users/alice"))
-        #expect(redactedHome == ".downloads/x.partial")
+        #expect(!redactedHome.contains("alice"))
+        #expect(redactedHome.hasPrefix("~/…/x.partial#"))
 
-        let redactedDirectHomeChild = ModelStore.redactedPath(URL(fileURLWithPath: "/Users/alice/Models"))
+        let directHomeChildURL = URL(fileURLWithPath: "/Users/alice/Models")
+        let redactedDirectHomeChild = ModelStore.redactedPath(directHomeChildURL)
+        #expect(redactedDirectHomeChild == LuttyLog.redactedPath(directHomeChildURL))
+        #expect(!redactedDirectHomeChild.contains("/Users/alice"))
         #expect(!redactedDirectHomeChild.contains("alice"))
-        #expect(redactedDirectHomeChild == "Models")
+        #expect(redactedDirectHomeChild.hasPrefix("~/…/Models#"))
+
+        let externalURL = URL(fileURLWithPath: "/Volumes/ExternalDrive/Models/x.partial")
+        let redactedExternal = ModelStore.redactedPath(externalURL)
+        #expect(redactedExternal == LuttyLog.redactedPath(externalURL))
+        #expect(!redactedExternal.contains("ExternalDrive"))
+        #expect(redactedExternal.hasPrefix("x.partial#"))
+    }
+
+    @Test func defaultAvailableDiskSpaceRejectsUnmountedVolumePath() throws {
+        let missingVolume = "LuttyUnmountedVolume-\(UUID().uuidString)"
+        let unmounted = URL(fileURLWithPath: "/Volumes/\(missingVolume)/Models", isDirectory: true)
+
+        let error = #expect(throws: ModelStoreError.self) {
+            _ = try ModelStore.defaultAvailableDiskSpace(at: unmounted)
+        }
+        guard case .ioFailed(let message) = error else {
+            Issue.record("Expected ioFailed for unmounted volume path, got \(String(describing: error))")
+            return
+        }
+        let description = try #require(error?.localizedDescription)
+        #expect(description == message)
+        #expect(!description.contains("/Users/"))
+        #expect(!description.contains(FileManager.default.homeDirectoryForCurrentUser.path))
+        #expect(!description.contains("/Volumes/"))
+        #expect(!description.contains(missingVolume))
+        #expect(description.contains(LuttyLog.redactedPath(unmounted)))
+        #expect(description.contains("Models#"))
     }
 }

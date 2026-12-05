@@ -4,10 +4,33 @@ import SwiftUI
 
 /// Transient smart-mask analysis and preview overlay state. Kept off `Workspace` so status and overlay updates
 /// redraw only the mask controls and the viewer, without invalidating the whole workspace.
+/// Ready/empty states are never cached here; they are derived from `StyleLayerDecision` + `grade.smartMattes`.
 @MainActor
 final class SmartMaskSession: ObservableObject {
-    @Published var status: [UUID: SmartMaskStatus] = [:]
-    @Published var pending: [UUID: StyleMaskChoice] = [:]
+    /// Snapshot of a layer's mask mode and smart-mask identity, used to scope transient states so
+    /// Undo/Redo or mask transitions never display a status from a different mask state.
+    struct LayerTag: Equatable {
+        let mask: StyleMaskMode
+        let identity: SmartMaskConfig.Identity?
+
+        init(layer: StyleLayerDecision) {
+            self.mask = layer.mask
+            self.identity = layer.mask == .smart ? layer.smartMask?.identity : nil
+        }
+    }
+
+    enum TransientStatus: Equatable {
+        case analysing(kind: SmartMaskKind, tag: LayerTag)
+        case failed(reason: String, tag: LayerTag)
+    }
+
+    struct PendingChoice: Equatable {
+        let choice: StyleMaskChoice
+        let tag: LayerTag
+    }
+
+    @Published var status: [UUID: TransientStatus] = [:]
+    @Published var pending: [UUID: PendingChoice] = [:]
     @Published var overlay: MaskOverlayMode = .off
 
     var task: Task<Void, Never>?
@@ -17,7 +40,7 @@ final class SmartMaskSession: ObservableObject {
     func cancelRequest() {
         task?.cancel()
         task = nil
-        for id in pending.keys {
+        for id in Array(status.keys) {
             if case .analysing = status[id] {
                 status[id] = nil
             }
@@ -94,7 +117,7 @@ extension Workspace {
         SmartMaskRowContext(
             session: smartMaskSession,
             status: { [weak self] id in self?.smartMaskStatus(for: id) },
-            pending: { [weak self] id in self?.smartMaskSession.pending[id] },
+            pending: { [weak self] id in self?.smartMaskPending(for: id) },
             choose: { [weak self] id, choice in self?.setStyleLayerMaskChoice(id, to: choice) },
             setInverted: { [weak self] id, inverted in self?.setStyleLayerMaskInverted(id, inverted) },
             setInstances: { [weak self] id, instances in self?.setSmartMaskInstances(id, instances) },
@@ -139,10 +162,10 @@ extension Workspace {
     /// `grade.smartMattes` (which is not on `grade`'s history/Automation list) and requests a viewer redraw.
     func refreshSmartMattes() async {
         guard let asset = selection else { return }
+        pruneStaleSmartMaskFailures()
         let key = smartMaskTaskKey
         guard !key.identities.isEmpty else { return }
         let snapshot = grade
-        let video = isVideo
         let task = Task.detached(priority: .userInitiated) {
             try await SmartMaskResolver.live.resolve(snapshot, source: asset)
         }
@@ -167,10 +190,12 @@ extension Workspace {
                     updated.insert(matte, for: config.identity)
                     changed = true
                 }
-                if smartMaskSession.pending[layer.id] == nil {
-                    smartMaskSession.status[layer.id] = status(for: config, matte: matte, isVideo: video)
+                if smartMaskSession.pending[layer.id] == nil,
+                   case .failed = smartMaskSession.status[layer.id] {
+                    smartMaskSession.status[layer.id] = nil
                 }
             }
+            pruneStaleSmartMaskFailures()
             if changed {
                 grade.smartMattes = updated
                 viewerRedraw.send()
@@ -182,7 +207,7 @@ extension Workspace {
                 guard let config = layer.smartMask, config.kind.isSupported,
                       grade.smartMattes.matte(for: config) == nil,
                       smartMaskSession.pending[layer.id] == nil else { continue }
-                smartMaskSession.status[layer.id] = .failed(reason)
+                smartMaskSession.status[layer.id] = .failed(reason: reason, tag: .init(layer: layer))
             }
         }
     }
@@ -196,6 +221,9 @@ extension Workspace {
         if current.maskChoice == choice {
             if smartMaskSession.pending[id] != nil {
                 smartMaskSession.cancelRequest()
+            }
+            if case .failed = smartMaskSession.status[id] {
+                smartMaskSession.status[id] = nil
             }
             return
         }
@@ -330,22 +358,46 @@ extension Workspace {
         )
     }
 
-    private func smartMaskStatus(for id: UUID) -> SmartMaskStatus? {
-        if let active = smartMaskSession.status[id] {
-            if case .ready(let count, let coverage, let video, let sourceTime, _) = active {
-                return .ready(
-                    instanceCount: count,
-                    coverage: coverage,
-                    isVideo: video,
-                    sourceTime: sourceTime,
-                    frameRemoved: isSmartMaskFrameRemoved(sourceTime: sourceTime)
-                )
+    private func pruneStaleSmartMaskFailures() {
+        for (id, entry) in smartMaskSession.status {
+            guard case .failed(_, let failureTag) = entry else { continue }
+            guard let layer = displayedStyleLayer(withID: id),
+                  SmartMaskSession.LayerTag(layer: layer) == failureTag else {
+                smartMaskSession.status[id] = nil
+                continue
             }
-            return active
         }
-        guard let layer = displayedStyleLayer(withID: id),
-              layer.mask == .smart,
-              let config = layer.smartMask else { return nil }
+    }
+
+    private func smartMaskPending(for id: UUID) -> StyleMaskChoice? {
+        guard let pending = smartMaskSession.pending[id],
+              let layer = displayedStyleLayer(withID: id),
+              pending.tag == SmartMaskSession.LayerTag(layer: layer) else {
+            return nil
+        }
+        return pending.choice
+    }
+
+    private func smartMaskStatus(for id: UUID) -> SmartMaskStatus? {
+        guard let layer = displayedStyleLayer(withID: id) else { return nil }
+        let tag = SmartMaskSession.LayerTag(layer: layer)
+
+        if let transient = smartMaskSession.status[id] {
+            switch transient {
+            case .analysing(let kind, let analysingTag):
+                if let pending = smartMaskSession.pending[id],
+                   pending.tag == tag,
+                   analysingTag == tag {
+                    return .analysing(kind: kind)
+                }
+            case .failed(let reason, let failureTag):
+                if failureTag == tag {
+                    return .failed(reason)
+                }
+            }
+        }
+
+        guard layer.mask == .smart, let config = layer.smartMask else { return nil }
         if let matte = grade.smartMattes.matte(for: config) {
             return status(for: config, matte: matte, isVideo: isVideo)
         }
@@ -388,9 +440,10 @@ extension Workspace {
         asset: URL,
         label: String
     ) {
+        let tag = SmartMaskSession.LayerTag(layer: expectedLayer)
         smartMaskSession.cancelRequest()
-        smartMaskSession.pending[layerID] = choice
-        smartMaskSession.status[layerID] = .analysing(kind: config.kind)
+        smartMaskSession.pending[layerID] = .init(choice: choice, tag: tag)
+        smartMaskSession.status[layerID] = .analysing(kind: config.kind, tag: tag)
 
         let gradeSnapshot = grade
         let video = isVideo
@@ -427,7 +480,7 @@ extension Workspace {
                     return
                 }
                 let reason = error.localizedDescription
-                self.smartMaskSession.status[layerID] = .failed(reason)
+                self.smartMaskSession.status[layerID] = .failed(reason: reason, tag: tag)
                 self.status = reason
                 self.announceSmartMaskStatus(reason)
 
@@ -436,16 +489,21 @@ extension Workspace {
                 self.grade.smartMattes.insert(matte, for: config.identity)
                 guard let target = self.updateStyleLayer(layerID, label, { layer in
                     SmartMaskEditing.apply(config, to: &layer)
-                }) else { return }
+                }) else {
+                    if case .analysing = self.smartMaskSession.status[layerID] {
+                        self.smartMaskSession.status[layerID] = nil
+                    }
+                    return
+                }
+                self.smartMaskSession.status[layerID] = nil
                 if target != layerID {
-                    self.smartMaskSession.status[layerID] = nil
-                    self.smartMaskSession.pending[layerID] = nil
+                    self.smartMaskSession.status[target] = nil
+                    self.smartMaskSession.pending[target] = nil
                 }
                 if self.selectedStyleLayer == target {
                     self.styleBrush.enabled = false
                 }
                 let resolvedStatus = self.status(for: config, matte: matte, isVideo: video)
-                self.smartMaskSession.status[target] = resolvedStatus
                 self.viewerRedraw.send()
                 if matte.isEmpty {
                     self.announceSmartMaskStatus(resolvedStatus.message)
