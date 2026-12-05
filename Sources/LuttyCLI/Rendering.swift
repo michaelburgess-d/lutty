@@ -369,6 +369,7 @@ struct Preset: Codable {
         .init("whatsapp-480p", "WhatsApp 480p", video: ["mp4"], width: 854, height: 480, fps: [24, 25, 30], audioKbps: 64),
         .init("high-def-image", "High-def image", still: ["tiff", "jpg"], location: "include"),
         .init("high-def-video", "High-def video", video: ["mov"], location: "include"),
+        .init("poster-frame", "Poster Frame", still: ["jpg"], video: ["jpg"]),
         .init("custom", "Custom", still: ["jpg"], video: ["mp4"]),
     ]
 

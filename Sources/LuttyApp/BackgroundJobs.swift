@@ -94,6 +94,13 @@ final class BackgroundJobs: ObservableObject {
 
     func beginQuitRequest() { quitFiles = [] }
 
+    func recordRemainingFile(message: String, url: URL) {
+        let normalized = url.standardizedFileURL
+        if quitFiles?.contains(where: { $0.url == normalized }) == false {
+            quitFiles?.append(RemainingFile(message: message, url: normalized))
+        }
+    }
+
     func finishQuitRequest() -> [RemainingFile] {
         defer { quitFiles = nil }
         return quitFiles ?? []
@@ -166,12 +173,13 @@ final class BackgroundJobs: ObservableObject {
         updateFraction(id, fraction: fraction, detail: detail)
     }
 
-    func updateFraction(_ id: UUID, fraction: Double?, detail: String? = nil) {
+    func updateFraction(_ id: UUID, fraction: Double?, detail: String? = nil, allowDecrease: Bool = false) {
         revise(id) {
             guard $0.state == .running || $0.state == .queued else { return }
             if let detail { $0.detail = detail }
             if $0.state == .running, let fraction, fraction.isFinite {
-                $0.fraction = min(1, max($0.fraction ?? 0, fraction))
+                let clamped = min(1, max(0, fraction))
+                $0.fraction = allowDecrease ? clamped : min(1, max($0.fraction ?? 0, clamped))
             }
         }
     }
@@ -207,9 +215,8 @@ final class BackgroundJobs: ObservableObject {
     }
 
     func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil, remaining: URL? = nil) {
-        if state == .failed, let detail, let url = remaining?.standardizedFileURL,
-           quitFiles?.contains(where: { $0.url == url }) == false {
-            quitFiles?.append(RemainingFile(message: detail, url: url))
+        if state == .failed, let detail, let remaining {
+            recordRemainingFile(message: detail, url: remaining)
         }
         guard !state.isActive, let index = entries.firstIndex(where: { $0.id == id && $0.state.isActive }) else { return }
         var updated = entries

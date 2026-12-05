@@ -392,6 +392,119 @@ public enum ProductionExport {
         return configuration.extensions
     }
 
+    /// Validates `settings` against `preset` without requiring a source media file on disk.
+    public static func validateSettings(_ settings: [String: String], forPreset preset: String) throws {
+        _ = try Configuration(source: URL(fileURLWithPath: "/validate.png"), preset: preset, settings: settings)
+        _ = try Configuration(source: URL(fileURLWithPath: "/validate.mp4"), preset: preset, settings: settings)
+    }
+
+    /// Resolves the edited video frame used by `poster-frame` export and preview, loading
+    /// `VideoFrameTimeline` once so both paths render the exact same frame and timestamp.
+    public static func posterVideoFrame(
+        source: URL,
+        grade: Grade,
+        settings: [String: String] = [:]
+    ) async throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        let configuration = try Configuration(source: source, preset: "poster-frame", settings: settings)
+        guard configuration.isVideoSource else {
+            throw LuttyError.message("Select a video frame.")
+        }
+        return try await posterVideoFrame(source: source, grade: grade, posterTime: configuration.posterTime)
+    }
+
+    private static func resolvePosterTime(requested: Double?, duration: Double) -> Double {
+        guard duration > 0 else { return 0 }
+        if let requested {
+            return min(max(0, requested), max(0, duration - 1e-6))
+        }
+        return duration * 0.5
+    }
+
+    private static func posterVideoFrame(
+        source: URL,
+        grade: Grade,
+        posterTime: Double?
+    ) async throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
+        if grade.timeline.hasRetimeEdits {
+            guard !MediaFormats.isMatroska(source) else {
+                throw LuttyError.message("Retimed frame capture does not support MKV input.")
+            }
+            let timeline = try await VideoFrameTimeline.load(from: source)
+            let segments = try await timeline.retimedSegments(for: grade.timeline)
+            let editedDuration = segments.last?.end ?? 0
+            let targetTime = resolvePosterTime(requested: posterTime, duration: editedDuration)
+            return try await timeline.retimedFrameWithOwner(at: targetTime, segments: segments, input: grade.input)
+        }
+        let timeline = try await VideoFrameTimeline.load(from: source)
+        let segments = try await timeline.snappedSegments(for: grade.timeline)
+        if !grade.timeline.changesPlayback {
+            let targetTime = resolvePosterTime(requested: posterTime, duration: timeline.duration)
+            let cursor = min(max(0, targetTime), timeline.duration)
+            let frame = try await timeline.frameWithTimestamp(at: cursor, input: grade.input)
+            let owner = ShotFrameOwner.sectionID(at: frame.time, in: segments, mode: .point)
+            return (frame.image, cursor, false, owner)
+        }
+        guard let end = segments.last?.endTime else {
+            throw LuttyError.message("The video has no playable frame.")
+        }
+        let targetTime = resolvePosterTime(requested: posterTime, duration: end.seconds)
+        let cursorSeconds = min(max(0, targetTime), end.seconds)
+        let index = segments.firstIndex { $0.start <= cursorSeconds && cursorSeconds < $0.end } ?? (segments.count - 1)
+        let segment = segments[index]
+        let cursorTime: CMTime
+        if cursorSeconds == segment.start {
+            cursorTime = segment.startTime
+        } else if cursorSeconds == segment.end {
+            cursorTime = segment.endTime
+        } else {
+            let rational = TimelineEdits.roundedTime(cursorSeconds)
+            if rational.isNumeric, rational.seconds == cursorSeconds,
+               segment.startTime <= rational, rational < segment.endTime {
+                cursorTime = rational
+            } else {
+                let nano = TimelineEdits.roundedTime(cursorSeconds, scale: 1_000_000_000)
+                    + CMTime(value: 1, timescale: 1_000_000_000)
+                let upper = segment.endTime - CMTime(value: 1, timescale: 1_000_000_000)
+                let bounded = upper > segment.startTime ? min(nano, upper) : segment.startTime
+                cursorTime = max(segment.startTime, bounded)
+            }
+        }
+        let segIndex = segments.firstIndex { $0.startTime <= cursorTime && cursorTime < $0.endTime } ?? (segments.count - 1)
+        let seg = segments[segIndex]
+        if !seg.isGap {
+            let requestedTime: CMTime
+            if cursorTime == seg.startTime {
+                requestedTime = seg.sourceStartTime
+            } else if cursorTime == seg.endTime {
+                requestedTime = seg.sourceEndTime
+            } else {
+                requestedTime = seg.sourceTime(at: cursorTime)
+            }
+            let displayedTime = try await timeline.steppedTimestamp(from: requestedTime, by: 0)
+            let sourceTime: CMTime
+            if displayedTime >= seg.sourceEndTime {
+                sourceTime = try await timeline.steppedTimestamp(from: displayedTime, by: -1)
+            } else if displayedTime < seg.sourceStartTime,
+                      segIndex == 0 || segments[segIndex - 1].isGap || segments[segIndex - 1].sourceEndTime != seg.sourceStartTime {
+                sourceTime = try await timeline.steppedTimestamp(from: displayedTime, by: 1)
+            } else {
+                sourceTime = displayedTime
+            }
+            let frame = try await timeline.frameWithTimestamp(at: sourceTime, input: grade.input)
+            let owner: UUID
+            if frame.time < seg.sourceStartTime, segIndex > 0, !segments[segIndex - 1].isGap,
+               segments[segIndex - 1].sourceEndTime == seg.sourceStartTime {
+                owner = segments[segIndex - 1].sectionID
+            } else {
+                owner = seg.sectionID
+            }
+            return (frame.image, cursorSeconds, false, owner)
+        }
+        let first = try await timeline.frame(at: 0, input: grade.input)
+        let black = CIImage(color: .black).cropped(to: first.image.extent)
+        return (black, cursorSeconds, true, nil)
+    }
+
     /// Resolves the dimensions and encoder settings for one destination without writing an output.
     public static func plan(source: URL, grade: Grade, destination: URL, preset: String,
                             aspect: String, settings: [String: String] = [:]) async throws -> Plan {
@@ -401,7 +514,7 @@ public enum ProductionExport {
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
         let grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
         try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
-        if MediaFormats.isMatroska(source), configuration.isVideo, !grade.timeline.changesPlayback {
+        if MediaFormats.isMatroska(source), configuration.isVideoSource, !grade.timeline.changesPlayback {
             let clip = try await MatroskaMedia.inspect(source, ffprobe: FFmpegTools().ffprobe)
             guard clip.canPrepare, let track = clip.primary,
                   let width = track.track.width, let height = track.track.height, width > 0, height > 0,
@@ -412,26 +525,36 @@ public enum ProductionExport {
             let mkvTaggedHDR = ["arib-std-b67", "smpte2084"].contains(track.color_transfer?.lowercased() ?? "")
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: mkvTaggedHDR, input: grade.input)
             let result = try configuration.resolve(bounds: bounds, grade: grade, aspect: aspect, ext: ext,
-                                                    duration: duration, fps: track.fps ?? 30,
-                                                    audioTrackCount: grade.audio.removed ? 0 : clip.acceptedAudio.count,
+                                                    duration: configuration.outputsVideo ? duration : nil,
+                                                    fps: configuration.outputsVideo ? (track.fps ?? 30) : nil,
+                                                    audioTrackCount: configuration.outputsVideo ? (grade.audio.removed ? 0 : clip.acceptedAudio.count) : 0,
                                                     sourceWarnings: clip.warnings,
-                                                    sourceIsHDR: sourceIsHDR)
-            try ExportVideoSource.validateWriter(for: result)
+                                                    sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false)
+            if configuration.outputsVideo {
+                try ExportVideoSource.validateWriter(for: result)
+            }
             return result
         }
-        if configuration.isVideo {
+        if configuration.isVideoSource {
             let video = try await ExportVideoSource(source, timeline: grade.timeline,
                                                     useNativeRetiming: grade.timeline.hasRetimeEdits)
-            let complexity = await configuration.contentComplexity(source: source, video: video, grade: grade)
+            let complexity = configuration.outputsVideo
+                ? await configuration.contentComplexity(source: source, video: video, grade: grade)
+                : nil
             try Task.checkCancellation()
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: video.transfer.isHDR, input: grade.input)
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
-                                                    duration: video.duration.seconds, fps: video.fps,
-                                                    audioTrackCount: grade.audio.removed ? 0 : video.audio.count,
-                                                    sourceWarnings: video.warnings, frameDuration: video.frameDuration,
-                                                    contentComplexity: complexity, sourceIsHDR: sourceIsHDR)
-            _ = try video.retimedOutputTimeScale(configuration: configuration, plan: result)
-            try ExportVideoSource.validateWriter(for: result)
+                                                    duration: configuration.outputsVideo ? video.duration.seconds : nil,
+                                                    fps: configuration.outputsVideo ? video.fps : nil,
+                                                    audioTrackCount: configuration.outputsVideo ? (grade.audio.removed ? 0 : video.audio.count) : 0,
+                                                    sourceWarnings: video.warnings,
+                                                    frameDuration: configuration.outputsVideo ? video.frameDuration : nil,
+                                                    contentComplexity: complexity,
+                                                    sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false)
+            if configuration.outputsVideo {
+                _ = try video.retimedOutputTimeScale(configuration: configuration, plan: result)
+                try ExportVideoSource.validateWriter(for: result)
+            }
             return result
         }
         let image = try GradeEngine().openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
@@ -488,7 +611,7 @@ public enum ProductionExport {
             return "Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied."
         }
         var warnings: [String] = smartMaskWarnings
-        if configuration.isVideo {
+        if configuration.outputsVideo {
             let retimed = grade.timeline.hasRetimeEdits
             let video = try await ExportVideoSource(source, timeline: grade.timeline, useNativeRetiming: retimed)
             let audioTrackCount = grade.audio.removed ? 0 : video.audio.count
@@ -538,6 +661,34 @@ public enum ProductionExport {
                 }
                 let correction = min(0.84, Double(target) / Double(actual) * 0.88)
                 planningBytes = Int64(Double(budget) * correction)
+                try folder.discard(staging)
+                await progress?(.retrying)
+            }
+        } else if configuration.isVideoSource {
+            let frame = try await posterVideoFrame(source: source, grade: grade, posterTime: configuration.posterTime)
+            var imageScale = 1.0
+            var qualityCap = 1.0
+            for attempt in 0..<6 {
+                try Task.checkCancellation()
+                let plan = try configuration.resolve(bounds: frame.image.extent, grade: grade, aspect: aspect, ext: ext,
+                                                     imageScale: imageScale, qualityCap: qualityCap)
+                try folder.requireUnused(staging)
+                try autoreleasepool {
+                    try writeStill(frame.image, from: source, to: staging, plan: plan, grade: grade, engine: engine,
+                                   includeLocation: includeLocation, time: frame.time,
+                                   pictureUnavailable: frame.isGap, pictureOwner: frame.isGap ? nil : frame.pictureOwner)
+                }
+                try folder.recordWritten(staging)
+                guard let target = plan.targetBytes else { break }
+                let actual = try folder.verifiedFile(staging).size
+                guard actual > target else { break }
+                guard attempt < 5 else {
+                    throw LuttyError.message("JPEG data and source metadata could not fit into the target size.")
+                }
+                qualityCap = max(0.55, (plan.jpegQuality ?? 0.9) - 0.09)
+                if attempt > 0 || Double(actual) > 1.8 * Double(target) {
+                    imageScale *= min(0.88, sqrt(Double(target) / Double(actual) * 0.80))
+                }
                 try folder.discard(staging)
                 await progress?(.retrying)
             }
@@ -592,10 +743,12 @@ public enum ProductionExport {
     }
 
     public static func renderPreview(_ image: CIImage, plan: Plan, grade: Grade, engine: GradeEngine,
-                                     time: Double? = nil, size: CGSize? = nil, sourceScale: CGFloat = 1,
+                                     time: Double? = nil, pictureUnavailable: Bool = false,
+                                     size: CGSize? = nil, sourceScale: CGFloat = 1,
                                      pictureOwner: UUID? = nil) -> CIImage {
         render(image, plan: plan, grade: grade, engine: engine, opaque: !plan.preservesAlpha,
-               time: time, size: size, sourceScale: sourceScale, pictureOwner: pictureOwner)
+               time: time, pictureUnavailable: pictureUnavailable,
+               size: size, sourceScale: sourceScale, pictureOwner: pictureOwner)
     }
 
     /// How the graded picture sits in the output frame. The picture and its grain map are placed the same way.
@@ -812,13 +965,15 @@ public enum ProductionExport {
 extension ProductionExport {
     struct Configuration {
         let id: String
-        let isVideo: Bool
+        let isVideoSource: Bool
+        var outputsVideo: Bool { isVideoSource && id != "poster-frame" }
         private(set) var extensions: [String]
         private(set) var delivery: DeliveryBudget.Request
         private let source: URL
         var fixedSize: CGSize?
         var longEdge: Int?
         var targetAspect: Double?
+        var posterTime: Double?
         var videoCodec: String?
         var videoBitrate: Int?
         var audioBitrate: Int?
@@ -843,10 +998,11 @@ extension ProductionExport {
             var settings = settings
             delivery = try DeliveryBudget.Request(reading: &settings)
             id = preset
-            isVideo = GradeEngine.isVideo(source)
-            guard isVideo || GradeEngine.isStill(source) else {
+            isVideoSource = GradeEngine.isVideo(source)
+            guard isVideoSource || GradeEngine.isStill(source) else {
                 throw LuttyError.message("Unsupported export source format.")
             }
+            let isVideo = isVideoSource
             if id != "prototype" {
                 if let rawFill = settings.removeValue(forKey: "fill") {
                     guard let mode = FillMode(rawValue: rawFill.lowercased()) else {
@@ -995,6 +1151,36 @@ extension ProductionExport {
                 videoCodec = codec.rawValue
                 dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
                 extensions = isVideo ? ["mov"] : []
+            case "poster-frame":
+                try Self.checkKeys(settings, allowed: ["format", "longEdge", "aspect", "quality", "jpegQuality", "time"])
+                longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
+                targetAspect = try Self.aspectRatio(settings["aspect"])
+                if let rawTime = settings["time"] {
+                    guard let value = Double(rawTime), value.isFinite, value >= 0 else {
+                        throw LuttyError.message("Poster frame time must be a non-negative number of seconds.")
+                    }
+                    posterTime = value
+                }
+                if let format = settings["format"] {
+                    guard let selected = MediaFormats.StillFormat(name: format), selected == .jpeg || selected == .png else {
+                        throw LuttyError.message("Poster frame format must be JPEG or PNG.")
+                    }
+                    guard selected != .png || delivery.targetBytes == nil else {
+                        throw LuttyError.message("PNG export is lossless. Choose JPEG for a target-size image export.")
+                    }
+                    extensions = [selected.fileExtension]
+                } else {
+                    extensions = ["jpg"]
+                }
+                guard settings["quality"] == nil || settings["jpegQuality"] == nil else {
+                    throw LuttyError.message("Choose one poster frame JPEG quality setting.")
+                }
+                let quality = settings["quality"] ?? settings["jpegQuality"] ?? "0.9"
+                guard let value = Double(quality), value.isFinite, (0.1...1.0).contains(value) else {
+                    throw LuttyError.message("Poster frame JPEG quality must be between 0.1 and 1.")
+                }
+                jpegQuality = value
+                jpegBackground = "000000"
             case "custom":
                 // Batch settings can name both still and video options for mixed media.
                 try Self.checkKeys(settings, allowed: ["codec", "container", "format", "longEdge", "aspect", "quality",
@@ -1074,9 +1260,9 @@ extension ProductionExport {
                 throw LuttyError.message("Unknown export preset \(preset).")
             }
             if let fixedSize { targetAspect = fixedSize.width / fixedSize.height }
-            if delivery.targetBytes != nil, !extensions.isEmpty, id != "custom" || !isVideo {
+            if delivery.targetBytes != nil, !extensions.isEmpty, id != "custom" || !outputsVideo {
                 // Social and messaging formats retain H.264 for compatibility; masters and Custom use HEVC.
-                if isVideo {
+                if outputsVideo {
                     videoCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
                         : ["instagram-feed", "instagram-story", "instagram-reel", "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
                             .contains(id) ? "h264" : "hevc"
@@ -1088,22 +1274,24 @@ extension ProductionExport {
         }
 
         func checkRetimedDelivery(_ timeline: TimelineEdits, ext: String) throws {
-            guard isVideo, timeline.hasRetimeEdits else { return }
+            guard isVideoSource, timeline.hasRetimeEdits else { return }
             guard !MediaFormats.isMatroska(source), ext != "mkv" else {
                 throw LuttyError.message("Retimed export does not support MKV input or output.")
             }
-            guard delivery.targetBytes == nil else {
-                throw LuttyError.message("Target-size delivery is unavailable for native retimed export.")
+            if outputsVideo {
+                guard delivery.targetBytes == nil else {
+                    throw LuttyError.message("Target-size delivery is unavailable for native retimed export.")
+                }
             }
         }
 
         func checkDestination(_ url: URL) throws -> String {
             let ext = url.pathExtension.lowercased()
             let normalized = Self.normalizedExtension(ext)
-            let customTIFF = id == "custom" && !isVideo && extensions == ["jpg"] && normalized == "tiff"
+            let customTIFF = id == "custom" && !outputsVideo && extensions == ["jpg"] && normalized == "tiff"
                 && !explicitStillFormat && delivery.targetBytes == nil
-            let hevcMP4 = id == "high-def-video" && videoCodec == "hevc-10bit" && normalized == "mp4" && isVideo
-            let budgetMOV = delivery.targetBytes != nil && isVideo && extensions.contains("mp4") && normalized == "mov"
+            let hevcMP4 = id == "high-def-video" && videoCodec == "hevc-10bit" && normalized == "mp4" && outputsVideo
+            let budgetMOV = delivery.targetBytes != nil && outputsVideo && extensions.contains("mp4") && normalized == "mov"
                 && !explicitVideoContainer
             guard url.isFileURL, extensions.contains(normalized) || customTIFF || hevcMP4 || budgetMOV else {
                 throw LuttyError.message("This destination format is unavailable for \(id) and the source media type.")
@@ -1117,7 +1305,7 @@ extension ProductionExport {
 
         /// Runs the constant-quality probe for a target-size video, or returns nil.
         func contentComplexity(source: URL, video: ExportVideoSource, grade: Grade) async -> Double? {
-            guard isVideo, complexityProbe, delivery.targetBytes != nil, id != "prototype" else { return nil }
+            guard outputsVideo, complexityProbe, delivery.targetBytes != nil, id != "prototype" else { return nil }
             let efficient = videoCodec.flatMap(MediaFormats.VideoCodec.init(rawValue:))?.isHEVC == true
             guard let measured = await ContentComplexity.multiplier(source: source, timeline: grade.timeline,
                                                                     asset: video.asset, efficientCodec: efficient) else {
@@ -1132,6 +1320,7 @@ extension ProductionExport {
                      imageScale: Double = 1, qualityCap: Double = 1, sourceWarnings: [String] = [],
                      frameDuration: CMTime? = nil, contentComplexity: Double? = nil,
                      sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil) throws -> Plan {
+            let isVideo = outputsVideo
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
             var carouselSplit: CarouselSplitPlan?

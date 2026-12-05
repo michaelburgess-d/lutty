@@ -6,6 +6,7 @@ import SwiftUI
 
 enum BatchExportMode: String, CaseIterable, Identifiable {
     case files = "Files"
+    case exportSet = "Export Set"
     case carousel = "Carousel"
 
     var id: Self { self }
@@ -163,6 +164,7 @@ extension Workspace {
             location: location,
             settings: settings,
             groupID: groupID,
+            groupKind: .carousel,
             groupTitle: "\(stem) · \(slideCount)-Slide Split",
             groupDirectory: folder,
             carouselSplitOutputs: outputs
@@ -237,6 +239,7 @@ extension Workspace {
                 location: batchCarouselOptions.includeLocation,
                 settings: slide.settings,
                 groupID: groupID,
+                groupKind: .carousel,
                 groupTitle: groupTitle,
                 groupDirectory: folder
             ))
@@ -255,16 +258,6 @@ extension Workspace {
         }
         status = notes.joined(separator: " ")
         return true
-    }
-
-    /// Cancels all active or waiting jobs belonging to an export group.
-    func cancelExportGroup(_ groupID: UUID) {
-        let ids = exportJobs
-            .filter { $0.groupID == groupID && [.waiting, .rendering].contains($0.status) }
-            .map(\.id)
-        for id in ids {
-            cancelExport(id)
-        }
     }
 
     /// Retries all failed or cancelled jobs belonging to an export group.

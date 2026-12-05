@@ -359,9 +359,15 @@ struct BatchPanel: View {
     // MARK: Export
 
     @ViewBuilder private var exportSection: some View {
-        LuttyPicker("Mode", selection: $workspace.batchExportMode,
-                    choices: [.init(.files, "Files"), .init(.carousel, "Carousel")])
-        if workspace.batchExportMode == .carousel {
+        let guidedBatchExport = expects { step in
+            if case .batchPreset = step { return true }
+            return step == .batchExport
+        }
+        if !guidedBatchExport {
+            LuttyPicker("Mode", selection: $workspace.batchExportMode,
+                        choices: [.init(.files, "Files"), .init(.exportSet, "Export Set"), .init(.carousel, "Carousel")])
+        }
+        if !guidedBatchExport && workspace.batchExportMode == .carousel {
             let previewPlan = CarouselBatchPlan.resolve(
                 sources: targets,
                 directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
@@ -393,6 +399,8 @@ struct BatchPanel: View {
                 }
             }
             if count == 0 { note("Select files to export.") }
+        } else if !guidedBatchExport && workspace.batchExportMode == .exportSet {
+            BatchExportSetControls(workspace: workspace, targets: targets)
         } else {
             // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
             LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in

@@ -1,0 +1,362 @@
+import AppKit
+import Foundation
+import LuttyCore
+import SwiftUI
+
+/// Export Sets: loading, saving, deleting, grouped enqueueing, and shared progress tracking.
+@MainActor
+extension Workspace {
+    func loadExportSets() {
+        let loaded = ExportSetStore.shared.allSets()
+        exportSets = loaded
+        if selectedExportSetID == nil || !loaded.contains(where: { $0.id == selectedExportSetID }) {
+            selectedExportSetID = loaded.first?.id
+        }
+        if batchExportSetID == nil || !loaded.contains(where: { $0.id == batchExportSetID }) {
+            batchExportSetID = loaded.first?.id
+        }
+    }
+
+    var selectedExportSet: ExportSet? {
+        exportSets.first(where: { $0.id == selectedExportSetID }) ?? exportSets.first
+    }
+
+    var selectedBatchExportSet: ExportSet? {
+        exportSets.first(where: { $0.id == batchExportSetID }) ?? exportSets.first
+    }
+
+    @discardableResult
+    func saveExportSet(id: UUID? = nil, name: String, members: [ExportSetMember]) throws -> ExportSet {
+        let draft = ExportSet(id: id ?? UUID(), name: name, members: members, isBuiltIn: false)
+        let saved = try ExportSetStore.shared.save(draft)
+        loadExportSets()
+        selectedExportSetID = saved.id
+        if batchExportSetID == nil { batchExportSetID = saved.id }
+        status = "Saved export set \"\(saved.name)\"."
+        return saved
+    }
+
+    func deleteExportSet(_ set: ExportSet) throws {
+        _ = try ExportSetStore.shared.remove(id: set.id)
+        loadExportSets()
+        status = "Removed export set \"\(set.name)\"."
+    }
+
+    func exportSetUnavailableReason(_ set: ExportSet?, scope: AppExportScope) -> String? {
+        guard let set else { return "Choose an export set." }
+        guard !set.members.isEmpty else { return "This export set has no presets." }
+        guard selection != nil else { return "Select media to export." }
+        if scope == .selected, batchSelection.isEmpty {
+            return "Select files to export, or choose Current Media."
+        }
+        if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
+            return "Mark files Pick to export them, or choose another scope."
+        }
+        let scoped = exportScopedURLs(for: scope)
+        guard !scoped.isEmpty else { return "Select media to export." }
+        let compatibleOutputs = exportSetCompatibleOutputCount(set, in: scoped)
+        if compatibleOutputs == 0 {
+            return "None of the selected media is compatible with \"\(set.name)\"."
+        }
+        return nil
+    }
+
+    func exportSetCompatibleOutputCount(_ set: ExportSet, in sources: [URL]) -> Int {
+        var count = 0
+        for source in sources {
+            for member in set.members {
+                let settings = member.resolvedSettings(for: source)
+                if let formats = try? ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings) {
+                    count += formats.count
+                }
+            }
+        }
+        return count
+    }
+
+    func exportSetSkipSummary(_ set: ExportSet, in sources: [URL]) -> String? {
+        guard !sources.isEmpty else { return nil }
+        var compatible = 0
+        var skippedMembers = 0
+        for source in sources {
+            for member in set.members {
+                let settings = member.resolvedSettings(for: source)
+                let formats = (try? ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings)) ?? []
+                if formats.isEmpty {
+                    skippedMembers += 1
+                } else {
+                    compatible += formats.count
+                }
+            }
+        }
+        guard skippedMembers > 0, compatible > 0 else { return nil }
+        return "\(skippedMembers) incompatible \(skippedMembers == 1 ? "output" : "outputs") will be skipped; \(compatible) will export."
+    }
+
+    @discardableResult
+    func exportSelectedSet(scope requestedScope: AppExportScope? = nil) -> Bool {
+        let scope = requestedScope ?? exportScope
+        guard let set = selectedExportSet else {
+            status = "Choose an export set."
+            return false
+        }
+        if let reason = exportSetUnavailableReason(set, scope: scope) {
+            status = reason
+            return false
+        }
+        let sources = exportScopedURLs(for: scope)
+        return enqueueExportSet(set, sources: sources, batch: false)
+    }
+
+    @discardableResult
+    func exportBatchSet() -> Bool {
+        guard let set = selectedBatchExportSet else {
+            status = "Choose an export set."
+            return false
+        }
+        let sources = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        guard !sources.isEmpty else {
+            status = "Select files to export."
+            return false
+        }
+        return enqueueExportSet(set, sources: sources, batch: true)
+    }
+
+    @discardableResult
+    func enqueueExportSet(
+        _ set: ExportSet,
+        sources: [URL],
+        batch: Bool,
+        quick: QuickExportConfiguration? = nil
+    ) -> Bool {
+        if exportPreparation != nil {
+            status = "Already preparing an export."
+            return false
+        }
+        guard !set.members.isEmpty else {
+            status = "This export set has no presets."
+            return false
+        }
+        guard whenCameraTagsKnown(sources, { [weak self] in
+            self?.enqueueExportSet(set, sources: sources, batch: batch, quick: quick)
+        }) else { return true }
+        guard whenTextTokenMetadataKnown(sources, { [weak self] in
+            self?.enqueueExportSet(set, sources: sources, batch: batch, quick: quick)
+        }) else { return true }
+
+        let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
+        let groupID = UUID()
+        let groupName = set.name
+        var pending: [AppExportJob] = []
+        var skipped: [String] = []
+        var names = ExportNames(reserving: reservedExportDestinations)
+        var preparedFolders: Set<URL> = []
+
+        for source in sources {
+            let directory = overrideDirectory ?? defaultExportDirectory(for: source, batch: batch)
+            var decision = resolvedGrade(for: source)
+            if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
+            if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                decision.textTokenContext = textTokenContext(for: source)
+            }
+            for member in set.members {
+                guard let target = ExportTarget(rawValue: member.preset),
+                      let aspect = ExportAspect(rawValue: member.aspect) else {
+                    skipped.append("\(source.lastPathComponent) · Unknown preset \(member.preset).")
+                    continue
+                }
+                do {
+                    let settings = member.resolvedSettings(for: source)
+                    let formats = try ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings)
+                    guard !formats.isEmpty else {
+                        skipped.append("\(source.lastPathComponent) is incompatible with \(target.title).")
+                        continue
+                    }
+                    if !preparedFolders.contains(directory) {
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        preparedFolders.insert(directory)
+                    }
+                    let defaultLocation = batch
+                        ? ExportSetMember.defaultLocation(forPreset: member.preset)
+                        : (quick?.location ?? exportLocation)
+                    let includeLocation = member.resolvedLocation(defaultLocation: defaultLocation)
+                    for ext in formats {
+                        let stem = source.deletingPathExtension().lastPathComponent + "__" + member.preset
+                        let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
+                        pending.append(AppExportJob(
+                            source: source,
+                            destination: destination,
+                            grade: decision,
+                            preset: target,
+                            aspect: aspect,
+                            location: includeLocation,
+                            settings: settings,
+                            groupID: groupID,
+                            groupKind: .exportSet,
+                            groupName: groupName
+                        ))
+                    }
+                } catch {
+                    skipped.append("\(source.lastPathComponent) · \(target.title) · \(error.localizedDescription)")
+                }
+            }
+        }
+
+        guard let firstJob = pending.first, let firstMember = set.members.first else {
+            status = skipped.first ?? "Select media to export."
+            return false
+        }
+
+        if !batch && quick == nil {
+            let snapshottedMembers = set.members.map { member -> ExportSetMember in
+                var copy = member
+                copy.location = member.resolvedLocation(defaultLocation: exportLocation)
+                return copy
+            }
+            workflow.lastExport = QuickExportConfiguration(
+                preset: firstMember.preset,
+                aspect: firstMember.aspect,
+                location: exportLocation,
+                settings: firstMember.settings,
+                destination: overrideDirectory,
+                stillSettings: firstMember.stillSettings,
+                videoSettings: firstMember.videoSettings,
+                exportSetName: set.name,
+                exportSetMembers: snapshottedMembers
+            )
+        }
+
+        exportJobs += pending
+        ensureExportGroupBackgroundJob(groupID)
+        syncExportGroupBackgroundJob(groupID)
+        scheduleExports()
+
+        if let first = skipped.first {
+            status = "Queued \(pending.count) outputs for \"\(set.name)\". Skipped \(skipped.count). \(first)"
+        } else if let quick {
+            let outputFolder = quick.destination ?? defaultExportDirectory(for: firstJob.source, batch: false)
+            status = "Queued \(set.name) (\(pending.count)) · \(outputFolder.lastPathComponent)"
+        } else {
+            status = "Queued \(set.name) (\(pending.count) \(pending.count == 1 ? "output" : "outputs"))."
+        }
+        return true
+    }
+
+    func exportGroupSummary(for groupID: UUID) -> ExportGroupSummary? {
+        let groupJobs = exportJobs.filter { $0.groupID == groupID }
+        guard let first = groupJobs.first else { return nil }
+        let items: [(state: ExportJobProgressState, fraction: Double)] = groupJobs.map { job in
+            let state: ExportJobProgressState = switch job.status {
+            case .waiting: .waiting
+            case .rendering: .rendering
+            case .done: .done
+            case .failed: .failed
+            case .cancelled: .cancelled
+            }
+            return (state, exportJobProgress[job.id] ?? 0)
+        }
+        return ExportGroupSummary.summarize(id: groupID, name: first.groupName ?? "Export Set", items: items)
+    }
+
+    func cancelExportGroup(_ groupID: UUID) {
+        let isExportSet = exportJobs.contains { $0.groupID == groupID && $0.isExportSetGroup }
+        let hasRendering = exportJobs.contains { $0.groupID == groupID && $0.status == .rendering }
+        if isExportSet && hasRendering {
+            jobs.markCancelRequested(groupID)
+        }
+        let activeIDs = exportJobs
+            .filter { $0.groupID == groupID && ($0.status == .waiting || $0.status == .rendering) }
+            .map(\.id)
+        for id in activeIDs {
+            cancelExport(id)
+        }
+        if isExportSet {
+            syncExportGroupBackgroundJob(groupID)
+        }
+    }
+
+    func retryFailedInExportGroup(_ groupID: UUID) {
+        let retryIndices = exportJobs.indices.filter { index in
+            let job = exportJobs[index]
+            return job.groupID == groupID
+                && [.failed, .cancelled].contains(job.status)
+                && job.grade != nil
+        }
+        guard !retryIndices.isEmpty else { return }
+        var names = ExportNames(reserving: reservedExportDestinations)
+        for index in retryIndices {
+            let id = exportJobs[index].id
+            let path = names.allocate(exportJobs[index].destination)
+            exportJobs[index].destination = path
+            let storage = ExportFailure.Storage(destination: path)
+            exportSpaceRetries[id] = storage.pauses(in: pausedExportVolumes)
+            exportJobProgress[id] = nil
+            exportJobs[index].status = .waiting
+            exportJobs[index].error = nil
+            exportJobs[index].remaining = nil
+        }
+        ensureExportGroupBackgroundJob(groupID)
+        syncExportGroupBackgroundJob(groupID, allowFractionDecrease: true)
+        scheduleExports()
+    }
+
+    func ensureExportGroupBackgroundJob(_ groupID: UUID) {
+        guard let summary = exportGroupSummary(for: groupID) else { return }
+        if !jobs.contains(groupID) || jobs.entries.first(where: { $0.id == groupID })?.state.isActive != true {
+            let entry = BackgroundJob(
+                id: groupID,
+                title: summary.name,
+                kind: .export,
+                state: .queued,
+                detail: summary.statusText
+            )
+            jobs.queue([entry]) { [weak self] id in
+                self?.cancelExportGroup(id)
+            }
+        }
+    }
+
+    func syncExportGroupBackgroundJob(
+        _ groupID: UUID,
+        activeDetail: String? = nil,
+        remaining: URL? = nil,
+        failureDetail: String? = nil,
+        allowFractionDecrease: Bool = false
+    ) {
+        let groupJobs = exportJobs.filter { $0.groupID == groupID }
+        guard let summary = exportGroupSummary(for: groupID) else { return }
+        if summary.isFinished {
+            let finalState: BackgroundJob.State
+            if summary.failedCount > 0 {
+                finalState = .failed
+            } else if summary.cancelledCount > 0 {
+                finalState = .cancelled
+            } else {
+                finalState = .completed
+            }
+            let failedJobs = groupJobs.filter { $0.status == .failed }
+            let effectiveFailureDetail = failureDetail ?? failedJobs.compactMap(\.error).first
+            let effectiveRemaining = remaining ?? failedJobs.compactMap(\.remaining).first
+            for failedJob in failedJobs {
+                if let leftURL = failedJob.remaining {
+                    jobs.recordRemainingFile(
+                        message: failedJob.error ?? effectiveFailureDetail ?? "Export failed.",
+                        url: leftURL
+                    )
+                }
+            }
+            let detail = (finalState == .failed ? effectiveFailureDetail : nil)
+                .map { "\(summary.statusText) · \($0)" } ?? summary.statusText
+            jobs.finish(groupID, state: finalState, detail: detail, remaining: effectiveRemaining)
+        } else if summary.renderingCount > 0 {
+            let detail = activeDetail.map { "\(summary.statusText) · \($0)" } ?? summary.statusText
+            if jobs.entries.first(where: { $0.id == groupID })?.state == .queued {
+                jobs.run(groupID, detail: detail)
+            }
+            jobs.updateFraction(groupID, fraction: summary.fraction, detail: detail, allowDecrease: allowFractionDecrease)
+        } else {
+            let detail = activeDetail.map { "\(summary.statusText) · \($0)" } ?? summary.statusText
+            jobs.updateFraction(groupID, fraction: summary.fraction, detail: detail, allowDecrease: allowFractionDecrease)
+        }
+    }
+}

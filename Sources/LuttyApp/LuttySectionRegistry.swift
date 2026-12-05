@@ -139,6 +139,7 @@ enum LuttySectionRegistry {
 
     private static let export: [LuttySectionEntry] = [
         .section("export.presets", .page(.export)),
+        .section("export.sets", .page(.export)),
         .section("export.settings", .page(.export)),
         .section("export.deliver", .page(.export)),
         .section("export.queue", .page(.export)),

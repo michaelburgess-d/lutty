@@ -5001,7 +5001,7 @@
     {
       "kind": "workspaceMethod",
       "id": "enqueueCarouselSplit",
-      "where": "Sources/LuttyApp/WorkspaceCarousel.swift:112",
+      "where": "Sources/LuttyApp/WorkspaceCarousel.swift:113",
       "cli": [
         "export split",
         "export run",
@@ -5017,7 +5017,7 @@
     {
       "kind": "workspaceMethod",
       "id": "enqueueBatchCarousel",
-      "where": "Sources/LuttyApp/WorkspaceCarousel.swift:179",
+      "where": "Sources/LuttyApp/WorkspaceCarousel.swift:181",
       "cli": [
         "export carousel",
         "export batch"
@@ -5912,6 +5912,26 @@
     },
     {
       "id": "export preset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets show",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets save",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export sets remove",
       "inCapabilities": true,
       "inCLIdoc": true
     },

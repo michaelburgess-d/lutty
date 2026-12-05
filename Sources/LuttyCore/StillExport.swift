@@ -34,11 +34,15 @@ extension ProductionExport {
     /// Renders a still through `renderPreview`, applies the viewing transform, gamut mapping, and 8-bit TPDF
     /// dithering once across the full frame, and materializes a `CGImage`.
     package static func renderQuantizedStill(_ image: CIImage, plan: Plan, grade: Grade,
-                                             engine: GradeEngine) throws -> CGImage {
+                                             engine: GradeEngine, time: Double? = nil,
+                                             pictureUnavailable: Bool = false,
+                                             pictureOwner: UUID? = nil) throws -> CGImage {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
-        let rendered = renderPreview(image, plan: plan, grade: grade, engine: engine)
+        let rendered = render(image, plan: plan, grade: grade, engine: engine,
+                              opaque: !plan.preservesAlpha, time: time,
+                              pictureUnavailable: pictureUnavailable, pictureOwner: pictureOwner)
         let space = plan.stillColorSpace
         // Viewing transform, then gamut mapping into the output space, then dither for 8-bit output.
         let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: space)
@@ -61,8 +65,9 @@ extension ProductionExport {
             throw LuttyError.message("Could not create the export image.")
         }
 
-        let input = CGImageSourceCreateWithURL(source as CFURL, nil)
-            .flatMap { CGImageSourceCopyPropertiesAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), nil) as? [String: Any] } ?? [:]
+        let input: [String: Any] = GradeEngine.isVideo(source) ? [:]
+            : (CGImageSourceCreateWithURL(source as CFURL, nil)
+                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), nil) as? [String: Any] } ?? [:])
         var metadata: [String: Any] = [kCGImagePropertyOrientation as String: 1]
         let exifKey = kCGImagePropertyExifDictionary as String
         if var exif = input[exifKey] as? [String: Any] {
@@ -108,11 +113,15 @@ extension ProductionExport {
     }
 
     static func writeStill(_ image: CIImage, from source: URL, to destination: URL, plan: Plan,
-                           grade: Grade, engine: GradeEngine, includeLocation: Bool) throws {
+                           grade: Grade, engine: GradeEngine, includeLocation: Bool,
+                           time: Double? = nil, pictureUnavailable: Bool = false,
+                           pictureOwner: UUID? = nil) throws {
         guard let format = MediaFormats.StillFormat(rawValue: plan.codec) else {
             throw LuttyError.message("This still format is unavailable.")
         }
-        let picture = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine)
+        let picture = try renderQuantizedStill(image, plan: plan, grade: grade, engine: engine,
+                                               time: time, pictureUnavailable: pictureUnavailable,
+                                               pictureOwner: pictureOwner)
         try encodeStillImage(picture, from: source, to: destination, width: plan.width, height: plan.height,
                              format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
                              grade: grade, includeLocation: includeLocation)
@@ -154,7 +163,7 @@ extension ProductionExport {
         settings: [String: String]
     ) throws -> (configuration: Configuration, slideCount: Int, ext: String) {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
-        guard !configuration.isVideo, let slideCount = configuration.carouselSlides else {
+        guard !configuration.isVideoSource, let slideCount = configuration.carouselSlides else {
             throw LuttyError.message("Carousel split export requires a still image and carouselSlides between 2 and 5.")
         }
         guard destinations.count == slideCount else {

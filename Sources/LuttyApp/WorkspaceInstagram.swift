@@ -39,7 +39,7 @@ extension Workspace {
             noun = incompatible == 1 ? "photo" : "photos"
         case .instagramPortrait, .highDefImage:
             noun = incompatible == 1 ? "video" : "videos"
-        case .instagramFeed, .instagramStory, .whatsapp, .custom:
+        case .instagramFeed, .instagramStory, .whatsapp, .posterFrame, .custom:
             noun = incompatible == 1 ? "item" : "items"
         }
         return "\(incompatible) \(noun) will be skipped by \(preset.title)."
@@ -52,7 +52,7 @@ extension Workspace {
             return urls.filter { !GradeEngine.isVideo($0) }.count
         case .instagramPortrait, .highDefImage:
             return urls.filter { GradeEngine.isVideo($0) }.count
-        case .instagramFeed, .instagramStory, .whatsapp, .custom:
+        case .instagramFeed, .instagramStory, .whatsapp, .posterFrame, .custom:
             return 0
         }
     }

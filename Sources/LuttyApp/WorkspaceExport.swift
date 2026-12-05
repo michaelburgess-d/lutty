@@ -137,12 +137,16 @@ extension Workspace {
     }
 
     func enqueueQuickExport(source: URL, configuration: QuickExportConfiguration) -> Bool {
-        guard let preset = ExportTarget(rawValue: configuration.preset),
-              let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
         if let destination = configuration.destination,
            (try? QuickExportValidation.validateDestination(destination, allowCreatableParent: false)) == nil {
             return false
         }
+        if configuration.isExportSet, let members = configuration.exportSetMembers, !members.isEmpty {
+            let set = ExportSet(name: configuration.exportSetName ?? "Export Set", members: members)
+            return enqueueExportSet(set, sources: [source], batch: false, quick: configuration)
+        }
+        guard let preset = ExportTarget(rawValue: configuration.preset),
+              let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
         return enqueueExports([source], preset: preset, aspect: aspect, location: configuration.location,
                               batch: false, quick: configuration)
     }
@@ -166,6 +170,10 @@ extension Workspace {
         }
         if !guided && batchExportMode == .carousel {
             _ = enqueueBatchCarousel(sources)
+            return
+        }
+        if !guided && batchExportMode == .exportSet {
+            exportBatchSet()
             return
         }
         enqueueExports(sources, preset: batchTarget, aspect: .keep,
@@ -266,11 +274,17 @@ extension Workspace {
     }
 
     func exportSettings(for source: URL, includeCarouselSplit: Bool = true) -> [String: String] {
-        exportSettings(video: GradeEngine.isVideo(source), includeCarouselSplit: includeCarouselSplit)
+        let isVideo = GradeEngine.isVideo(source)
+        var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit)
+        if exportTarget == .posterFrame && isVideo && source == selection {
+            let time = playhead.isFinite ? max(0, playhead) : 0
+            settings["time"] = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), time)
+        }
+        return settings
     }
 
     private func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
-        var settings = deliveryBudget.settings(forVideo: video)
+        var settings = deliveryBudget.settings(forVideo: video && exportTarget != .posterFrame)
         if exportAspect == .keep && exportFill != .color {
             settings["fill"] = exportFill.rawValue
             if exportFill == .matte {
@@ -316,13 +330,21 @@ extension Workspace {
                 // Only a finished row releases its grade; a waiting row without one cannot be rendered.
                 exportJobs[index].status = .failed
                 exportJobs[index].error = "This export can no longer be rendered. Export it again."
-                jobs.finish(job.id, state: .failed, detail: exportJobs[index].error)
+                if job.isExportSetGroup, let groupID = job.groupID {
+                    syncExportGroupBackgroundJob(groupID, failureDetail: exportJobs[index].error)
+                } else {
+                    jobs.finish(job.id, state: .failed, detail: exportJobs[index].error)
+                }
                 continue
             }
             let storage = ExportFailure.Storage(destination: job.destination)
             let retry = exportSpaceRetries[job.id] ?? []
             if storage.isPaused(in: pausedExportVolumes, retrying: retry) {
-                jobs.update(job.id, detail: "Waiting for storage space")
+                if job.isExportSetGroup, let groupID = job.groupID {
+                    syncExportGroupBackgroundJob(groupID, activeDetail: "Waiting for storage space")
+                } else {
+                    jobs.update(job.id, detail: "Waiting for storage space")
+                }
                 continue
             }
             if activeExportStorage.contains(where: { activeID, activeStorage in
@@ -337,7 +359,11 @@ extension Workspace {
             }
             activeExportStorage[job.id] = storage
             exportJobs[index].status = .rendering
-            jobs.run(job.id, detail: "Preparing export")
+            if job.isExportSetGroup, let groupID = job.groupID {
+                syncExportGroupBackgroundJob(groupID, activeDetail: "Preparing export")
+            } else {
+                jobs.run(job.id, detail: "Preparing export")
+            }
             let profile = LuttyProfiler.active
             let trace = profile?.begin("export.start", page: page.automationName, outcome: job.preset.rawValue)
             exportTasks[job.id] = Task.detached(priority: .userInitiated) { [weak self] in
@@ -388,23 +414,44 @@ extension Workspace {
     }
 
     private func reportExportProgress(_ progress: ProductionExport.Progress, id: UUID) {
+        let detail: String
         switch progress {
-        case let .encoding(fraction): jobs.updateFraction(id, fraction: fraction, detail: "Encoding video")
-        case .finalizing: jobs.run(id, detail: "Finishing video")
-        case .remuxing: jobs.run(id, detail: "Packaging MKV")
-        case .retrying: jobs.run(id, detail: "Adjusting export to fit target size")
+        case let .encoding(fraction):
+            let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
+            exportJobProgress[id] = clamped
+            detail = "Encoding video"
+            if let job = exportJobs.first(where: { $0.id == id }), job.isExportSetGroup, let groupID = job.groupID {
+                syncExportGroupBackgroundJob(groupID, activeDetail: detail)
+            } else {
+                jobs.updateFraction(id, fraction: clamped, detail: detail)
+            }
+            return
+        case .finalizing: detail = "Finishing video"
+        case .remuxing: detail = "Packaging MKV"
+        case .retrying: detail = "Adjusting export to fit target size"
+        }
+        if let job = exportJobs.first(where: { $0.id == id }), job.isExportSetGroup, let groupID = job.groupID {
+            syncExportGroupBackgroundJob(groupID, activeDetail: detail)
+        } else {
+            jobs.run(id, detail: detail)
         }
     }
 
     func cancelExport(_ id: UUID) {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }) else { return }
+        let exportSetGroupID = exportJobs[index].isExportSetGroup ? exportJobs[index].groupID : nil
         if exportJobs[index].status == .waiting {
             exportJobs[index].status = .cancelled
+            exportJobProgress[id] = nil
             exportSpaceRetries[id] = nil
-            jobs.finish(id, state: .cancelled)
+            if let exportSetGroupID {
+                syncExportGroupBackgroundJob(exportSetGroupID)
+            } else {
+                jobs.finish(id, state: .cancelled)
+            }
             trimExportHistory()
         } else if let task = exportTasks[id] {
-            jobs.markCancelRequested(id)
+            if exportSetGroupID == nil { jobs.markCancelRequested(id) }
             task.cancel()
         }
     }
@@ -437,10 +484,16 @@ extension Workspace {
         let path = exportJobs[index].destination
         let storage = ExportFailure.Storage(destination: path)
         exportSpaceRetries[id] = storage.pauses(in: pausedExportVolumes)
+        exportJobProgress[id] = nil
         exportJobs[index].status = .waiting
         exportJobs[index].error = nil
         exportJobs[index].remaining = nil
-        trackQueuedExports([exportJobs[index]])
+        if exportJobs[index].isExportSetGroup, let groupID = exportJobs[index].groupID {
+            ensureExportGroupBackgroundJob(groupID)
+            syncExportGroupBackgroundJob(groupID, allowFractionDecrease: true)
+        } else {
+            trackQueuedExports([exportJobs[index]])
+        }
         scheduleExports()
     }
 
@@ -473,21 +526,23 @@ extension Workspace {
 
     private func finishExport(_ id: UUID, _ outcome: ExportJobOutcome, warnings reported: [String] = []) {
         exportTasks[id] = nil
+        exportJobProgress[id] = nil
         let storage = activeExportStorage.removeValue(forKey: id)
         let retry = exportSpaceRetries.removeValue(forKey: id)
         // Warnings describe a published file, so only a success shows them.
         let warnings = outcome.state == .done ? reported : []
         let result: AppExportJob.Status
+        let exportSetGroupID = exportJobs.first(where: { $0.id == id }).flatMap { $0.isExportSetGroup ? $0.groupID : nil }
         switch outcome.state {
         case .done:
             result = .done
-            jobs.finish(id, detail: warnings.isEmpty ? nil : warnings.joined(separator: " "))
+            if exportSetGroupID == nil { jobs.finish(id, detail: warnings.isEmpty ? nil : warnings.joined(separator: " ")) }
         case .failed:
             result = .failed
-            jobs.finish(id, state: .failed, detail: outcome.detail, remaining: outcome.remaining)
+            if exportSetGroupID == nil { jobs.finish(id, state: .failed, detail: outcome.detail, remaining: outcome.remaining) }
         case .cancelled:
             result = .cancelled
-            jobs.finish(id, state: .cancelled)
+            if exportSetGroupID == nil { jobs.finish(id, state: .cancelled) }
         }
         if let index = exportJobs.firstIndex(where: { $0.id == id }) {
             exportJobs[index].status = result
@@ -519,14 +574,20 @@ extension Workspace {
                 ?? ([result.rawValue.capitalized, displayName] + warnings)
                     .joined(separator: " · ")
         }
+        if let exportSetGroupID {
+            if outcome.state == .failed, let remaining = outcome.remaining {
+                jobs.recordRemainingFile(message: outcome.detail ?? "Export failed.", url: remaining)
+            }
+            syncExportGroupBackgroundJob(exportSetGroupID, remaining: outcome.remaining, failureDetail: outcome.detail)
+        }
         trimExportHistory()
         scheduleExports()
     }
 
     /// Keep the export queue bounded. Waiting and rendering rows always stay; so do the most recent failures that
     /// left a file somewhere, which are the only record of that location. Grouped jobs are retained or evicted
-    /// atomically by `groupID` so a finished carousel group is never half-evicted. See `ExportHistoryRetention`.
-    private func trimExportHistory() {
+    /// atomically by `groupID` so a finished carousel or export-set group is never half-evicted. See `ExportHistoryRetention`.
+    func trimExportHistory() {
         var units: [(indices: [Int], active: Bool, leftFile: Bool)] = []
         var groupUnitIndex: [UUID: Int] = [:]
         for (index, job) in exportJobs.enumerated() {
@@ -546,5 +607,7 @@ extension Workspace {
         guard keptUnitIndices.count < units.count else { return }
         let keptJobIndices = Set(keptUnitIndices.flatMap { units[$0].indices })
         exportJobs = exportJobs.indices.filter { keptJobIndices.contains($0) }.map { exportJobs[$0] }
+        let keptIDs = Set(exportJobs.map(\.id))
+        exportJobProgress = exportJobProgress.filter { keptIDs.contains($0.key) }
     }
 }

@@ -13,6 +13,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
     case whatsapp480p = "whatsapp-480p"
     case highDefImage = "high-def-image"
     case highDefVideo = "high-def-video"
+    case posterFrame = "poster-frame"
     case custom
 
     var id: Self { self }
@@ -29,6 +30,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .whatsapp480p: "WhatsApp 480p"
         case .highDefImage: "High-def image"
         case .highDefVideo: "High-def video"
+        case .posterFrame: "Poster Frame"
         case .custom: "Custom"
         }
     }
@@ -45,6 +47,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .whatsapp480p: "Up to 854 × 480"
         case .highDefImage: "16-bit TIFF + JPEG"
         case .highDefVideo: "ProRes / HEVC"
+        case .posterFrame: "JPEG / PNG still"
         case .custom: "Format and size"
         }
     }
@@ -60,6 +63,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .whatsapp, .whatsapp480p: "WhatsApp"
         case .highDefImage: "Photo Master"
         case .highDefVideo: "Video Master"
+        case .posterFrame: "Poster Frame"
         case .custom: "Custom"
         }
     }
@@ -82,6 +86,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .whatsapp, .whatsapp480p: "phone.bubble.fill"
         case .highDefImage: "photo"
         case .highDefVideo: "film"
+        case .posterFrame: "photo.on.rectangle.angled"
         case .custom: "slider.horizontal.3"
         }
     }
@@ -93,6 +98,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .whatsapp, .whatsapp480p: .green
         case .highDefImage: .cyan
         case .highDefVideo: .purple
+        case .posterFrame: .orange
         case .custom: .secondary
         }
     }
@@ -109,6 +115,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         case .whatsapp480p: "Smaller H.264 video. Fits landscape or portrait in a 480p frame and preserves the aspect ratio."
         case .highDefImage: "Creates a 16-bit TIFF master and a JPEG copy at the cropped source dimensions."
         case .highDefVideo: "QuickTime master at the cropped source dimensions. Select ProRes 422 or HEVC 10-bit."
+        case .posterFrame: "Single graded JPEG or PNG frame from a video or photo, using its matching crop."
         case .custom: "Choose the output format, size, aspect, and bitrate or JPEG quality."
         }
     }
@@ -148,10 +155,18 @@ struct AppExportJob: Identifiable {
     /// What the finished export reported, such as a measured AAC loudness miss. Only a done row has any; a failed
     /// or cancelled attempt never publishes them.
     var warnings: [String] = []
+    enum GroupKind { case carousel, exportSet }
     var groupID: UUID? = nil
+    var groupKind: GroupKind? = nil
     var groupTitle: String? = nil
     var groupDirectory: URL? = nil
     var carouselSplitOutputs: [URL] = []
+    /// Shared name when this job was enqueued as part of an Export Set.
+    var groupName: String? = nil
+
+    var isExportSetGroup: Bool {
+        groupID != nil && (groupKind == .exportSet || (groupKind == nil && groupName != nil))
+    }
 }
 
 struct ExportPanel: View {
@@ -172,6 +187,9 @@ struct ExportPanel: View {
                     presetButton(target)
                 }
             }
+        }
+        LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up") {
+            ExportSetsControls(workspace: workspace)
         }
         LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
                         revealed: tutorials.expected == .exportScope) {
@@ -244,7 +262,8 @@ struct ExportPanel: View {
                 CustomExportControls(settings: $workspace.customExport, showsStill: !workspace.isVideo,
                                      showsVideo: workspace.isVideo, targetSize: workspace.deliveryBudget.enabled)
             }
-            TargetSizeControls(budget: $workspace.deliveryBudget, isVideo: workspace.isVideo,
+            TargetSizeControls(budget: $workspace.deliveryBudget,
+                               isVideo: workspace.isVideo && workspace.exportTarget != .posterFrame,
                                plan: workspace.exportPreviewPlan)
             if !workspace.isCarouselSplitActive {
                 LuttyPicker("Framing", selection: $workspace.exportAspect,
@@ -304,10 +323,14 @@ struct ExportPanel: View {
                     ForEach(exportQueueEntries) { entry in
                         switch entry {
                         case .single(let job):
-                            exportJobRow(job)
-                        case let .group(id, title, directory, jobs):
+                            ExportJobRowView(job: job, workspace: workspace)
+                        case let .carouselGroup(id, title, directory, jobs):
                             CarouselQueueGroupRow(workspace: workspace, groupID: id, title: title,
                                                   directory: directory, jobs: jobs)
+                        case let .exportSetGroup(id, jobs):
+                            if let summary = workspace.exportGroupSummary(for: id) {
+                                ExportGroupQueueCard(summary: summary, jobs: jobs, workspace: workspace)
+                            }
                         }
                     }
                 }
@@ -317,12 +340,14 @@ struct ExportPanel: View {
 
     private enum ExportQueueEntry: Identifiable {
         case single(AppExportJob)
-        case group(id: UUID, title: String, directory: URL?, jobs: [AppExportJob])
+        case carouselGroup(id: UUID, title: String, directory: URL?, jobs: [AppExportJob])
+        case exportSetGroup(id: UUID, jobs: [AppExportJob])
 
         var id: UUID {
             switch self {
             case .single(let job): job.id
-            case let .group(id, _, _, _): id
+            case let .carouselGroup(id, _, _, _): id
+            case let .exportSetGroup(id, _): id
             }
         }
     }
@@ -335,16 +360,27 @@ struct ExportPanel: View {
                 entries.append(.single(job))
                 continue
             }
-            if let existing = groupedIndices[groupID], case let .group(id, title, directory, jobs) = entries[existing] {
-                entries[existing] = .group(id: id, title: title, directory: directory ?? job.groupDirectory, jobs: jobs + [job])
+            if let existing = groupedIndices[groupID] {
+                switch entries[existing] {
+                case let .carouselGroup(id, title, directory, jobs):
+                    entries[existing] = .carouselGroup(id: id, title: title, directory: directory ?? job.groupDirectory, jobs: jobs + [job])
+                case let .exportSetGroup(id, jobs):
+                    entries[existing] = .exportSetGroup(id: id, jobs: jobs + [job])
+                case .single:
+                    break
+                }
             } else {
                 groupedIndices[groupID] = entries.count
-                entries.append(.group(
-                    id: groupID,
-                    title: job.groupTitle ?? job.destination.lastPathComponent,
-                    directory: job.groupDirectory,
-                    jobs: [job]
-                ))
+                if job.isExportSetGroup {
+                    entries.append(.exportSetGroup(id: groupID, jobs: [job]))
+                } else {
+                    entries.append(.carouselGroup(
+                        id: groupID,
+                        title: job.groupTitle ?? job.destination.lastPathComponent,
+                        directory: job.groupDirectory,
+                        jobs: [job]
+                    ))
+                }
             }
         }
         return entries
@@ -477,65 +513,10 @@ struct ExportPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let last = workspace.workflow.lastExport {
-                Text("Quick Export · \(ExportTarget(rawValue: last.preset)?.title ?? last.preset) · \(last.destination?.path ?? "Beside source")")
+                Text("Quick Export · \(last.displayTitle) · \(last.destination?.path ?? "Beside source")")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-            }
-        }
-    }
-
-    private func exportJobRow(_ job: AppExportJob) -> some View {
-        let shareable = ShareButton.shareableOutputs(finished: job.status == .done, outputs: [job.destination])
-        let hasOutput = !shareable.isEmpty
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(job.destination.lastPathComponent).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
-            Text(job.error ?? job.actualBytes.map {
-                "Done · \($0.formatted(.byteCount(style: .file)))"
-            } ?? job.status.rawValue.capitalized)
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            if job.status == .done {
-                ForEach(job.warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            switch job.status {
-            case .waiting, .rendering:
-                LuttyIconButton(title: "Cancel Export", systemImage: "xmark", showsTitle: true) {
-                    workspace.cancelExport(job.id)
-                }
-            case .failed, .cancelled:
-                LuttyIconButton(title: "Retry Export", systemImage: "arrow.clockwise", showsTitle: true) {
-                    workspace.retryExport(job.id)
-                }
-            case .done:
-                PhotosExportActions(photos: workspace.photos, url: job.destination, exportID: job.id, jobs: workspace.jobs) {
-                    LuttyIconButton(title: "Show in Finder", systemImage: "folder", showsTitle: true) {
-                        NSWorkspace.shared.activateFileViewerSelecting([job.destination])
-                    }
-                    .disabled(!hasOutput)
-                    if hasOutput { ShareButton(urls: shareable) }
-                }
-            }
-        }
-        .help(job.remaining?.path ?? job.destination.path)
-        .contextMenu {
-            if let remaining = job.remaining, job.status == .failed {
-                Button("Show Remaining File in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([remaining])
-                }
-            }
-            if hasOutput {
-                Button("Reveal in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([job.destination])
-                }
-                Button("Share…", systemImage: "square.and.arrow.up") { ShareButton.present(urls: shareable) }
-                Button("Copy Path", systemImage: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(job.destination.path, forType: .string)
-                }
             }
         }
     }

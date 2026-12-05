@@ -925,6 +925,10 @@ final class Workspace: ObservableObject {
     @Published var instagramStillAutoFit = false
     @Published var customExport = CustomExportSettings(longEdge: "1920")
     @Published var exportJobs: [AppExportJob] = []
+    @Published var exportSets: [ExportSet] = []
+    @Published var selectedExportSetID: UUID?
+    @Published var batchExportSetID: UUID?
+    @Published var exportJobProgress: [UUID: Double] = [:]
     var exportTasks: [UUID: Task<Void, Never>] = [:]
     /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
     @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)?
@@ -1345,6 +1349,7 @@ final class Workspace: ObservableObject {
                 if self.playhead != position { self.playhead = position }
             }
         }
+        loadExportSets()
     }
 
     var autoFrameTask: Task<Void, Never>?

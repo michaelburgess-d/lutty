@@ -83,7 +83,7 @@ struct MediaPanel: View {
                 Spacer(minLength: 0)
                 PreviewFullscreenButton(workspace: workspace)
                 LuttyIconButton(title: "Quick Export", systemImage: "bolt", detail: workspace.workflow.lastExport.map {
-                    "\(ExportTarget(rawValue: $0.preset)?.title ?? $0.preset) · \($0.destination?.path ?? "Beside source")"
+                    "\($0.displayTitle) · \($0.destination?.path ?? "Beside source")"
                 } ?? "Choose an export preset first.", shortcut: .quickExport, action: workspace.quickExport)
                     .disabled(workspace.selection == nil)
                 LuttyIconButton(title: "Reset Edits", systemImage: "arrow.counterclockwise",
