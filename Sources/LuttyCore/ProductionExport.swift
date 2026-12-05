@@ -512,6 +512,7 @@ public enum ProductionExport {
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
+        let sourceGrade = grade
         let grade = resolvingLoudness(PlanInputs(grade).grade, preset: preset)
         try configuration.checkRetimedDelivery(grade.timeline, ext: ext)
         if MediaFormats.isMatroska(source), configuration.isVideoSource, !grade.timeline.changesPlayback {
@@ -521,6 +522,9 @@ public enum ProductionExport {
                   let duration = clip.format.duration.flatMap(Double.init), duration.isFinite, duration > 0 else {
                 throw LuttyError.message("Could not plan an export for the primary MKV video track.")
             }
+            let smartMaskPlanWarnings = configuration.outputsVideo ? await smartMaskPlanWarnings(
+                source: source, grade: sourceGrade, duration: duration, configuration: configuration
+            ) : []
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             let mkvTaggedHDR = ["arib-std-b67", "smpte2084"].contains(track.color_transfer?.lowercased() ?? "")
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: mkvTaggedHDR, input: grade.input)
@@ -528,7 +532,7 @@ public enum ProductionExport {
                                                     duration: configuration.outputsVideo ? duration : nil,
                                                     fps: configuration.outputsVideo ? (track.fps ?? 30) : nil,
                                                     audioTrackCount: configuration.outputsVideo ? (grade.audio.removed ? 0 : clip.acceptedAudio.count) : 0,
-                                                    sourceWarnings: clip.warnings,
+                                                    sourceWarnings: clip.warnings + smartMaskPlanWarnings,
                                                     sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false)
             if configuration.outputsVideo {
                 try ExportVideoSource.validateWriter(for: result)
@@ -542,12 +546,15 @@ public enum ProductionExport {
                 ? await configuration.contentComplexity(source: source, video: video, grade: grade)
                 : nil
             try Task.checkCancellation()
+            let smartMaskPlanWarnings = configuration.outputsVideo ? await smartMaskPlanWarnings(
+                source: source, grade: sourceGrade, duration: video.duration.seconds, configuration: configuration
+            ) : []
             let sourceIsHDR = ViewerSurface.isHighDynamicRange(sourceIsTaggedHDR: video.transfer.isHDR, input: grade.input)
             let result = try configuration.resolve(bounds: video.bounds, grade: grade, aspect: aspect, ext: ext,
                                                     duration: configuration.outputsVideo ? video.duration.seconds : nil,
                                                     fps: configuration.outputsVideo ? video.fps : nil,
                                                     audioTrackCount: configuration.outputsVideo ? (grade.audio.removed ? 0 : video.audio.count) : 0,
-                                                    sourceWarnings: video.warnings,
+                                                    sourceWarnings: video.warnings + smartMaskPlanWarnings,
                                                     frameDuration: configuration.outputsVideo ? video.frameDuration : nil,
                                                     contentComplexity: complexity,
                                                     sourceIsHDR: configuration.outputsVideo ? sourceIsHDR : false)
@@ -559,6 +566,63 @@ public enum ProductionExport {
         }
         let image = try GradeEngine().openStill(source, lensCorrection: grade.geometry.rawLensCorrection)
         return try configuration.resolve(bounds: image.extent, grade: grade, aspect: aspect, ext: ext)
+    }
+
+    private static func hasUntrackedSmartMaskSegments(
+        config: SmartMaskConfig,
+        source: URL,
+        grade: Grade,
+        duration: Double,
+        resolver: SmartMaskResolver,
+        existingTrack: MaskTrackHandle?
+    ) async -> Bool {
+        guard duration.isFinite, duration > 0 else { return existingTrack == nil }
+        let segments = grade.timeline.segments(sourceDuration: duration).filter { !$0.isGap }
+        guard !segments.isEmpty else { return false }
+        let track: MaskTrackHandle?
+        if let existingTrack {
+            track = existingTrack
+        } else {
+            track = await resolver.cachedTrack(for: config, source: source, grade: grade)
+        }
+        guard let track else { return true }
+        return !segments.allSatisfy { seg in
+            if seg.isFreeze {
+                return track.covers(sourceSeconds: seg.sourceStart)
+            }
+            return track.covers(rangeStart: seg.sourceStart, rangeEnd: seg.sourceEnd)
+        }
+    }
+
+    private static func smartMaskPlanWarnings(
+        source: URL,
+        grade: Grade,
+        duration: Double,
+        configuration: Configuration
+    ) async -> [String] {
+        guard configuration.outputsVideo else { return [] }
+        let resolver = SmartMaskResolver.override ?? .live
+        var warnings: [String] = []
+        for (index, layer) in grade.styleLayers.enumerated() {
+            guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
+                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
+                  let config = layer.smartMask, config.kind.isSupported,
+                  !config.kind.isCameraAuxiliary,
+                  !(config.kind == .click && config.prompts.isEmpty) else { continue }
+            let untracked = await hasUntrackedSmartMaskSegments(
+                config: config, source: source, grade: grade,
+                duration: duration, resolver: resolver,
+                existingTrack: grade.smartMattes.matte(for: config)?.track
+            )
+            if untracked {
+                if configuration.autoTrackMasks {
+                    warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments and will be tracked before encoding.")
+                } else {
+                    warnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
+                }
+            }
+        }
+        return warnings
     }
 
     /// Writes one file. Pass separate TIFF and JPEG destinations for the two high-def image outputs.
@@ -598,17 +662,58 @@ public enum ProductionExport {
         let tools = ext == "mkv" ? try FFmpegTools() : nil
         let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
         let engine = GradeEngine()
-        let grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
-        let smartMaskWarnings: [String] = grade.styleLayers.enumerated().compactMap { index, layer in
+        var grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
+        var smartMaskWarnings: [String] = []
+        let resolver = SmartMaskResolver.override ?? .live
+        let videoDurationForMasks: Double? = configuration.outputsVideo ? (try? await GradeEngine.videoInfo(source).duration) : nil
+        for (index, layer) in grade.styleLayers.enumerated() {
             guard layer.enabled, layer.mask == .smart, layer.hasActiveContent,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
-                  let config = layer.smartMask else { return nil }
+                  let config = layer.smartMask else { continue }
             if !config.kind.isSupported {
-                return "Layer \(index + 1) \(config.kind.title) mask is not supported by this version of Lutty; the layer is not applied."
+                smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask is not supported by this version of Lutty; the layer is not applied.")
+                continue
+            }
+            if configuration.outputsVideo,
+               !config.kind.isCameraAuxiliary,
+               !(config.kind == .click && config.prompts.isEmpty),
+               let existing = grade.smartMattes.matte(for: config) {
+                let effectiveDuration = videoDurationForMasks ?? existing.sourceDuration?.seconds ?? 0
+                let untracked = await hasUntrackedSmartMaskSegments(
+                    config: config, source: source, grade: grade,
+                    duration: effectiveDuration, resolver: resolver, existingTrack: existing.track
+                )
+                if untracked {
+                    if configuration.autoTrackMasks {
+                        let tracked = try await resolver.track(
+                            config: config, source: source, grade: grade, scope: .clip
+                        )
+                        let resolvedDuration = existing.sourceDuration
+                            ?? (effectiveDuration > 0 ? CMTime(seconds: effectiveDuration, preferredTimescale: 600_000) : nil)
+                        let updated = SmartMatte(
+                            key: existing.key,
+                            image: existing.image,
+                            instanceCount: existing.instanceCount,
+                            coverage: existing.coverage,
+                            frameTime: existing.frameTime,
+                            isEmpty: tracked.handle.frameCount == 0,
+                            modelID: existing.modelID,
+                            origin: existing.origin,
+                            track: tracked.handle,
+                            sourceDuration: resolvedDuration
+                        )
+                        grade.smartMattes.insert(updated, for: config.identity)
+                    } else if existing.track == nil {
+                        smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments; export will hold the single-frame mask.")
+                    } else {
+                        smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) smart mask has untracked segments outside tracked coverage.")
+                    }
+                }
             }
             let matte = grade.smartMattes.matte(for: config)
-            guard matte == nil || matte?.isEmpty == true else { return nil }
-            return "Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied."
+            if matte == nil || matte?.isEmpty == true {
+                smartMaskWarnings.append("Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied.")
+            }
         }
         var warnings: [String] = smartMaskWarnings
         if configuration.outputsVideo {
@@ -992,6 +1097,7 @@ extension ProductionExport {
         var autoFit8MB = false
         var carouselSlides: Int?
         var carouselAlign = 0.0
+        var autoTrackMasks = false
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
@@ -1027,6 +1133,12 @@ extension ProductionExport {
                 }
                 if let rawColor = settings.removeValue(forKey: "fillColor") {
                     fillColor = try Self.hexColor(rawColor, label: "Fill color")
+                }
+                if let rawAutoTrack = settings.removeValue(forKey: "autoTrackMasks") {
+                    guard ["on", "off", "true", "false"].contains(rawAutoTrack.lowercased()) else {
+                        throw LuttyError.message("autoTrackMasks must be on or off.")
+                    }
+                    autoTrackMasks = ["on", "true"].contains(rawAutoTrack.lowercased())
                 }
             }
             switch id {

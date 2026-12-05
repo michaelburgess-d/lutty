@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -45,17 +46,21 @@ struct StyleLayerMenu: View {
             }
         }
         Menu("Mask") {
+            let cameraMattes = workspace.smartMaskSession.availableCameraMattes.filter(\.isCameraAuxiliary)
+            let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
             ForEach(StyleMaskChoice.allCases) { choice in
-                if let reason = choice.unavailableReason {
-                    Button {} label: {
-                        Text(choice.title)
-                        Text(reason)
-                    }
-                    .disabled(true)
-                    .help(reason)
-                } else {
-                    checked(choice.title, layer.maskChoice == choice) {
-                        workspace.setStyleLayerMaskChoice(layer.id, to: choice)
+                let title = choice == .click ? "Select Object…" : choice.title
+                checked(title, !isCameraMatte && layer.maskChoice == choice) {
+                    workspace.setStyleLayerMaskChoice(layer.id, to: choice)
+                }
+            }
+            if !cameraMattes.isEmpty {
+                Divider()
+                Section("From Camera") {
+                    ForEach(cameraMattes, id: \.rawValue) { kind in
+                        checked("\(kind.title) (Camera)", layer.mask == .smart && layer.smartMask?.kind == kind) {
+                            workspace.setStyleLayerSmartMaskKind(layer.id, to: kind)
+                        }
                     }
                 }
             }
@@ -63,6 +68,13 @@ struct StyleLayerMenu: View {
                 Divider()
                 checked("Invert Mask", layer.maskInverted) {
                     workspace.setStyleLayerMaskInverted(layer.id, !layer.maskInverted)
+                }
+                checked("Show Mask Overlay", workspace.smartMaskSession.overlay != .off) {
+                    workspace.toggleSmartMaskOverlay()
+                }
+                Divider()
+                Button("Duplicate Layer with Inverted Mask") {
+                    workspace.duplicateStyleLayerWithInvertedMask(layer.id)
                 }
             }
         }
@@ -97,6 +109,11 @@ struct StyleLayerMenu: View {
             .disabled(workspace.grade.styleLayers.last?.id == layer.id || !inStack)
         Button("Move Layer Down") { workspace.moveStyleLayer(layer.id, by: -1) }
             .disabled(workspace.grade.styleLayers.first?.id == layer.id || !inStack)
+        if layer.mask != .whole {
+            Button("Duplicate Layer with Inverted Mask") {
+                workspace.duplicateStyleLayerWithInvertedMask(layer.id)
+            }
+        }
         Divider()
         Button("Delete Layer", role: .destructive) { workspace.removeStyleLayer(layer.id) }
     }
@@ -158,5 +175,126 @@ struct StyleTileMenu: View {
             Button("Clear Style Stack") { workspace.useOnlyStyle(nil) }
                 .disabled(!workspace.applyingCreativeStyles)
         }
+    }
+}
+
+/// SwiftUI smart-mask quick actions menu used by `SmartMaskOverlay` right-click.
+struct StyleMaskQuickActionsMenu: View {
+    @ObservedObject var workspace: Workspace
+    let layer: StyleLayerDecision
+
+    var body: some View {
+        let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
+        Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .subject)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .subject {
+                Label("Mask Subject", systemImage: "checkmark")
+            } else {
+                Text("Mask Subject")
+            }
+        }
+        Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .person)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .person {
+                Label("Mask Person", systemImage: "checkmark")
+            } else {
+                Text("Mask Person")
+            }
+        }
+        Button {
+            workspace.setStyleLayerMaskChoice(layer.id, to: .click)
+        } label: {
+            if !isCameraMatte && layer.maskChoice == .click {
+                Label("Select Object…", systemImage: "checkmark")
+            } else {
+                Text("Select Object…")
+            }
+        }
+        Divider()
+        Button {
+            workspace.setStyleLayerMaskInverted(layer.id, !layer.maskInverted)
+        } label: {
+            if layer.maskInverted {
+                Label("Invert Mask", systemImage: "checkmark")
+            } else {
+                Text("Invert Mask")
+            }
+        }
+        .disabled(layer.mask == .whole)
+        Button {
+            workspace.toggleSmartMaskOverlay()
+        } label: {
+            if workspace.smartMaskSession.overlay != .off {
+                Label("Show Mask Overlay", systemImage: "checkmark")
+            } else {
+                Text("Show Mask Overlay")
+            }
+        }
+        .disabled(layer.mask == .whole)
+        Divider()
+        Button("Duplicate Layer with Inverted Mask") {
+            workspace.duplicateStyleLayerWithInvertedMask(layer.id)
+        }
+        .disabled(layer.mask == .whole)
+    }
+}
+
+/// AppKit viewer context menu for Styles (`CanvasView.menu(for:)`), exposing the same smart-mask quick actions.
+@MainActor
+struct StyleViewerContextMenu {
+    let workspace: Workspace
+    let layer: StyleLayerDecision
+
+    func nsMenu() -> NSMenu {
+        let menu = NSMenu(title: "Style Mask")
+        menu.autoenablesItems = false
+        let isCameraMatte = layer.mask == .smart && layer.smartMask?.kind.isCameraAuxiliary == true
+
+        addItem(to: menu, title: "Mask Subject", checked: !isCameraMatte && layer.maskChoice == .subject) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .subject)
+        }
+        addItem(to: menu, title: "Mask Person", checked: !isCameraMatte && layer.maskChoice == .person) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .person)
+        }
+        addItem(to: menu, title: "Select Object…", checked: !isCameraMatte && layer.maskChoice == .click) { [workspace, id = layer.id] in
+            workspace.setStyleLayerMaskChoice(id, to: .click)
+        }
+        menu.addItem(.separator())
+        addItem(to: menu, title: "Invert Mask", checked: layer.maskInverted, enabled: layer.mask != .whole) { [workspace, id = layer.id, inverted = !layer.maskInverted] in
+            workspace.setStyleLayerMaskInverted(id, inverted)
+        }
+        addItem(to: menu, title: "Show Mask Overlay", checked: workspace.smartMaskSession.overlay != .off, enabled: layer.mask != .whole) { [workspace] in
+            workspace.toggleSmartMaskOverlay()
+        }
+        menu.addItem(.separator())
+        addItem(to: menu, title: "Duplicate Layer with Inverted Mask", enabled: layer.mask != .whole) { [workspace, id = layer.id] in
+            workspace.duplicateStyleLayerWithInvertedMask(id)
+        }
+        return menu
+    }
+
+    private func addItem(
+        to menu: NSMenu,
+        title: String,
+        checked: Bool = false,
+        enabled: Bool = true,
+        action: @escaping @MainActor () -> Void
+    ) {
+        let handler = MenuActionHandler(action)
+        let item = NSMenuItem(title: title, action: #selector(MenuActionHandler.run), keyEquivalent: "")
+        item.target = handler
+        item.representedObject = handler
+        item.state = checked ? .on : .off
+        item.isEnabled = enabled
+        menu.addItem(item)
+    }
+
+    @MainActor
+    private final class MenuActionHandler: NSObject {
+        let perform: @MainActor () -> Void
+        init(_ perform: @escaping @MainActor () -> Void) { self.perform = perform }
+        @objc func run() { perform() }
     }
 }

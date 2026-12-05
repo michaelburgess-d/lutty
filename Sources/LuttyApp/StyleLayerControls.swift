@@ -231,13 +231,15 @@ struct StyleLayerControls: View {
                                       .init(.inverseBrush, "Inverse Brush")])
             }
 
-            if layer.mask.usesBrush {
+            if layer.mask.usesBrush || (layer.mask == .smart && (brush.enabled || !layer.strokes.isEmpty)) {
                 let inverse = layer.mask == .inverseBrush
-                let paintTitle = inverse
-                    ? (layer.isAdjustmentLayer ? "Brush Out Adjustment" : "Brush Out Style")
-                    : "Paint on Picture"
-                Toggle(paintTitle, isOn: $brush.enabled)
-                    .disabled(!layer.enabled || !layer.hasActiveContent)
+                if layer.mask.usesBrush {
+                    let paintTitle = inverse
+                        ? (layer.isAdjustmentLayer ? "Brush Out Adjustment" : "Brush Out Style")
+                        : "Paint on Picture"
+                    Toggle(paintTitle, isOn: $brush.enabled)
+                        .disabled(!layer.enabled || !layer.hasActiveContent)
+                }
                 if brush.enabled {
                     HStack(spacing: 10) {
                         brushSlider("Brush Size", value: $brush.radius, range: 0.005...0.2,
@@ -255,28 +257,30 @@ struct StyleLayerControls: View {
                         update(layer.id) { _ = $0.strokes.popLast() }
                     }
                     .disabled(layer.strokes.isEmpty)
-                    LuttyIconButton(title: "Clear Mask", systemImage: "eraser") {
+                    LuttyIconButton(title: layer.mask == .smart ? "Clear Brush Strokes" : "Clear Mask", systemImage: "eraser") {
                         update(layer.id) {
                             $0.strokes.removeAll()
                             if $0.mask == .inverseBrush { $0.mask = .brush }
                         }
                     }
-                    .disabled(layer.strokes.isEmpty && layer.mask != .inverseBrush)
-                    LuttyIconButton(title: "Fill Mask", systemImage: "square.fill",
-                                    detail: "Fill the entire frame with this layer so you can brush it out.",
-                                    showsTitle: true) {
-                        if let onFillMask {
-                            onFillMask(layer.id)
-                        } else {
-                            update(layer.id) {
-                                $0.mask = .inverseBrush
-                                $0.strokes.removeAll()
+                    .disabled(layer.mask == .smart ? layer.strokes.isEmpty : (layer.strokes.isEmpty && layer.mask != .inverseBrush))
+                    if layer.mask.usesBrush {
+                        LuttyIconButton(title: "Fill Mask", systemImage: "square.fill",
+                                        detail: "Fill the entire frame with this layer so you can brush it out.",
+                                        showsTitle: true) {
+                            if let onFillMask {
+                                onFillMask(layer.id)
+                            } else {
+                                update(layer.id) {
+                                    $0.mask = .inverseBrush
+                                    $0.strokes.removeAll()
+                                }
+                                brush.erases = false
+                                if layer.enabled && layer.hasActiveContent { brush.enabled = true }
                             }
-                            brush.erases = false
-                            if layer.enabled && layer.hasActiveContent { brush.enabled = true }
                         }
+                        .disabled(!layer.enabled || !layer.hasActiveContent)
                     }
-                    .disabled(!layer.enabled || !layer.hasActiveContent)
                 }
             }
         }

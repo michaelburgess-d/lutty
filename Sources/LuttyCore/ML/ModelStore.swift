@@ -77,6 +77,7 @@ package enum ModelStatus: Sendable, Equatable {
     case notInstalled
     case partial(downloadedBytes: Int64)
     case installed(version: String)
+    case bundled(version: String)
     case corrupt(reason: String)
 
     package var name: String {
@@ -84,6 +85,7 @@ package enum ModelStatus: Sendable, Equatable {
         case .notInstalled: "notInstalled"
         case .partial: "partial"
         case .installed: "installed"
+        case .bundled: "bundled"
         case .corrupt: "corrupt"
         }
     }
@@ -148,23 +150,39 @@ package struct ModelDiskUsage: Sendable, Equatable {
         package let modelID: String
         package let installedBytes: Int64
         package let partialBytes: Int64
+        package let bundledBytes: Int64
+
+        package init(
+            modelID: String,
+            installedBytes: Int64,
+            partialBytes: Int64,
+            bundledBytes: Int64 = 0
+        ) {
+            self.modelID = modelID
+            self.installedBytes = installedBytes
+            self.partialBytes = partialBytes
+            self.bundledBytes = bundledBytes
+        }
     }
 
     package let entries: [Entry]
     package let totalInstalledBytes: Int64
     package let totalPartialBytes: Int64
     package let totalStagingBytes: Int64
+    package let totalBundledBytes: Int64
 
     package init(
         entries: [Entry],
         totalInstalledBytes: Int64,
         totalPartialBytes: Int64,
-        totalStagingBytes: Int64 = 0
+        totalStagingBytes: Int64 = 0,
+        totalBundledBytes: Int64 = 0
     ) {
         self.entries = entries
         self.totalInstalledBytes = totalInstalledBytes
         self.totalPartialBytes = totalPartialBytes
         self.totalStagingBytes = totalStagingBytes
+        self.totalBundledBytes = totalBundledBytes
     }
 }
 
@@ -222,6 +240,7 @@ package actor ModelStore {
     private static let hashChunkSize = 1024 * 1024
 
     package nonisolated let rootDirectory: URL
+    package nonisolated let bundledModelsDirectories: [URL]
     private let manifest: [ModelDescriptor]
     private let transport: any ModelDownloadTransport
     private let compiler: @Sendable (URL) async throws -> URL
@@ -246,6 +265,58 @@ package actor ModelStore {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support", directoryHint: .isDirectory)
         return appSupport.appending(path: "Lutty/Models", directoryHint: .isDirectory).standardizedFileURL
+    }
+
+    package static func defaultBundledModelsDirectories(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [URL] {
+        if let rawOverride = environment["LUTTY_BUNDLED_MODELS_DIR"] {
+            let trimmed = rawOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let lowered = trimmed.lowercased()
+                if lowered == "none" || lowered == "off" {
+                    return []
+                }
+                return [URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL]
+            }
+        }
+
+        var candidates: [URL] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            candidates.append(resourceURL.appending(path: "Models", directoryHint: .isDirectory))
+        }
+
+        var execDirs: [URL] = []
+        if let execURL = Bundle.main.executableURL {
+            execDirs.append(execURL.standardizedFileURL.deletingLastPathComponent())
+            execDirs.append(execURL.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent())
+        }
+        if let arg0 = ProcessInfo.processInfo.arguments.first, !arg0.isEmpty {
+            let argURL = URL(fileURLWithPath: arg0)
+            execDirs.append(argURL.standardizedFileURL.deletingLastPathComponent())
+            execDirs.append(argURL.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent())
+        }
+
+        var seenExecDirs: Set<String> = []
+        for dir in execDirs {
+            let key = dir.standardizedFileURL.path
+            guard seenExecDirs.insert(key).inserted else { continue }
+            let bundleDir = dir.appending(path: "Lutty_Models.bundle", directoryHint: .isDirectory)
+            candidates.append(bundleDir.appending(path: "Contents/Resources/Models", directoryHint: .isDirectory))
+            candidates.append(bundleDir.appending(path: "Models", directoryHint: .isDirectory))
+            candidates.append(bundleDir)
+            candidates.append(dir.appending(path: "Models", directoryHint: .isDirectory))
+        }
+
+        var seen: Set<String> = []
+        var unique: [URL] = []
+        for url in candidates {
+            let std = url.standardizedFileURL
+            if seen.insert(std.path).inserted {
+                unique.append(std)
+            }
+        }
+        return unique
     }
 
     package static func defaultCompileModel(at packageURL: URL) async throws -> URL {
@@ -298,6 +369,7 @@ package actor ModelStore {
 
     package init(
         rootDirectory: URL? = nil,
+        bundledModelsDirectories: [URL]? = nil,
         manifest: [ModelDescriptor] = ModelManifest.models,
         transport: any ModelDownloadTransport = URLSessionModelTransport(),
         compiler: @escaping @Sendable (URL) async throws -> URL = ModelStore.defaultCompileModel,
@@ -309,6 +381,7 @@ package actor ModelStore {
         analysisCache: AnalysisCache? = nil
     ) {
         self.rootDirectory = (rootDirectory ?? Self.defaultRootDirectory()).standardizedFileURL
+        self.bundledModelsDirectories = (bundledModelsDirectories ?? Self.defaultBundledModelsDirectories()).map(\.standardizedFileURL)
         self.manifest = manifest
         self.transport = transport
         self.compiler = compiler
@@ -342,12 +415,163 @@ package actor ModelStore {
         return checkPlatformSupport(package)
     }
 
-    package func status(for id: String) -> ModelStatus {
-        guard let model = descriptor(for: id),
-              case .download(let package) = model.delivery else {
-            return .notInstalled
+    private enum BundledInspection {
+        case absent
+        case valid(modelDir: URL, pointer: ActiveModelPointer, installDir: URL, receipt: ModelReceipt)
+        case corrupt(modelDir: URL, reason: String)
+    }
+
+    private func inspectBundledModel(
+        id: String,
+        package: ModelDescriptor.DownloadPackage
+    ) -> BundledInspection {
+        guard (try? Self.validateSinglePathComponent(id, label: "model ID")) != nil else {
+            return .absent
         }
 
+        var firstCorrupt: (modelDir: URL, reason: String)?
+
+        for root in bundledModelsDirectories {
+            let modelDir = root.appending(path: id, directoryHint: .isDirectory)
+            var dirInfo = stat()
+            let dirStat = modelDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return lstat(path, &dirInfo)
+            }
+            if dirStat != 0 {
+                if errno == ENOENT || errno == ENOTDIR {
+                    continue
+                }
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Could not inspect bundled model directory: errno \(errno).")
+                }
+                continue
+            }
+            guard (dirInfo.st_mode & S_IFMT) == S_IFDIR else {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Bundled model directory is not a regular directory.")
+                }
+                continue
+            }
+
+            let activeURL = modelDir.appending(path: "active.json")
+            var activeInfo = stat()
+            let activeStat = activeURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return lstat(path, &activeInfo)
+            }
+            guard activeStat == 0 else {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Bundled model directory exists without active.json.")
+                }
+                continue
+            }
+
+            let pointer: ActiveModelPointer
+            let installDir: URL
+            do {
+                pointer = try readActivePointer(at: activeURL)
+                try Self.validateSinglePathComponent(pointer.version, label: "version")
+                try Self.validateSinglePathComponent(pointer.directoryName, label: "directory")
+                installDir = modelDir.appending(path: pointer.directoryName, directoryHint: .isDirectory)
+            } catch {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Corrupt bundled active.json: \(error.localizedDescription)")
+                }
+                continue
+            }
+
+            // Only serve bundled copies matching the manifest's pinned version.
+            guard pointer.version == package.version else {
+                continue
+            }
+
+            var installInfo = stat()
+            let installStat = installDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return lstat(path, &installInfo)
+            }
+            guard installStat == 0, (installInfo.st_mode & S_IFMT) == S_IFDIR else {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Bundled install directory '\(pointer.directoryName)' is missing or invalid.")
+                }
+                continue
+            }
+
+            let receiptURL = installDir.appending(path: "receipt.json")
+            let receipt: ModelReceipt
+            do {
+                receipt = try readReceipt(at: receiptURL)
+            } catch {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Missing or unreadable bundled receipt.json for version \(pointer.version).")
+                }
+                continue
+            }
+            guard receipt.modelID == id, receipt.version == pointer.version else {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Bundled receipt metadata does not match active version \(pointer.version).")
+                }
+                continue
+            }
+
+            let noticeURL = installDir.appending(path: "NOTICE.txt")
+            guard let noticeData = try? Self.readRegularFileNoFollow(noticeURL, maxBytes: 1024 * 1024),
+                  let noticeText = String(data: noticeData, encoding: .utf8),
+                  !noticeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Missing or unreadable bundled NOTICE.txt for version \(pointer.version).")
+                }
+                continue
+            }
+
+            let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
+            var compiledInfo = stat()
+            let compiledStat = compiledDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return lstat(path, &compiledInfo)
+            }
+            guard compiledStat == 0, (compiledInfo.st_mode & S_IFMT) == S_IFDIR else {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Missing bundled compiled/ directory for version \(pointer.version).")
+                }
+                continue
+            }
+
+            var missingComponent: String?
+            for component in package.components {
+                guard (try? Self.validateSinglePathComponent(component.name, label: "component")) != nil else {
+                    missingComponent = component.name
+                    break
+                }
+                let componentURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+                var compInfo = stat()
+                let compStat = componentURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                    guard let path else { errno = EINVAL; return -1 }
+                    return lstat(path, &compInfo)
+                }
+                if compStat != 0 || (compInfo.st_mode & S_IFMT) != S_IFDIR {
+                    missingComponent = component.name
+                    break
+                }
+            }
+            if let missingComponent {
+                if firstCorrupt == nil {
+                    firstCorrupt = (modelDir, "Missing bundled compiled component '\(missingComponent).mlmodelc'.")
+                }
+                continue
+            }
+
+            return .valid(modelDir: modelDir, pointer: pointer, installDir: installDir, receipt: receipt)
+        }
+
+        if let firstCorrupt {
+            return .corrupt(modelDir: firstCorrupt.modelDir, reason: firstCorrupt.reason)
+        }
+        return .absent
+    }
+
+    private func userManagedStatus(for id: String, package: ModelDescriptor.DownloadPackage) -> ModelStatus {
         let modelDir = modelDirectory(id: id)
         let activeURL = activePointerURL(id: id)
 
@@ -417,16 +641,47 @@ package actor ModelStore {
         return .notInstalled
     }
 
-    package func installedVersion(for id: String) -> String? {
-        if case .installed(let version) = status(for: id) {
-            return version
+    package func status(for id: String) -> ModelStatus {
+        guard let model = descriptor(for: id),
+              case .download(let package) = model.delivery else {
+            return .notInstalled
         }
-        return nil
+
+        switch inspectBundledModel(id: id, package: package) {
+        case .valid(_, let pointer, _, _):
+            return .bundled(version: pointer.version)
+        case .corrupt(_, let bundledReason):
+            let userStatus = userManagedStatus(for: id, package: package)
+            if case .installed = userStatus {
+                return userStatus
+            }
+            return .corrupt(reason: bundledReason)
+        case .absent:
+            return userManagedStatus(for: id, package: package)
+        }
+    }
+
+    package func installedVersion(for id: String) -> String? {
+        switch status(for: id) {
+        case .bundled(let version), .installed(let version):
+            return version
+        default:
+            return nil
+        }
     }
 
     package func installedBytes(for id: String) async -> Int64 {
         let dir = modelDirectory(id: id)
         return await Self.runOffActor { Self.directoryByteCount(at: dir) }
+    }
+
+    package func bundledBytes(for id: String) async -> Int64 {
+        guard let model = descriptor(for: id),
+              case .download(let package) = model.delivery,
+              case .valid(let modelDir, _, _, _) = inspectBundledModel(id: id, package: package) else {
+            return 0
+        }
+        return await Self.runOffActor { Self.directoryByteCount(at: modelDir) }
     }
 
     package func partialBytes(for id: String) async -> Int64 {
@@ -441,7 +696,15 @@ package actor ModelStore {
     }
 
     package func noticeURL(for id: String) -> URL? {
-        guard case .installed = status(for: id),
+        guard let model = descriptor(for: id),
+              case .download(let package) = model.delivery else {
+            return nil
+        }
+        if case .valid(_, _, let installDir, _) = inspectBundledModel(id: id, package: package) {
+            let url = installDir.appending(path: "NOTICE.txt")
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        guard case .installed = userManagedStatus(for: id, package: package),
               let pointer = try? readActivePointer(id: id),
               let installDir = try? resolvedInstallDirectory(id: id, pointer: pointer) else {
             return nil
@@ -461,7 +724,18 @@ package actor ModelStore {
         guard package.components.contains(where: { $0.name == component }) else {
             throw ModelStoreError.verificationFailed(modelID: id, reason: "Unknown component '\(component)' for model '\(id)'.")
         }
+
+        let bundled = inspectBundledModel(id: id, package: package)
+        if case .valid(_, _, let installDir, _) = bundled {
+            return installDir
+                .appending(path: "compiled", directoryHint: .isDirectory)
+                .appending(path: "\(component).mlmodelc", directoryHint: .isDirectory)
+        }
+
         guard FileManager.default.fileExists(atPath: activePointerURL(id: id).path) else {
+            if case .corrupt(_, let reason) = bundled {
+                throw ModelStoreError.verificationFailed(modelID: id, reason: reason)
+            }
             throw ModelStoreError.missingModel("Model '\(id)' is not installed. Run: lutty-cli models fetch \(id)")
         }
         for attempt in 0..<3 {
@@ -488,7 +762,39 @@ package actor ModelStore {
         guard case .download(let package) = model.delivery else {
             throw ModelStoreError.missingModel("Model '\(id)' is not a downloadable Core ML model.")
         }
+
+        let bundled = inspectBundledModel(id: id, package: package)
+        if case .valid(_, let pointer, let installDir, let receipt) = bundled {
+            let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
+            var compiledComponents: [String: URL] = [:]
+            var componentComputeUnits: [String: ModelComputePreference] = [:]
+            for component in package.components {
+                compiledComponents[component.name] = compiledDir.appending(
+                    path: "\(component.name).mlmodelc",
+                    directoryHint: .isDirectory
+                )
+                if let preference = component.defaultComputeUnits {
+                    componentComputeUnits[component.name] = preference
+                }
+            }
+            return ActiveModelInstallation(
+                modelID: id,
+                version: pointer.version,
+                directoryName: pointer.directoryName,
+                installDirectory: installDir,
+                compiledComponents: compiledComponents,
+                assetsDirectory: installDir.appending(path: "assets", directoryHint: .isDirectory),
+                receipt: receipt,
+                weightClass: package.weightClass,
+                defaultComputeUnits: package.defaultComputeUnits,
+                componentComputeUnits: componentComputeUnits
+            )
+        }
+
         guard FileManager.default.fileExists(atPath: activePointerURL(id: id).path) else {
+            if case .corrupt(_, let reason) = bundled {
+                throw ModelStoreError.verificationFailed(modelID: id, reason: reason)
+            }
             throw ModelStoreError.missingModel("Model '\(id)' is not installed. Run: lutty-cli models fetch \(id)")
         }
 
@@ -583,23 +889,37 @@ package actor ModelStore {
         let root = rootDirectory
         let staging = stagingDirectory
         let downloads = downloadsDirectory
-        let targets: [(id: String, version: String)] = manifest.compactMap { model in
+        let targets: [(id: String, version: String, bundledDir: URL?)] = manifest.compactMap { model in
             guard case .download(let package) = model.delivery else { return nil }
-            return (model.id, package.version)
+            let bundledDir: URL?
+            if case .valid(let modelDir, _, _, _) = inspectBundledModel(id: model.id, package: package) {
+                bundledDir = modelDir
+            } else {
+                bundledDir = nil
+            }
+            return (model.id, package.version, bundledDir)
         }
 
         return await Self.runOffActor {
             var entries: [ModelDiskUsage.Entry] = []
             var totalInstalled: Int64 = 0
             var totalPartial: Int64 = 0
+            var totalBundled: Int64 = 0
 
             for target in targets {
                 let modelDir = root.appending(path: target.id, directoryHint: .isDirectory)
                 let installed = Self.directoryByteCount(at: modelDir)
                 let partial = Self.partialBytes(in: downloads, id: target.id, version: target.version)
-                entries.append(.init(modelID: target.id, installedBytes: installed, partialBytes: partial))
+                let bundled = target.bundledDir.map { Self.directoryByteCount(at: $0) } ?? 0
+                entries.append(.init(
+                    modelID: target.id,
+                    installedBytes: installed,
+                    partialBytes: partial,
+                    bundledBytes: bundled
+                ))
                 totalInstalled += installed
                 totalPartial += partial
+                totalBundled += bundled
             }
 
             let totalStaging = Self.directoryByteCount(at: staging)
@@ -607,7 +927,8 @@ package actor ModelStore {
                 entries: entries,
                 totalInstalledBytes: totalInstalled,
                 totalPartialBytes: totalPartial,
-                totalStagingBytes: totalStaging
+                totalStagingBytes: totalStaging,
+                totalBundledBytes: totalBundled
             )
         }
     }
@@ -645,6 +966,25 @@ package actor ModelStore {
         let noticeID = package.license.noticeID ?? id
         guard let noticeText = ModelNotices.text(for: noticeID), !noticeText.isEmpty else {
             throw ModelStoreError.ioFailed("Missing bundled licence notice for '\(noticeID)'.")
+        }
+
+        // Bundled Core ML models at the manifest version need zero network and never write into rootDirectory.
+        if case .valid(_, let pointer, let installDir, let receipt) = inspectBundledModel(id: id, package: package) {
+            let existingBytes: Int64
+            if receipt.installedBytes > 0 {
+                existingBytes = receipt.installedBytes
+            } else {
+                existingBytes = await Self.runOffActor { Self.directoryByteCount(at: installDir) }
+            }
+            return ModelInstallResult(
+                modelID: id,
+                version: pointer.version,
+                action: .alreadyInstalled,
+                downloadedBytes: 0,
+                installedBytes: existingBytes,
+                compileMilliseconds: 0,
+                path: installDir
+            )
         }
 
         // Hold per-model POSIX flock for the entire install (download -> verify -> assemble -> compile -> commit).
@@ -1090,6 +1430,10 @@ package actor ModelStore {
 
         try Self.validateSinglePathComponent(id, label: "model ID")
 
+        if case .valid = inspectBundledModel(id: id, package: package) {
+            throw ModelStoreError.notRemovable("Model '\(id)' is bundled in the app and cannot be removed.")
+        }
+
         return try await withModelLock(id) {
             try Task.checkCancellation()
             if activeLeaseChecker(id, nil, nil) {
@@ -1162,8 +1506,65 @@ package actor ModelStore {
             }
         }
 
-        let activeURL = activePointerURL(id: id)
+        let bundled = inspectBundledModel(id: id, package: package)
+        switch bundled {
+        case .valid(let bundledModelDir, _, _, _):
+            return try await verifyInstallation(
+                id: id,
+                package: package,
+                expectedDigests: expectedDigests,
+                modelDir: bundledModelDir,
+                isBundled: true
+            )
+        case .corrupt(let bundledModelDir, _):
+            if case .installed = userManagedStatus(for: id, package: package) {
+                return try await verifyInstallation(
+                    id: id,
+                    package: package,
+                    expectedDigests: expectedDigests,
+                    modelDir: modelDirectory(id: id),
+                    isBundled: false
+                )
+            }
+            return try await verifyInstallation(
+                id: id,
+                package: package,
+                expectedDigests: expectedDigests,
+                modelDir: bundledModelDir,
+                isBundled: true
+            )
+        case .absent:
+            return try await verifyInstallation(
+                id: id,
+                package: package,
+                expectedDigests: expectedDigests,
+                modelDir: modelDirectory(id: id),
+                isBundled: false
+            )
+        }
+    }
+
+    private func verifyInstallation(
+        id: String,
+        package: ModelDescriptor.DownloadPackage,
+        expectedDigests: [String: String],
+        modelDir: URL,
+        isBundled: Bool
+    ) async throws -> ModelVerificationResult {
+        var dirInfo = stat()
+        let dirStat = modelDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return lstat(path, &dirInfo)
+        }
+        if dirStat == 0, (dirInfo.st_mode & S_IFMT) != S_IFDIR {
+            throw ModelStoreError.unsafePath("Model directory is not a regular directory: \(Self.redactedPath(modelDir))")
+        }
+
+        let activeURL = modelDir.appending(path: "active.json")
         guard FileManager.default.fileExists(atPath: activeURL.path) else {
+            if isBundled {
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Bundled model directory is missing active.json.")
+            }
             throw ModelStoreError.missingModel("Model '\(id)' is not installed. Run: lutty-cli models fetch \(id)")
         }
 
@@ -1172,25 +1573,44 @@ package actor ModelStore {
             let pointer: ActiveModelPointer
             let installDir: URL
             do {
-                pointer = try readActivePointer(id: id)
-                installDir = try resolvedInstallDirectory(id: id, pointer: pointer)
+                pointer = try readActivePointer(at: activeURL)
+                try Self.validateSinglePathComponent(pointer.version, label: "version")
+                try Self.validateSinglePathComponent(pointer.directoryName, label: "directory")
+                installDir = modelDir.appending(path: pointer.directoryName, directoryHint: .isDirectory)
             } catch let error as ModelStoreError {
                 throw error
             } catch {
-                if attempt < 2, FileManager.default.fileExists(atPath: activeURL.path) {
+                if !isBundled, attempt < 2, FileManager.default.fileExists(atPath: activeURL.path) {
                     continue
                 }
                 throw ModelStoreError.verificationFailed(modelID: id, reason: "Corrupt active.json: \(error.localizedDescription)")
             }
 
             func pointerChanged() -> Bool {
-                attempt < 2 && ((try? readActivePointer(id: id)).map { $0 != pointer } ?? false)
+                !isBundled && attempt < 2 && ((try? readActivePointer(at: activeURL)).map { $0 != pointer } ?? false)
+            }
+
+            var installInfo = stat()
+            let installStat = installDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return lstat(path, &installInfo)
+            }
+            guard installStat == 0, (installInfo.st_mode & S_IFMT) == S_IFDIR else {
+                if pointerChanged() { continue }
+                if installStat == 0 {
+                    throw ModelStoreError.unsafePath("Install directory is not a regular directory: \(Self.redactedPath(installDir))")
+                }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing install directory '\(pointer.directoryName)'.")
             }
 
             let receiptURL = installDir.appending(path: "receipt.json")
             let receipt: ModelReceipt
             do {
                 receipt = try readReceipt(at: receiptURL)
+            } catch let error as ModelStoreError {
+                if case .unsafePath = error { throw error }
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing or unreadable receipt.json.")
             } catch {
                 if pointerChanged() { continue }
                 throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing or unreadable receipt.json.")
@@ -1221,20 +1641,38 @@ package actor ModelStore {
 
             // Verify NOTICE.txt is a non-empty regular file (no symlinks).
             let noticeURL = installDir.appending(path: "NOTICE.txt")
-            guard let noticeData = try? Self.readRegularFileNoFollow(noticeURL, maxBytes: 1024 * 1024),
-                  let noticeText = String(data: noticeData, encoding: .utf8),
+            let noticeData: Data
+            do {
+                noticeData = try Self.readRegularFileNoFollow(noticeURL, maxBytes: 1024 * 1024)
+            } catch let error as ModelStoreError {
+                if case .unsafePath = error { throw error }
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "NOTICE.txt is missing or unreadable.")
+            } catch {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "NOTICE.txt is missing or unreadable.")
+            }
+            guard let noticeText = String(data: noticeData, encoding: .utf8),
                   !noticeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 if pointerChanged() { continue }
                 throw ModelStoreError.verificationFailed(modelID: id, reason: "NOTICE.txt is missing or unreadable.")
             }
 
-            // Verify all expected compiled components exist.
+            // Verify all expected compiled components exist as regular directories (no symlinks).
             let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
             var missingComponent: String?
             for component in package.components {
+                try Self.validateSinglePathComponent(component.name, label: "component")
                 let componentDir = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
-                var isDir: ObjCBool = false
-                if !FileManager.default.fileExists(atPath: componentDir.path, isDirectory: &isDir) || !isDir.boolValue {
+                var compInfo = stat()
+                let compStat = componentDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                    guard let path else { errno = EINVAL; return -1 }
+                    return lstat(path, &compInfo)
+                }
+                if compStat == 0, (compInfo.st_mode & S_IFMT) != S_IFDIR {
+                    throw ModelStoreError.unsafePath("Compiled component '\(component.name).mlmodelc' is not a regular directory.")
+                }
+                if compStat != 0 {
                     missingComponent = component.name
                     break
                 }
@@ -1244,11 +1682,11 @@ package actor ModelStore {
                 throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(missingComponent).mlmodelc'.")
             }
 
-            // Recompute tree digest over compiled/ off-actor and compare against receipt.
+            // Recompute tree digest over compiled/ (+ optional assets/) off-actor and compare against receipt.
             let actualTreeDigest: String
             do {
                 actualTreeDigest = try await Self.runOffActor {
-                    try Self.computeTreeDigest(at: compiledDir)
+                    try Self.computeInstallationTreeDigest(at: installDir)
                 }
             } catch is CancellationError {
                 throw CancellationError()
@@ -1323,7 +1761,11 @@ package actor ModelStore {
     }
 
     private func readActivePointer(id: String) throws -> ActiveModelPointer {
-        let data = try Self.readRegularFileNoFollow(activePointerURL(id: id), maxBytes: 16 * 1024)
+        try readActivePointer(at: activePointerURL(id: id))
+    }
+
+    private func readActivePointer(at url: URL) throws -> ActiveModelPointer {
+        let data = try Self.readRegularFileNoFollow(url, maxBytes: 16 * 1024)
         return try JSONDecoder().decode(ActiveModelPointer.self, from: data)
     }
 
@@ -1369,6 +1811,9 @@ package actor ModelStore {
         for model in manifest {
             guard case .download(let package) = model.delivery else { continue }
             downloadableModelIDs.append(model.id)
+            if case .valid = inspectBundledModel(id: model.id, package: package) {
+                continue
+            }
             for component in package.components {
                 for fileIndex in component.files.indices {
                     validPartialNames.insert("\(model.id)-\(package.version)-\(component.name)-\(fileIndex).partial")
@@ -1524,6 +1969,87 @@ package actor ModelStore {
         for url in toDelete {
             await Self.removeItemOffActor(at: url)
         }
+    }
+
+    /// Reclaims redundant user-downloaded copies and partial files in `rootDirectory` for models
+    /// currently served from `bundledModelsDirectories` at the manifest version.
+    ///
+    /// Skips any model that holds an active runtime lease so running inference is never disrupted.
+    @discardableResult
+    package func pruneRedundantBundledDownloads() async -> Int64 {
+        let bundledTargets: [(id: String, package: ModelDescriptor.DownloadPackage)] = manifest
+            .compactMap { model in
+                guard case .download(let package) = model.delivery else { return nil }
+                guard case .valid = inspectBundledModel(id: model.id, package: package) else { return nil }
+                return (model.id, package)
+            }
+            .sorted { $0.id < $1.id }
+
+        var totalFreed: Int64 = 0
+        for (id, package) in bundledTargets {
+            guard (try? Self.validateSinglePathComponent(id, label: "model ID")) != nil else { continue }
+            if activeLeaseChecker(id, nil, nil) { continue }
+
+            let modelDir = modelDirectory(id: id)
+            var dirInfo = stat()
+            let hasModelDir = modelDir.withUnsafeFileSystemRepresentation { path -> Bool in
+                guard let path else { return false }
+                return lstat(path, &dirInfo) == 0
+            }
+            let partialPrefix = "\(id)-\(package.version)-"
+            let hasPartials = ((try? FileManager.default.contentsOfDirectory(atPath: downloadsDirectory.path)) ?? [])
+                .contains { $0.hasPrefix(partialPrefix) && $0.hasSuffix(".partial") }
+            guard hasModelDir || hasPartials else { continue }
+
+            let freedForModel: Int64 = (try? await withModelLock(id) {
+                try Task.checkCancellation()
+                guard !activeLeaseChecker(id, nil, nil) else { return 0 }
+                guard case .valid = inspectBundledModel(id: id, package: package) else { return 0 }
+
+                var removedStagingDir: URL?
+                var partialFreed: Int64 = 0
+
+                try await withStoreLock {
+                    guard !activeLeaseChecker(id, nil, nil) else { return }
+
+                    var lockedDirInfo = stat()
+                    let stillHasModelDir = modelDir.withUnsafeFileSystemRepresentation { path -> Bool in
+                        guard let path else { return false }
+                        return lstat(path, &lockedDirInfo) == 0
+                    }
+                    if stillHasModelDir {
+                        try Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDirectory, label: ".staging directory")
+                        try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+                        let target = stagingDirectory.appending(path: "pruned-\(UUID().uuidString)", directoryHint: .isDirectory)
+                        try Self.renameAtomically(from: modelDir, to: target)
+                        Self.touchModificationDate(at: target)
+                        removedStagingDir = target
+                    }
+
+                    if let items = try? FileManager.default.contentsOfDirectory(
+                        at: downloadsDirectory,
+                        includingPropertiesForKeys: nil
+                    ) {
+                        for file in items {
+                            let name = file.lastPathComponent
+                            guard name.hasPrefix(partialPrefix), name.hasSuffix(".partial") else { continue }
+                            partialFreed += Self.regularFileSize(at: file) ?? 0
+                            try? FileManager.default.removeItem(at: file)
+                        }
+                    }
+                }
+
+                var freed = partialFreed
+                if let removedDir = removedStagingDir {
+                    freed += await Self.runOffActor { Self.directoryByteCount(at: removedDir) }
+                    await Self.removeItemOffActor(at: removedDir)
+                }
+                return freed
+            }) ?? 0
+
+            totalFreed += freedForModel
+        }
+        return totalFreed
     }
 
     // MARK: - Locking
@@ -1992,6 +2518,38 @@ package actor ModelStore {
         try collectRegularFiles(in: directory, prefix: "", into: &files)
         files.sort { $0.relativePath.utf8.lexicographicallyPrecedes($1.relativePath.utf8) }
 
+        var hasher = SHA256()
+        for entry in files {
+            let (fileDigest, _) = try sha256AndByteCount(of: entry.url)
+            hasher.update(data: Data(entry.relativePath.utf8))
+            hasher.update(data: Data([0]))
+            hasher.update(data: Data(fileDigest.utf8))
+            hasher.update(data: Data([10]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    package static func computeInstallationTreeDigest(at installDir: URL) throws -> String {
+        let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
+        var files: [(relativePath: String, url: URL)] = []
+        try collectRegularFiles(in: compiledDir, prefix: "", into: &files)
+
+        let assetsDir = installDir.appending(path: "assets", directoryHint: .isDirectory)
+        var assetsInfo = stat()
+        let assetsStat = assetsDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return lstat(path, &assetsInfo)
+        }
+        if assetsStat == 0 {
+            guard (assetsInfo.st_mode & S_IFMT) == S_IFDIR else {
+                throw ModelStoreError.unsafePath("Expected regular assets/ directory at \(Self.redactedPath(assetsDir)).")
+            }
+            try collectRegularFiles(in: assetsDir, prefix: "assets", into: &files)
+        } else if errno != ENOENT {
+            throw ModelStoreError.ioFailed("Could not inspect assets/ at \(Self.redactedPath(assetsDir)): errno \(errno).")
+        }
+
+        files.sort { $0.relativePath.utf8.lexicographicallyPrecedes($1.relativePath.utf8) }
         var hasher = SHA256()
         for entry in files {
             let (fileDigest, _) = try sha256AndByteCount(of: entry.url)

@@ -228,6 +228,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var momentStepCount: Int { steps.count(where: \.hasMomentOperations) }
     public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
 
+    public var hasClickSmartMasks: Bool { steps.contains(where: \.usesClickSmartMasks) }
+
+    public func smartMaskWarnings() -> [String] {
+        guard hasClickSmartMasks else { return [] }
+        return ["Click mask is specific to source framing; review prompts on target media."]
+    }
+
     /// Standardized file paths of any `.resolveWhenAvailable` Shot Match references in this workflow.
     public var shotMatchReferencePaths: Set<String> {
         var paths: Set<String> = []
@@ -770,6 +777,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if picture?.keys.contains(where: { $0.hasPrefix("rgb.") }) == true { return true }
         if styles?.upserts.contains(where: { $0.adjustments?.rgb.isIdentity == false }) == true { return true }
         return false
+    }
+    public var usesClickSmartMasks: Bool {
+        styles?.upserts.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .click }) == true
     }
     fileprivate var changesShotMatch: Bool { shotMatch != nil || shotGrades?.changesShotMatch == true }
     fileprivate var shotGradesForReplay: ShotGrades.AutomationChange? { shotGrades }

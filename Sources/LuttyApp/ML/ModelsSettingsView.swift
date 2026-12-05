@@ -9,9 +9,15 @@ struct ModelsSettingsView: View {
     @ObservedObject var controller: ModelStoreController
 
     var body: some View {
-        let downloaded = controller.models.filter { $0.downloadPackage != nil && controller.isInstalled($0.id) }
-        let available = controller.models.filter { $0.downloadPackage != nil && !controller.isInstalled($0.id) }
-        let builtIn = controller.models.filter { $0.downloadPackage == nil }
+        let downloaded = controller.models.filter {
+            $0.downloadPackage != nil && controller.isInstalled($0.id) && !controller.isBundled($0.id)
+        }
+        let available = controller.models.filter {
+            $0.downloadPackage != nil && !controller.isInstalled($0.id) && !controller.isBundled($0.id)
+        }
+        let builtIn = controller.models.filter {
+            $0.downloadPackage == nil || controller.isBundled($0.id)
+        }
         VStack(alignment: .leading, spacing: 14) {
             // section-inventory: header. The privacy note introduces the whole Models section and stays visible
             // while its sections are collapsed.
@@ -27,7 +33,7 @@ struct ModelsSettingsView: View {
             }
             LuttyDisclosure("Available", id: "settings.models.available", systemImage: "arrow.down.circle",
                             detail: "\(available.count)") {
-                rows(available, empty: "Every model is downloaded.")
+                rows(available, empty: "Every model is bundled or downloaded.")
             }
             LuttyDisclosure("Built-in & macOS", id: "settings.models.builtIn", systemImage: "cpu",
                             detail: "\(builtIn.count)") {
@@ -103,12 +109,12 @@ struct ModelsSettingsView: View {
             HStack(spacing: 8) {
                 LuttyIconButton(title: controller.verifying ? "Verifying…" : "Verify Installed",
                                 systemImage: "checkmark.shield",
-                                detail: "Checks each downloaded model against its pinned SHA-256 digests. A damaged "
-                                    + "model shows Repair.", showsTitle: true) {
+                                detail: "Checks each installed and bundled Core ML model against its pinned SHA-256 "
+                                    + "digests. A damaged download shows Repair.", showsTitle: true) {
                     Task { await controller.verifyInstalled() }
                 }
                 .disabled(controller.verifying || controller.models.allSatisfy {
-                    $0.downloadPackage == nil || !controller.isInstalled($0.id)
+                    $0.downloadPackage == nil || (!controller.isInstalled($0.id) && !controller.isBundled($0.id))
                 })
                 .accessibilityIdentifier("lutty.settings.models.verify")
                 if controller.verifying { ProgressView().controlSize(.small) }
@@ -124,7 +130,7 @@ struct ModelsSettingsView: View {
                 controller.showAcknowledgements()
             }
             .accessibilityIdentifier("lutty.settings.models.licences")
-            Text("Models are fetched only from pinned HTTPS URLs and verified by SHA-256.")
+            Text("Models ≤ 100 MB ship bundled in Lutty. Larger models are fetched from pinned HTTPS URLs and verified by SHA-256.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -265,21 +271,29 @@ private struct ModelSettingsRow: View {
     }
 
     private var readyText: String {
+        if controller.isBundled(model.id) {
+            if case .download = model.delivery {
+                let bytes = controller.rows[model.id]?.bundledBytes ?? 0
+                let size = bytes > 0 ? bytes : (model.sizeBytes ?? 0)
+                return size > 0 ? "Bundled in app · \(ModelFormat.bytes(size))" : "Bundled in app"
+            }
+            return "Built-in · Bundled in app"
+        }
         switch model.delivery {
-        case .bundled: "Built-in · Bundled in app"
-        case .system: "Built-in · Provided by macOS"
+        case .bundled: return "Built-in · Bundled in app"
+        case .system: return "Built-in · Provided by macOS"
         case .download:
             if let bytes = controller.rows[model.id]?.installedBytes, bytes > 0 {
-                "Installed · \(ModelFormat.bytes(bytes)) on disk"
+                return "Installed · \(ModelFormat.bytes(bytes)) on disk"
             } else {
-                "Installed"
+                return "Installed"
             }
         }
     }
 
     @ViewBuilder
     private func actions(_ state: ModelAvailability) -> some View {
-        if model.downloadPackage != nil {
+        if model.downloadPackage != nil && !controller.isBundled(model.id) {
             HStack(spacing: 8) {
                 switch state {
                 case .ready:
@@ -497,10 +511,14 @@ struct AcknowledgementsView: View {
         case .bundled: return "Bundled"
         case .system: return "macOS"
         case .download:
-            if case .installed(let version) = controller.rows[model.id]?.status {
+            switch controller.rows[model.id]?.status {
+            case .bundled(let version):
+                return "Bundled · \(ModelFormat.version(version))"
+            case .installed(let version):
                 return "Installed · \(ModelFormat.version(version))"
+            default:
+                return "Not downloaded"
             }
-            return "Not downloaded"
         }
     }
 }

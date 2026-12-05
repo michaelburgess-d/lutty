@@ -156,7 +156,14 @@ enum StyleLayerCoverage {
 }
 
 extension GradeEngine {
-    static func coverage(of layer: StyleLayerDecision, extent: CGRect, mattes: SmartMatteSet) -> StyleLayerCoverage {
+    static func coverage(
+        of layer: StyleLayerDecision,
+        extent: CGRect,
+        mattes: SmartMatteSet,
+        at time: Double? = nil,
+        timeline: TimelineEdits = TimelineEdits(),
+        guideSource: CIImage? = nil
+    ) -> StyleLayerCoverage {
         switch layer.mask {
         case .whole:
             return .whole
@@ -170,9 +177,50 @@ extension GradeEngine {
             return .mask(raster.applyingFilter("CIColorInvert"))
         case .smart:
             guard let config = layer.smartMask, config.kind.isSupported,
-                  let matte = mattes.matte(for: config), !matte.isEmpty,
-                  let refined = SmartMatteRefinement.refined(matte, config.refinement),
-                  let placed = StyleMaskCache.place(refined, in: extent) else { return .none }
+                  let matte = mattes.matte(for: config) else { return .none }
+            let resolved: (image: CGImage, cacheTag: String)?
+            if matte.track != nil {
+                resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
+            } else if !matte.isEmpty {
+                resolved = matte.resolvedImage(atEditedTime: time, timeline: timeline)
+            } else {
+                resolved = nil
+            }
+            guard let resolved else {
+                guard !layer.strokes.isEmpty,
+                      let zeroBase = SmartMatteResult.makeGray8Image(
+                          pixels: [UInt8](repeating: 0, count: matte.image.width * matte.image.height),
+                          width: matte.image.width,
+                          height: matte.image.height
+                      ) else { return .none }
+                let strokeKey = "\(layer.id.uuidString)|empty|\(matte.image.width)x\(matte.image.height)"
+                guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
+                    layer.strokes, over: zeroBase, cacheKey: strokeKey
+                ), let placed = StyleMaskCache.place(composited, in: extent) else { return .none }
+                return .mask(placed)
+            }
+            let guide: CGImage? = if config.refinement.fineEdges, let guideSource {
+                MaskEdgeRefinement.makeGuideImage(from: guideSource, width: resolved.image.width, height: resolved.image.height)
+            } else {
+                nil
+            }
+            guard let refined = MaskEdgeRefinement.refinedWithTag(
+                resolved.image,
+                cacheKey: resolved.cacheTag,
+                refinement: config.refinement,
+                guide: guide
+            ) else { return .none }
+            let finalMatte: CGImage
+            if !layer.strokes.isEmpty {
+                let strokeKey = "\(layer.id.uuidString)|\(refined.cacheTag)"
+                guard let composited = MaskEdgeRefinement.compositeBrushStrokes(
+                    layer.strokes, over: refined.image, cacheKey: strokeKey
+                ) else { return .none }
+                finalMatte = composited
+            } else {
+                finalMatte = refined.image
+            }
+            guard let placed = StyleMaskCache.place(finalMatte, in: extent) else { return .none }
             return .mask(placed)
         }
     }
@@ -183,10 +231,11 @@ extension GradeEngine {
         at time: Double? = nil,
         cropBounds: CGRect? = nil,
         mattes: SmartMatteSet = .init(),
+        timeline: TimelineEdits = TimelineEdits(),
         resolve: (String) -> Cube?
     ) -> CIImage {
         let result = applyStyleLayers(source, layers: layers, at: time, cropBounds: cropBounds,
-                                      bloomsFromSceneLight: false, mattes: mattes, resolve: resolve)
+                                      bloomsFromSceneLight: false, mattes: mattes, timeline: timeline, resolve: resolve)
         guard let grain = result.grain else { return result.image }
         return StyleTexture.applyGrain(to: result.image, amount: grain,
                                        reference: StyleTexture.valid(cropBounds) ?? result.image.extent, at: time)
@@ -202,6 +251,7 @@ extension GradeEngine {
         cropBounds: CGRect? = nil,
         bloomsFromSceneLight: Bool,
         mattes: SmartMatteSet = .init(),
+        timeline: TimelineEdits = TimelineEdits(),
         resolve: (String) -> Cube?
     ) -> (image: CIImage, grain: CIImage?) {
         var image = source
@@ -213,7 +263,7 @@ extension GradeEngine {
                 let local = adjustments.withoutVignette
                 guard local != PictureAdjustments() else { continue }
                 let mask: CIImage?
-                switch Self.coverage(of: layer, extent: image.extent, mattes: mattes) {
+                switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, at: time, timeline: timeline, guideSource: source) {
                 case .none: continue
                 case .whole: mask = nil
                 case .mask(let raster): mask = raster
@@ -230,7 +280,7 @@ extension GradeEngine {
             }
             guard let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
             let mask: CIImage?
-            switch Self.coverage(of: layer, extent: image.extent, mattes: mattes) {
+            switch Self.coverage(of: layer, extent: image.extent, mattes: mattes, at: time, timeline: timeline, guideSource: source) {
             case .none: continue
             case .whole: mask = nil
             case .mask(let raster): mask = raster

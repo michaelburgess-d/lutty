@@ -55,19 +55,56 @@ enum ModelCommands {
                 ])
 
             case .download(let package):
-                if statusFilter == "bundled" || statusFilter == "system" { continue }
                 let modelStatus = await store.status(for: model.id)
+                let support = await store.platformSupport(for: model.id)
+                let entryUsage = usageByID[model.id]
+
+                if case .bundled(let bundledVersion) = modelStatus {
+                    if statusFilter == "system" || statusFilter == "installed" { continue }
+                    let available = support.supported
+                    if statusFilter == "available" && !available { continue }
+                    let bundledBytes = (entryUsage?.bundledBytes ?? 0) > 0
+                        ? (entryUsage?.bundledBytes ?? package.downloadBytes)
+                        : package.downloadBytes
+                    models.append([
+                        "id": model.id,
+                        "displayName": model.displayName,
+                        "features": model.features,
+                        "delivery": "bundled",
+                        "status": "bundled",
+                        "available": available,
+                        "version": package.version,
+                        "installedVersion": bundledVersion,
+                        "weightClass": package.weightClass.rawValue,
+                        "minMacOS": package.minMacOS,
+                        "requiresAppleSilicon": package.requiresAppleSilicon,
+                        "supported": support.supported,
+                        "unsupportedReason": support.reason ?? NSNull(),
+                        "downloadBytes": package.downloadBytes,
+                        "bundledBytes": bundledBytes,
+                        "installedBytes": entryUsage?.installedBytes ?? 0,
+                        "partialBytes": entryUsage?.partialBytes ?? 0,
+                        "components": package.components.map(\.name),
+                        "license": [
+                            "spdx": package.license.spdx,
+                            "copyright": package.license.copyright,
+                            "upstreamURL": package.license.upstreamURL,
+                            "noticeID": package.license.noticeID ?? model.id,
+                        ],
+                    ])
+                    continue
+                }
+
+                if statusFilter == "bundled" || statusFilter == "system" { continue }
                 let installedVersion: String?
                 if case .installed(let version) = modelStatus {
                     installedVersion = version
                 } else {
                     installedVersion = nil
                 }
-                let available = installedVersion != nil
+                let available = installedVersion != nil && support.supported
                 if (statusFilter == "installed" || statusFilter == "available") && !available { continue }
 
-                let support = await store.platformSupport(for: model.id)
-                let entryUsage = usageByID[model.id]
                 var row: [String: Any] = [
                     "id": model.id,
                     "displayName": model.displayName,
@@ -103,6 +140,7 @@ enum ModelCommands {
         return [
             "modelsDirectory": store.rootDirectory.path,
             "totalInstalledBytes": usage.totalInstalledBytes,
+            "totalBundledBytes": usage.totalBundledBytes,
             "totalPartialBytes": usage.totalPartialBytes,
             "totalStagingBytes": usage.totalStagingBytes,
             "models": models,
@@ -137,6 +175,10 @@ enum ModelCommands {
             case .bundled, .system:
                 skipped.append(["id": model.id, "reason": model.delivery.name])
             case .download:
+                if case .bundled = await store.status(for: model.id) {
+                    skipped.append(["id": model.id, "reason": "bundled"])
+                    continue
+                }
                 if all {
                     let support = await store.platformSupport(for: model.id)
                     if !support.supported {
@@ -211,7 +253,9 @@ enum ModelCommands {
             var removable: [ModelDescriptor] = []
             for model in ModelManifest.models {
                 guard case .download = model.delivery else { continue }
-                if await store.status(for: model.id) != .notInstalled {
+                let status = await store.status(for: model.id)
+                if case .bundled = status { continue }
+                if status != .notInstalled {
                     removable.append(model)
                 }
             }
@@ -261,10 +305,11 @@ enum ModelCommands {
                     continue
                 case .download:
                     let status = await store.status(for: model.id)
-                    if case .installed = status {
+                    switch status {
+                    case .bundled, .installed, .corrupt:
                         selected.append(model)
-                    } else if case .corrupt = status {
-                        selected.append(model)
+                    case .notInstalled, .partial:
+                        break
                     }
                 }
             }

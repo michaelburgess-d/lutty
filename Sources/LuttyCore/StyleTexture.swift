@@ -299,7 +299,8 @@ extension GradeEngine {
             guard layer.enabled, layer.texture?.blooms == true,
                   PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
                   layer.styleKey.flatMap(resolve) != nil else { return nil }
-            let coverage = Self.coverage(of: layer, extent: extent, mattes: grade.smartMattes)
+            let coverage = Self.coverage(of: layer, extent: extent, mattes: grade.smartMattes,
+                                         at: time, timeline: grade.timeline, guideSource: image)
             if case .none = coverage { return nil }
             return (layer, coverage)
         }

@@ -354,6 +354,7 @@ public struct ShortcutContext: Equatable, Sendable {
             isComparingMatchReference || (viewerReferenceCompareAllowed && !shotMatchRunning && hasShotMatch)
         case .focusSearch, .deleteSection, .freezeFrame, .detectShots, .addMoment,
              .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown,
+             .toggleMaskOverlay, .invertMask,
              .undo, .redo, .revealOutput, .reviewGeneration,
              .copyEdits, .pasteEdits, .pasteEditsSpecial, .sameAsPrevious,
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush,

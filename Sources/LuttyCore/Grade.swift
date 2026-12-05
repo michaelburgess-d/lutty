@@ -394,6 +394,53 @@ public struct GradeEngine: Sendable {
         return compositeText(over: result, overlays: grade.textOverlays, at: time, context: grade.textTokenContext)
     }
 
+    /// Renders the normalized and graded pre-style image (before style layers, geometry, and crop),
+    /// matching the guide image fed into guided-filter smart mask refinement in `renderPicture`.
+    package func preStyleImage(_ sourceImage: CIImage, with sourceGrade: Grade, sourceScale: CGFloat = 1,
+                               pictureOwner: UUID? = nil) -> CIImage {
+        let image = retouched(sourceImage, spots: sourceGrade.retouch)
+        var grade = sourceGrade
+        var result: CIImage
+        var auto: AutoAdjustment?
+        if grade.autoMode != .off, let adjustment = grade.autoAdjustment,
+           grade.autoMode == .folderDefault || grade.autoMode == adjustment.mode {
+            auto = adjustment
+            if adjustment.mode != .off, let bias = grade.autoBias {
+                grade.picture = bias.applying(to: grade.picture)
+            }
+        }
+        if let pictureOwner, let delta = grade.shotGrades.pictureDelta(for: pictureOwner) {
+            grade.picture = delta.applying(to: grade.picture)
+        }
+        let activeShotMatch = grade.effectiveShotMatch(for: pictureOwner)
+        var picture = grade.picture
+        if grade.rendersScene {
+            result = renderScene(image, with: grade, auto: auto, shotMatch: activeShotMatch, bloom: nil)
+            picture.exposure = 0
+            picture.warmth = 0
+            picture.tint = 0
+            picture.contrast = 0
+            picture.highlights = 0
+            picture.shadows = 0
+        } else {
+            result = normalize(image, with: grade)
+            if let auto { result = auto.apply(to: result) }
+        }
+        let framing = grade.framing(in: result.extent)
+        if grade.geometry.removeVignetting || grade.geometry.removeFringing {
+            result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
+                                                  removeFringing: grade.geometry.removeFringing, sourceScale: sourceScale)
+        }
+        if let activeShotMatch {
+            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene)
+        }
+        result = adjustPicture(result, with: picture, includeVignette: false)
+        if let look = grade.look, grade.lookStrength > 0 {
+            result = look.apply(to: result, strength: grade.lookStrength, sceneExposureApplied: grade.sceneLookGain != nil)
+        }
+        return result
+    }
+
     /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
     func renderPicture(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
@@ -455,21 +502,29 @@ public struct GradeEngine: Sendable {
         }
         let delivered = grade.cropBounds(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : delivered
+        let preStyle = result
         let layered = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop,
                                        bloomsFromSceneLight: grade.rendersScene, mattes: grade.smartMattes,
-                                       resolve: resolve)
+                                       timeline: grade.timeline, resolve: resolve)
         result = layered.image
         var grain = layered.grain
-        if let maskOverlay, maskOverlay.mode != .off,
-           let targetLayer = grade.styleLayers.first(where: { $0.id == maskOverlay.layerID }) {
-            switch Self.coverage(of: targetLayer, extent: result.extent, mattes: grade.smartMattes) {
-            case .mask(let mask):
-                result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: mask, to: result)
-            case .whole:
-                let full = CIImage(color: .white).cropped(to: result.extent)
-                result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: full, to: result)
-            case .none:
-                break
+        if let maskOverlay {
+            if maskOverlay.mode != .off,
+               let targetLayer = grade.styleLayers.first(where: { $0.id == maskOverlay.layerID }) {
+                switch Self.coverage(of: targetLayer, extent: result.extent, mattes: grade.smartMattes,
+                                     at: time, timeline: grade.timeline, guideSource: preStyle) {
+                case .mask(let mask):
+                    result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: mask, to: result)
+                case .whole:
+                    let full = CIImage(color: .white).cropped(to: result.extent)
+                    result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: full, to: result)
+                case .none:
+                    break
+                }
+            }
+            if let previewMatte = maskOverlay.previewMatte,
+               let placedPreview = StyleMaskCache.place(previewMatte, in: result.extent) {
+                result = SmartMaskOverlayRenderer.apply(.outline, mask: placedPreview, to: result)
             }
         }
         if !grade.geometry.isSpatialIdentity {

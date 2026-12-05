@@ -157,6 +157,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case quickLookOriginal
     /// Instagram safe-zone guides (plan 84): cycle through the view-only safe-zone guide overlays.
     case toggleSafeZoneGuide
+    /// Smart Masks (plan 10): toggle preview mask overlay and invert the selected layer's mask.
+    case toggleMaskOverlay, invertMask
 
     public var id: Self { self }
 
@@ -199,7 +201,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .retouch, .nextRetouchSource, .smallerRetouchBrush, .largerRetouchBrush:
             .picture
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .matchToReference,
-             .toggleMatchReference:
+             .toggleMatchReference, .toggleMaskOverlay, .invertMask:
             .styles
         case .addTitle, .addText, .addWatermark, .deleteOverlay:
             .text
@@ -355,6 +357,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleMatchReference: "Toggle Match Reference View"
         case .quickLookOriginal: "Quick Look Original"
         case .toggleSafeZoneGuide: "Cycle Safe-Zone Guide"
+        case .toggleMaskOverlay: "Toggle Mask Overlay"
+        case .invertMask: "Invert Mask"
         }
     }
 
@@ -382,7 +386,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .commitCrop, .cancelCrop, .cropLeft, .cropRight, .cropUp, .cropDown, .nudgeLeft,
              .nudgeRight, .nudgeUp, .nudgeDown:
             .crop
-        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown: .styles
+        case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown, .toggleMaskOverlay, .invertMask: .styles
         case .addTitle, .addText, .addWatermark: .text
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
@@ -519,6 +523,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .matchToReference: [.init("m", .option)]
         case .toggleMatchReference: [.init("v", .option)]
         case .quickLookOriginal: [.init("y", .command)]
+        case .toggleMaskOverlay: [.init("m", [.option, .shift])]
+        case .invertMask: [.init("i", .shift)]
         default: []
         }
     }
@@ -574,7 +580,8 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .compositeNextFocus, .compositeCutScene,
                        .toggleCullMode, .toggleGroupStacks, .toggleFaceLoupe, .toggleCullOverlay, .compareGroupBest,
                        .previousInGroup, .nextInGroup,
-                       .matchToReference, .toggleMatchReference, .quickLookOriginal]
+                       .matchToReference, .toggleMatchReference, .quickLookOriginal,
+                       .toggleMaskOverlay, .invertMask]
             where overrides[action.rawValue] == nil {
             if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)

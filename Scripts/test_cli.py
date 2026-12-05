@@ -4518,7 +4518,7 @@ def cull(cli, root):
 
 def models_store(cli, root):
     models_dir = root / "models"
-    env = {"LUTTY_MODELS_DIR": str(models_dir)}
+    env = {"LUTTY_MODELS_DIR": str(models_dir), "LUTTY_BUNDLED_MODELS_DIR": "none"}
 
     inventory = cli.call("capabilities", without_workspace=True, env_overrides=env)
     commands = {entry["command"]: entry for entry in inventory["commands"]}
@@ -4604,6 +4604,107 @@ def models_store(cli, root):
     assert checked_by_id["sam2.1-small"]["valid"] is False, checked_by_id
     cli.call("models", "verify", "nonexistent", without_workspace=True, env_overrides=env,
              expected=("E_MODEL_NOT_FOUND", 1))
+
+    # Bundled Core ML model policy (<= 100 MB) via LUTTY_BUNDLED_MODELS_DIR:
+    # stage a synthetic depth-anything-v2-small bundle matching the pinned manifest digests.
+    bundled_dir = root / "bundled-models"
+    depth_version = "2.0-apple-cfef6f6"
+    depth_install = bundled_dir / "depth-anything-v2-small" / depth_version
+    depth_compiled = depth_install / "compiled" / "DepthAnythingV2SmallF16.mlmodelc"
+    depth_compiled.mkdir(parents=True)
+    payload_file = depth_compiled / "coremldata.bin"
+    payload_bytes = b"synthetic-compiled-depth-model"
+    payload_file.write_bytes(payload_bytes)
+    notice_file = depth_install / "NOTICE.txt"
+    notice_file.write_text("Depth (Depth Anything V2 Small)\nLicense: Apache-2.0\n", encoding="utf-8")
+
+    rel_path = "DepthAnythingV2SmallF16.mlmodelc/coremldata.bin"
+    file_sha = hashlib.sha256(payload_bytes).hexdigest()
+    tree_hasher = hashlib.sha256()
+    tree_hasher.update(rel_path.encode("utf-8"))
+    tree_hasher.update(b"\x00")
+    tree_hasher.update(file_sha.encode("utf-8"))
+    tree_hasher.update(b"\n")
+    tree_digest = tree_hasher.hexdigest()
+
+    receipt = {
+        "schemaVersion": 1,
+        "modelID": "depth-anything-v2-small",
+        "version": depth_version,
+        "fileDigests": {
+            "DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/model.mlmodel":
+                "44ac97a3efcfd52113183fb2862ff59cd0368e9ec2e30a90a54980dd11407042",
+            "DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/weights/weight.bin":
+                "fa60d9b6a155734f59029ebb882fd54e549bfaee3539c1a9cbd2cbbab64a0fed",
+            "DepthAnythingV2SmallF16.mlpackage/Manifest.json":
+                "2883ae290c48fe916dc5ececac03a7d847fa277165a49ef5652fa1d2b9cb55f7",
+        },
+        "treeDigest": tree_digest,
+        "macOSVersion": "15.0.0",
+        "architecture": "arm64",
+        "installedAt": "2026-12-05T00:00:00.000Z",
+        "installedBytes": len(payload_bytes) + notice_file.stat().st_size,
+        "licenseSPDX": "Apache-2.0",
+    }
+    (depth_install / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True), encoding="utf-8")
+    (bundled_dir / "depth-anything-v2-small" / "active.json").write_text(
+        json.dumps({"version": depth_version, "directory": depth_version}), encoding="utf-8"
+    )
+
+    bundled_env = {
+        "LUTTY_MODELS_DIR": str(models_dir),
+        "LUTTY_BUNDLED_MODELS_DIR": str(bundled_dir),
+        "LUTTY_OFFLINE": "1",
+    }
+
+    bundled_listed = cli.call("models", "list", without_workspace=True, env_overrides=bundled_env)
+    assert bundled_listed["totalInstalledBytes"] == 0, bundled_listed
+    assert bundled_listed["totalBundledBytes"] > 0, bundled_listed
+    bundled_by_id = {entry["id"]: entry for entry in bundled_listed["models"]}
+    b_depth = bundled_by_id["depth-anything-v2-small"]
+    assert b_depth["delivery"] == "bundled" and b_depth["status"] == "bundled" and b_depth["available"] is True, b_depth
+    assert b_depth["installedVersion"] == depth_version and b_depth["bundledBytes"] > 0, b_depth
+    assert b_depth["installedBytes"] == 0, b_depth
+
+    only_bundled = cli.call("models", "list", "--status", "bundled", without_workspace=True, env_overrides=bundled_env)
+    assert {e["id"] for e in only_bundled["models"]} == {"rnnoise", "depth-anything-v2-small"}, only_bundled
+    only_installed = cli.call("models", "list", "--status", "installed", without_workspace=True, env_overrides=bundled_env)
+    assert only_installed["models"] == [], only_installed
+    only_available = cli.call("models", "list", "--status", "available", without_workspace=True, env_overrides=bundled_env)
+    assert "depth-anything-v2-small" in {e["id"] for e in only_available["models"]}, only_available
+
+    # Fetching a bundled model offline skips it cleanly as "bundled".
+    fetched_bundled = cli.call("models", "fetch", "depth-anything-v2-small",
+                               without_workspace=True, env_overrides=bundled_env)
+    assert fetched_bundled["fetched"] == [], fetched_bundled
+    assert fetched_bundled["skipped"] == [{"id": "depth-anything-v2-small", "reason": "bundled"}], fetched_bundled
+    assert fetched_bundled["failures"] == [], fetched_bundled
+
+    # Removing a bundled Core ML model is refused with E_MODEL_NOT_REMOVABLE.
+    cli.call("models", "remove", "depth-anything-v2-small", without_workspace=True, env_overrides=bundled_env,
+             expected=("E_MODEL_NOT_REMOVABLE", 1))
+
+    # Verify with no args verifies both rnnoise and the bundled Core ML model.
+    verified_all = cli.call("models", "verify", without_workspace=True, env_overrides=bundled_env)
+    assert verified_all["valid"] is True, verified_all
+    assert {"rnnoise", "depth-anything-v2-small"} <= {item["id"] for item in verified_all["checked"]}, verified_all
+
+    verified_depth = cli.call("models", "verify", "depth-anything-v2-small",
+                              without_workspace=True, env_overrides=bundled_env)
+    assert verified_depth["valid"] is True, verified_depth
+
+    # Tampering with a bundled compiled file causes models verify to fail with E_MODEL_CHECKSUM.
+    payload_file.write_bytes(b"tampered-compiled-depth-model!")
+    tampered_proc = subprocess.run(
+        [cli.binary, "--json", "models", "verify", "depth-anything-v2-small"],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, **bundled_env},
+    )
+    assert tampered_proc.returncode == 1, tampered_proc.stdout
+    tampered_env = json.loads(tampered_proc.stdout)
+    assert tampered_env["ok"] is False and tampered_env["error"]["code"] == "E_MODEL_CHECKSUM", tampered_env
+    assert tampered_env["result"]["valid"] is False, tampered_env
+    assert tampered_env["result"]["checked"][0]["valid"] is False, tampered_env
 
 
 def write_jpeg_with_exif(path, width=160, height=90, date_original=None, offset_original=None,
@@ -4949,8 +5050,13 @@ def smart_masks(cli, root):
     cli.call("view", "render", masked_render, "--width", 160, "--height", 160)
     assert masked_render.is_file()
 
-    # Click is unavailable in stage 1 -> E_NOT_IMPLEMENTED (exit 3).
-    cli.call("mask", "set", "--layer", "0", "--kind", "click", expected=("E_NOT_IMPLEMENTED", 3))
+    # Click without prompts is a usage error (exit 2); click with prompts validates cleanly
+    # and reports E_MODEL_MISSING when sam2.1-small is absent (or succeeds if installed).
+    cli.call("mask", "set", "--layer", "0", "--kind", "click", expected=("E_USAGE", 2))
+    click_probe = cli.call("mask", "click", "--layer", "0", "--point", "0.5,0.5,+",
+                           env_overrides={"LUTTY_MODELS_DIR": str(root / "empty-models"), "LUTTY_BUNDLED_MODELS_DIR": "none"},
+                           expected=("E_MODEL_MISSING", 1))
+    assert isinstance(click_probe, str) and ("sam2.1-small" in click_probe or "model" in click_probe.lower()), click_probe
 
     # Undo refinement, then undo person mask -> restores Whole.
     cli.call("history", "undo")
@@ -4970,7 +5076,7 @@ def smart_masks(cli, root):
     after_clear = cli.call("mask", "status", "--layer", "0")
     assert after_clear["mask"] == "whole" and after_clear["kind"] == "whole", after_clear
 
-    # UI actions mask-select and mask-overlay work headlessly, preserving smart refinement/invert across switches.
+    # UI actions mask-select, mask-click, and mask-overlay work headlessly.
     ui_mask = cli.call(
         "ui", "action", "sequence", "--value",
         json.dumps([
@@ -4981,6 +5087,17 @@ def smart_masks(cli, root):
     assert ui_mask["styleLayers"][0]["mask"] == "smart", ui_mask
     assert ui_mask["styleLayers"][0]["smartMask"]["kind"] == "subject", ui_mask
     assert ui_mask["maskOverlay"] == "ruby", ui_mask
+
+    ui_click = cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([
+            {"action": "mask-click", "value": {"x": 0.5, "y": 0.4, "positive": True, "layer": 0}},
+            {"action": "mask-click", "value": {"x": 0.1, "y": 0.9, "positive": False, "layer": 0}},
+        ])
+    )["state"]
+    assert ui_click["styleLayers"][0]["mask"] == "smart", ui_click
+    assert ui_click["styleLayers"][0]["smartMask"]["kind"] == "click", ui_click
+    assert len(ui_click["styleLayers"][0]["smartMask"]["prompts"]) == 2, ui_click
 
     # Empty inverted smart mask exports an all-black PNG (never inverted to all-white).
     def write_solid_gray_png(path, width, height, value=128):
@@ -5051,18 +5168,63 @@ def smart_masks(cli, root):
     empty_pixels = decode_gray8_png_pixels(empty_inv_path.read_bytes())
     assert len(empty_pixels) > 0 and max(empty_pixels) == 0, "Empty inverted matte export must be all-black"
 
-    # Video clip: mask set --time captures requested sourceTime.
+    # Video clip: mask set --time captures requested sourceTime, mask track builds a .lmask pack,
+    # mask status reports tracked ranges, and mask export --time resolves tracked frames.
     video_fixture = SAMPLES / "Fixtures/SLog3-Cine-MovingChart-TV.mp4"
     assert video_fixture.is_file(), f"Missing video fixture: {video_fixture}"
     cli.call("media", "add", video_fixture)
     cli.call("media", "select", video_fixture)
     cli.call("style", "layers", "add", "warm")
-    video_mask = cli.call("mask", "set", "--layer", "0", "--kind", "subject", "--time", "0.25")
+    video_mask = cli.call("mask", "set", "--layer", "0", "--kind", "subject", "--time", "0.25", "--fine-edges", "on")
     assert video_mask["kind"] == "subject", video_mask
+    assert video_mask["origin"] == "model", video_mask
     assert video_mask["sourceTime"] is not None and 0.1 <= video_mask["sourceTime"] <= 0.4, video_mask
     video_status = cli.call("mask", "status", "--layer", "0")
     assert video_status["mask"] == "smart" and video_status["cached"] is True, video_status
+    assert video_status["origin"] == "model", video_status
     assert video_status["sourceTime"] is not None and 0.1 <= video_status["sourceTime"] <= 0.4, video_status
+
+    tracked = cli.call("mask", "track", "--layer", "0", "--scope", "segment", "--time", "0.25")
+    assert tracked["layerIndex"] == 0 and tracked["kind"] == "subject", tracked
+    assert tracked["framesTracked"] >= 1, tracked
+    assert tracked["cacheBytes"] > 0, tracked
+    assert isinstance(tracked["coverage"], list) and len(tracked["coverage"]) >= 1, tracked
+    assert isinstance(tracked["cutsDetected"], list), tracked
+
+    tracked_status = cli.call("mask", "status", "--layer", "0")
+    assert tracked_status["tracked"] is True, tracked_status
+    assert tracked_status["trackedFrames"] == tracked["framesTracked"], tracked_status
+
+    tracked_png = root / "tracked-frame.png"
+    exported_tracked = cli.call("mask", "export", "--layer", "0", "--time", "0.25", tracked_png)
+    assert tracked_png.is_file(), exported_tracked
+    assert exported_tracked["tracked"] is True, exported_tracked
+
+    # Re-tracking with a different --time persists updated sourceTime so status and export hit the track,
+    # and trimming the timeline still maps --time cleanly for --fine-edges export.
+    cli.call("mask", "set", "--layer", "0", "--kind", "subject", "--time", "0.1", "--fine-edges", "on")
+    retracked = cli.call("mask", "track", "--layer", "0", "--scope", "segment", "--time", "0.6")
+    assert retracked["framesTracked"] >= 1, retracked
+    retracked_status = cli.call("mask", "status", "--layer", "0")
+    assert retracked_status["tracked"] is True, retracked_status
+    assert retracked_status["sourceTime"] is not None and 0.45 <= retracked_status["sourceTime"] <= 0.75, retracked_status
+    retracked_png = root / "retracked-frame.png"
+    retracked_export = cli.call("mask", "export", "--layer", "0", "--time", "0.6", retracked_png)
+    assert retracked_png.is_file() and retracked_export["tracked"] is True, retracked_export
+
+    # Split and ripple-delete the opening 0.3s -> edited t=0.2 maps to source t=0.5, still hitting the source-space track!
+    split_segments = cli.call("timeline", "split", "0.3")["segments"]
+    cli.call("timeline", "delete", split_segments[0]["id"])
+    trimmed_png = root / "trimmed-tracked-frame.png"
+    trimmed_export = cli.call("mask", "export", "--layer", "0", "--time", "0.2", trimmed_png)
+    assert trimmed_png.is_file() and trimmed_export["tracked"] is True, trimmed_export
+
+    # Reject boolean x/y in ui action mask-click.
+    cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([{"action": "mask-click", "value": {"x": True, "y": 0.5, "layer": 0}}]),
+        expected=("E_USAGE", 2),
+    )
 
 
 def shot_match(cli, root):
