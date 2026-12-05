@@ -35,6 +35,8 @@ final class AutomationWorkspace: ObservableObject {
     @Published private(set) var saving = false
     @Published private(set) var report: [AutomationRunItem] = []
     @Published private(set) var loaded = false
+    @Published private(set) var canWriteLibrary = true
+    @Published private(set) var libraryLoadError: String?
     @Published var batchWorkflowID: UUID? {
         didSet {
             if oldValue != batchWorkflowID {
@@ -46,7 +48,6 @@ final class AutomationWorkspace: ObservableObject {
 
     private let library: URL
     private var loading = false
-    private var canWriteLibrary = true
     private var pending: Capture?
     private var pendingTimer: Task<Void, Never>?
     private var queued: [Capture] = []
@@ -95,7 +96,8 @@ final class AutomationWorkspace: ObservableObject {
             }.value
         } catch {
             canWriteLibrary = false
-            message = "Could not read the workflow library. " + error.localizedDescription
+            libraryLoadError = "Could not read the workflow library. " + error.localizedDescription
+            message = libraryLoadError
         }
     }
 
@@ -104,6 +106,7 @@ final class AutomationWorkspace: ObservableObject {
         if let id {
             guard let workflow = saved.first(where: { $0.id == id }) else { return }
             draft = workflow
+            LuttySectionRegistry.open("workflows.workflow")
         } else {
             draft = AutomationWorkflow(name: "Untitled Workflow")
         }
@@ -124,16 +127,22 @@ final class AutomationWorkspace: ObservableObject {
         recordingAsset = asset
         report = []
         message = nil
+        LuttySectionRegistry.open("workflows.workflow")
     }
 
     func pause() {
+        var wasRecording = false
         if recordingUnify {
+            wasRecording = true
             recordingUnify = false
             flushUnify()
         }
-        guard recordingAsset != nil else { return }
-        recordingAsset = nil
-        flushPending()
+        if recordingAsset != nil {
+            wasRecording = true
+            recordingAsset = nil
+            flushPending()
+        }
+        if wasRecording { LuttySectionRegistry.open("workflows.workflow") }
     }
 
     /// Record changes to the Unify reel's media, order, style and options as Unify steps, inserted at `index`
@@ -144,6 +153,7 @@ final class AutomationWorkspace: ObservableObject {
         recordingUnify = true
         report = []
         message = nil
+        LuttySectionRegistry.open("workflows.workflow")
     }
 
     /// Queues a recorded Unify change. Changes with the same `mergeKey` in quick succession, such as a slider drag,
@@ -177,7 +187,7 @@ final class AutomationWorkspace: ObservableObject {
         let steps = AutomationUnifyStep.capture(before: capture.before, after: capture.after, title: capture.title)
         guard !steps.isEmpty else { return }
         guard draft.stepCount + steps.count <= AutomationWorkflow.stepLimit else {
-            message = "This workflow has reached its step limit."
+            showStatus("This workflow has reached its step limit.")
             recordingUnify = false
             return
         }
@@ -185,6 +195,7 @@ final class AutomationWorkspace: ObservableObject {
         draft.unify.insert(contentsOf: steps, at: at)
         unifyInsertAt = at + steps.count
         unsaved = true
+        LuttySectionRegistry.open("workflows.workflow")
     }
 
     /// Queues a recorded edit. With `autoFrameMode`, the step reruns Auto Frame on each target instead of
@@ -300,9 +311,10 @@ final class AutomationWorkspace: ObservableObject {
                         self.amendableEnhanceID = step.enhance == nil ? nil : step.id
                         self.insertAt += 1
                         self.unsaved = true
+                        LuttySectionRegistry.open("workflows.workflow")
                     }
                 } catch {
-                    self.message = error.localizedDescription
+                    self.showStatus(error.localizedDescription)
                     self.recordingAsset = nil
                     self.pendingTimer?.cancel()
                     self.pendingTimer = nil
@@ -318,15 +330,16 @@ final class AutomationWorkspace: ObservableObject {
     func captureAudioMatch(transaction: BatchAudioMatch.Transaction, title: String = BatchAudioMatch.historyLabel) {
         guard recordingAsset != nil else { return }
         guard draft.stepCount < AutomationWorkflow.stepLimit else {
-            message = "This workflow has reached its step limit."
+            showStatus("This workflow has reached its step limit.")
             return
         }
         do {
             let step = try AutomationAudioMatchStep.capture(from: transaction, title: title)
             draft.audioMatch.append(step)
             unsaved = true
+            LuttySectionRegistry.open("workflows.workflow")
         } catch {
-            message = error.localizedDescription
+            showStatus(error.localizedDescription)
         }
     }
 
@@ -389,7 +402,7 @@ final class AutomationWorkspace: ObservableObject {
         write(next, validating: entry) { [self] in
             draft = entry
             unsaved = false
-            message = "Saved “\(entry.name)”."
+            showStatus("Saved “\(entry.name)”.")
             onSaved?()
         }
     }
@@ -413,7 +426,7 @@ final class AutomationWorkspace: ObservableObject {
                                        audioMatch: imported.audioMatch)
             unsaved = true
             save()
-        } catch { message = error.localizedDescription }
+        } catch { showStatus(error.localizedDescription) }
     }
 
     func exportWorkflow(to url: URL) {
@@ -426,8 +439,8 @@ final class AutomationWorkspace: ObservableObject {
                 try await Task.detached(priority: .utility) {
                     try Self.workflowData(workflow).write(to: url, options: .atomic)
                 }.value
-                message = "Exported “\(workflow.name)”."
-            } catch { message = error.localizedDescription }
+                showStatus("Exported “\(workflow.name)”.")
+            } catch { showStatus(error.localizedDescription) }
         }
     }
 
@@ -445,7 +458,7 @@ final class AutomationWorkspace: ObservableObject {
     private func write(_ workflows: [AutomationWorkflow], validating entry: AutomationWorkflow? = nil,
                        completion: @escaping () -> Void) {
         guard loaded, canWriteLibrary else {
-            message = "The workflow library could not be updated."
+            showStatus("The workflow library could not be updated.")
             return
         }
         saving = true
@@ -466,7 +479,7 @@ final class AutomationWorkspace: ObservableObject {
                 saving = false
                 completion()
             } catch {
-                message = error.localizedDescription
+                showStatus(error.localizedDescription)
                 saving = false
             }
         }
@@ -482,12 +495,18 @@ final class AutomationWorkspace: ObservableObject {
         running = false
         report = items
         self.message = message
+        LuttySectionRegistry.open("workflows.lastRun")
     }
 
     /// Show the outcome of applying or previewing Unify steps, which run at once rather than as a background job.
     func note(_ message: String) {
         report = []
-        self.message = message
+        showStatus(message)
+    }
+
+    private func showStatus(_ text: String) {
+        message = text
+        LuttySectionRegistry.open("workflows.lastRun")
     }
 }
 

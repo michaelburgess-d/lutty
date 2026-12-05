@@ -5,24 +5,23 @@ import Foundation
 /// selector) anchored at the bottom. The app, the CLI layout report and native capture all read this one table,
 /// so a new tab has to choose its primary content and tray routing deliberately.
 public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
-    /// The shared preview canvas. Editing tabs, Batch, Settings and Help show the selected media here.
+    /// The shared preview canvas. Every tab except Unify shows the shared stage (or Record's capture stage) here.
     case stage
     /// The Unify storyboard: its own preview of the planned video and the storyboard strip.
     case storyboard
-    /// A tab's own page (AI Generation, Workflows) above the tray. Workflows' page name is `automation`.
+    /// Legacy/unknown-page fallback. No active tab uses `.page` (plan 57 E retired full pages); kept for
+    /// unknown page names and legacy `Codable` / `PreviewLayout` compatibility.
     case page
 
     /// Editing tabs. Only these offer full-screen preview and tab-specific canvas tools.
     public static let stagePages = ["media", "looks", "picture", "audio", "text", "export"]
     public static let storyboardPages = ["unify"]
-    /// Tabs whose primary content is the shared canvas: the editing tabs, Batch, Settings and Help. Settings and Help
-    /// keep every control in their inspectors, so their left-hand columns show the current media like the editing
-    /// tabs (plan 57 D for Help).
+    /// Tabs whose primary content is the shared canvas: the editing tabs, Batch, AI Generation, Workflows, Settings
+    /// and Help. Each keeps every control in its inspector, so its left-hand column shows the current media (or the
+    /// selected generation job's preview on AI Generation) above the shared tray (plan 57 D–E).
     /// Record (plan 82) draws its own stage — the layout preview, recording status or the take's player — in place of
     /// the shared canvas, with every Capture control in its inspector.
-    public static let previewPages = stagePages + ["record", "batch", "settings", "help"]
-    /// Full pages. `automation` is the Workflows page, which also took over the former separate `workflows` page.
-    public static let fullPages = ["generation", "automation"]
+    public static let previewPages = stagePages + ["record", "batch", "generation", "automation", "settings", "help"]
     /// Every tab in rail order.
     public static let allPages = stagePages + ["record", "unify", "batch", "generation", "automation", "settings", "help"]
 
@@ -32,8 +31,6 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
             self = .stage
         } else if Self.storyboardPages.contains(page) {
             self = .storyboard
-        } else if Self.fullPages.contains(page) {
-            self = .page
         } else {
             return nil
         }

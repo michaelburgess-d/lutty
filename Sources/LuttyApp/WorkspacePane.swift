@@ -77,8 +77,8 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
         }
     }
 
-    /// The rule under the masthead, in the same place on every tab and full page, with the Collapse All / Expand
-    /// All chevron at its trailing end (plan 57). The chevron overhangs the 1pt rule, so it draws above the scroll.
+    /// The rule under the masthead, in the same place on every tab, with the Collapse All / Expand All chevron at
+    /// its trailing end (plan 57). The chevron overhangs the 1pt rule, so it draws above the scroll.
     private var mastheadRule: some View {
         Rectangle().fill(LuttyTheme.divider).frame(height: 1)
             .padding(.horizontal, LuttyTheme.paneInset)
@@ -150,32 +150,6 @@ private struct InspectorAutoScroll: ViewModifier {
             content.modifier(PaletteAutoScroll(jump: jump, proxy: proxy))
         case (nil, nil):
             content
-        }
-    }
-}
-
-struct LuttyWorkspacePage<Content: View>: View {
-    let title: String
-    /// Scrolls the view with this id to the top whenever `scrollRevision` changes.
-    var scrollTarget: String?
-    var scrollRevision = 0
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text(title).font(LuttyTheme.titleFont).accessibilityAddTraits(.isHeader)
-                    content()
-                }
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(22)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .onChange(of: scrollRevision) {
-                guard let scrollTarget else { return }
-                withAnimation { proxy.scrollTo(scrollTarget, anchor: .top) }
-            }
         }
     }
 }

@@ -167,9 +167,8 @@ extension WorkspaceOperation {
             "traySelector": preview.selectorRole.rawValue,
             "showsStyleCarousel": preview.showsStyleCarousel,
             "previewGallery": gallery.rawValue,
-            // `canvasHeight` is the primary content above the tray: the preview canvas on editing tabs, Batch (its
-            // filter bar sits inside it), Settings and Help, the Unify preview and storyboard, or the tab's page
-            // (AI Generation, Workflows).
+            // `canvasHeight` is the primary content above the tray: the preview canvas on every stage tab (editing
+            // tabs, Record, Batch, AI Generation, Workflows, Settings and Help) or the Unify preview and storyboard.
             "canvasHeight": preview.canvasHeight, "filmstripHeight": preview.filmstripHeight,
             "styleCarouselHeight": preview.styleCarouselHeight,
             "trayTop": preview.trayTop, "trayHeight": preview.trayHeight,

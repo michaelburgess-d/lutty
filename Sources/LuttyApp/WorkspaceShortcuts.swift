@@ -52,7 +52,7 @@ extension Workspace {
             if isVideo { scopes.insert(.video) }
             return scopes
         case .record:
-            // ⌘Return records and ⌃1–⌃3 switch subtabs; the shared tray's keys work as on the other full pages.
+            // ⌘Return records and ⌃1–⌃3 switch subtabs; the shared tray's keys work as on the other non-editing tabs.
             scopes.formUnion([.record, .browser])
             if isVideo { scopes.insert(.video) }
             return scopes

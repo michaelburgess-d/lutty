@@ -524,10 +524,11 @@ def preview_and_tutorial(cli, root):
 def media_preview_layout(cli, root):
     cli.call("workspace", "init")
     # Empty library: no selector, no collapse state, and only stage tabs reserve the preview controls row.
-    for page in ("media", "unify", "generation"):
+    for page in ("media", "unify", "generation", "automation"):
         cli.call("view", "page", page)
         empty = cli.call("view", "layout", "--width", 840, "--height", 700)
-        stage = empty["surface"] == "stage"
+        stage = page != "unify"
+        assert empty["surface"] == ("stage" if stage else "storyboard"), page
         assert not empty["showsFilmstrip"] and not empty["selectorCollapsed"] and not empty["lanesCollapsed"], page
         assert empty["showsPreviewControls"] == stage, page
         assert empty["previewControlsHeight"] == (34 if stage else 0), page
@@ -626,15 +627,13 @@ def media_preview_layout(cli, root):
         tab = cli.call("view", "layout", "--width", 840, "--height", 700)
         assert tab["trayTransport"] == "clip" and tab["previewGallery"] == "grid", page
         assert tab["traySelector"] == "choose", page
-        assert tab["surface"] == ("page" if page in ("generation", "automation")
-                                  else "stage"), page
-        # Only the tabs that show the preview have its controls; the transport row is the same either way.
-        assert tab["showsPreviewControls"] == (tab["surface"] == "stage"), page
-        assert tab.get("previewControlsTop") == (tab["transportTop"] if tab["surface"] == "stage" else None), page
+        # Plan 57 E: every non-Unify tab shows the shared preview stage and its inline controls on a clip's transport.
+        assert tab["surface"] == "stage", page
+        assert tab["showsPreviewControls"] and tab["previewControlsHeight"] == 0, page
+        assert tab.get("previewControlsTop") == tab["transportTop"], page
         if page in ("generation", "automation"):
             assert tab["audioLaneTop"] == tab["timelineTop"] + 40, page
             assert tab["audioLaneTop"] + 58 == tab["mediaSelectorTop"], page
-            assert not tab["showsPreviewControls"] and "previewControlsTop" not in tab, page
         for key in tray_keys:
             assert tab[key] == video_grid[key], (page, key)
     assert cli.call("view", "page", "unify")["page"] == "unify"
@@ -652,14 +651,11 @@ def media_preview_layout(cli, root):
         assert tab["mediaSelectorTop"] == video_grid["mediaSelectorTop"], page
         assert tab["trayTop"] == tab["mediaSelectorTop"] and tab["trayHeight"] == tab["filmstripHeight"], page
         assert tab["showsStyleCarousel"] == (page == "media"), page
-        # The full pages have no preview, so they have no controls row and keep its 34 points.
-        full_page = page in ("generation", "automation")
-        assert tab["showsPreviewControls"] == (not full_page), page
-        assert tab["previewControlsHeight"] == (0 if full_page else 34), page
-        assert tab.get("previewControlsTop") == (None if full_page else tab["canvasHeight"]), page
+        assert tab["surface"] == "stage", page
+        assert tab["showsPreviewControls"] and tab["previewControlsHeight"] == 34, page
+        assert tab.get("previewControlsTop") == tab["canvasHeight"], page
         if page != "media":
-            assert tab["canvasHeight"] == (layout["canvasHeight"] + layout["styleCarouselHeight"]
-                                           + (34 if full_page else 0)), page
+            assert tab["canvasHeight"] == layout["canvasHeight"] + layout["styleCarouselHeight"], page
     cli.call("view", "page", "unify")
     assert cli.call("view", "layout", "--width", 840, "--height", 700)["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
     # The selector toggle belongs to the shared tray, so it works away from the editing tabs too.
@@ -891,10 +887,10 @@ def custom_layout(cli, root):
     cli.call("view", "preview", "multi", "--per-page", 5, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--page", 0, expected=("E_USAGE", 2))
     cli.call("view", "preview", "multi", "--per-page", 4)
-    for page in ("batch", "settings", "help"):
+    for page in ("batch", "generation", "automation", "settings", "help"):
         cli.call("view", "page", page)
         assert layout()["multiPages"] == 2, page
-    for page in ("unify", "generation"):
+    for page in ("unify",):
         cli.call("view", "page", page)
         assert "multiColumns" not in layout(), page
     # Picture edits the current file on one canvas, so it shows Single while a file is current.
@@ -1149,6 +1145,21 @@ def visual(cli, root, app):
     result = cli.call("ui", "screenshot", cleanup, "--app", app, "--file", files["media"], "--time", 1.5,
                       "--cleanup", "--backend", "content", without_workspace=True)
     assert result["page"] == "generation" and result["cleanup"] and digest(cleanup) != outputs["generation"]
+    gen_media = root / "generation-media.png"
+    result = cli.call("ui", "screenshot", gen_media, "--app", app, "--page", "generation", "--file", files["media"],
+                      "--time", "1.5", "--look", bundled / "Looks/Warm.cube", "--backend", "content",
+                      without_workspace=True)
+    assert result["page"] == "generation" and digest(gen_media) != outputs["generation"]
+    auto_media = root / "automation-media.png"
+    result = cli.call("ui", "screenshot", auto_media, "--app", app, "--page", "automation", "--file", files["media"],
+                      "--time", "1.5", "--look", bundled / "Looks/Warm.cube", "--backend", "content",
+                      without_workspace=True)
+    assert result["page"] == "automation" and digest(auto_media) != outputs["automation"]
+    cleanup_photo = root / "cleanup-photo.png"
+    result = cli.call("ui", "screenshot", cleanup_photo, "--app", app, "--file", files["looks"], "--cleanup",
+                      "--backend", "content", without_workspace=True)
+    assert result["page"] == "generation" and result["cleanup"]
+    assert digest(cleanup_photo) != outputs["generation"] and digest(cleanup_photo) != digest(cleanup)
     tutorial = root / "tutorial.png"
     result = cli.call("ui", "screenshot", tutorial, "--app", app, "--tutorial", "video",
                       "--backend", "content", without_workspace=True)
@@ -1162,6 +1173,13 @@ def command_palette(cli, root):
     assert cli.call("palette", "search", "", "--limit", "0", without_workspace=True) == []
     controls = cli.call("palette", "search", "warmth", "--limit", "1", without_workspace=True)
     assert controls[0]["id"] == "control:warmth" and not controls[0]["enabled"]
+    for query, expected_id in (
+        ("ai generation jobs", "control:generationJobs"),
+        ("workflow steps", "control:workflowSteps"),
+        ("workflow last run", "control:workflowLastRun"),
+    ):
+        found = cli.call("palette", "search", query, "--limit", "1", without_workspace=True)
+        assert found and found[0]["id"] == expected_id and found[0]["enabled"], (query, found)
     settings = cli.call("ui", "action", "palette", "--value", '{"query":"keyboard shortcuts","run":0}',
                         without_workspace=True)["state"]
     assert settings["page"] == "settings" and settings["paletteDestination"] == "setting:keyboardSettings"
@@ -1190,6 +1208,15 @@ def command_palette(cli, root):
     setting = cli.call("ui", "action", "palette", "--value", '{"query":"keyboard shortcuts","run":0}')["state"]
     assert setting["page"] == "settings" and setting["paletteDestination"] == "setting:keyboardSettings"
     assert setting["inspector"]
+    # Plan 57 E: AI Generation Jobs and Workflows Steps / Last Run destinations auto-reveal a hidden inspector.
+    for query, expected_page, expected_dest in (
+        ("ai generation jobs", "generation", "control:generationJobs"),
+        ("workflow steps", "automation", "control:workflowSteps"),
+        ("workflow last run", "automation", "control:workflowLastRun"),
+    ):
+        jumped = cli.call("ui", "action", "palette", "--value", json.dumps({"query": query, "run": 0}))["state"]
+        assert jumped["page"] == expected_page and jumped["paletteDestination"] == expected_dest, jumped
+        assert jumped["inspector"], jumped
     # A jump on the open tab leaves full-screen preview, as the app does.
     steps = [{"action": "palette", "value": {"query": "Go to Media", "run": 0}},
              {"action": "fullscreen", "value": "on"},

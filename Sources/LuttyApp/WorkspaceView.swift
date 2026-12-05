@@ -45,8 +45,6 @@ struct WorkspaceView: View {
                     if regions.showsRail {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                             .ignoresSafeArea(.container, edges: chromeBleed)
-                        // The rail is narrower than its label, which reaches over the inspector's top corner; the
-                        // full pages' labels step down a row to clear it.
                         NavigationRail(workspace: workspace)
                             .devLabel("NavigationRail")
                     }
@@ -118,8 +116,7 @@ struct WorkspaceView: View {
     /// is created here, once, outside the per-tab content, so it is the same view on every tab and keeps its
     /// place, scroll position and the playhead. Each tab's `LuttyWorkspaceSplit` leaves the tray's space empty
     /// under its content; the inspector keeps the full height. Hiding the inspector (`LayoutPreferences.inspector`,
-    /// Expand Preview below the preview) gives its width to the column on every tab, the full pages included; the
-    /// rail stays.
+    /// Expand Preview below the preview) gives its width to the column on every tab; the rail stays.
     private func workspaceContent(regions: LuttyCore.PreviewLayout.Regions, inspectorWidth: CGFloat) -> some View {
         GeometryReader { geometry in
             let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
@@ -138,47 +135,22 @@ struct WorkspaceView: View {
     }
 
     private func tabContent(layout: LuttyCore.PreviewLayout, inspectorWidth: CGFloat) -> some View {
-        Group {
-            switch layout.surface {
-            case .page:
-                fullPageContent(inspectorWidth: inspectorWidth)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(LuttyTheme.canvas)
-            case .stage, .storyboard:
-                LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
-                    WorkspaceColumnHost(workspace: workspace, layout: layout)
-                } inspector: {
-                    editorControls
-                }
-            }
+        LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
+            WorkspaceColumnHost(workspace: workspace, layout: layout)
+        } inspector: {
+            editorControls
         }
         .background {
-            // Full pages, Settings, Help, Record and empty Batch have no Viewer frame to signal capture readiness;
-            // this probe reports the window once `awaitingCapture` is true. With media selected on Settings or Batch,
-            // `recordCaptureWindow` requests a Viewer redraw so the rendered frame completes the capture.
-            if workspace.awaitingCapture
-                && (layout.surface == .page || [.settings, .help, .record, .batch].contains(workspace.page)) {
+            // Settings, Help, Record, Batch, AI Generation and Workflows may have no live Viewer or MultiPreview to
+            // signal capture readiness (Record's own stage, empty selection, or a generation job preview); mount the
+            // probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
+            let needsCaptureProbe = workspace.page == .record
+                || (!workspace.multiPreviewEffective
+                    && [.settings, .help, .batch, .generation, .automation].contains(workspace.page)
+                    && (workspace.selection == nil || workspace.showingGenerationJobPreview))
+            if workspace.awaitingCapture && needsCaptureProbe {
                 SettingsCaptureProbe(workspace: workspace)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func fullPageContent(inspectorWidth: CGFloat) -> some View {
-        // The full pages draw their own inspector; their labels sit a row down, under the rail's.
-        switch workspace.page {
-        case .generation:
-            GenerationPanel(workspace: workspace, model: workspace.generation, paneWidth: inspectorWidth) {
-                // Choose Models opens Settings ▸ AI.
-                navigation.settingsSection = .ai
-                workspace.page = .settings
-            }
-            .devLabel("GenerationPanel", row: 1)
-        case .automation:
-            AutomationPanel(workspace: workspace, automation: workspace.automation, paneWidth: inspectorWidth)
-                .devLabel("AutomationPanel", row: 1)
-        default:
-            EmptyView()
         }
     }
 
@@ -202,6 +174,16 @@ struct WorkspaceView: View {
             UnifyPanel(workspace: workspace, unify: workspace.unify).devLabel("UnifyPanel", .above)
         case .batch:
             BatchPanel(workspace: workspace).devLabel("BatchPanel", .above)
+        case .generation:
+            GenerationPanel(workspace: workspace, model: workspace.generation) {
+                // Choose Models opens Settings ▸ AI.
+                navigation.settingsSection = .ai
+                workspace.page = .settings
+            }
+            .devLabel("GenerationPanel", .above)
+        case .automation:
+            AutomationPanel(workspace: workspace, automation: workspace.automation)
+                .devLabel("AutomationPanel", .above)
         case .settings:
             LuttySettingsPanel(section: $navigation.settingsSection, generation: workspace.generation,
                                placeNames: workspace.placeNames,
@@ -213,8 +195,6 @@ struct WorkspaceView: View {
             TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
         case .record:
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
-        case .generation, .automation:
-            EmptyView()
         }
     }
 }
@@ -244,8 +224,8 @@ struct WorkspaceColumnHost: View {
             RecordStage(workspace: workspace, record: workspace.record)
                 .devLabel("RecordStage")
         case .stage:
-            // Editing tabs, Batch, Settings and Help share one structural branch, so switching between them keeps
-            // WorkspaceStage and Viewer identity alive.
+            // Editing tabs, Batch, AI Generation, Workflows, Settings and Help share one structural branch, so
+            // switching between them keeps WorkspaceStage and Viewer identity alive.
             GeometryReader { geometry in
                 VStack(spacing: 0) {
                     WorkspaceStage(workspace: workspace)
@@ -299,8 +279,8 @@ struct NavigationRail: View {
                             tab(.help)
                             Spacer(minLength: 6)
                         }
-                        // Top-anchored (plan 57): the tabs start at the rail's top on every tab, the full pages
-                        // included. Centred, they moved whenever the foot below (jobs, history) changed height.
+                        // Top-anchored (plan 57): the tabs start at the rail's top on every tab. Centred, they moved
+                        // whenever the foot below (jobs, history) changed height.
                         .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
                     }
                     .scrollIndicators(.automatic)

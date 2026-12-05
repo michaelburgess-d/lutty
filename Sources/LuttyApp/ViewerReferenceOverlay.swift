@@ -127,7 +127,8 @@ struct ViewerReferenceCompare: Equatable, Sendable {
 @MainActor
 extension Workspace {
     /// The comparison the viewer should composite now, or nil. It is off while a tool needs the single canvas
-    /// (crop, Retouch, brush), on Text (whose hit targets follow the single canvas), on Export and in Multi.
+    /// (crop, Retouch, brush), on Text (whose hit targets follow the single canvas), on Export, in Multi and
+    /// while previewing a generation job.
     var viewerReferenceComparison: ViewerReferenceCompare? {
         guard let session = matchReferenceSession, let image = session.previewImage, viewerReferenceCompareAllowed else {
             return nil
@@ -145,7 +146,7 @@ extension Workspace {
 
     var viewerReferenceCompareAllowed: Bool {
         !cropEditing && !retouchEditing && !brushEditing && !multiPreviewEffective
-            && page != .export && page != .text && selection != nil
+            && !showingGenerationJobPreview && page != .export && page != .text && selection != nil
     }
 }
 

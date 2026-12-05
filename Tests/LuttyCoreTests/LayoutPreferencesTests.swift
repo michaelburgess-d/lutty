@@ -223,7 +223,7 @@ struct LayoutPreferencesTests {
             #expect(bare.canvasHeight == 700 - 34 && bare.selectorCollapsed && bare.lanesCollapsed, "\(page)")
             #expect(bare.previewControlsTop == bare.canvasHeight, "\(page)")
         }
-        for page in WorkspaceSurface.storyboardPages + WorkspaceSurface.fullPages {
+        for page in WorkspaceSurface.storyboardPages {
             for video in [true, false] {
                 let other = try layout(page, video: video)
                 #expect(!other.showsPreviewControls && other.controlsRowHeight == 0, "\(page)")
@@ -616,7 +616,8 @@ struct LayoutPreferencesTests {
         let size = CGSize(width: 840, height: 700)
         let pages = ["media", "looks", "record", "batch", "settings", "help", "unify", "generation", "automation"]
         let stagePages: Set<String> = [
-            "media", "looks", "picture", "audio", "text", "export", "record", "batch", "settings", "help",
+            "media", "looks", "picture", "audio", "text", "export", "record", "batch", "generation", "automation",
+            "settings", "help",
         ]
         for page in pages {
             for media in PreviewMediaKind.allCases {
@@ -877,21 +878,54 @@ struct LayoutPreferencesTests {
         #expect(unifyVideo.lanesTop == nil && unifyVideo.momentsLaneTop == nil
                 && unifyVideo.timelineTop == nil && unifyVideo.audioLaneTop == nil)
 
-        // (e) Generation + still + hidden + no library media
-        let generationEmpty = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
-            page: "generation", preferences: LayoutPreferences(selector: .hidden),
-            mode: .editor, media: .still, hasLibraryMedia: false
-        ))
-        #expect(generationEmpty.surface == .page && generationEmpty.transport == .none)
-        #expect(generationEmpty.controlsPlacement == .none && !generationEmpty.showsPreviewControls)
-        #expect(!generationEmpty.showsTransport && generationEmpty.videoControlsHeight == 0)
-        #expect(!generationEmpty.selectorEligible && !generationEmpty.selectorCollapsed && !generationEmpty.showsSelector)
-        #expect(generationEmpty.controlsRowHeight == 0 && generationEmpty.styleCarouselHeight == 0
-                && generationEmpty.filmstripHeight == 0)
-        #expect(generationEmpty.canvasHeight == 700 && generationEmpty.trayTop == 700
-                && generationEmpty.transportTop == 700 && generationEmpty.mediaSelectorTop == 700)
-        #expect(generationEmpty.trayHeight == 0 && !generationEmpty.showsTray && generationEmpty.columnHeight == 700)
-        #expect(generationEmpty.pictureAnchor == .center)
+        // (e) Generation & Automation + still + hidden + no library media (plan 57 E: stage surface with standalone controls row)
+        for page in ["generation", "automation"] {
+            let empty = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .hidden),
+                mode: .editor, media: .still, hasLibraryMedia: false
+            ))
+            #expect(empty.surface == .stage && empty.transport == .none, "\(page)")
+            #expect(empty.controlsPlacement == .standaloneRow && empty.showsPreviewControls, "\(page)")
+            #expect(!empty.showsTransport && empty.videoControlsHeight == 0, "\(page)")
+            #expect(!empty.selectorEligible && !empty.selectorCollapsed && !empty.showsSelector, "\(page)")
+            #expect(empty.controlsRowHeight == 34 && empty.styleCarouselHeight == 0
+                    && empty.filmstripHeight == 0, "\(page)")
+            #expect(empty.canvasHeight == 666 && empty.previewControlsTop == 666
+                    && empty.trayTop == 700
+                    && empty.transportTop == 700 && empty.mediaSelectorTop == 700, "\(page)")
+            #expect(empty.trayHeight == 0 && !empty.showsTray && empty.columnHeight == 700, "\(page)")
+            #expect(empty.pictureAnchor == .center, "\(page)")
+
+            // Picture anchor transitions between .bottom and .center as lanes and selector show/hide.
+            let videoBoth = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .strip, lanes: true),
+                mode: .editor, media: .video, hasLibraryMedia: true
+            ))
+            let videoLanesOnly = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .hidden, lanes: true),
+                mode: .editor, media: .video, hasLibraryMedia: true
+            ))
+            let videoSelectorOnly = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .strip, lanes: false),
+                mode: .editor, media: .video, hasLibraryMedia: true
+            ))
+            let videoNeither = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .hidden, lanes: false),
+                mode: .editor, media: .video, hasLibraryMedia: true
+            ))
+            #expect(videoBoth.pictureAnchor == .bottom && videoLanesOnly.pictureAnchor == .bottom
+                    && videoSelectorOnly.pictureAnchor == .bottom && videoNeither.pictureAnchor == .center, "\(page)")
+
+            let stillSelector = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .strip, lanes: true),
+                mode: .editor, media: .still, hasLibraryMedia: true
+            ))
+            let stillHiddenSelector = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                page: page, preferences: LayoutPreferences(selector: .hidden, lanes: true),
+                mode: .editor, media: .still, hasLibraryMedia: true
+            ))
+            #expect(stillSelector.pictureAnchor == .bottom && stillHiddenSelector.pictureAnchor == .center, "\(page)")
+        }
 
         // (f) Unnormalized LayoutPreferences (gridFraction: .nan, gridFraction: 0.99, multiPerPage: 7)
         let nanGrid = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(

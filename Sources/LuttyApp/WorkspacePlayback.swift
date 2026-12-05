@@ -388,6 +388,9 @@ extension Workspace {
             invalidateNavigation()
             return
         }
+        if page == .generation && showingGenerationJobPreview {
+            generation.clearJobPreview()
+        }
         invalidateNavigation()
         playing = true
         if tutorials.run?.source == selection { tutorials.perform(.play) }
@@ -639,6 +642,9 @@ extension Workspace {
     }
 
     func beginScrubbing() {
+        if page == .generation && showingGenerationJobPreview {
+            generation.clearJobPreview()
+        }
         profileScrub = LuttyProfiler.active?.begin("scrub.press", page: page.automationName)
         invalidateNavigation()
         scrubbing = true

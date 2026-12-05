@@ -3,14 +3,13 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// AI Generation. The main column browses and previews the local outputs of generation jobs
-/// (`GenerationOutputBrowser`). The standard inspector on the right holds the controls, top to bottom: Video, Image
-/// or Clean Up, the connection notice, the active mode's prompt, models, options, references and Review Cost, then
-/// the account and the jobs that need attention. Everything fits the inspector at its narrowest width.
+/// AI Generation inspector (plan 57 E). The shared preview stage on the left shows the selected generation job's
+/// output (or Clean Up's source / selected library media). The standard inspector holds every control in collapsible
+/// sections: Task, the active mode's prompt, models, options, references and Review, Account, and the merged Jobs
+/// list with selected-job details and actions. Everything fits the inspector at its narrowest width.
 struct GenerationPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
-    let paneWidth: CGFloat
     /// Opens Settings ▸ AI. WorkspaceView supplies it, because it owns the Settings section.
     var openModelSettings: (() -> Void)?
     @StateObject private var presentation = Presentation()
@@ -25,16 +24,11 @@ struct GenerationPanel: View {
     }
 
     var body: some View {
-        LuttyWorkspaceSplit(width: paneWidth, page: .generation) {
-            GenerationOutputBrowser(workspace: workspace, model: model)
-        } inspector: {
+        Group {
             LuttyDisclosure("Task", id: "generation.task") {
                 taskPicker
                 statusBanner
             }
-            // Focus Prompt, a Clean Up preset or the shortcut opens the prompt's section, as a choice made for the
-            // person; the field takes focus once it is mounted.
-            .onChange(of: model.focusRequest) { LuttySectionRegistry.open("generation.prompt") }
             if model.activeDraft.cleanup {
                 cleanupControls
             } else {
@@ -45,6 +39,9 @@ struct GenerationPanel: View {
         }
         .foregroundStyle(LuttyTheme.primary)
         .task { if !workspace.isCaptureSession { await model.open() } }
+        // Focus Prompt, a Clean Up preset or the shortcut opens the prompt's section, as a choice made for the
+        // person; the field takes focus once it is mounted.
+        .onChange(of: model.focusRequest) { LuttySectionRegistry.open("generation.prompt") }
         .onChange(of: model.message) { _, message in
             // The banner may truncate a long message; VoiceOver hears all of it as it arrives.
             if let message { AccessibilityNotification.Announcement(message).post() }
@@ -391,46 +388,256 @@ struct GenerationPanel: View {
         }
     }
 
-    /// Jobs that need attention, with their actions. Every job, with its output, is in the main column.
-    @ViewBuilder private var jobControls: some View {
-        let attention = model.jobs.filter {
-            model.waiting.contains($0.id) || [.submitting, .pending, .running, .ready].contains($0.state)
-        }
-        LuttyDisclosure("Jobs", id: "generation.jobs", detail: attention.isEmpty ? nil : "\(attention.count)") {
-            if model.jobs.isEmpty {
-                Text("Generated files and resumable jobs appear here and in the main column.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if attention.isEmpty {
-                Text(model.jobs.count == 1 ? "1 saved job. Its output is in the main column."
-                     : "\(model.jobs.count) saved jobs. Choose one in the main column to preview it.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(attention) { job in jobRow(job) }
+    /// Merged saved jobs and active/attention jobs (plan 57 E): selected job details, file switcher, preview toggle
+    /// and actions above the full saved-jobs list with posters and inline quick actions.
+    private var jobControls: some View {
+        LuttyDisclosure("Jobs", id: "generation.jobs", detail: jobsDetail) {
+            VStack(alignment: .leading, spacing: 10) {
+                if model.jobs.isEmpty {
+                    Text("Generated images, videos and resumable jobs appear here. Describe what to make above, choose a model and review its cost. Nothing is sent until you approve the cost.")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    if let selected = model.selectedJob {
+                        selectedJobSummary(selected)
+                    }
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(model.jobs) { job in
+                            GenerationJobRow(workspace: workspace, model: model, job: job,
+                                             selected: job.id == model.selectedJob?.id)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Generation jobs")
                 }
             }
+            .accessibilityIdentifier("lutty.generation.outputs")
         }
         .accessory {
-            LuttyIconButton(title: "Refresh Jobs", systemImage: "arrow.clockwise") {
+            LuttyIconButton(title: "Refresh Jobs", systemImage: "arrow.clockwise",
+                            detail: "Read saved generation jobs and their files again.") {
                 Task { await model.refreshJobs() }
             }
         }
+        .paletteTarget(.generationJobs)
     }
 
-    private func jobRow(_ job: GenerationJob) -> some View {
-        let selected = job.id == model.selectedJob?.id
-        return HStack(spacing: 8) {
-            Button { model.selectedJobID = job.id } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: job.statusSymbol(waiting: model.waiting.contains(job.id)))
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                        .frame(width: 18)
+    private var jobsDetail: String? {
+        guard !model.jobs.isEmpty else { return nil }
+        let active = model.jobs.filter {
+            model.waiting.contains($0.id) || [.submitting, .pending, .running, .ready].contains($0.state)
+        }.count
+        return active > 0 ? "\(active) active · \(model.jobs.count)" : "\(model.jobs.count)"
+    }
+
+    private func selectedJobSummary(_ job: GenerationJob) -> some View {
+        let index = job.resultFiles.indices.contains(model.selectedJobFileIndex) ? model.selectedJobFileIndex : 0
+        let file = job.resultFiles.indices.contains(index) ? job.resultFiles[index] : job.resultFiles.first
+        let waiting = model.waiting.contains(job.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Label(job.shortModel, systemImage: job.kind.symbol)
+                        .font(LuttyTheme.bodyFont.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    if job.resultFiles.count > 1 {
+                        filePicker(count: job.resultFiles.count, index: index)
+                    }
+                }
+                Text([job.kind.title, job.state.title, job.createdAt.formatted(date: .abbreviated, time: .shortened),
+                      jobCost(job)].compactMap { $0 }.joined(separator: " · "))
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let file, job.state == .completed {
+                    Text(file.lastPathComponent)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(file.path)
+                }
+            }
+            if workspace.showingGenerationJobPreview && workspace.selection != nil {
+                HStack(spacing: 6) {
+                    LuttyIconButton(title: "Show Library Media", systemImage: "photo.on.rectangle",
+                                    detail: "Show the selected library file in the preview instead of this job.",
+                                    showsTitle: true) {
+                        model.clearJobPreview()
+                    }
+                }
+            } else if !workspace.showingGenerationJobPreview {
+                HStack(spacing: 6) {
+                    LuttyIconButton(title: "Preview Job", systemImage: "eye",
+                                    detail: "Show this generation job in the preview.",
+                                    showsTitle: true) {
+                        if workspace.playing { workspace.stopTransport() }
+                        if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
+                        model.selectJobForPreview(job.id)
+                    }
+                }
+            }
+            if hasSelectedJobActions(job: job, waiting: waiting) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { selectedJobActions(job: job, file: file, waiting: waiting, showsTitles: true) }
+                    HStack(spacing: 6) { selectedJobActions(job: job, file: file, waiting: waiting, showsTitles: false) }
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 7) }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func jobCost(_ job: GenerationJob) -> String? {
+        if let actual = job.actualUSD { return "Actual \(generationMoney(actual))" }
+        return job.reservedUSD > 0 ? "Reserved \(generationMoney(job.reservedUSD))" : nil
+    }
+
+    private func filePicker(count: Int, index: Int) -> some View {
+        HStack(spacing: 4) {
+            LuttyIconButton(title: "Previous File", systemImage: "chevron.left") {
+                model.selectedJobFileIndex = max(0, index - 1)
+            }
+            .disabled(index == 0)
+            Text("\(index + 1) of \(count)")
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .lineLimit(1)
+            LuttyIconButton(title: "Next File", systemImage: "chevron.right") {
+                model.selectedJobFileIndex = min(count - 1, index + 1)
+            }
+            .disabled(index >= count - 1)
+        }
+        .lineLimit(1)
+        .fixedSize()
+    }
+
+    private func hasSelectedJobActions(job: GenerationJob, waiting: Bool) -> Bool {
+        if waiting || [.pending, .running, .ready].contains(job.state) { return true }
+        guard job.state == .completed else { return false }
+        if job.resultFiles.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) { return true }
+        if let folder = job.resultFiles.first?.deletingLastPathComponent(),
+           FileManager.default.fileExists(atPath: folder.path) {
+            return true
+        }
+        return false
+    }
+
+    @ViewBuilder
+    private func selectedJobActions(job: GenerationJob, file: URL?, waiting: Bool, showsTitles: Bool) -> some View {
+        if waiting {
+            LuttyIconButton(title: "Stop Waiting", systemImage: "stop",
+                            detail: "Stop waiting on this Mac. Any remote job continues.", showsTitle: showsTitles) {
+                model.stopWaiting(job.id)
+            }
+        } else {
+            switch job.state {
+            case .pending, .running:
+                LuttyIconButton(title: "Resume Waiting", systemImage: "play",
+                                detail: model.hasCredential ? "Check OpenRouter for this job again."
+                                    : "Connect OpenRouter above to resume.", showsTitle: showsTitles) {
+                    model.startWaiting(job.id)
+                }
+                .disabled(!model.hasCredential)
+            case .ready:
+                LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line", showsTitle: showsTitles) {
+                    model.download(job.id)
+                }
+            default:
+                EmptyView()
+            }
+        }
+        if job.state == .completed { completedJobActions(job: job, file: file, showsTitles: showsTitles) }
+    }
+
+    @ViewBuilder
+    private func completedJobActions(job: GenerationJob, file: URL?, showsTitles: Bool) -> some View {
+        let existing = job.resultFiles.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let media = existing.filter(MediaFiles.isMedia)
+        if !media.isEmpty {
+            LuttyIconButton(title: "Edit Media", systemImage: "square.and.pencil",
+                            detail: "Add the generated files to Media.", showsTitle: showsTitles) {
+                workspace.add(media)
+                if let first = media.first { workspace.select(first) }
+                workspace.page = .media
+            }
+        }
+        if let file, existing.contains(file), GradeEngine.isStill(file) {
+            LuttyIconButton(title: "Use as Reference", systemImage: "photo.badge.plus",
+                            detail: "Add this image as a reference for the \(model.mode.title) output.", showsTitle: showsTitles) {
+                model.addReferences([file])
+            }
+        }
+        if let file, existing.contains(file),
+           GenerationOutputKind(file) == .vector || GenerationOutputKind(file) == .other {
+            LuttyIconButton(title: "Open", systemImage: "arrow.up.forward.app",
+                            detail: "Open the file in its default app.", showsTitle: showsTitles) {
+                NSWorkspace.shared.open(file)
+            }
+        }
+        if !existing.isEmpty {
+            LuttyIconButton(title: "Reveal in Finder", systemImage: "folder", showsTitle: showsTitles) {
+                NSWorkspace.shared.activateFileViewerSelecting(existing)
+            }
+        } else if let folder = job.resultFiles.first?.deletingLastPathComponent(),
+                  FileManager.default.fileExists(atPath: folder.path) {
+            LuttyIconButton(title: "Reveal in Finder", systemImage: "folder",
+                            detail: "Open the job’s folder.", showsTitle: showsTitles) {
+                NSWorkspace.shared.activateFileViewerSelecting([folder])
+            }
+        }
+    }
+}
+
+/// One job row in the inspector's Jobs list: poster thumbnail when local media exists (or status symbol fallback),
+/// short model name, state and date, and an inline quick action for waiting/downloadable jobs.
+@MainActor
+private struct GenerationJobRow: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var model: GenerationWorkspace
+    let job: GenerationJob
+    let selected: Bool
+
+    private var waiting: Bool { model.waiting.contains(job.id) }
+
+    private var posterFile: URL? {
+        job.state == .completed ? job.resultFiles.first(where: MediaFiles.isMedia) : nil
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                if workspace.playing { workspace.stopTransport() }
+                if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
+                model.selectJobForPreview(job.id)
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 4).fill(LuttyTheme.canvas)
+                        if let posterFile, let poster = workspace.posters.images[posterFile] {
+                            Image(decorative: poster, scale: 1).resizable().scaledToFill()
+                        } else {
+                            Image(systemName: job.statusSymbol(waiting: waiting))
+                                .font(.system(size: 13))
+                                .foregroundStyle(job.state.isProblem ? .orange : (selected ? LuttyTheme.accent : LuttyTheme.secondary))
+                        }
+                    }
+                    .frame(width: 40, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(job.shortModel).font(LuttyTheme.bodyFont.weight(.semibold)).lineLimit(1)
+                        Text(job.shortModel)
+                            .font(LuttyTheme.bodyFont.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         Text(job.state.title + " · " + job.createdAt.formatted(date: .abbreviated, time: .shortened))
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -438,21 +645,37 @@ struct GenerationPanel: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(job.kind.title) from \(job.shortModel), \(job.state.title)")
-            .accessibilityHint("Show this job in the main column.")
+            .accessibilityValue(job.createdAt.formatted(date: .abbreviated, time: .shortened))
+            .accessibilityHint("Show this job in the preview.")
             .accessibilityAddTraits(selected ? .isSelected : [])
-            if model.waiting.contains(job.id) {
+            if waiting {
                 LuttyIconButton(title: "Stop Waiting", systemImage: "stop",
-                                detail: "Stop waiting on this Mac. Any remote job continues.") { model.stopWaiting(job.id) }
+                                detail: "Stop waiting on this Mac. Any remote job continues.") {
+                    model.stopWaiting(job.id)
+                }
             } else if job.state == .pending || job.state == .running {
-                LuttyIconButton(title: "Resume Waiting", systemImage: "play") { model.startWaiting(job.id) }
-                    .disabled(!model.hasCredential)
+                LuttyIconButton(title: "Resume Waiting", systemImage: "play") {
+                    model.startWaiting(job.id)
+                }
+                .disabled(!model.hasCredential)
             } else if job.state == .ready {
-                LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line") { model.download(job.id) }
+                LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line") {
+                    model.download(job.id)
+                }
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 7) }
+        .task(id: PosterKey(file: posterFile, revision: workspace.posters.revision)) {
+            guard let posterFile, FileManager.default.fileExists(atPath: posterFile.path) else { return }
+            await workspace.loadMediaThumbnail(posterFile, allowsUnregistered: true)
+        }
+    }
+
+    private struct PosterKey: Hashable {
+        let file: URL?
+        let revision: Int
     }
 }
 

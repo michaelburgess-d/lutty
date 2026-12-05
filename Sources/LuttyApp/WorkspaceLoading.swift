@@ -83,6 +83,7 @@ extension Workspace {
         if isCaptureSession, let mode = value("--capture-generation-mode").flatMap(GenerationKind.init(rawValue:)) {
             // Capture shows the mode without changing the saved preference.
             generation.selectMode(mode, persist: false)
+            if value("--capture-file") != nil { generation.clearJobPreview() }
         }
         if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
@@ -637,6 +638,7 @@ extension Workspace {
 
     /// Shows `url` in the preview: it becomes the current file. The selection does not change.
     func select(_ url: URL?) {
+        if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {

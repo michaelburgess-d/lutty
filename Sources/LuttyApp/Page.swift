@@ -112,7 +112,7 @@ enum Page: String, CaseIterable {
         }
     }
 
-    /// Whether this tab shows the shared preview stage, its own working surface or a full page.
+    /// Whether this tab shows the preview stage or Unify's storyboard.
     var surface: WorkspaceSurface { WorkspaceSurface.resolved(page: automationName) }
 
     var automationName: String {

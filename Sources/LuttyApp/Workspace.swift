@@ -13,6 +13,11 @@ private final class PlaybackPosition {
 }
 
 @Observable @MainActor
+private final class GenerationPreviewState {
+    var activeJob: GenerationJob?
+}
+
+@Observable @MainActor
 final class ViewerMetrics {
     @ObservationIgnored private(set) var owner: ObjectIdentifier?
     var pointSize = CGSize.zero
@@ -66,7 +71,38 @@ struct SearchFocusRequest: Equatable {
 @MainActor
 final class Workspace: ObservableObject {
     let jobs = BackgroundJobs()
-    lazy var generation = GenerationWorkspace(jobMonitor: jobs)
+    private let generationPreview = GenerationPreviewState()
+    /// Set once `generation` exists, so media selection and capture checks never instantiate it early.
+    private(set) var generationLoaded = false
+    lazy var generation: GenerationWorkspace = {
+        generationLoaded = true
+        let model = GenerationWorkspace(jobMonitor: jobs)
+        model.onPreviewJobChanged = { [weak self] job in
+            self?.updateGenerationPreviewJob(job)
+        }
+        return model
+    }()
+
+    /// The generation job currently displayed in the shared preview stage, only when on AI Generation.
+    var activeGenerationPreviewJob: GenerationJob? {
+        page == .generation ? generationPreview.activeJob : nil
+    }
+
+    /// True while the stage is showing a generation job instead of the selected library media.
+    var showingGenerationJobPreview: Bool {
+        !multiPreviewEffective && activeGenerationPreviewJob != nil
+    }
+
+    private func updateGenerationPreviewJob(_ job: GenerationJob?) {
+        let current = generationPreview.activeJob
+        if current?.id == job?.id,
+           current?.state == job?.state,
+           current?.resultFiles == job?.resultFiles,
+           current?.message == job?.message {
+            return
+        }
+        generationPreview.activeJob = job
+    }
     /// On-device model downloads and status for Settings › Models and the inline prompts (WorkspaceModels.swift).
     lazy var models = makeModelStoreController()
     /// Set once `models` exists, so quitting can cancel active downloads without creating the controller.
@@ -287,6 +323,7 @@ final class Workspace: ObservableObject {
         // Enhance: a run for the previous file is cancelled and never lands (WorkspaceEnhance.swift).
         didSet {
             if oldValue != selection {
+                if page == .generation, generationLoaded, selection != nil { generation.clearJobPreview() }
                 enhanceSelectionChanged()
                 retouchSelectionChanged()
                 shotSelectionChanged()

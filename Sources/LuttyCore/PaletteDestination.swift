@@ -3,6 +3,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     case exposure, brilliance, contrast, highlights, shadows, blackPoint
     case saturation, vibrance, warmth, tint, definition, noiseReduction, sharpness, vignette
     case sourceAuto, personalAuto, cropPresets, autoFrame, audioGain, normalizeLoudness, mediaSort, mediaGroup
+    case generationJobs, workflowSteps, workflowLastRun
     case keyboardSettings, toolSettings, appearanceSettings, modelsSettings, generationSettings
 
     package var pageName: String {
@@ -10,6 +11,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .cropPresets, .autoFrame: "picture"
         case .audioGain, .normalizeLoudness: "audio"
         case .mediaSort, .mediaGroup: "media"
+        case .generationJobs: "generation"
+        case .workflowSteps, .workflowLastRun: "automation"
         case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings: "settings"
         default: "looks"
         }
@@ -42,6 +45,9 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .normalizeLoudness: "Normalize Loudness"
         case .mediaSort: "Sort Media"
         case .mediaGroup: "Group Media"
+        case .generationJobs: "AI Generation Jobs"
+        case .workflowSteps: "Workflow Steps"
+        case .workflowLastRun: "Workflow Last Run"
         case .keyboardSettings: "Keyboard Shortcuts"
         case .toolSettings: "Editing Settings"
         case .appearanceSettings: "UI Settings"
@@ -52,7 +58,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
 
     package func unavailableReason(hasSelection: Bool, isVideo: Bool) -> String? {
         switch self {
-        case .mediaSort, .mediaGroup, .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
+        case .mediaSort, .mediaGroup, .generationJobs, .workflowSteps, .workflowLastRun,
+             .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
             nil
         case .audioGain, .normalizeLoudness:
             hasSelection && isVideo ? nil : "Needs a selected video"
@@ -78,6 +85,9 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .generationSettings: synonyms = ["ai generation", "openrouter"]
         case .mediaSort: synonyms = ["capture date", "order", "duration"]
         case .mediaGroup: synonyms = ["camera", "day", "event", "place", "location"]
+        case .generationJobs: synonyms = ["ai", "jobs", "outputs", "generated"]
+        case .workflowSteps: synonyms = ["workflows", "steps", "draft"]
+        case .workflowLastRun: synonyms = ["workflows", "last run", "results", "report"]
         default: synonyms = []
         }
         let pageKeyword = pageName == "looks" ? "styles" : pageName

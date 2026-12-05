@@ -23,12 +23,13 @@ extension Workspace {
         // Visible style tiles show their previews in the capture, or the capture fails (`styleTileRendered`).
         if StyleThumbnailReadiness.shared.isRendering { return false }
         if page == .export && exportPreviewPlan == nil { return false }
-        if page == .generation { return true }
-        // Settings and Batch show the shared canvas beside their inspector. With nothing selected Settings is ready
-        // at once and Batch once the media selector's first posters are in (its probe is on the stage); with media
-        // selected both wait for the Viewer's frame, like the editing tabs.
-        if page == .settings || page == .batch, selection == nil {
-            return page == .settings || media.isEmpty || posters.images.count >= min(3, media.count)
+        // Settings, Help, Batch, AI Generation and Workflows show the shared canvas beside their inspector. Without
+        // a live Viewer (nothing selected, or AI Generation previewing a job), they are ready at once (Batch still
+        // waits for the media selector's first posters); with media shown in Viewer, they wait for `captureTargetTime`
+        // like the editing tabs.
+        if [.settings, .help, .batch, .generation, .automation].contains(page),
+           selection == nil || showingGenerationJobPreview {
+            return page != .batch || media.isEmpty || posters.images.count >= min(3, media.count)
         }
         if page == .unify {
             // A populated tab waits for the first picker posters and, once the tab exists, a settled preview
@@ -47,12 +48,18 @@ extension Workspace {
         if page == .audio, isVideo, audioChannelCount == 0, audioLaneStatus == "Reading audio…" { return }
         if let captureContent {
             // A canvas showing media needs its rendered frame: AppKit's view capture reads the Metal layer as black.
-            // Batch and Settings show the canvas only with media selected; their probes report the rest.
-            let needsFrame = page == .batch || page == .settings ? selection != nil
-                : ![.unify, .generation, .automation, .record, .help].contains(page)
+            // Tabs that can show an empty stage (Batch, Settings, Help, AI Generation, Workflows) only need a Viewer
+            // frame when `Viewer` is showing media; their probes report the rest.
+            let showingViewer = selection != nil && !showingGenerationJobPreview
+            let optionalViewerPages: [Page] = [.batch, .settings, .help, .generation, .automation]
+            let needsFrame = if optionalViewerPages.contains(page) {
+                showingViewer
+            } else {
+                ![.unify, .record].contains(page)
+            }
             guard image != nil || !needsFrame else {
                 // A probe noticed the window is ready; render again so the Viewer delivers the frame.
-                if page == .batch || page == .settings { requestViewerRedraw() }
+                if optionalViewerPages.contains(page) { requestViewerRedraw() }
                 return
             }
             captureState = .inFlight
