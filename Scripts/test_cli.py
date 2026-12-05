@@ -2410,6 +2410,8 @@ def cli_parity(cli, root):
 
 
 def export_quick(cli, root):
+    import fcntl
+    import time
     import zlib
 
     def write_solid_png(path, width, height, rgb):
@@ -2419,8 +2421,27 @@ def export_quick(cli, root):
         ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
+    def wait_for_export_worker(timeout=5.0):
+        worker_lock = Path(str(cli.workspace) + ".export-worker.lock")
+        if not worker_lock.exists():
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            with worker_lock.open("r+b") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("export worker did not release its lock in time")
+                    time.sleep(0.02)
+                else:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                    return
+
     first = root / "first.png"
-    second = root / "second.png"
+    second_src = root / "second-src"
+    second_src.mkdir()
+    second = second_src / "second.png"
     write_solid_png(first, 120, 80, (40, 120, 200))
     write_solid_png(second, 160, 80, (200, 110, 40))
 
@@ -2434,8 +2455,7 @@ def export_quick(cli, root):
     cli.call("export", "quick", expected=("E_EXPORT", 1))
 
     lock_file = Path(str(cli.workspace) + ".lock")
-    if lock_file.exists():
-        lock_file.unlink()
+    lock_file.unlink(missing_ok=True)
     cli.call("export", "quick", "--dry-run", expected=("E_EXPORT", 1))
     assert not lock_file.exists(), "dry-run should not acquire the workspace lock"
 
@@ -2457,10 +2477,26 @@ def export_quick(cli, root):
     assert saved_before_quick["settings"]["format"] == "png", saved_before_quick
     assert saved_before_quick["settings"]["longEdge"] == "64", saved_before_quick
 
-    # Switch to the second item and verify --dry-run writes nothing and takes no lock.
+    # export plan and export batch must leave lastExport unchanged.
+    cli.call("export", "plan", root / "plan-out", "--preset", "instagram-feed")
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"] == saved_before_quick
+    batch_dir = root / "batch-out"
+    batch_result = cli.call(
+        "export", "batch", batch_dir,
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":32}',
+        "--scope", "current",
+    )
+    assert batch_result["failures"] == 0 and len(batch_result["jobs"]) == 1, batch_result
+    assert json.loads(cli.workspace.read_text())["state"]["lastExport"] == saved_before_quick
+
+    # --dry-run and --enqueue together fail with E_USAGE.
+    cli.call("export", "quick", "--dry-run", "--enqueue", expected=("E_USAGE", 2))
+
+    # Switch to the second item, wait for the export worker to exit, and verify --dry-run is lock-free.
     cli.call("media", "select", second)
-    if lock_file.exists():
-        lock_file.unlink()
+    wait_for_export_worker()
+    lock_file.unlink(missing_ok=True)
     before_dry = digest(cli.workspace)
     dry = cli.call("export", "quick", "--dry-run")
     assert not lock_file.exists(), "export quick --dry-run must be lock-free"
@@ -2481,6 +2517,41 @@ def export_quick(cli, root):
     saved_after_quick = json.loads(cli.workspace.read_text())["state"]["lastExport"]
     assert saved_after_quick == saved_before_quick, (saved_after_quick, saved_before_quick)
 
+    # export quick --scope selection with two items produces two jobs.
+    cli.call("media", "select", first, second)
+    multi_quick = cli.call("export", "quick", "--scope", "selection")
+    assert multi_quick["failures"] == 0 and len(multi_quick["jobs"]) == 2, multi_quick
+    assert {Path(job["file"]).resolve() for job in multi_quick["jobs"]} == {first.resolve(), second.resolve()}, multi_quick
+    assert all(Path(job["output"]).is_file() for job in multi_quick["jobs"]), multi_quick
+
+    # export run without a directory argument records no destination and replays --location include beside each source.
+    cli.call("media", "select", first)
+    default_run = cli.call(
+        "export", "run",
+        "--preset", "custom",
+        "--settings", '{"format":"png","longEdge":48}',
+        "--location", "include",
+    )
+    assert default_run["failures"] == 0 and len(default_run["jobs"]) == 1, default_run
+    assert Path(default_run["jobs"][0]["output"]).resolve().parent == (first.parent / "export").resolve(), default_run
+    saved_default = json.loads(cli.workspace.read_text())["state"]["lastExport"]
+    assert saved_default.get("destination") is None, saved_default
+    assert saved_default["location"] is True, saved_default
+
+    cli.call("media", "select", second)
+    wait_for_export_worker()
+    dry_default = cli.call("export", "quick", "--dry-run")
+    assert dry_default["location"] == "include", dry_default
+    assert len(dry_default["jobs"]) == 1 and dry_default["jobs"][0]["recipe"]["location"] == "include", dry_default
+    assert Path(dry_default["jobs"][0]["output"]).resolve().parent == (second.parent / "export").resolve(), dry_default
+
+    quick_default = cli.call("export", "quick")
+    assert quick_default["failures"] == 0 and len(quick_default["jobs"]) == 1, quick_default
+    quick_default_job = quick_default["jobs"][0]
+    assert Path(quick_default_job["output"]).resolve().parent == (second.parent / "export").resolve(), quick_default_job
+    assert quick_default_job["recipe"]["location"] == "include", quick_default_job
+    assert quick_default_job["metadata"]["locationPolicy"] == "include", quick_default_job
+
     # Verify a named social preset (instagram-feed) with --aspect set carries across items.
     social_dir = root / "quick-social"
     cli.call("media", "select", first)
@@ -2497,7 +2568,7 @@ def export_quick(cli, root):
     social_second = probe(social_second_path)
     assert social_second["width"] == 1080 and social_second["height"] == 1350, social_second
 
-    # Unwritable destination must fail with E_EXPORT on both normal and --dry-run calls.
+    # Unwritable explicit destination must fail with E_EXPORT on both normal and --dry-run calls.
     os.chmod(social_dir, 0o555)
     try:
         cli.call("export", "quick", expected=("E_EXPORT", 1))
@@ -2505,13 +2576,29 @@ def export_quick(cli, root):
     finally:
         os.chmod(social_dir, 0o755)
 
-    # Old workspace JSON without the lastExport key still loads cleanly.
+    # Wait for any worker before editing workspace.json directly.
+    wait_for_export_worker()
+
+    # Old-shape workspace JSON without lastExport loads cleanly and reports no previous export.
     stripped = json.loads(cli.workspace.read_text())
     del stripped["state"]["lastExport"]
     cli.workspace.write_text(json.dumps(stripped))
-    status = cli.call("workspace", "status")
-    assert "lastExport" not in status, status
-    cli.call("export", "quick", expected=("E_EXPORT", 1))
+    old_status = cli.call("workspace", "status")
+    assert len(old_status["files"]) == 2 and "lastExport" not in old_status, old_status
+    old_error = cli.call("export", "quick", expected=("E_EXPORT", 1))
+    assert "No previous export" in old_error, old_error
+
+    # Malformed lastExport still loads cleanly and export quick reports E_EXPORT rather than a decode error.
+    malformed = json.loads(cli.workspace.read_text())
+    malformed["state"]["lastExport"] = {"preset": "custom", "aspect": "keep", "location": "yes", "settings": {}}
+    cli.workspace.write_text(json.dumps(malformed))
+    malformed_status = cli.call("workspace", "status")
+    assert len(malformed_status["files"]) == 2 and "lastExport" not in malformed_status, malformed_status
+    malformed_error = cli.call("export", "quick", expected=("E_EXPORT", 1))
+    assert "No previous export" in malformed_error, malformed_error
+    cli.call("media", "select", first)
+    resaved_state = json.loads(cli.workspace.read_text())["state"]
+    assert "lastExport" not in resaved_state, resaved_state
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,

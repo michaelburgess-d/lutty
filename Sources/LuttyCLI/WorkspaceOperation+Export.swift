@@ -188,19 +188,6 @@ extension WorkspaceOperation {
             }
             let destination = chosenDirectory ?? input.deletingLastPathComponent()
                 .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
-            if quickConfiguration != nil, chosenDirectory == nil {
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory) {
-                    guard isDirectory.boolValue, FileManager.default.isWritableFile(atPath: destination.path) else {
-                        throw CLIError.failed("E_EXPORT", "The export destination is not writable: \(destination.path).")
-                    }
-                } else {
-                    let parent = destination.deletingLastPathComponent()
-                    guard FileManager.default.isWritableFile(atPath: parent.path) else {
-                        throw CLIError.failed("E_EXPORT", "The export destination is not writable: \(destination.path).")
-                    }
-                }
-            }
             let itemSettings = quickConfiguration?.settings(for: input) ?? stringSettings
             let original = state.decision(file)
             let formats = preset.id == "prototype" ? (GradeEngine.isVideo(input) ? preset.video : preset.still)

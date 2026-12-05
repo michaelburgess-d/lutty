@@ -129,12 +129,17 @@ struct WorkspaceState: Codable {
     var transport = Transport()
     var jobs: [Job] = []
     var pausedExportVolumes: Set<String>?
-    var lastExport: QuickExportConfiguration?
+    /// Saved quick export configuration. A malformed value falls back to nil rather than failing the workspace.
+    @LossyOptional private var storedLastExport: QuickExportConfiguration? = nil
+    var lastExport: QuickExportConfiguration? {
+        get { storedLastExport }
+        set { storedLastExport = newValue }
+    }
 
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, selected, current, looks, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case lastExport
+        case storedLastExport = "lastExport"
     }
 
     struct Filter: Codable {
@@ -554,4 +559,34 @@ struct WorkspaceLock {
 
 func json<T: Encodable>(_ value: T) throws -> Any {
     try JSONSerialization.jsonObject(with: JSONEncoder().encode(value), options: .fragmentsAllowed)
+}
+
+@propertyWrapper
+fileprivate struct LossyOptional<Value: Codable>: Codable {
+    var wrappedValue: Value?
+
+    init(wrappedValue: Value? = nil) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        wrappedValue = try? Value(from: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(wrappedValue)
+    }
+}
+
+fileprivate extension KeyedDecodingContainer {
+    func decode<Value: Codable>(_ type: LossyOptional<Value>.Type, forKey key: Key) throws -> LossyOptional<Value> {
+        LossyOptional(wrappedValue: (try? decodeIfPresent(Value.self, forKey: key)) ?? nil)
+    }
+}
+
+fileprivate extension KeyedEncodingContainer {
+    mutating func encode<Value: Codable>(_ value: LossyOptional<Value>, forKey key: Key) throws {
+        try encodeIfPresent(value.wrappedValue, forKey: key)
+    }
 }
