@@ -3114,13 +3114,26 @@ def cull(cli, root):
     assert compare_on_best["cull"]["compareBest"] is False, compare_on_best
     assert compare_on_best.get("shortcutAction") is None, compare_on_best
 
-    step_key = key(key="right", option=True) if best_file == str(sharp_1) else key(key="left", option=True)
+    # With stacks on, the expanded stack puts best_file first, so ⌥→ steps to the next member and ⌥← returns to best.
     compare_on_other = cli.call(
         "ui", "action", "sequence",
-        "--value", json.dumps([key(key="c", option=True), step_key, key(key="space", option=True)]),
+        "--value", json.dumps([
+            key(key="c", option=True),
+            key(key="right", option=True),
+            key(key="space", option=True),
+        ]),
     )["state"]
     assert compare_on_other["current"] != best_file and compare_on_other["current"] in member_files, compare_on_other
     assert compare_on_other["cull"]["compareBest"] is True, compare_on_other
+    back_to_best = cli.call(
+        "ui", "action", "sequence",
+        "--value", json.dumps([
+            key(key="c", option=True),
+            key(key="right", option=True),
+            key(key="left", option=True),
+        ]),
+    )["state"]
+    assert back_to_best["current"] == best_file, back_to_best
     assert digest(cli.workspace) == before_compare
 
     # Guided tutorial: Cull a Shoot

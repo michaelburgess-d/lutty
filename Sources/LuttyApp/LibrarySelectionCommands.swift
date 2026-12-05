@@ -7,15 +7,16 @@ import SwiftUI
 extension Workspace {
     /// Adds or removes one file, as command-click and the check badges do, or with `extends` (shift) adds every
     /// shown file between the anchor and this one. The current file does not change.
-    func toggleSelection(_ url: URL, extends: Bool) {
-        batchSelection = LibrarySelection.toggling(url, in: batchSelection, shown: visibleMedia,
+    func toggleSelection(_ url: URL, extends: Bool, shown: [URL]? = nil) {
+        let activeShown = shown ?? shownMedia
+        batchSelection = LibrarySelection.toggling(url, in: batchSelection, shown: activeShown,
                                                    anchor: selectionAnchor ?? selection, extends: extends)
         selectionAnchor = url
     }
 
     /// Adds every file shown to the selection. Selected files the filters hide stay selected.
     func selectShown() {
-        batchSelection.formUnion(visibleMedia)
+        batchSelection.formUnion(shownMedia)
     }
 
     func clearSelection() {

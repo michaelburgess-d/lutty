@@ -81,7 +81,24 @@ extension Workspace {
 
     // MARK: Hand-offs
 
-    var pickCount: Int { media.count { workflow.mark(for: $0) == .pick } }
+    var pickCount: Int { cull.summary.picks }
+
+    /// Whether any filter hides files in the current view, including Cull's filter while in Cull mode.
+    var activeFiltersIncludeCull: Bool {
+        libraryFiltersActive || (cullActive && cull.filter != .all)
+    }
+
+    /// Clears library filters and, in Cull mode, resets the Cull filter to All.
+    func clearAllMediaFilters() {
+        clearLibraryFilters()
+        if cullActive && cull.filter != .all { cull.filter = .all }
+    }
+
+    /// The files currently shown in the active media view: Cull's active tiles (including expanded stack members)
+    /// while in Cull mode on Media, otherwise `visibleMedia`.
+    var shownMedia: [URL] {
+        cullActive ? cull.tiles(for: visibleMedia).map(\.url) : visibleMedia
+    }
 
     /// Select N Picks for Batch: the selection becomes every pick, then Batch opens.
     func selectPicksForBatch() {
@@ -122,10 +139,12 @@ extension Workspace {
         return true
     }
 
-    /// ⌥← / ⌥→: the previous or next shot in the current burst, opening its stack.
+    /// ⌥← / ⌥→: the previous or next shot in the current burst, opening its stack. Follows the expanded stack's
+    /// display order when stacks are on, and skips members hidden by the Cull filter.
     func stepInCullGroup(_ step: Int) {
         guard let current = selection, let group = cull.group(for: current),
-              let target = CullBrowsing.stepInGroup(from: current, group: group, order: visibleMedia, step: step)
+              let target = CullBrowsing.stepInGroup(from: current, group: group, order: visibleMedia,
+                                                    headFirst: cull.stacksEnabled, include: cull.includes, step: step)
         else { return }
         let key = CullBrowsing.groupKey(group)
         if cull.stacksEnabled, !cull.expandedGroups.contains(key) { cull.expandedGroups.insert(key) }
@@ -133,7 +152,7 @@ extension Workspace {
     }
 
     var canCompareWithBest: Bool {
-        guard let current = selection, let group = cull.group(for: current) else { return false }
+        guard !multiPreviewEffective, let current = selection, let group = cull.group(for: current) else { return false }
         return group.bestURL != current
     }
 
@@ -142,35 +161,22 @@ extension Workspace {
     }
 
     func toggleFaceLoupe() {
-        guard let current = selection else {
-            cull.showFaceLoupe.toggle()
-            return
-        }
-        if cull.showFaceLoupe {
-            cull.showFaceLoupe = false
-            cull.loupeDismissed = current
-        } else if cull.loupeDismissed == nil, cullLoupeAutoReason(current) != nil {
-            // Auto-shown: F hides it for this file.
-            cull.loupeDismissed = current
-        } else {
-            cull.showFaceLoupe = true
-            cull.loupeDismissed = nil
-        }
+        let visible = selection.map(cullLoupeVisible) ?? false
+        let next = CullBrowsing.toggledLoupe(current: selection, showLoupe: cull.showFaceLoupe,
+                                             dismissed: cull.loupeDismissed, visible: visible)
+        cull.showFaceLoupe = next.showLoupe
+        cull.loupeDismissed = next.dismissed
     }
 
     /// Why the loupe opens on its own for `url`: eyes closed or a soft primary face.
     func cullLoupeAutoReason(_ url: URL) -> String? {
-        guard let analysis = cull.analyses[url], !analysis.faces.isEmpty, !analysis.analysisFailed else { return nil }
-        if analysis.eyesClosed { return "Eyes closed" }
-        if let face = analysis.faceSharpnessScore, face < CullScoring.faceBlurThreshold { return "Soft face" }
-        return nil
+        CullBrowsing.loupeAutoReason(cull.analyses[url])
     }
 
     /// Whether the Eye Loupe shows for `url`.
     func cullLoupeVisible(_ url: URL) -> Bool {
-        guard let analysis = cull.analyses[url], !analysis.faces.isEmpty, GradeEngine.isStill(url) else { return false }
-        if cull.showFaceLoupe { return true }
-        return cull.loupeDismissed != url && cullLoupeAutoReason(url) != nil
+        CullBrowsing.loupeVisible(url, analysis: cull.analyses[url], isStill: GradeEngine.isStill(url),
+                                  showLoupe: cull.showFaceLoupe, dismissed: cull.loupeDismissed)
     }
 
     // MARK: Shortcuts
@@ -190,7 +196,11 @@ extension Workspace {
         guard cull.isCullMode else { return "Only in Cull mode" }
         return switch action {
         case .compareGroupBest:
-            selection.flatMap(cull.group(for:)) == nil ? "Needs a shot in a burst group" : "Already the best in its group"
+            if multiPreviewEffective {
+                "Only in single preview"
+            } else {
+                selection.flatMap(cull.group(for:)) == nil ? "Needs a shot in a burst group" : "Already the best in its group"
+            }
         case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
         default: "Needs selected media"
         }

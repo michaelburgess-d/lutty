@@ -150,6 +150,7 @@ struct MediaPanel: View {
         let visibleExamples = workspace.workflow.visibleMarkedMedia(workspace.visibleExamples)
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
             ?? visibleExamples
+        let librarySet = Set(workspace.media)
         if !examples.isEmpty {
             // Whether the section is open is a layout choice; whether Unify and the palette offer the examples is
             // `showExamples`, the toggle inside, so Collapse All and Reset UI never change what they offer.
@@ -159,7 +160,10 @@ struct MediaPanel: View {
                                    detail: "List these examples in Unify and in the command palette's results.")
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                     ForEach(examples, id: \.self) { file in
-                        MediaTile(workspace: workspace, cull: workspace.cull, url: file, example: true,
+                        let mark = workspace.workflow.mark(for: file)
+                        MediaTile(workspace: workspace, url: file, analysis: cull.analyses[file],
+                                  isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file),
+                                  dimReject: workspace.cullActive && mark == .reject, example: true,
                                   guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
                     }
                 }
@@ -222,18 +226,18 @@ struct MediaPanel: View {
         HStack(spacing: 8) {
             LuttyIconButton(title: "Select Picks", systemImage: "flag.fill",
                             detail: "Select every file marked Pick, and only those.", action: workspace.selectPicks)
-                .disabled(!workspace.media.contains { workspace.workflow.mark(for: $0) == .pick })
+                .disabled(cull.summary.picks == 0)
             LuttyIconButton(title: "Select Shown", systemImage: "checklist", detail: "Add every file shown to the selection.",
                             shortcut: .selectVisible, action: workspace.selectShown)
-                .disabled(workspace.visibleMedia.isEmpty)
+                .disabled(workspace.shownMedia.isEmpty)
             LuttyIconButton(title: "Clear Selection", systemImage: "xmark",
                             detail: "Deselect every file, including files hidden by filters.",
                             shortcut: .clearSelection, action: workspace.clearSelection)
                 .disabled(workspace.batchSelection.isEmpty)
-            if workspace.libraryFiltersActive {
+            if workspace.activeFiltersIncludeCull {
                 LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
                                 detail: "Show every file in the library. The selection does not change.",
-                                action: workspace.clearLibraryFilters)
+                                action: workspace.clearAllMediaFilters)
             }
         }
     }
@@ -265,25 +269,35 @@ private struct MediaTileGrid: View {
     let urls: [URL]
 
     var body: some View {
+        let librarySet = Set(workspace.media)
+        let cullActive = workspace.cullActive
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-            if workspace.cullActive {
+            if cullActive {
                 ForEach(cull.tiles(for: urls), id: \.url) { tile in
+                    let mark = workspace.workflow.mark(for: tile.url)
+                    let analysis = cull.analyses[tile.url]
+                    let isBest = cull.isBest(tile.url)
+                    let selectable = librarySet.contains(tile.url)
                     if tile.isStackHead, let key = tile.groupKey {
-                        MediaStackTile(count: tile.memberCount, badge: cull.isBest(tile.url) ? .best : nil,
+                        MediaStackTile(count: tile.memberCount, badge: isBest ? .best : nil,
                                        expanded: tile.isExpanded,
                                        summary: CullBrowsing.stackSummary(count: tile.memberCount,
-                                                                          isBest: cull.isBest(tile.url),
-                                                                          mark: workspace.workflow.mark(for: tile.url)),
+                                                                          isBest: isBest,
+                                                                          mark: mark),
                                        toggle: { cull.toggleExpanded(key) }) {
-                            MediaTile(workspace: workspace, cull: cull, url: tile.url, stackHead: true)
+                            MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
+                                      mark: mark, selectable: selectable, dimReject: mark == .reject, stackHead: true)
                         }
                     } else {
-                        MediaTile(workspace: workspace, cull: cull, url: tile.url)
+                        MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
+                                  mark: mark, selectable: selectable, dimReject: mark == .reject)
                     }
                 }
             } else {
                 ForEach(urls, id: \.self) { file in
-                    MediaTile(workspace: workspace, cull: cull, url: file)
+                    let mark = workspace.workflow.mark(for: file)
+                    MediaTile(workspace: workspace, url: file, analysis: cull.analyses[file],
+                              isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file))
                 }
             }
         }
@@ -292,17 +306,18 @@ private struct MediaTileGrid: View {
 
 private struct MediaTile: View {
     @ObservedObject var workspace: Workspace
-    @ObservedObject var cull: CullController
     let url: URL
+    let analysis: CullAnalysis?
+    let isBest: Bool
+    let mark: MediaMark
+    let selectable: Bool
+    var dimReject = false
     var example = false
     var guidedKind: TutorialExample?
     /// The head of a collapsed or expanded burst stack, whose ★ is in the stack's pill.
     var stackHead = false
 
     var body: some View {
-        let mark = workspace.workflow.mark(for: url)
-        // Examples join the library when opened; until then they cannot be selected.
-        let selectable = workspace.media.contains(url)
         let selected = selectable && workspace.batchSelection.contains(url)
         let current = workspace.selection == url
         Button {
@@ -329,6 +344,7 @@ private struct MediaTile: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .opacity(dimReject ? 0.55 : 1)
                 .frame(height: 55)
                 .overlay(alignment: .bottomTrailing) {
                     if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
@@ -342,14 +358,17 @@ private struct MediaTile: View {
                     if selectable && !example { checkBadge(selected: selected) }
                 }
                 .overlay(alignment: .topLeading) {
-                    CullQualityBadges(analysis: cull.analyses[url], isBest: !stackHead && cull.isBest(url),
+                    CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest,
                                       compact: true)
                         .padding(3)
                 }
                 HStack(spacing: 3) {
                     Text(workspace.mediaTitle(url)).lineLimit(2)
+                        .opacity(dimReject ? 0.7 : 1)
                     if mark != .unmarked {
-                        Image(systemName: mark.icon).accessibilityLabel(mark.title)
+                        Image(systemName: mark.icon)
+                            .foregroundStyle(mark == .pick ? Color.green : Color.red)
+                            .accessibilityLabel(mark.title)
                     }
                     if workspace.isEdited(url) {
                         Circle().fill(Color.accentColor).frame(width: 4, height: 4)
@@ -375,7 +394,7 @@ private struct MediaTile: View {
                 Divider()
             }
             MediaMarkMenu(current: mark) { workspace.markMedia($0, urls: [url]) }
-            CullGroupMenu(workspace: workspace, cull: cull, url: url)
+            CullGroupMenu(workspace: workspace, cull: workspace.cull, url: url)
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,
                                    targets: selectable ? workspace.editPasteTargets(clicked: url) : [])
@@ -385,8 +404,8 @@ private struct MediaTile: View {
                                     url: url, title: workspace.mediaTitle(url),
                                     detail: url.lastPathComponent, value: ([selected ? "Selected" : ""]
                                         + (mark == .unmarked ? [] : [mark.title])
-                                        + (cull.analyses[url].map {
-                                            [CullQualityBadges.description($0, isBest: cull.isBest(url))]
+                                        + (analysis.map {
+                                            [CullQualityBadges.description($0, isBest: isBest)]
                                         } ?? [])).filter { !$0.isEmpty }
                                         .joined(separator: ", ")))
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }

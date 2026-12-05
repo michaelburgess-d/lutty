@@ -147,51 +147,88 @@ public enum CullBrowsing {
         return tiles[target].url
     }
 
-    /// The member of `group` that `step` places after or before `current` in display order (members missing
-    /// from `order` follow, best first). Nil at either end or when `current` is not a member.
-    public static func stepInGroup(from current: URL, group: CullGroup, order: [URL], step: Int) -> URL? {
+    /// The members of `group` that `order` lists and `include` keeps, in the order Cull mode shows them. With
+    /// `headFirst` (stacks on) that is the expanded stack's order: the head (the best when included, else the first
+    /// included member) and then the other members in display order. Without it, plain display order.
+    public static func displayedMembers(of group: CullGroup, order: [URL], headFirst: Bool = true,
+                                        include: (URL) -> Bool = { _ in true }) -> [URL] {
         var position: [URL: Int] = [:]
         for (index, url) in order.enumerated() where position[url] == nil { position[url] = index }
-        let rank = Dictionary(group.members.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let members = group.members.sorted { lhs, rhs in
-            switch (position[lhs], position[rhs]) {
-            case let (a?, b?): a < b
-            case (_?, nil): true
-            case (nil, _?): false
-            default: (rank[lhs] ?? 0) < (rank[rhs] ?? 0)
-            }
+        var members = group.members
+            .filter { position[$0] != nil && include($0) }
+            .sorted { (position[$0] ?? .max) < (position[$1] ?? .max) }
+        if headFirst, let best = members.firstIndex(of: group.bestURL), best > 0 {
+            members.insert(members.remove(at: best), at: 0)
         }
+        return members
+    }
+
+    /// The member of `group` that `step` places after or before `current` among `displayedMembers`, so ⌥← and ⌥→
+    /// walk an expanded stack as it is drawn and never enter a member the filter hides. Nil at either end or when
+    /// `current` is not one of them.
+    public static func stepInGroup(from current: URL, group: CullGroup, order: [URL], headFirst: Bool = true,
+                                   include: (URL) -> Bool = { _ in true }, step: Int) -> URL? {
+        let members = displayedMembers(of: group, order: order, headFirst: headFirst, include: include)
         guard let index = members.firstIndex(of: current) else { return nil }
         let target = index + step
         return members.indices.contains(target) ? members[target] : nil
     }
 
     /// The next `limit` items to analyse: outward from `around` in `order` (the item, then its neighbours on
-    /// alternate sides), then the rest of `order`, then pending items `order` does not list, by path.
+    /// alternate sides), then the rest of `order`, then pending items `order` does not list, by path. A one-off
+    /// `CullAnalysisQueue`; a run keeps one queue so each chunk costs only what it takes.
     public static func prioritized(order: [URL], around: URL?, pending: Set<URL>, limit: Int) -> [URL] {
-        guard limit > 0, !pending.isEmpty else { return [] }
-        var result: [URL] = []
-        var chosen: Set<URL> = []
-        func take(_ url: URL) {
-            guard result.count < limit, pending.contains(url), chosen.insert(url).inserted else { return }
-            result.append(url)
-        }
-        if let around, let center = order.firstIndex(of: around) {
-            take(order[center])
-            var distance = 1
-            while result.count < limit, center - distance >= 0 || center + distance < order.count {
-                if center + distance < order.count { take(order[center + distance]) }
-                if center - distance >= 0 { take(order[center - distance]) }
-                distance += 1
-            }
-        }
-        for url in order where result.count < limit { take(url) }
-        if result.count < limit {
-            for url in pending.subtracting(chosen).sorted(by: { $0.path < $1.path }) where result.count < limit {
-                take(url)
-            }
-        }
-        return result
+        var queue = CullAnalysisQueue(order: order, pending: pending)
+        return queue.next(limit: limit, around: around)
+    }
+
+    /// Whether the Eye Loupe opens on its own for a file: eyes closed or a soft primary face. Nil when it doesn't.
+    public static func loupeAutoReason(_ analysis: CullAnalysis?) -> String? {
+        guard let analysis, !analysis.faces.isEmpty, !analysis.analysisFailed else { return nil }
+        if analysis.eyesClosed { return "Eyes closed" }
+        if let face = analysis.faceSharpnessScore, face < CullScoring.faceBlurThreshold { return "Soft face" }
+        return nil
+    }
+
+    /// Whether the Eye Loupe shows for `url`: a still with faces, with the loupe on, or auto-shown and not turned
+    /// off on this file.
+    public static func loupeVisible(_ url: URL, analysis: CullAnalysis?, isStill: Bool, showLoupe: Bool,
+                                    dismissed: URL?) -> Bool {
+        guard let analysis, !analysis.faces.isEmpty, isStill else { return false }
+        if showLoupe { return true }
+        return dismissed != url && loupeAutoReason(analysis) != nil
+    }
+
+    /// F: hides the loupe when it shows (also for this file when auto-shown) and shows it when it doesn't. On a file
+    /// without a loupe it only flips the preference.
+    public static func toggledLoupe(current: URL?, showLoupe: Bool, dismissed: URL?,
+                                    visible: Bool) -> (showLoupe: Bool, dismissed: URL?) {
+        guard let current else { return (!showLoupe, dismissed) }
+        if visible { return (false, current) }
+        if showLoupe { return (false, dismissed) }
+        return (true, nil)
+    }
+
+    /// Integer-aligned square crop rect centred on the eye line of `faceBox` (normalized Vision coordinates,
+    /// bottom-left origin) inside `imageExtent`. Derived from the face width / eye span with a `minSide` floor
+    /// (default 176 px for 1:1 on an 88 pt @2x loupe) so small faces aren't upscaled beyond 1:1 and high-res
+    /// portraits frame both eyes rather than just the nose bridge. Always clamped strictly inside `imageExtent.integral`.
+    public static func faceLoupeCropRect(faceBox: CGRect, imageExtent: CGRect, minSide: CGFloat = 176) -> CGRect? {
+        let bounds = imageExtent.integral
+        guard !bounds.isInfinite, !bounds.isEmpty, bounds.width >= 1, bounds.height >= 1 else { return nil }
+        let faceWidth = max(0, faceBox.width) * bounds.width
+        let faceHeight = max(0, faceBox.height) * bounds.height
+        let desiredSide = max(minSide, faceWidth * 1.05, faceHeight * 0.65)
+        let maxSide = min(bounds.width, bounds.height)
+        let side = max(1, min(desiredSide.rounded(), maxSide))
+        let centerX = bounds.minX + faceBox.midX * bounds.width
+        let eyeY = bounds.minY + (faceBox.minY + faceBox.height * 0.62) * bounds.height
+        let maxX = bounds.maxX - side
+        let maxY = bounds.maxY - side
+        let x = min(max((centerX - side / 2).rounded(), bounds.minX), maxX)
+        let y = min(max((eyeY - side / 2).rounded(), bounds.minY), maxY)
+        let rect = CGRect(x: x, y: y, width: side, height: side).intersection(bounds)
+        return rect.isEmpty ? nil : rect
     }
 
     /// The composite score on the 0–10 scale the UI shows, with one decimal.
@@ -229,5 +266,87 @@ public enum CullBrowsing {
             changes[member] = .reject
         }
         return changes
+    }
+}
+
+/// The order a Cull analysis run takes files in, built once per run. Each `next` call walks outward from the file in
+/// the preview, remembering how far it got, so a run over N files costs O(N) per centre rather than rescanning
+/// finished files for every chunk. Moving the centre restarts the walk there.
+public struct CullAnalysisQueue: Sendable {
+    private let items: [URL]
+    /// `items[..<displayCount]` is the display order; the rest are pending files it does not list, by path.
+    private let displayCount: Int
+    private let position: [URL: Int]
+    private var pending: [Bool]
+    public private(set) var remaining: Int
+    private var centre: Int?
+    private var low = 0
+    private var high = 0
+    private var rightNext = true
+    private var frontCursor = 0
+    private var extraCursor: Int
+
+    public init(order: [URL], pending files: Set<URL>) {
+        var items: [URL] = []
+        var position: [URL: Int] = [:]
+        items.reserveCapacity(order.count)
+        for url in order where position[url] == nil {
+            position[url] = items.count
+            items.append(url)
+        }
+        displayCount = items.count
+        for url in files.filter({ position[$0] == nil }).sorted(by: { $0.path < $1.path }) {
+            position[url] = items.count
+            items.append(url)
+        }
+        self.items = items
+        self.position = position
+        pending = items.map(files.contains)
+        remaining = pending.count { $0 }
+        extraCursor = displayCount
+    }
+
+    public var isEmpty: Bool { remaining == 0 }
+
+    /// Takes up to `limit` pending files, nearest `around` first. Matches `CullBrowsing.prioritized`.
+    public mutating func next(limit: Int, around: URL?) -> [URL] {
+        guard limit > 0, remaining > 0 else { return [] }
+        var result: [URL] = []
+        func take(_ index: Int) {
+            guard pending[index] else { return }
+            pending[index] = false
+            remaining -= 1
+            result.append(items[index])
+        }
+        if let around, let index = position[around], index < displayCount {
+            if centre != index {
+                centre = index
+                low = index
+                high = index
+                rightNext = true
+                take(index)
+            }
+            while result.count < limit, low > 0 || high < displayCount - 1 {
+                let canRight = high < displayCount - 1
+                if canRight && (rightNext || low == 0) {
+                    high += 1
+                    take(high)
+                    rightNext = false
+                } else {
+                    low -= 1
+                    take(low)
+                    rightNext = true
+                }
+            }
+        }
+        while result.count < limit, frontCursor < displayCount {
+            take(frontCursor)
+            frontCursor += 1
+        }
+        while result.count < limit, extraCursor < items.count {
+            take(extraCursor)
+            extraCursor += 1
+        }
+        return result
     }
 }

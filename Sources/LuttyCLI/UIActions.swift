@@ -341,6 +341,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .previewSingleClick:
             if state.view.page == "media", let current = state.current, GradeEngine.isVideo(URL(fileURLWithPath: current)) {
                 state.transport.playing.toggle()
+                if state.transport.playing && cullCompareWithBest { cullCompareWithBest = false }
             }
         case .toggleMediaGrid:
             // The media selector is part of the shared tray on every tab, so its toggle works on every tab.
@@ -460,9 +461,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 target = files[min(files.count - 1, max(0, index + offset))]
             }
             if matched == .extendPreviousMedia || matched == .extendNextMedia {
-                let selected = LibrarySelection.toggling(target, in: Set(state.selected), shown: files,
+                let shown = cullActive ? cullTiles.map(\.url.path) : files
+                let selected = LibrarySelection.toggling(target, in: Set(state.selected), shown: shown,
                                                          anchor: selectionAnchor ?? current, extends: true)
-                state.selected = LibrarySelection.ordered(selected, shown: files, library: state.files)
+                state.selected = LibrarySelection.ordered(selected, shown: shown, library: state.files)
                 selectionAnchor = target
             }
             state.activate(target)
@@ -472,7 +474,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 try reel.perform(.add(state.files))
             } else {
                 let selected = Set(state.selected)
-                state.selected.append(contentsOf: state.filtered().filter { !selected.contains($0) })
+                let shown = cullActive ? cullTiles.map(\.url.path) : state.filtered()
+                state.selected.append(contentsOf: shown.filter { !selected.contains($0) })
             }
         case .clearSelection:
             if state.view.page == "unify" { try reel.perform(.clear) }
@@ -480,7 +483,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 state.selected = []
                 selectionAnchor = nil
             }
-        case .playPause: state.transport.playing.toggle()
+        case .playPause:
+            state.transport.playing.toggle()
+            if state.transport.playing && cullCompareWithBest { cullCompareWithBest = false }
         case .stop: state.transport.playing = false
         case .split:
             if let cut = try await edits.cut(at: state.transport.time, in: state) { state.transport.time = cut }
@@ -681,7 +686,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     }
 
     private var canCompareWithBest: Bool {
-        guard let current = currentURL, let group = cullMembership[current] else { return false }
+        guard multiPreview == nil, let current = currentURL, let group = cullMembership[current] else { return false }
         return group.bestURL != current
     }
 
@@ -765,7 +770,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         ensureCullCacheLoaded()
         let order = state.filtered().map { URL(fileURLWithPath: $0).standardizedFileURL }
         guard let current = currentURL, let group = cullMembership[current],
-              let target = CullBrowsing.stepInGroup(from: current, group: group, order: order, step: step)
+              let target = CullBrowsing.stepInGroup(from: current, group: group, order: order,
+                                                    headFirst: cullStacks, include: { _ in true }, step: step)
         else { return }
         let key = CullBrowsing.groupKey(group)
         if cullStacks, !cullExpandedGroups.contains(key) { cullExpandedGroups.insert(key) }
@@ -774,26 +780,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     }
 
     private mutating func toggleFaceLoupe() {
-        guard let current = currentURL else {
-            cullShowFaceLoupe.toggle()
-            return
-        }
-        if cullShowFaceLoupe {
-            cullShowFaceLoupe = false
-            cullLoupeDismissed = current
-        } else if cullLoupeDismissed == nil, cullLoupeAutoReason(current) != nil {
-            cullLoupeDismissed = current
-        } else {
-            cullShowFaceLoupe = true
-            cullLoupeDismissed = nil
-        }
+        let visible = currentURL.map(cullLoupeVisible) ?? false
+        let next = CullBrowsing.toggledLoupe(current: currentURL, showLoupe: cullShowFaceLoupe,
+                                             dismissed: cullLoupeDismissed, visible: visible)
+        cullShowFaceLoupe = next.showLoupe
+        cullLoupeDismissed = next.dismissed
     }
 
-    private func cullLoupeAutoReason(_ url: URL) -> String? {
-        guard let analysis = cullAnalyses[url], !analysis.faces.isEmpty, !analysis.analysisFailed else { return nil }
-        if analysis.eyesClosed { return "Eyes closed" }
-        if let face = analysis.faceSharpnessScore, face < CullScoring.faceBlurThreshold { return "Soft face" }
-        return nil
+    private func cullLoupeVisible(_ url: URL) -> Bool {
+        CullBrowsing.loupeVisible(url, analysis: cullAnalyses[url], isStill: GradeEngine.isStill(url),
+                                  showLoupe: cullShowFaceLoupe, dismissed: cullLoupeDismissed)
     }
 
     private func canPerformCullShortcut(_ action: ShortcutAction) -> Bool {
@@ -812,9 +808,13 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         guard cullMode else { return "Only in Cull mode" }
         return switch action {
         case .compareGroupBest:
-            currentURL.flatMap({ cullMembership[$0] }) == nil
-                ? "Needs a shot in a burst group"
-                : "Already the best in its group"
+            if multiPreview != nil {
+                "Only in single preview"
+            } else {
+                currentURL.flatMap({ cullMembership[$0] }) == nil
+                    ? "Needs a shot in a burst group"
+                    : "Already the best in its group"
+            }
         case .previousInGroup, .nextInGroup: "Needs a shot in a burst group"
         default: "Needs selected media"
         }

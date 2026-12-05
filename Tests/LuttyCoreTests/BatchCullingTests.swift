@@ -598,6 +598,35 @@ struct BatchCullingTests {
         #expect(overwriteMarked == [blurry: .reject])
     }
 
+    @Test func featurePrintCacheDecodesOnceAndKeepsGroupsIdentical() throws {
+        let base = Self.makeTexturedCGImage(width: 64, height: 64)
+        let images = [base, Self.makeTexturedCGImage(width: 64, height: 64, brightnessShift: 0.03),
+                      Self.makeBlurredCGImage(from: base, radius: 12)]
+        var analyses: [URL: CullAnalysis] = [:]
+        var urls: [URL] = []
+        for (index, image) in images.enumerated() {
+            let request = VNGenerateImageFeaturePrintRequest()
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            let observation = try #require(request.results?.first as? VNFeaturePrintObservation)
+            let data = try NSKeyedArchiver.archivedData(withRootObject: observation, requiringSecureCoding: true)
+            let url = URL(fileURLWithPath: "/cull/prints/\(index).jpg")
+            urls.append(url)
+            analyses[url] = CullAnalysis(sharpnessScore: 0.8, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
+                                         meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false,
+                                         compositeScore: Float(index) / 10, featurePrintData: data)
+        }
+        let cache = CullFeaturePrintCache()
+        for sensitivity in CullSensitivity.allCases {
+            let plain = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity, includeSingletons: true)
+            let cached = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity,
+                                           includeSingletons: true, featurePrints: cache)
+            #expect(plain == cached)
+        }
+        #expect(cache.count == 3 && cache.decodeCount == 3)
+        cache.retain(only: [urls[0]])
+        #expect(cache.count == 1)
+    }
+
     // MARK: - Cache Round-Trip & Failure Resilience
 
     @Test func analyzerRoundTripsThroughAnalysisCacheAndSurvivesCorruptFiles() async throws {

@@ -18,6 +18,42 @@ public struct CullGroup: Equatable, Sendable {
     }
 }
 
+/// Decoded `VNFeaturePrintObservation`s by file, so regrouping a folder (during analysis, or after a sensitivity
+/// change) unarchives each feature print once rather than on every call. An entry is reused only while its archived
+/// payload is unchanged. Thread-safe; grouping results are identical with or without it.
+public final class CullFeaturePrintCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [URL: (data: Data, observation: VNFeaturePrintObservation?)] = [:]
+    private var decodes = 0
+
+    public init() {}
+
+    /// Files with a decoded entry.
+    public var count: Int { lock.withLock { entries.count } }
+
+    /// How many payloads have been unarchived since the cache was made.
+    public var decodeCount: Int { lock.withLock { decodes } }
+
+    /// Keeps only entries for `urls`, as when the folder changes.
+    public func retain(only urls: Set<URL>) {
+        lock.withLock { entries = entries.filter { urls.contains($0.key) } }
+    }
+
+    public func removeAll() {
+        lock.withLock { entries.removeAll() }
+    }
+
+    func observation(for url: URL, data: Data) -> VNFeaturePrintObservation? {
+        if let hit = lock.withLock({ entries[url] }), hit.data == data { return hit.observation }
+        let decoded = CullGrouper.decodeFeaturePrint(data)
+        lock.withLock {
+            entries[url] = (data, decoded)
+            decodes += 1
+        }
+        return decoded
+    }
+}
+
 /// Pure, deterministic burst and near-duplicate clustering on cached `CullAnalysis` results (Plan 51).
 public enum CullGrouper {
     /// Injectable distance closure over serialized feature-print payloads (for deterministic unit tests).
@@ -35,7 +71,7 @@ public enum CullGrouper {
         return visionDistance(obsA, obsB)
     }
 
-    private static func decodeFeaturePrint(_ data: Data) -> VNFeaturePrintObservation? {
+    fileprivate static func decodeFeaturePrint(_ data: Data) -> VNFeaturePrintObservation? {
         try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)
     }
 
@@ -60,13 +96,15 @@ public enum CullGrouper {
     /// - Undated items (`captureDate == nil`) run a visual-only pass with the same threshold and diameter cap.
     /// - By default, only multi-member bursts (`members.count >= 2`) are returned, matching Plan 51's
     ///   group stacks and Auto-Pick semantics. Pass `includeSingletons: true` to include isolated items.
+    /// - `featurePrints` reuses decoded Vision feature prints across calls; it never changes the result.
     public static func group(
         urls: [URL],
         analyses: [URL: CullAnalysis],
         sensitivity: CullSensitivity = .normal,
         timeWindowSeconds: TimeInterval = defaultTimeWindowSeconds,
         includeSingletons: Bool = false,
-        distance: FeatureDistance? = nil
+        distance: FeatureDistance? = nil,
+        featurePrints: CullFeaturePrintCache? = nil
     ) -> [CullGroup] {
         // Deduplicate while preserving first-seen order.
         var seen: Set<URL> = []
@@ -101,7 +139,8 @@ public enum CullGrouper {
 
         if !dated.isEmpty {
             let datedURLs = dated.map(\.url)
-            var evaluator = IndexedDistanceEvaluator(urls: datedURLs, analyses: analyses, customDistance: distance)
+            var evaluator = IndexedDistanceEvaluator(urls: datedURLs, analyses: analyses, customDistance: distance,
+                                                     featurePrints: featurePrints)
             let datedEdges = candidateDatedEdges(
                 dated: dated,
                 timeWindow: timeWindowSeconds,
@@ -117,7 +156,8 @@ public enum CullGrouper {
         }
 
         if !undated.isEmpty {
-            var evaluator = IndexedDistanceEvaluator(urls: undated, analyses: analyses, customDistance: distance)
+            var evaluator = IndexedDistanceEvaluator(urls: undated, analyses: analyses, customDistance: distance,
+                                                     featurePrints: featurePrints)
             let undatedEdges = candidateUndatedEdges(
                 undated: undated,
                 analyses: analyses,
@@ -191,12 +231,14 @@ public enum CullGrouper {
         private let customDistance: FeatureDistance?
         private var cache: [UInt64: Float] = [:]
 
-        init(urls: [URL], analyses: [URL: CullAnalysis], customDistance: FeatureDistance?) {
+        init(urls: [URL], analyses: [URL: CullAnalysis], customDistance: FeatureDistance?,
+             featurePrints: CullFeaturePrintCache?) {
             self.customDistance = customDistance
             if customDistance == nil {
                 observations = urls.map { url in
                     guard let analysis = analyses[url], !analysis.analysisFailed,
                           let data = analysis.featurePrintData else { return nil }
+                    if let featurePrints { return featurePrints.observation(for: url, data: data) }
                     return CullGrouper.decodeFeaturePrint(data)
                 }
                 payloads = []

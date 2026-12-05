@@ -2,14 +2,14 @@ import LuttyCore
 import SwiftUI
 
 /// Cull mode's viewer chrome (plan 51): the quality HUD at the top left, the Eye Loupe at the bottom right and the
-/// 2-up Compare Best view. Shown only on Media in Cull mode with a single preview. It is SwiftUI drawn over the
-/// canvas, so it never changes rendered or exported pixels; Compare Best shows unedited camera previews side by
-/// side rather than re-rendering the Metal canvas.
+/// 2-up Compare Best view. Shown only on Media in Cull mode when the single preview is active. It is SwiftUI drawn
+/// over the canvas, so it never changes rendered or exported pixels; Compare Best shows unedited camera previews
+/// side by side rather than re-rendering the Metal canvas.
 struct CullOverlayView: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        if workspace.page == .media, workspace.selection != nil, workspace.layout.arrangement == .single,
+        if workspace.page == .media, workspace.selection != nil, !workspace.multiPreviewEffective,
            !workspace.cropEditing {
             CullOverlayContent(workspace: workspace, cull: workspace.cull)
         }
@@ -48,7 +48,7 @@ private struct CullOverlayContent: View {
 
     private func hud(_ url: URL, analysis: CullAnalysis?, group: CullGroup?) -> some View {
         let mark = workspace.workflow.mark(for: url)
-        return HStack(spacing: 5) {
+        return CullChipFlowLayout(spacing: 5, lineSpacing: 4) {
             if mark != .unmarked {
                 chip(mark.title, systemImage: mark.icon, tint: mark == .pick ? .green : .red)
             }
@@ -73,7 +73,7 @@ private struct CullOverlayContent: View {
             } else if cull.progress.running {
                 HStack(spacing: 4) {
                     ProgressView().controlSize(.mini)
-                    Text("Analyzing…")
+                    Text("Analyzing…").lineLimit(1)
                 }
                 .modifier(CullChipStyle())
             }
@@ -81,6 +81,7 @@ private struct CullOverlayContent: View {
                 Button(action: workspace.toggleCompareWithBest) {
                     Label(cull.compareWithBest ? "Exit Compare" : "Compare Best",
                           systemImage: "rectangle.split.2x1")
+                        .lineLimit(1)
                         .modifier(CullChipStyle(highlighted: cull.compareWithBest))
                 }
                 .buttonStyle(.plain)
@@ -90,7 +91,7 @@ private struct CullOverlayContent: View {
                                action: .compareGroupBest)
             }
         }
-        .fixedSize()
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cull quality overlay")
         .accessibilityIdentifier("lutty.stage.cullOverlay")
@@ -99,10 +100,59 @@ private struct CullOverlayContent: View {
     private func chip(_ text: String, systemImage: String?, tint: Color?) -> some View {
         HStack(spacing: 3) {
             if let systemImage { Image(systemName: systemImage).foregroundStyle(tint ?? .white) }
-            Text(text)
+            Text(text).lineLimit(1)
         }
         .modifier(CullChipStyle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Wrapping horizontal layout for HUD chips so narrow previews wrap cleanly instead of clipping Compare Best.
+private struct CullChipFlowLayout: Layout {
+    var spacing: CGFloat = 5
+    var lineSpacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
+            let itemWidth = min(size.width, maxWidth)
+            if x > 0 && x + itemWidth > maxWidth {
+                y += rowHeight + lineSpacing
+                x = 0
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, x + itemWidth)
+            x += itemWidth + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? min(usedWidth, maxWidth) : usedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let itemWidth = min(size.width, maxWidth)
+            if x > 0 && x + itemWidth > maxWidth {
+                y += rowHeight + lineSpacing
+                x = 0
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y),
+                          proposal: ProposedViewSize(width: itemWidth, height: size.height))
+            x += itemWidth + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 
@@ -119,7 +169,7 @@ private struct CullChipStyle: ViewModifier {
     }
 }
 
-/// Up to three faces at 1:1, cropped at the eye line from the preview the viewer already decoded.
+/// Up to three faces cropped around the eye line from the preview the viewer already decoded.
 private struct FaceLoupeStrip: View {
     @ObservedObject var cull: CullController
     let url: URL
@@ -131,18 +181,24 @@ private struct FaceLoupeStrip: View {
 
     var body: some View {
         let faces = Array(analysis.faces.sorted { $0.area > $1.area }.prefix(3))
-        let crops = cull.faceCrops?.url == url ? cull.faceCrops?.images ?? [] : []
+        let cropsState = cull.faceCrops?.url == url ? cull.faceCrops?.images : nil
         HStack(spacing: 6) {
             ForEach(faces.indices, id: \.self) { index in
                 let face = faces[index]
                 VStack(spacing: 3) {
                     ZStack {
                         Color.black
-                        if crops.indices.contains(index) {
-                            Image(decorative: crops[index], scale: 2)
-                                .resizable()
-                                .interpolation(.none)
-                                .scaledToFill()
+                        if let crops = cropsState {
+                            if crops.indices.contains(index), let crop = crops[index] {
+                                Image(decorative: crop, scale: 2)
+                                    .resizable()
+                                    .interpolation(crop.width <= 176 ? .none : .medium)
+                                    .scaledToFill()
+                            } else {
+                                Image(systemName: "person.crop.square")
+                                    .font(.system(size: 20))
+                                    .foregroundStyle(.secondary)
+                            }
                         } else {
                             ProgressView().controlSize(.small)
                         }
@@ -202,15 +258,17 @@ private struct CompareBestView: View {
         }
         .background(Color.black)
         .task(id: [current, best]) {
-            cull.requestPreview(current)
-            cull.requestPreview(best)
+            cull.requestComparePreviews(current: current, best: best)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Compare with best in group")
     }
 
     private func pane(_ url: URL, title: String) -> some View {
-        ZStack(alignment: .bottom) {
+        let analysis = cull.analyses[url]
+        let scoreText = analysis.flatMap { $0.analysisFailed ? nil : "Score \(CullBrowsing.displayScore($0))" }
+        let accessibilityLabel = [title, scoreText, url.lastPathComponent].compactMap { $0 }.joined(separator: ", ")
+        return ZStack(alignment: .bottom) {
             Color.black
             if let image = cull.previews[url] {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
@@ -220,7 +278,7 @@ private struct CompareBestView: View {
             HStack(spacing: 4) {
                 if url == best { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                 Text(title)
-                if let analysis = cull.analyses[url], !analysis.analysisFailed {
+                if let analysis, !analysis.analysisFailed {
                     Text("· \(CullBrowsing.displayScore(analysis))")
                 }
                 Text("· \(url.deletingPathExtension().lastPathComponent)").lineLimit(1).truncationMode(.middle)
@@ -231,6 +289,6 @@ private struct CompareBestView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title), \(url.lastPathComponent)")
+        .accessibilityLabel(accessibilityLabel)
     }
 }

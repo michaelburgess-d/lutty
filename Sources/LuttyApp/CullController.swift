@@ -13,14 +13,26 @@ struct CullProgress: Equatable {
     var paused = false
 }
 
+/// Memoized Cull inspector and filter counts for the current library and analysis state.
+struct CullSummary: Equatable {
+    var picks = 0
+    var rejects = 0
+    var unreviewed = 0
+    var flaggedCount = 0
+    var bestCount = 0
+    var issuesCount = 0
+    var failedURLs: [URL] = []
+}
+
 /// Cull mode's state (plan 51): the mode itself, its filter, burst stacks and viewer toggles, and the folder's
 /// quality analysis. Owned by `Workspace` as `cull`; the workspace's commands are in WorkspaceCull.swift.
 ///
 /// Analysis runs `CullAnalyzer` over the library in small chunks, the current file and its neighbours first, so
 /// P and X work on early shots while the rest scores. Results stream into `analyses` at most every 300 ms and
-/// burst groups are recomputed off the main actor from the cached feature prints, so changing the sensitivity
-/// never runs Vision again. One cancellable `.analysis` job appears in Jobs after 500 ms. Analysis waits while a
-/// clip plays or an export renders, and restarts when the folder changes.
+/// burst groups are recomputed off the main actor from the cached feature prints (throttled while a run is
+/// active, immediate on completion or sensitivity change), so changing sensitivity never runs Vision again. One
+/// cancellable `.analysis` job appears in Jobs after 500 ms. Analysis waits while a clip plays or an export
+/// renders, and restarts when the folder changes.
 ///
 /// Cull mode, its filter and toggles are session view state, like the library filter: not undoable and not
 /// recorded by Automation. Marks made from it go through `markMedia`/`applyMarkChanges`, which are undoable.
@@ -28,6 +40,7 @@ struct CullProgress: Equatable {
 final class CullController: ObservableObject {
     private weak var workspace: Workspace?
     private let analyzer = CullAnalyzer()
+    private let featurePrintCache = CullFeaturePrintCache()
 
     @Published var isCullMode = false {
         didSet { if oldValue != isCullMode { modeChanged() } }
@@ -35,7 +48,7 @@ final class CullController: ObservableObject {
     @Published var filter = CullFilter.all
     @Published var stacksEnabled = true
     @Published var sensitivity = CullSensitivity.normal {
-        didSet { if oldValue != sensitivity { regroup() } }
+        didSet { if oldValue != sensitivity { regroup(immediate: true) } }
     }
     /// Step to the next item after P, X or U. On by default in Cull mode.
     @Published var autoAdvance = true
@@ -44,7 +57,9 @@ final class CullController: ObservableObject {
     /// The Eye Loupe (F). When off it still opens for eyes closed or a soft face, unless turned off on that file.
     @Published var showFaceLoupe = true
     /// The 2-up comparison with the group's best (⌥Space).
-    @Published var compareWithBest = false
+    @Published var compareWithBest = false {
+        didSet { if oldValue && !compareWithBest { cancelPreviewTasks() } }
+    }
     @Published var expandedGroups: Set<String> = []
     @Published private(set) var analyses: [URL: CullAnalysis] = [:]
     @Published private(set) var groups: [CullGroup] = []
@@ -53,14 +68,18 @@ final class CullController: ObservableObject {
     @Published var loupeDismissed: URL?
     /// Decoded previews for Compare Best, at most `previewLimit`.
     @Published private(set) var previews: [URL: CGImage] = [:]
-    /// The Eye Loupe's face crops for one file.
-    @Published private(set) var faceCrops: (url: URL, images: [CGImage])?
+    /// The Eye Loupe's face crops for one file, indexed to match the top-3 faces without shifting on nil crops.
+    @Published private(set) var faceCrops: (url: URL, images: [CGImage?])?
 
     private(set) var membership: [URL: CullGroup] = [:]
     private var analysisTask: Task<Void, Never>?
     private var jobDelay: Task<Void, Never>?
     private var groupingTask: Task<Void, Never>?
     private var groupingPending = false
+    private var groupingRevision: UInt64 = 0
+    private var lastRegroup = Date.distantPast
+    private var analysesDirtyForGrouping = false
+    private var liveProgress = CullProgress()
     private var jobID: UUID?
     private var runID = UUID()
     /// The library the current or last run covered.
@@ -72,9 +91,44 @@ final class CullController: ObservableObject {
     private var previewTasks: [URL: Task<Void, Never>] = [:]
     private var previewOrder: [URL] = []
     private var faceCropTask: Task<Void, Never>?
+    private var faceCropRequestedURL: URL?
+    private var faceCropFrameRevision: Int?
+    private var dataRevision: UInt64 = 0
+    private var mediaRevision: UInt64 = 0
+    private var cachedTilesToken: TilesCacheToken?
+    private var cachedTiles: [TilesCacheEntry] = []
+    private var cachedSummaryToken: SummaryCacheToken?
+    private var cachedSummaryMedia: [URL] = []
+    private var cachedSummary = CullSummary()
     private static let previewLimit = 6
     private static let chunkSize = 4
     private static let flushInterval: TimeInterval = 0.3
+    private static let regroupInterval: TimeInterval = 2.0
+
+    private struct TilesCacheToken: Equatable {
+        let dataRevision: UInt64
+        let filter: CullFilter
+        let stacksEnabled: Bool
+        let expandedGroups: Set<String>
+        let selection: URL?
+        let markRevision: Int
+    }
+
+    private struct TilesCacheEntry {
+        let stacksEnabled: Bool
+        let baseAddress: UnsafePointer<URL>?
+        let count: Int
+        let order: [URL]
+        let tiles: [CullTile]
+    }
+
+    private struct SummaryCacheToken: Equatable {
+        let dataRevision: UInt64
+        let mediaRevision: UInt64
+        let markRevision: Int
+        let mediaCount: Int
+        let mediaBase: UnsafePointer<URL>?
+    }
 
     /// Thread-safe; used from detached render tasks.
     nonisolated private static let renderContext = CIContext(options: [.cacheIntermediates: false])
@@ -82,13 +136,37 @@ final class CullController: ObservableObject {
     init(workspace: Workspace) {
         self.workspace = workspace
         workspace.$media
-            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] urls in MainActor.assumeIsolated { self?.mediaChanged(urls) } }
             .store(in: &subscriptions)
         workspace.$selection
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.selectionChanged() } }
+            .store(in: &subscriptions)
+        workspace.$page
+            .removeDuplicates()
+            .sink { [weak self] page in MainActor.assumeIsolated { self?.pageChanged(page) } }
+            .store(in: &subscriptions)
+        workspace.$playing
+            .removeDuplicates()
+            .sink { [weak self] playing in
+                MainActor.assumeIsolated {
+                    if playing, self?.compareWithBest == true {
+                        self?.compareWithBest = false
+                    }
+                }
+            }
+            .store(in: &subscriptions)
+        workspace.viewerRedraw
+            .sink { [weak self] in MainActor.assumeIsolated { self?.viewerFrameUpdated() } }
+            .store(in: &subscriptions)
+        workspace.$previewLoadFailed
+            .removeDuplicates()
+            .sink { [weak self] failed in
+                MainActor.assumeIsolated {
+                    if failed { self?.previewLoadDidFail() }
+                }
+            }
             .store(in: &subscriptions)
     }
 
@@ -98,13 +176,52 @@ final class CullController: ObservableObject {
 
     func isBest(_ url: URL) -> Bool { membership[url]?.bestURL == url }
 
-    var failedURLs: [URL] {
-        analyzedMedia.filter { analyses[$0]?.analysisFailed == true }
+    var summary: CullSummary {
+        let urls = workspace?.media ?? analyzedMedia
+        let base = urls.withUnsafeBufferPointer(\.baseAddress)
+        let token = SummaryCacheToken(
+            dataRevision: dataRevision,
+            mediaRevision: mediaRevision,
+            markRevision: workspace?.workflow.markRevision ?? 0,
+            mediaCount: urls.count,
+            mediaBase: base
+        )
+        if cachedSummaryToken == token {
+            return cachedSummary
+        }
+        var result = CullSummary(bestCount: groups.count)
+        if let workflow = workspace?.workflow {
+            for url in urls {
+                switch workflow.mark(for: url) {
+                case .pick: result.picks += 1
+                case .reject: result.rejects += 1
+                case .unmarked: result.unreviewed += 1
+                }
+            }
+        }
+        for url in analyzedMedia {
+            guard let analysis = analyses[url] else { continue }
+            if analysis.analysisFailed {
+                result.failedURLs.append(url)
+                result.issuesCount += 1
+            } else if !analysis.issues.isEmpty {
+                result.flaggedCount += 1
+                result.issuesCount += 1
+            }
+        }
+        cachedSummaryToken = token
+        cachedSummaryMedia = urls
+        cachedSummary = result
+        return result
     }
 
-    var flaggedCount: Int {
-        analyzedMedia.count { analyses[$0].map { !$0.analysisFailed && !$0.issues.isEmpty } ?? false }
-    }
+    var failedURLs: [URL] { summary.failedURLs }
+
+    var flaggedCount: Int { summary.flaggedCount }
+
+    var bestCount: Int { summary.bestCount }
+
+    var issuesCount: Int { summary.issuesCount }
 
     /// Whether a file passes the current filter. The file in the preview always does, so it stays in view
     /// after it is marked until the person moves on.
@@ -115,10 +232,35 @@ final class CullController: ObservableObject {
                                     analysis: analyses[url], group: membership[url])
     }
 
-    /// The tiles Cull mode shows for `order`, with the filter and stacks applied.
-    func tiles(for order: [URL]) -> [CullTile] {
-        CullBrowsing.tiles(order: order, membership: membership, stacksEnabled: stacksEnabled,
-                           expanded: expandedGroups, include: includes)
+    /// The tiles Cull mode shows for `order`, with the filter and stacks applied. Pass `stacksEnabled: false`
+    /// for views that don't render stack chrome (such as Strip/Rows). Memoized per state revision.
+    func tiles(for order: [URL], stacksEnabled override: Bool? = nil) -> [CullTile] {
+        let effectiveStacks = override ?? stacksEnabled
+        let token = TilesCacheToken(
+            dataRevision: dataRevision,
+            filter: filter,
+            stacksEnabled: stacksEnabled,
+            expandedGroups: expandedGroups,
+            selection: workspace?.selection,
+            markRevision: workspace?.workflow.markRevision ?? 0
+        )
+        if cachedTilesToken != token {
+            cachedTilesToken = token
+            cachedTiles.removeAll(keepingCapacity: true)
+        }
+        let base = order.withUnsafeBufferPointer(\.baseAddress)
+        if let hit = cachedTiles.first(where: {
+            $0.stacksEnabled == effectiveStacks && $0.count == order.count
+                && (($0.baseAddress != nil && $0.baseAddress == base) || $0.order == order)
+        }) {
+            return hit.tiles
+        }
+        let computed = CullBrowsing.tiles(order: order, membership: membership, stacksEnabled: effectiveStacks,
+                                          expanded: expandedGroups, include: includes)
+        if cachedTiles.count >= 32 { cachedTiles.removeFirst() }
+        cachedTiles.append(TilesCacheEntry(stacksEnabled: effectiveStacks, baseAddress: base, count: order.count,
+                                           order: order, tiles: computed))
+        return computed
     }
 
     func toggleExpanded(_ key: String) {
@@ -146,27 +288,55 @@ final class CullController: ObservableObject {
         } else {
             compareWithBest = false
             cancelAnalysis()
+            cancelSecondaryWork(clearCaches: true)
+            featurePrintCache.removeAll()
         }
+    }
+
+    private func pageChanged(_ page: Page) {
+        guard page != .media else { return }
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        faceCropTask?.cancel()
+        faceCropTask = nil
+        faceCropRequestedURL = nil
+        faceCropFrameRevision = nil
+        cancelPreviewTasks()
+        if compareWithBest { compareWithBest = false }
     }
 
     private func mediaChanged(_ urls: [URL]) {
         let current = Set(urls)
         guard current != Set(analyzedMedia) else { return }
-        // A new folder: keep only what still applies; the cache brings the rest back quickly.
+        // A new folder: immediately drop stale grouping/preview tasks and state so an in-flight regroup
+        // or previous folder's analyses cannot bleed into the new folder.
+        cancelSecondaryWork(clearCaches: true)
         analyses = analyses.filter { current.contains($0.key) }
         pending = pending.filter { current.contains($0.key) }
-        expandedGroups = []
-        compareWithBest = false
+        featurePrintCache.retain(only: current)
+        if !groups.isEmpty { groups = [] }
+        membership = [:]
+        if !expandedGroups.isEmpty { expandedGroups = [] }
+        if compareWithBest { compareWithBest = false }
+        analysesDirtyForGrouping = false
+        mediaRevision &+= 1
+        markDataChanged()
         if isCullMode {
-            startAnalysis()
+            startAnalysis(urls: urls)
         } else {
             analyzedMedia = urls
-            regroup()
+            liveProgress = CullProgress()
+            if progress != liveProgress { progress = liveProgress }
+            if !analyses.isEmpty { regroup(immediate: true) }
         }
     }
 
     private func selectionChanged() {
-        guard isCullMode else { return }
+        faceCropTask?.cancel()
+        faceCropTask = nil
+        faceCropRequestedURL = nil
+        faceCropFrameRevision = nil
+        guard workspace?.cullActive == true else { return }
         // Compare Best ends on a file that is its group's best or in no group.
         if compareWithBest, let current = workspace?.selection,
            membership[current].map({ $0.bestURL == current }) ?? true {
@@ -175,19 +345,59 @@ final class CullController: ObservableObject {
         prefetchNext()
     }
 
+    private func cancelPreviewTasks() {
+        for task in previewTasks.values { task.cancel() }
+        previewTasks.removeAll()
+    }
+
+    private func cancelSecondaryWork(clearCaches: Bool) {
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        cancelPreviewTasks()
+        faceCropTask?.cancel()
+        faceCropTask = nil
+        faceCropRequestedURL = nil
+        faceCropFrameRevision = nil
+        groupingTask?.cancel()
+        groupingTask = nil
+        groupingPending = false
+        groupingRevision &+= 1
+        if clearCaches {
+            if !previews.isEmpty { previews.removeAll() }
+            previewOrder.removeAll()
+            if faceCrops != nil { faceCrops = nil }
+            if loupeDismissed != nil { loupeDismissed = nil }
+        }
+    }
+
+    private func markDataChanged() {
+        dataRevision &+= 1
+        cachedTilesToken = nil
+        cachedTiles.removeAll(keepingCapacity: true)
+        cachedSummaryToken = nil
+    }
+
     // MARK: - Analysis
 
     /// Starts or restarts the folder's analysis. `retryFailed` analyses files that failed before again.
-    func startAnalysis(retryFailed: Bool = false) {
+    func startAnalysis(retryFailed: Bool = false, urls explicitURLs: [URL]? = nil) {
         cancelAnalysis()
         guard let workspace else { return }
-        let urls = workspace.media
+        let urls = explicitURLs ?? workspace.media
+        let current = Set(urls)
         analyzedMedia = urls
+        mediaRevision &+= 1
+        analyses = analyses.filter { current.contains($0.key) }
+        pending = pending.filter { current.contains($0.key) }
+        featurePrintCache.retain(only: current)
         if retryFailed { analyses = analyses.filter { !$0.value.analysisFailed } }
-        let todo = Set(urls).subtracting(analyses.keys)
-        progress = CullProgress(completed: urls.count - todo.count, total: urls.count,
-                                failed: urls.count { analyses[$0]?.analysisFailed == true }, running: !todo.isEmpty)
-        regroup()
+        markDataChanged()
+        let todo = current.subtracting(analyses.keys)
+        liveProgress = CullProgress(completed: urls.count - todo.count, total: urls.count,
+                                    failed: urls.count { analyses[$0]?.analysisFailed == true }, running: !todo.isEmpty)
+        progress = liveProgress
+        lastFlush = Date()
+        regroup(immediate: true)
         guard !todo.isEmpty else { return }
         let run = UUID()
         runID = run
@@ -200,19 +410,20 @@ final class CullController: ObservableObject {
     }
 
     private func analyze(_ todo: Set<URL>, run: UUID) async {
-        var remaining = todo
-        while !remaining.isEmpty {
+        var queue = CullAnalysisQueue(order: workspace?.visibleMedia ?? analyzedMedia, pending: todo)
+        while !queue.isEmpty {
             guard !Task.isCancelled, run == runID else { return }
             guard await waitWhileBusy(run: run) else { return }
-            let order = workspace?.visibleMedia ?? analyzedMedia
-            let chunk = CullBrowsing.prioritized(order: order, around: workspace?.selection, pending: remaining,
-                                                 limit: Self.chunkSize)
+            let chunk = queue.next(limit: Self.chunkSize, around: workspace?.selection)
             guard !chunk.isEmpty else { break }
-            remaining.subtract(chunk)
             let results: [URL: CullAnalysis]
             do {
                 results = try await analyzer.analyzeBatch(chunk)
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled, run == runID else { return }
+                failRun(error)
                 return
             }
             guard !Task.isCancelled, run == runID else { return }
@@ -230,16 +441,18 @@ final class CullController: ObservableObject {
     private func waitWhileBusy(run: UUID) async -> Bool {
         while let workspace, workspace.playing || workspace.exporting
                 || workspace.exportJobs.contains(where: { $0.status == .rendering }) {
-            if !progress.paused {
-                flush()
-                progress.paused = true
+            if !liveProgress.paused {
+                flush(regroupImmediately: false)
+                liveProgress.paused = true
+                progress = liveProgress
                 updateJob()
             }
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, run == runID else { return false }
         }
-        if progress.paused {
-            progress.paused = false
+        if liveProgress.paused {
+            liveProgress.paused = false
+            progress = liveProgress
             updateJob()
         }
         return true
@@ -247,24 +460,37 @@ final class CullController: ObservableObject {
 
     private func receive(_ results: [URL: CullAnalysis]) {
         pending.merge(results) { $1 }
-        progress.completed = min(progress.total, progress.completed + results.count)
-        progress.failed += results.values.count(where: \.analysisFailed)
-        updateJob()
-        if Date().timeIntervalSince(lastFlush) >= Self.flushInterval { flush() }
+        liveProgress.completed = min(liveProgress.total, liveProgress.completed + results.count)
+        liveProgress.failed += results.values.count(where: \.analysisFailed)
+        if Date().timeIntervalSince(lastFlush) >= Self.flushInterval {
+            flush(regroupImmediately: false)
+        }
     }
 
-    private func flush() {
-        guard !pending.isEmpty else { return }
-        analyses.merge(pending) { $1 }
-        pending = [:]
-        lastFlush = Date()
-        regroup()
+    private func flush(regroupImmediately: Bool) {
+        let hadPending = !pending.isEmpty
+        if hadPending {
+            analyses.merge(pending) { $1 }
+            pending = [:]
+            lastFlush = Date()
+            analysesDirtyForGrouping = true
+            markDataChanged()
+        }
+        if progress != liveProgress {
+            progress = liveProgress
+        }
+        updateJob()
+        if regroupImmediately {
+            if analysesDirtyForGrouping { regroup(immediate: true) }
+        } else if hadPending, !liveProgress.running || Date().timeIntervalSince(lastRegroup) >= Self.regroupInterval {
+            regroup(immediate: false)
+        }
     }
 
     private func finishRun() {
-        flush()
-        progress.running = false
-        progress.paused = false
+        liveProgress.running = false
+        liveProgress.paused = false
+        flush(regroupImmediately: true)
         jobDelay?.cancel()
         jobDelay = nil
         analysisTask = nil
@@ -276,6 +502,19 @@ final class CullController: ObservableObject {
         jobID = nil
     }
 
+    private func failRun(_ error: Error) {
+        liveProgress.running = false
+        liveProgress.paused = false
+        flush(regroupImmediately: true)
+        jobDelay?.cancel()
+        jobDelay = nil
+        analysisTask = nil
+        if let jobID, let workspace {
+            workspace.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+        }
+        jobID = nil
+    }
+
     /// Stops the current run. Results so far are kept.
     func cancelAnalysis() {
         analysisTask?.cancel()
@@ -283,11 +522,11 @@ final class CullController: ObservableObject {
         jobDelay?.cancel()
         jobDelay = nil
         runID = UUID()
-        flush()
-        if progress.running {
-            progress.running = false
-            progress.paused = false
+        if liveProgress.running {
+            liveProgress.running = false
+            liveProgress.paused = false
         }
+        flush(regroupImmediately: true)
         if let jobID, let workspace {
             workspace.jobs.finish(jobID, state: .cancelled, detail: "Stopped at \(progress.completed)/\(progress.total)")
         }
@@ -295,7 +534,8 @@ final class CullController: ObservableObject {
     }
 
     private func registerJob(run: UUID) {
-        guard run == runID, progress.running, jobID == nil, let workspace else { return }
+        guard run == runID, liveProgress.running, jobID == nil, let workspace else { return }
+        if progress != liveProgress { progress = liveProgress }
         jobID = workspace.jobs.start("Cull Analysis", kind: .analysis, detail: jobDetail) { [weak self] in
             self?.cancelAnalysis()
         }
@@ -314,37 +554,52 @@ final class CullController: ObservableObject {
     // MARK: - Groups
 
     /// Recomputes burst groups off the main actor from cached feature prints. Never runs Vision.
-    private func regroup() {
-        guard groupingTask == nil else {
+    private func regroup(immediate: Bool = false) {
+        if groupingTask != nil {
             groupingPending = true
+            return
+        }
+        if !immediate, liveProgress.running, Date().timeIntervalSince(lastRegroup) < Self.regroupInterval {
             return
         }
         let urls = analyzedMedia
         let snapshot = analyses
         let sensitivity = sensitivity
+        let cache = featurePrintCache
+        groupingRevision &+= 1
+        let revision = groupingRevision
+        lastRegroup = Date()
+        analysesDirtyForGrouping = false
         groupingTask = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                CullGrouper.group(urls: urls, analyses: snapshot, sensitivity: sensitivity)
+                CullGrouper.group(urls: urls, analyses: snapshot, sensitivity: sensitivity, featurePrints: cache)
             }.value
-            guard let self else { return }
-            groupingTask = nil
-            apply(result)
-            if groupingPending {
-                groupingPending = false
-                regroup()
+            guard let self, !Task.isCancelled, revision == self.groupingRevision else { return }
+            self.groupingTask = nil
+            if self.groupingPending {
+                self.groupingPending = false
+                self.regroup(immediate: true)
+                return
             }
+            self.apply(result)
         }
     }
 
     private func apply(_ result: [CullGroup]) {
-        if result != groups { groups = result }
-        membership = CullBrowsing.membership(result)
+        let newMembership = CullBrowsing.membership(result)
         let keys = Set(result.map(CullBrowsing.groupKey))
         let kept = expandedGroups.intersection(keys)
-        if kept != expandedGroups { expandedGroups = kept }
-        // `membership` is not published; the groups change above republishes, but a regroup with equal groups
-        // after a sensitivity change still needs the stacks redrawn.
-        objectWillChange.send()
+        let groupsChanged = result != groups
+        let membershipChanged = newMembership != membership
+        let expandedChanged = kept != expandedGroups
+        guard groupsChanged || membershipChanged || expandedChanged else { return }
+        if !groupsChanged && !expandedChanged {
+            objectWillChange.send()
+        }
+        membership = newMembership
+        if groupsChanged { groups = result }
+        if expandedChanged { expandedGroups = kept }
+        markDataChanged()
     }
 
     // MARK: - Previews
@@ -353,7 +608,8 @@ final class CullController: ObservableObject {
     /// The cache keeps two developed previews, so only the next one is prefetched. Other formats decode quickly.
     private func prefetchNext() {
         prefetchTask?.cancel()
-        guard let workspace, let current = workspace.selection,
+        prefetchTask = nil
+        guard let workspace, workspace.cullActive, let current = workspace.selection,
               let next = CullBrowsing.advanceTarget(from: current, tiles: tiles(for: workspace.visibleMedia),
                                                     membership: membership),
               next.pathExtension.lowercased() == "arw" else { return }
@@ -369,19 +625,51 @@ final class CullController: ObservableObject {
         }
     }
 
+    /// Loads previews for Compare Best and cancels any stale in-flight preview tasks from rapid stepping.
+    func requestComparePreviews(current: URL, best: URL) {
+        let wanted: Set<URL> = [current, best]
+        for (url, task) in previewTasks where !wanted.contains(url) {
+            task.cancel()
+            previewTasks[url] = nil
+        }
+        requestPreview(current)
+        requestPreview(best)
+    }
+
     /// Loads an unedited preview of `url` for Compare Best. The camera's embedded preview for stills, the first
-    /// frame for clips.
+    /// frame (tone-mapped when camera log) for clips.
     func requestPreview(_ url: URL) {
         guard previews[url] == nil, previewTasks[url] == nil else { return }
+        let engine = workspace?.previewEngine
+        let resolvedGrade = workspace?.resolvedGrade(for: url)
+        let inheritedInput = resolvedGrade?.input
+        let rendering = resolvedGrade?.rendering ?? .standard
         previewTasks[url] = Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard let poster = try? await PreviewMedia.poster(from: url, longEdge: 1600) else { return nil }
-                return Self.renderContext.createCGImage(poster.image, from: poster.image.extent.integral,
+                guard !Task.isCancelled,
+                      let poster = try? await PreviewMedia.poster(from: url, longEdge: 1600) else { return nil }
+                guard !Task.isCancelled else { return nil }
+                var output = poster.image
+                if GradeEngine.isVideo(url) {
+                    await PreviewMedia.CameraLogTags.shared.inspect(url)
+                    let inputProfile = PreviewMedia.defaultInput(for: url, inherited: inheritedInput)
+                    if inputProfile.isLog {
+                        var logGrade = Grade()
+                        logGrade.input = inputProfile
+                        logGrade.rendering = rendering
+                        logGrade.autoMode = .off
+                        output = (engine ?? GradeEngine()).render(output, with: logGrade, includeText: false)
+                    }
+                }
+                guard !Task.isCancelled else { return nil }
+                let extent = output.extent.integral
+                guard !extent.isEmpty, !extent.isInfinite else { return nil }
+                return Self.renderContext.createCGImage(output, from: extent,
                                                         format: .RGBA8, colorSpace: GradeEngine.sRGB)
             }.value
             guard let self else { return }
             previewTasks[url] = nil
-            guard let image else { return }
+            guard !Task.isCancelled, let image else { return }
             previewOrder.removeAll { $0 == url }
             previewOrder.append(url)
             previews[url] = image
@@ -391,49 +679,98 @@ final class CullController: ObservableObject {
         }
     }
 
-    /// Crops up to three faces at 1:1 from the preview the viewer already decoded, for the Eye Loupe. Stills only:
-    /// a clip's face boxes come from a sampled frame, not the frame on screen.
+    /// Crops up to three faces from the preview the viewer already decoded, for the Eye Loupe. Stills only:
+    /// a clip's face boxes come from a sampled frame, not the frame on screen. Reacts to viewer frame readiness
+    /// and failure signals rather than polling.
     func requestFaceCrops(for url: URL) {
-        guard faceCrops?.url != url || faceCrops?.images.isEmpty == true else { return }
-        faceCropTask?.cancel()
+        guard let workspace, workspace.selection == url else { return }
         guard let analysis = analyses[url], !analysis.faces.isEmpty, GradeEngine.isStill(url) else {
-            faceCrops = nil
+            faceCropTask?.cancel()
+            faceCropTask = nil
+            faceCropRequestedURL = nil
+            faceCropFrameRevision = nil
+            if faceCrops != nil { faceCrops = nil }
             return
         }
-        let faces = Array(analysis.faces.sorted { $0.area > $1.area }.prefix(3))
-        faceCropTask = Task { [weak self] in
-            // The viewer decodes the still after selection; wait briefly for it rather than decoding again.
-            var image: CIImage?
-            for _ in 0..<40 {
-                guard let self, !Task.isCancelled, self.workspace?.selection == url else { return }
-                if let still = self.workspace?.stillImage, self.workspace?.previewLoadFailed == false {
-                    image = still
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            guard let image, !Task.isCancelled else { return }
-            let crops = await Task.detached(priority: .userInitiated) { () -> [CGImage] in
-                faces.compactMap { Self.crop(image, face: $0) }
-            }.value
-            guard let self, !Task.isCancelled, self.workspace?.selection == url else { return }
-            faceCrops = (url, crops)
+        faceCropRequestedURL = url
+        let faceCount = min(3, analysis.faces.count)
+        if workspace.previewLoadFailed {
+            faceCropTask?.cancel()
+            faceCropTask = nil
+            faceCropFrameRevision = nil
+            faceCrops = (url, Array(repeating: nil, count: faceCount))
+            return
+        }
+        if let still = workspace.stillImage {
+            if faceCrops?.url == url && faceCropFrameRevision == workspace.frameRevision { return }
+            startFaceCropTask(for: url, analysis: analysis, still: still, input: workspace.stillInput,
+                              rendering: workspace.grade.rendering, frameRevision: workspace.frameRevision,
+                              engine: workspace.previewEngine)
+        } else {
+            faceCropTask?.cancel()
+            faceCropTask = nil
+            faceCropFrameRevision = nil
+            if faceCrops?.url != url { faceCrops = nil }
         }
     }
 
-    /// A 176-pixel square at the eye line, so it shows at 1:1 in an 88-point loupe on a Retina display.
-    nonisolated private static func crop(_ image: CIImage, face: CullFace) -> CGImage? {
-        let extent = image.extent
-        guard !extent.isInfinite, !extent.isEmpty else { return nil }
-        let box = face.boundingBox
-        // Vision's normalized boxes have their origin at the bottom left, as Core Image does.
-        let centerX = extent.minX + box.midX * extent.width
-        let eyeY = extent.minY + (box.minY + box.height * 0.62) * extent.height
-        let side = min(176, extent.width, extent.height)
-        var rect = CGRect(x: centerX - side / 2, y: eyeY - side / 2, width: side, height: side).integral
-        rect.origin.x = min(max(rect.minX, extent.minX), extent.maxX - rect.width)
-        rect.origin.y = min(max(rect.minY, extent.minY), extent.maxY - rect.height)
-        return renderContext.createCGImage(image.cropped(to: rect), from: rect, format: .RGBA8,
-                                           colorSpace: GradeEngine.sRGB)
+    private func viewerFrameUpdated() {
+        guard let workspace, workspace.cullActive,
+              let url = faceCropRequestedURL, workspace.selection == url,
+              !workspace.previewLoadFailed, let still = workspace.stillImage else { return }
+        if faceCrops?.url == url && faceCropFrameRevision == workspace.frameRevision { return }
+        guard let analysis = analyses[url], !analysis.faces.isEmpty, GradeEngine.isStill(url) else { return }
+        startFaceCropTask(for: url, analysis: analysis, still: still, input: workspace.stillInput,
+                          rendering: workspace.grade.rendering, frameRevision: workspace.frameRevision,
+                          engine: workspace.previewEngine)
+    }
+
+    private func previewLoadDidFail() {
+        faceCropTask?.cancel()
+        faceCropTask = nil
+        faceCropFrameRevision = nil
+        guard let workspace, let url = faceCropRequestedURL, workspace.selection == url,
+              let analysis = analyses[url], !analysis.faces.isEmpty else { return }
+        faceCrops = (url, Array(repeating: nil, count: min(3, analysis.faces.count)))
+    }
+
+    private func startFaceCropTask(for url: URL, analysis: CullAnalysis, still: CIImage, input: InputProfile,
+                                   rendering: LogRendering, frameRevision: Int, engine: GradeEngine) {
+        faceCropTask?.cancel()
+        faceCropFrameRevision = frameRevision
+        let faces = Array(analysis.faces.sorted { $0.area > $1.area }.prefix(3))
+        faceCropTask = Task { [weak self] in
+            let crops = await Task.detached(priority: .userInitiated) { () -> [CGImage?] in
+                faces.map { face in
+                    guard !Task.isCancelled else { return nil }
+                    return Self.crop(still, face: face, input: input, rendering: rendering, engine: engine)
+                }
+            }.value
+            guard let self, !Task.isCancelled, self.workspace?.selection == url,
+                  self.faceCropFrameRevision == frameRevision else { return }
+            self.faceCropTask = nil
+            self.faceCrops = (url, crops)
+        }
+    }
+
+    /// Crops a square around the eye line sized from the face box (with a 176 px 1:1 floor), clamped strictly
+    /// inside `image.extent.integral`. Scene-linear RAW stills render through the same display transform the viewer uses.
+    nonisolated private static func crop(_ image: CIImage, face: CullFace, input: InputProfile,
+                                         rendering: LogRendering, engine: GradeEngine) -> CGImage? {
+        guard let rect = CullBrowsing.faceLoupeCropRect(faceBox: face.boundingBox, imageExtent: image.extent) else {
+            return nil
+        }
+        let cropped = image.cropped(to: rect)
+        if input == .cameraRaw {
+            var displayGrade = Grade()
+            displayGrade.input = .cameraRaw
+            displayGrade.rendering = rendering
+            displayGrade.autoMode = .off
+            let developed = engine.render(cropped, with: displayGrade, includeText: false)
+            let extent = developed.extent.integral
+            guard !extent.isEmpty, !extent.isInfinite else { return nil }
+            return renderContext.createCGImage(developed, from: extent, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        }
+        return renderContext.createCGImage(cropped, from: rect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
     }
 }

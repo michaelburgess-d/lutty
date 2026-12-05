@@ -62,10 +62,8 @@ struct CullInspectorControls: View {
     // MARK: Header
 
     private var header: some View {
-        let picks = workspace.pickCount
-        let rejects = workspace.media.count { workspace.workflow.mark(for: $0) == .reject }
-        let unreviewed = workspace.media.count - picks - rejects
-        let failed = cull.failedURLs
+        let summary = cull.summary
+        let failed = summary.failedURLs
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 if cull.progress.running && !cull.progress.paused {
@@ -88,7 +86,7 @@ struct CullInspectorControls: View {
                     .controlSize(.small)
                     .accessibilityLabel("Cull analysis progress")
             }
-            Text("\(picks) Picks · \(rejects) Rejects · \(unreviewed) Unreviewed")
+            Text("\(summary.picks) Picks · \(summary.rejects) Rejects · \(summary.unreviewed) Unreviewed")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             if !failed.isEmpty {
                 Label("\(failed.count) file\(failed.count == 1 ? "" : "s") couldn't be analyzed",
@@ -198,18 +196,21 @@ struct CullInspectorControls: View {
     // MARK: Footer
 
     private var footer: some View {
-        let picks = workspace.pickCount
+        let picks = cull.summary.picks
+        let countValue = "\(picks) pick\(picks == 1 ? "" : "s")"
         return VStack(alignment: .leading, spacing: 6) {
             LuttyIconButton(title: "Select \(picks) Pick\(picks == 1 ? "" : "s") for Batch", systemImage: "flag.fill",
                             detail: "Open Batch with all picked items selected.", showsTitle: true,
                             action: workspace.selectPicksForBatch)
                 .disabled(picks == 0)
                 .accessibilityLabel("Select picks for batch")
+                .accessibilityValue(countValue)
             LuttyIconButton(title: "Export \(picks) Pick\(picks == 1 ? "" : "s")…", systemImage: "square.and.arrow.up",
                             detail: "Open Export with Picked Media as its scope.", showsTitle: true,
                             action: workspace.exportPicks)
                 .disabled(picks == 0)
                 .accessibilityLabel("Export picks")
+                .accessibilityValue(countValue)
         }
     }
 }
