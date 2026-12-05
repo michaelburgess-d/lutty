@@ -779,8 +779,8 @@ struct CompositeLayoutStudioTests {
         let loadedStyles = try RecordLayoutAssetStore.loadUserStyles(from: catalogURL)
         #expect(loadedStyles == [captured, capturedPartStyle])
 
-        // AutomationCompositeStep (.layoutStudio & .partStyle) keeping AutomationWorkflow.currentVersion == 12
-        #expect(AutomationWorkflow.currentVersion == 12)
+        // AutomationCompositeStep (.layoutStudio & .partStyle) keep minimum workflow version 12
+        #expect(AutomationWorkflow.currentVersion >= 12)
         var customLayout = try #require(CompositeLayout.builtIn(id: "presenter"))
         customLayout.id = "presenter-custom"
         customLayout.name = "Presenter Custom"

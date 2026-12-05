@@ -6420,7 +6420,7 @@
     {
       "id": "record screen-preview",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "record session show",
@@ -6440,37 +6440,37 @@
     {
       "id": "composite layout inspect",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite layout slot set",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite layout order",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite layout part add",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite layout part remove",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite layout style list",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite layout style apply",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "composite new",

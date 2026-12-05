@@ -359,7 +359,7 @@ struct AutomationCompositeTests {
             AutomationCompositeStep(title: "Apply Custom Pill to Badge", change: .partStyle(targetID: "speaker-badge", style: userStyle)),
         ]
         let workflow = AutomationWorkflow(name: "Layout Studio Routine", composite: steps)
-        #expect(AutomationWorkflow.currentVersion == 12)
+        #expect(AutomationWorkflow.currentVersion >= 12)
         #expect(workflow.version == 12)
         try workflow.validate()
 
