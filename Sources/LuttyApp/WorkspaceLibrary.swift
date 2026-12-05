@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 @MainActor
 extension Workspace {
     @discardableResult
-    func loadLibrary() async -> Bool {
+    func loadLibrary(samplesDirectory: URL? = nil) async -> Bool {
         let loaded: LibrarySnapshot
         do {
             loaded = try await LibraryStore.shared.load()
@@ -28,39 +28,71 @@ extension Workspace {
         restoreCompositeProjectsFromLibrary()
         var changed = loadLibraryMarks()
         recentFolders = Array(loaded.recentFolders.prefix(LuttySettings.shared.recentFoldersLimit).map { URL(fileURLWithPath: $0) })
-        let moves = await Task.detached(priority: .utility) {
+        let migratedMarks = snapshot.marks
+        let (orderedPaths, resolutions, unmodifiedPaths) = await Task.detached(priority: .utility) {
             let momentPaths = loaded.momentsByFile.map { Array($0.keys) } ?? []
             let paths = Set(loaded.edits.keys).union(momentPaths)
-            return paths.sorted().compactMap { path -> (String, URL?)? in
-                guard !FileManager.default.fileExists(atPath: path) else { return nil }
+            let sampleIndex = MissingMediaResolver.SampleIndex(samplesDirectory: samplesDirectory)
+            var entries: [MissingMediaResolver.MissingEntry] = []
+            var unmodified: Set<String> = []
+            var existingRecordPaths: Set<String> = []
+            let allRecordPaths = paths
+                .union(migratedMarks.map { Array($0.keys) } ?? [])
+                .union(loaded.enhanceByFile.map { Array($0.keys) } ?? [])
+            for path in allRecordPaths where FileManager.default.fileExists(atPath: path) {
+                existingRecordPaths.insert(path)
+            }
+            for path in paths.sorted() where !FileManager.default.fileExists(atPath: path) {
                 var stale = false
+                var bookmarkURL: URL?
                 if let bookmark = loaded.edits[path]?.bookmark ?? loaded.momentsByFile?[path]?.bookmark,
                    let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                                       relativeTo: nil, bookmarkDataIsStale: &stale),
                    FileManager.default.fileExists(atPath: url.path) {
-                    let replacement = url.standardizedFileURL
-                    return (path, replacement)
+                    bookmarkURL = url.standardizedFileURL
                 }
-                return (path, nil)
+                let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+                let editState = loaded.edits[path].map(Self.savedEditState(from:))
+                let isUnmodified = MissingMediaResolver.isUnmodifiedSampleEdit(
+                    path: path,
+                    edit: editState,
+                    moments: loaded.momentsByFile?[path]?.moments,
+                    mark: migratedMarks?[path] ?? migratedMarks?[standardizedPath],
+                    enhance: loaded.enhanceByFile?[path] ?? loaded.enhanceByFile?[standardizedPath]
+                )
+                if isUnmodified { unmodified.insert(path) }
+                entries.append(.init(path: path, bookmarkResolvedURL: bookmarkURL, isUnmodified: isUnmodified))
             }
+            let resolved = MissingMediaResolver.resolveMissingPaths(
+                entries,
+                index: sampleIndex,
+                existingRecordPaths: existingRecordPaths
+            )
+            return (entries.map(\.path), resolved, unmodified)
         }.value
-        let destinations = Dictionary(grouping: moves.compactMap { $0.1 }, by: { $0 })
         var collision: String?
-        for (path, replacement) in moves {
+        for path in orderedPaths {
             let missing = URL(fileURLWithPath: path)
-            if let replacement {
-                let problem = destinations[replacement]?.count == 1
-                    ? relinkProblem(missing, to: replacement)
-                    : "Several missing files point to \(replacement.lastPathComponent). Relink them individually."
-                if let problem {
-                    collision = collision ?? problem
+            switch resolutions[path] ?? .missing {
+            case .relink(let replacement):
+                if let problem = relinkProblem(missing, to: replacement) {
+                    if unmodifiedPaths.contains(path), MissingMediaResolver.sampleSubpath(from: path) != nil {
+                        removeSnapshotRecords(for: missing)
+                        changed = true
+                    } else {
+                        collision = collision ?? problem
+                        missingFiles.append(missing)
+                    }
                 } else {
                     applyRelink(missing, to: replacement)
                     changed = true
-                    continue
                 }
+            case .prune:
+                removeSnapshotRecords(for: missing)
+                changed = true
+            case .missing:
+                missingFiles.append(missing)
             }
-            missingFiles.append(missing)
         }
         await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
         saveEnabled = true
@@ -71,6 +103,32 @@ extension Workspace {
         }
         if let collision { status = collision }
         return true
+    }
+
+    private nonisolated static func savedEditState(from edit: LibrarySnapshot.Edit) -> MissingMediaResolver.SavedEditState {
+        MissingMediaResolver.SavedEditState(
+            input: edit.input,
+            look: edit.look,
+            technical: edit.technical,
+            strength: edit.strength,
+            crop: edit.crop,
+            rectangle: edit.rectangle,
+            customCropRatio: edit.customCropRatio,
+            cropVariants: edit.cropVariants,
+            geometry: edit.geometry,
+            auto: edit.auto,
+            autoBias: edit.autoBias,
+            shotMatch: edit.shotMatch,
+            picture: edit.picture,
+            retouch: edit.retouch,
+            styleLayers: edit.styleLayers,
+            textOverlays: edit.textOverlays,
+            timeline: edit.timeline,
+            shotGrades: edit.shotGrades,
+            moments: edit.moments,
+            audio: edit.audio,
+            rendering: edit.rendering
+        )
     }
 
     /// Every imported style at its loaded revision, by identity. Grades captured before a reload, such as undo history,
@@ -337,6 +395,75 @@ extension Workspace {
         scheduleLibraryWrite()
         add([replacement])
         select(replacement)
+    }
+
+    /// Whether a missing media entry has user-modified edits, moments, marks, or enhance preferences.
+    func hasSavedEdits(forMissing url: URL) -> Bool {
+        let rawPath = url.path
+        let standardizedPath = url.standardizedFileURL.path
+        let edit = snapshot.edits[rawPath] ?? snapshot.edits[standardizedPath]
+        let moments = snapshot.momentsByFile?[rawPath]?.moments ?? snapshot.momentsByFile?[standardizedPath]?.moments
+        let mark = snapshot.marks?[rawPath] ?? snapshot.marks?[standardizedPath] ?? workflow.mark(for: url)
+        let enhance = snapshot.enhanceByFile?[rawPath] ?? snapshot.enhanceByFile?[standardizedPath]
+        return !MissingMediaResolver.isUnmodifiedSampleEdit(
+            path: standardizedPath,
+            edit: edit.map(Self.savedEditState(from:)),
+            moments: moments,
+            mark: mark,
+            enhance: enhance
+        )
+    }
+
+    /// Removes one missing file entry and its orphaned snapshot records (plan 58).
+    func dismissMissingFile(_ missing: URL) {
+        let target = missing.standardizedFileURL
+        guard missingFiles.contains(where: { $0 == missing || $0.standardizedFileURL == target }) else { return }
+        missingFiles.removeAll { $0 == missing || $0.standardizedFileURL == target }
+        removeSnapshotRecords(for: missing)
+        status = "Removed \(missing.lastPathComponent) from missing media."
+        scheduleLibraryWrite()
+    }
+
+    /// Removes every missing file entry and its orphaned snapshot records (plan 58).
+    func clearMissingFiles() {
+        guard !missingFiles.isEmpty else { return }
+        let removed = missingFiles
+        missingFiles.removeAll()
+        for url in removed {
+            removeSnapshotRecords(for: url)
+        }
+        status = removed.count == 1
+            ? "Removed \(removed[0].lastPathComponent) from missing media."
+            : "Cleared \(removed.count) missing media items."
+        scheduleLibraryWrite()
+    }
+
+    private func removeSnapshotRecords(for missing: URL) {
+        let standardized = missing.standardizedFileURL
+        let keys = Set([missing.path, standardized.path])
+        for key in keys {
+            snapshot.edits.removeValue(forKey: key)
+            snapshot.momentsByFile?.removeValue(forKey: key)
+            snapshot.inheritedDefaults?.removeValue(forKey: key)
+            if snapshot.enhanceByFile?.removeValue(forKey: key) != nil {
+                enhancePreferenceRevision += 1
+            }
+            snapshot.marks?.removeValue(forKey: key)
+        }
+        if snapshot.momentsByFile?.isEmpty == true { snapshot.momentsByFile = nil }
+        if snapshot.inheritedDefaults?.isEmpty == true { snapshot.inheritedDefaults = nil }
+        if snapshot.enhanceByFile?.isEmpty == true { snapshot.enhanceByFile = nil }
+        if snapshot.marks?.isEmpty == true { snapshot.marks = nil }
+        if var pending = snapshot.pendingMarkRelinks {
+            pending.removeAll { keys.contains($0.source) || keys.contains($0.destination) }
+            snapshot.pendingMarkRelinks = pending.isEmpty ? nil : pending
+        }
+        workflow.replaceMarks(snapshot.marks)
+        decisions[missing] = nil
+        decisions[standardized] = nil
+        enhanceReceipts[missing] = nil
+        enhanceReceipts[standardized] = nil
+        resetTextTokenMetadata(for: missing)
     }
 
     private func relinkProblem(_ missing: URL, to replacement: URL) -> String? {

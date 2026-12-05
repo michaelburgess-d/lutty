@@ -85,6 +85,8 @@ struct WorkspaceOperation {
             return try await MaskCommands.run(command, state: state)
         case "workspace defaults", "workspace recent", "workspace relink", "debug info":
             return try AdditionalCommands.workspace(command, state: &state)
+        case "media missing list", "media missing relink", "media missing dismiss":
+            return try AdditionalCommands.mediaMissing(command, state: &state)
         case "workspace status":
             return (try json(state), nil)
         case "media open", "media add", "media drop", "media filter", "media select", "media move":

@@ -1,7 +1,9 @@
 import SwiftUI
 
-struct BackgroundJobsButton: View {
+/// Background Jobs status-bar item (plan 58): opens the Background Jobs tray popover anchored above the status bar.
+struct JobsStatusItem: View {
     @ObservedObject var jobs: BackgroundJobs
+    var compact = false
     var open: (BackgroundJob.OpenTarget) -> Void
     /// Model downloads open Settings › Models.
     @EnvironmentObject private var workspace: Workspace
@@ -13,29 +15,46 @@ struct BackgroundJobsButton: View {
 
     var body: some View {
         let count = jobs.activeCount
-        Button {
+        let failedCount = jobs.entries.count(where: { $0.state == .failed })
+        let note: String = if compact {
+            ""
+        } else if count > 0 {
+            "\(count) active"
+        } else if failedCount > 0 {
+            failedCount == 1 ? "1 failed" : "\(failedCount) failed"
+        } else {
+            ""
+        }
+        let symbolTint: Color? = if count > 0 || presentation.visible {
+            LuttyTheme.accent
+        } else if failedCount > 0 {
+            .orange
+        } else {
+            nil
+        }
+        let noteTint: Color? = if count > 0 {
+            LuttyTheme.accent
+        } else if failedCount > 0 {
+            .orange
+        } else {
+            nil
+        }
+        let detail: String = if count > 0 {
+            "\(count) active · Click to view jobs."
+        } else if failedCount > 0 {
+            "\(failedCount) recent job\(failedCount == 1 ? "" : "s") failed · Click to view jobs."
+        } else {
+            "View active and recent background jobs."
+        }
+        StatusItem(id: "jobs", symbol: "list.bullet.clipboard", title: "Jobs", note: note,
+                   active: true, symbolTint: symbolTint, noteTint: noteTint,
+                   accessibilityTitle: "Background Jobs",
+                   tooltip: "Background Jobs", detail: detail,
+                   value: count > 0 ? "\(count) active" : (failedCount > 0 ? "\(failedCount) failed" : "No active jobs")) {
             OptionTooltips.dismissAll()
             presentation.visible.toggle()
-        } label: {
-            RailIcon(symbol: "list.bullet.clipboard", selected: presentation.visible || count > 0)
-                .overlay(alignment: .topTrailing) {
-                    if count > 0 {
-                        Text(count > 99 ? "99+" : count.formatted())
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 4)
-                            .frame(minWidth: 14, minHeight: 14)
-                            .background(LuttyTheme.accent, in: Capsule())
-                            .accessibilityHidden(true)
-                    }
-                }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Background Jobs")
-        .accessibilityValue(count == 0 ? "No active jobs" : "\(count) active")
-        .optionTooltip("Background Jobs", detail: count == 0 ? "View recent jobs." : "\(count) active · Click to view jobs.",
-                       placement: .left)
-        .popover(isPresented: $presentation.visible, arrowEdge: .leading) { tray }
+        .popover(isPresented: $presentation.visible, arrowEdge: .top) { tray }
     }
 
     private var tray: some View {
@@ -72,7 +91,7 @@ struct BackgroundJobsButton: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: entry.kind.symbol)
-                            .foregroundStyle(LuttyTheme.secondary)
+                            .foregroundStyle(entry.state == .failed ? Color.orange : LuttyTheme.secondary)
                             .frame(width: 16)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
@@ -80,7 +99,7 @@ struct BackgroundJobsButton: View {
                                 .help(entry.title)
                             Text(entry.state.rawValue + (entry.detail.map { " · \($0)" } ?? ""))
                                 .font(.caption)
-                                .foregroundStyle(LuttyTheme.secondary)
+                                .foregroundStyle(entry.state == .failed ? Color.orange : LuttyTheme.secondary)
                                 .lineLimit(2)
                             if entry.state == .running {
                                 if let fraction = entry.fraction {

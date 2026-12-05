@@ -24,6 +24,169 @@ enum AdditionalCommands {
         }
     }
 
+    static func mediaMissing(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
+        switch command.command.id {
+        case "media missing list":
+            return (mediaMissingList(state: state), nil)
+        case "media missing relink":
+            return try mediaMissingRelink(command, state: &state)
+        case "media missing dismiss":
+            return try mediaMissingDismiss(command, state: &state)
+        default:
+            throw CLIError.usage("Unsupported media missing command.")
+        }
+    }
+
+    private static func missingPaths(in state: WorkspaceState) -> [String] {
+        var referenced = Set(state.files)
+        referenced.formUnion(state.decisions.keys)
+        if let moments = state.momentsByFile { referenced.formUnion(moments.keys) }
+        if let marks = state.marks { referenced.formUnion(marks.keys) }
+        if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
+        return referenced.filter { !FileManager.default.fileExists(atPath: $0) }.sorted()
+    }
+
+    private static func allReferencedPaths(in state: WorkspaceState) -> Set<String> {
+        var referenced = Set(state.files)
+        referenced.formUnion(state.dropped)
+        referenced.formUnion(state.selected)
+        if let current = state.current { referenced.insert(current) }
+        referenced.formUnion(state.decisions.keys)
+        if let moments = state.momentsByFile { referenced.formUnion(moments.keys) }
+        if let marks = state.marks { referenced.formUnion(marks.keys) }
+        if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
+        if let inherited = state.inheritedDefaults { referenced.formUnion(inherited.keys) }
+        return referenced
+    }
+
+    private static func defaultSamplesDirectory() -> URL? {
+        let manager = FileManager.default
+        if let bundled = Bundle.main.resourceURL?.appending(path: "Samples"),
+           manager.fileExists(atPath: bundled.path) {
+            return bundled
+        }
+        let cwdSamples = URL(fileURLWithPath: manager.currentDirectoryPath).appending(path: "Samples")
+        if manager.fileExists(atPath: cwdSamples.appending(path: "Media").path)
+            || manager.fileExists(atPath: cwdSamples.appending(path: "Extra").path) {
+            return cwdSamples
+        }
+        return nil
+    }
+
+    private static func mediaMissingList(state: WorkspaceState) -> [String: Any] {
+        let index = MissingMediaResolver.SampleIndex(samplesDirectory: defaultSamplesDirectory())
+        let entries: [[String: Any]] = missingPaths(in: state).map { path in
+            let url = URL(fileURLWithPath: path)
+            var item: [String: Any] = [
+                "path": path,
+                "name": url.lastPathComponent,
+                "hasEdits": state.decisions[path] != nil,
+                "hasMoments": !state.moments(for: path).moments.isEmpty,
+                "hasMark": state.mark(for: path) != .unmarked,
+            ]
+            if let suggested = MissingMediaResolver.resolveRelocatedSample(missingPath: path, in: index) {
+                item["suggestedSample"] = suggested.path
+            }
+            return item
+        }
+        return ["missing": entries, "count": entries.count]
+    }
+
+    private static func mediaMissingRelink(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
+        let rawOld = command.arguments[0]
+        let normalizedOld = WorkspaceState.path(rawOld)
+        let referenced = allReferencedPaths(in: state)
+        let old: String
+        if referenced.contains(normalizedOld) || state.history?.references(normalizedOld) == true {
+            old = normalizedOld
+        } else if referenced.contains(rawOld) || state.history?.references(rawOld) == true {
+            old = rawOld
+        } else {
+            throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
+        }
+        guard !FileManager.default.fileExists(atPath: old) else {
+            throw CLIError.failed("E_MEDIA", "\(old) exists on disk. Use workspace relink instead.")
+        }
+        let new = WorkspaceState.path(command.arguments[1])
+        let url = URL(fileURLWithPath: new)
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isReadableFile(atPath: new), MediaFiles.isMedia(url),
+              GradeEngine.isVideo(url) == GradeEngine.isVideo(URL(fileURLWithPath: old)) else {
+            throw CLIError.failed("E_MEDIA", "Use a readable replacement of the same media kind.")
+        }
+        let result = ["old": old, "new": new]
+        guard old != new else { return (result, nil) }
+        guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
+              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
+              state.marks?[new] == nil, state.history?.references(new) != true else {
+            throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
+        }
+
+        var defaults = state.inheritedDefaults?.removeValue(forKey: old) ?? Defaults()
+        if GradeEngine.isVideo(url), defaults.input == nil {
+            defaults.input = PreviewMedia.defaultInput(for: URL(fileURLWithPath: old), inherited: nil).rawValue
+        }
+        if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
+        state.inheritedDefaults?[new] = defaults
+        if let decision = state.decisions.removeValue(forKey: old) { state.decisions[new] = decision }
+        state.history?.relink(from: old, to: new)
+        if let moments = state.momentsByFile?.removeValue(forKey: old) { state.momentsByFile?[new] = moments }
+        if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
+        if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
+        state.files = state.files.map { $0 == old ? new : $0 }
+        if !state.files.contains(new) { state.files.append(new) }
+        state.dropped = state.dropped.map { $0 == old ? new : $0 }
+        state.selected = state.selected.map { $0 == old ? new : $0 }
+        if state.current == old { state.current = new }
+        return (result, state)
+    }
+
+    private static func mediaMissingDismiss(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
+        let all = command["all"] != nil
+        let rawPath = command.arguments.first
+        guard (all && rawPath == nil) || (!all && rawPath != nil) else {
+            throw CLIError.usage("Provide either a missing PATH or --all.")
+        }
+        let missing = missingPaths(in: state)
+        let targets: [String]
+        if all {
+            targets = missing
+        } else {
+            let normalized = WorkspaceState.path(rawPath!)
+            if missing.contains(normalized) {
+                targets = [normalized]
+            } else if missing.contains(rawPath!) {
+                targets = [rawPath!]
+            } else if FileManager.default.fileExists(atPath: normalized) || FileManager.default.fileExists(atPath: rawPath!) {
+                let existingPath = FileManager.default.fileExists(atPath: normalized) ? normalized : rawPath!
+                throw CLIError.failed("E_MEDIA", "\(existingPath) still exists on disk and cannot be dismissed as missing.")
+            } else {
+                throw CLIError.failed("E_MEDIA", "Missing media item not found in workspace.")
+            }
+        }
+        for target in targets {
+            state.files.removeAll { $0 == target }
+            state.dropped.removeAll { $0 == target }
+            state.selected.removeAll { $0 == target }
+            if state.current == target { state.current = state.files.first }
+            state.decisions.removeValue(forKey: target)
+            state.history?.removeReferences(to: target)
+            state.inheritedDefaults?.removeValue(forKey: target)
+            state.momentsByFile?.removeValue(forKey: target)
+            state.enhanceByFile?.removeValue(forKey: target)
+            state.marks?.removeValue(forKey: target)
+            state.cameraLogTags?.removeValue(forKey: target)
+        }
+        if state.history?.isEmpty == true { state.history = nil }
+        if state.inheritedDefaults?.isEmpty == true { state.inheritedDefaults = nil }
+        if state.momentsByFile?.isEmpty == true { state.momentsByFile = nil }
+        if state.enhanceByFile?.isEmpty == true { state.enhanceByFile = nil }
+        if state.marks?.isEmpty == true { state.marks = nil }
+        if state.cameraLogTags?.isEmpty == true { state.cameraLogTags = nil }
+        let remaining = missingPaths(in: state)
+        return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
+    }
+
     static func recordFolder(in state: inout WorkspaceState) {
         guard let folder = state.folder else { return }
         var paths = state.recentFolders ?? []
@@ -107,6 +270,7 @@ enum AdditionalCommands {
         if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
         if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
         state.files = state.files.map { $0 == old ? new : $0 }
+        if !state.files.contains(new) { state.files.append(new) }
         state.dropped = state.dropped.map { $0 == old ? new : $0 }
         state.selected = state.selected.map { $0 == old ? new : $0 }
         if state.current == old { state.current = new }

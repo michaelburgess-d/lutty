@@ -2062,7 +2062,7 @@
     {
       "kind": "uiAction",
       "id": "history",
-      "where": "Sources/LuttyCLI/UIActions.swift:844",
+      "where": "Sources/LuttyCLI/UIActions.swift:1155",
       "cli": [
         "history list",
         "history undo",
@@ -2173,6 +2173,19 @@
       "kind": "uiAction",
       "id": "toggle-match-reference",
       "where": "Sources/LuttyCLI/UIActions.swift:867",
+      "cli": [
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "jobs",
+      "where": "Sources/LuttyCLI/UIActions.swift:1170",
       "cli": [
         "ui action"
       ],
@@ -5216,6 +5229,21 @@
     },
     {
       "id": "media cull reject-flagged",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media missing list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media missing relink",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media missing dismiss",
       "inCapabilities": true,
       "inCLIdoc": true
     },

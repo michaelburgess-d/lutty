@@ -709,6 +709,22 @@ struct WorkspaceHistory: Codable {
             }
         }
 
+        mutating func removeReferences(to file: String) -> Bool {
+            switch kind {
+            case .field(let field, var patches):
+                patches.removeAll { $0.file == file }
+                guard !patches.isEmpty else { return false }
+                kind = .field(field, patches)
+                return true
+            case .compound(let scope, let label, var patches, let isFullReset, let removedLooks):
+                patches.removeAll { $0.file == file }
+                guard !patches.isEmpty || !removedLooks.isEmpty else { return false }
+                kind = .compound(scope: scope, label: label, patches: patches,
+                                 isFullReset: isFullReset, removedLooks: removedLooks)
+                return true
+            }
+        }
+
         func changesTimeline(for file: String) -> Bool {
             switch kind {
             case .field(let field, let patches):
@@ -762,6 +778,8 @@ struct WorkspaceHistory: Codable {
         ["undo": applied.reversed().map(\.summary), "redo": undone.reversed().map(\.summary)]
     }
 
+    var isEmpty: Bool { applied.isEmpty && undone.isEmpty }
+
     func references(_ file: String) -> Bool {
         applied.contains { $0.files.contains(file) } || undone.contains { $0.files.contains(file) }
     }
@@ -769,6 +787,17 @@ struct WorkspaceHistory: Codable {
     mutating func relink(from old: String, to new: String) {
         for index in applied.indices { applied[index].relink(from: old, to: new) }
         for index in undone.indices { undone[index].relink(from: old, to: new) }
+    }
+
+    mutating func removeReferences(to file: String) {
+        applied = applied.compactMap { entry in
+            var updated = entry
+            return updated.removeReferences(to: file) ? updated : nil
+        }
+        undone = undone.compactMap { entry in
+            var updated = entry
+            return updated.removeReferences(to: file) ? updated : nil
+        }
     }
 
     private static let compoundCommands: Set<String> = [
@@ -923,8 +952,8 @@ struct WorkspaceHistory: Codable {
 
     static func recording(command: Invocation, output: Any, before: WorkspaceState, after: inout WorkspaceState) throws {
         let id = command.command.id
-        // Relink already migrated every reference while the workspace was locked.
-        if id == "workspace relink" || command["dry-run"] != nil { return }
+        // Relink and dismiss already migrated or pruned references while the workspace was locked.
+        if id == "workspace relink" || id == "media missing relink" || id == "media missing dismiss" || command["dry-run"] != nil { return }
         before.seedCameraLogTags()
 
         let resolvedField: Field? = if id == "media versions" {

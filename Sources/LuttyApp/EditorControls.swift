@@ -305,6 +305,8 @@ struct LuttySegments<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [LuttyChoice<Value>]
     let symbol: (Value) -> String
+    var detail: (Value) -> String = { _ in "" }
+    var shortcut: (Value) -> ShortcutAction? = { _ in nil }
 
     var body: some View {
         HStack(spacing: 2) {
@@ -321,7 +323,7 @@ struct LuttySegments<Value: Hashable>: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(choice.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .optionTooltip(choice.title, detail: "")
+                .optionTooltip(choice.title, detail: detail(choice.id), action: shortcut(choice.id))
             }
         }
         .padding(2)
