@@ -394,7 +394,7 @@ extension Workspace {
     }
 
     /// Opens `target`, shows the inspector the destination lives in, and starts the jump. Every palette control and
-    /// Settings destination sits in the inspector, so a hidden inspector is shown first through the layout setter
+    /// Settings destination sits in the inspector, so a hidden inspector is shown first with `showLayoutRegion`
     /// (a capture's own copy during a capture); otherwise the control never mounts. Tab-only jumps don't come here.
     func beginPaletteJump(_ destination: PaletteDestination, page target: Page) {
         OptionTooltips.dismissAll()

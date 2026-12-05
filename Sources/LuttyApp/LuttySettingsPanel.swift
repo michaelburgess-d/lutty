@@ -499,7 +499,7 @@ struct LuttySettingsPanel: View {
     /// commands. A setting, not an edit, so changes are not undoable and Automation does not record them.
     private var layoutControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            let preferences = layout.value
+            let preferences = layout.current
             LuttyPicker("Media selector", selection: layout.binding({ $0.selector }, { $0.setSelector($1) }),
                         choices: SelectorSize.allCases.map { .init($0, MediaSelector.title($0)) })
             if preferences.selector == .grid {

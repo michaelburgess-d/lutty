@@ -501,7 +501,7 @@ struct MediaSelector: View {
         )
         .accessibilityElement()
         .accessibilityLabel("Media grid height")
-        .accessibilityValue("\(Int((workspace.layout.gridFraction * 100).rounded())) percent of the column")
+        .accessibilityValue("\(Int((displayedGridShare * 100).rounded())) percent of the column")
         .accessibilityAdjustableAction { direction in
             // The drag's rule from the displayed height, so each step moves the grid and stops at its bounds.
             let steps = switch direction {
@@ -516,6 +516,12 @@ struct MediaSelector: View {
         .optionTooltip("Resize Media Grid", detail: "Drag to give the grid more or less of the column. "
                        + "The preview keeps at least \(Int(LuttyCore.PreviewLayout.minimumCanvasHeightWithGrid)) points.")
         .accessibilityIdentifier("lutty.tray.gridResize")
+    }
+
+    /// The grid's share of the column on screen, which the canvas minimum can hold below the stored fraction, so
+    /// VoiceOver speaks what the person sees. The stored fraction until the column is measured.
+    private var displayedGridShare: Double {
+        columnHeight > 0 ? Double(height / columnHeight) : workspace.layout.gridFraction
     }
 
     private func setGridHeight(_ height: CGFloat) {

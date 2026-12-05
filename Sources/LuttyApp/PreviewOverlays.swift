@@ -178,6 +178,10 @@ struct PreviewControls: View {
     var compact = false
     /// Multi's pages show here, in short form. The still's own row shows them in full at its leading end instead.
     var showsPaging = true
+    // Read here so Enhance and its popover redraw when Settings changes the steps; WorkspaceEnhance reads the same
+    // keys through EnhancePreferences, which owns them.
+    @AppStorage(EnhancePreferences.stillKey) private var enhanceStillSteps: String?
+    @AppStorage(EnhancePreferences.videoKey) private var enhanceVideoSteps: String?
 
     var body: some View {
         HStack(spacing: 2) {
@@ -186,7 +190,9 @@ struct PreviewControls: View {
             }
             arrangementControl
             if Workspace.enhanceTabs.contains(workspace.page) {
-                EnhanceControl(workspace: workspace, compact: compact)
+                EnhanceControl(model: workspace.enhancePresentation(stillSteps: enhanceStillSteps,
+                                                                   videoSteps: enhanceVideoSteps),
+                               compact: compact)
             }
             if !workspace.previewFullscreen, workspace.page != .settings {
                 TrayIconButton(title: "Clean Up", systemImage: "sparkles",

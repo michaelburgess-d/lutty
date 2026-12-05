@@ -8,20 +8,16 @@ import SwiftUI
 /// the button's icon turns the accent colour once a correction is on. It is a plain labelled button with no surface,
 /// like the other controls in its row. See WorkspaceEnhance.swift and Plans/90-one-press-enhance.md.
 struct EnhanceControl: View {
-    /// Observed so the control redraws; the body reads only `enhancePresentation`, never Workspace state itself.
-    @ObservedObject var workspace: Workspace
+    /// What the control and its popover show, built by the parent that observes the workspace and the saved steps
+    /// (`PreviewControls`). The control reads only this value, never Workspace state itself.
+    let model: EnhancePresentation
     /// Show the icon without the "Enhance" label, for a narrow column.
     var compact = false
-    // Read here so the button and popover redraw when Settings changes the steps; WorkspaceEnhance reads the same
-    // keys through EnhancePreferences, which owns them.
-    @AppStorage(EnhancePreferences.stillKey) private var stillSteps: String?
-    @AppStorage(EnhancePreferences.videoKey) private var videoSteps: String?
     /// The popover, and whether a click asked to see the results when the run ends. The app avoids `@State`, whose
     /// macro needs Xcode's plugins.
     @StateObject private var popover = EnhancePopoverState()
 
     var body: some View {
-        let model = workspace.enhancePresentation(stillSteps: stillSteps, videoSteps: videoSteps)
         let reason = model.unavailableReason
         let running = model.running
         let engaged = model.engaged
@@ -49,7 +45,7 @@ struct EnhanceControl: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(reason != nil || running)
+            .disabled(!model.canRun)
             .opacity(reason != nil ? 0.45 : 1)
             .accessibilityLabel("Enhance")
             .accessibilityValue(running ? "Enhancing" : engaged ? "Corrections on" : "")
@@ -68,7 +64,8 @@ struct EnhanceControl: View {
             .optionTooltip("Enhance Results and Steps",
                            detail: "See which corrections Enhance runs and what it changed on this file.")
             .popover(isPresented: $popover.shown, arrowEdge: .bottom) {
-                EnhancePopover(workspace: workspace, stillSteps: stillSteps, videoSteps: videoSteps) {
+                // Evaluated on each render of this control, so the open popover follows the run and the saved steps.
+                EnhancePopover(model: model) {
                     popover.shown = false
                 }
             }
@@ -95,16 +92,11 @@ struct EnhanceControl: View {
 
 /// What Enhance does, the corrections it runs on this kind of file, and its results for the current file.
 private struct EnhancePopover: View {
-    /// Observed so the popover redraws on its own; the body reads only `enhancePresentation`.
-    @ObservedObject var workspace: Workspace
-    /// The saved choices, passed in so the popover redraws when Settings changes them.
-    let stillSteps: String?
-    let videoSteps: String?
+    /// The control's presentation, passed on from `EnhanceControl`.
+    let model: EnhancePresentation
     let close: () -> Void
 
     var body: some View {
-        let model = workspace.enhancePresentation(stillSteps: stillSteps, videoSteps: videoSteps)
-        let reason = model.unavailableReason
         let chips = model.chips
         let running = model.running
         VStack(alignment: .leading, spacing: 12) {
@@ -152,7 +144,7 @@ private struct EnhancePopover: View {
                                 shortcut: .enhance, prominent: true, showsTitle: true) {
                     model.actions.run()
                 }
-                .disabled(reason != nil || running)
+                .disabled(!model.canRun)
             }
         }
         .padding(14)

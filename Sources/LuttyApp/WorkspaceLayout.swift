@@ -69,21 +69,26 @@ extension Workspace {
     }
 
     /// The adapter Settings binds its layout rows through.
+    /// Settings keeps a snapshot for drawing and reads live through `read`. A workspace that has gone reads the saved
+    /// layout and changes nothing.
     var layoutAdapter: LayoutPreferenceAdapter {
-        LayoutPreferenceAdapter(read: { [unowned self] in layout },
-                                change: { [unowned self] change in changeLayout(change) })
+        LayoutPreferenceAdapter(current: layout,
+                                read: { [weak self] in self?.layout ?? LuttySettings.shared.layout },
+                                change: { [weak self] change in self?.changeLayout(change) })
     }
 }
 
 /// Reads the current layout and applies `LayoutPreferences` operations through `Workspace.changeLayout`, for views
-/// such as Settings that do not hold the workspace. Bindings read the live value each time, so a capture
-/// session's in-memory layout, which `LuttySettings` does not publish, never shows stale.
+/// such as Settings that do not hold the workspace.
+///
+/// `current` is the layout when the adapter was made: a value the view draws from, so it redraws when the layout
+/// changes, including a capture session's in-memory layout, which `LuttySettings` does not publish. Bindings still
+/// read the live value through `read` each time, so a write never starts from a stale snapshot.
 @MainActor
 struct LayoutPreferenceAdapter {
+    let current: LayoutPreferences
     let read: () -> LayoutPreferences
     let change: ((inout LayoutPreferences) -> Void) -> Void
-
-    var value: LayoutPreferences { read() }
 
     func binding<Value>(_ get: @escaping (LayoutPreferences) -> Value,
                         _ set: @escaping (inout LayoutPreferences, Value) -> Void) -> Binding<Value> {

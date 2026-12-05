@@ -14,8 +14,9 @@ extension Workspace {
         + "every tab. Edits, the selection and other settings stay."
 
     func resetUI() {
-        // The capture-aware setter: a capture session resets its in-memory copy, never the person's saved layout.
-        changeLayout { $0.reset() }
+        // Through `changeLayout`, which is capture-aware: a capture session resets its in-memory copy, never the
+        // person's saved layout.
+        resetLayout()
         resetSections()
         status = "Layout reset"
     }
