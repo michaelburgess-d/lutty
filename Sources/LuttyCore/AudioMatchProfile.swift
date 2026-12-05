@@ -227,6 +227,345 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         }
     }
 
+    /// Incremental, bounded-chunk measurement accumulator backing `AudioMatchProfile.measure(...)`
+    /// and edited-PCM profiling adapters.
+    ///
+    /// ### Streaming and memory contract
+    /// - Expects frame-aligned **interleaved Float32 PCM** chunks (`samples.count % channelCount == 0`);
+    ///   trailing incomplete samples in a chunk are ignored.
+    /// - Produces measurements invariant to how the input PCM is split across chunks, including
+    ///   ITU-R BS.1770-4 integrated loudness, 4× interpolated true peak (with end flush), 10th-percentile
+    ///   noise floor, syllable-modulated speech activity, rumble ratio, and 5-band EQ levels.
+    /// - Never buffers raw PCM across chunks. Only constant per-channel filter state plus compact
+    ///   20 ms / 50 ms / 100 ms power summaries (~1.44 KB/s, independent of sample rate and channel count)
+    ///   are retained for exact percentile, modulation DFT, and gated-loudness statistics.
+    public struct Accumulator: Sendable {
+        private static let silenceChunkFrames = 2_048
+
+        /// Validated sample rate in Hz (`0` when initialized with an invalid rate).
+        public let sampleRate: Double
+        /// Validated channel count (`0` when initialized with an invalid count).
+        public let channelCount: Int
+        /// Total complete frames accumulated so far.
+        public private(set) var frameCount = 0
+
+        /// True when both sample rate and channel count are valid.
+        public var isValid: Bool { sampleRate > 0 && channelCount > 0 }
+
+        private var loudnessMeter: AudioLoudnessMeter?
+        private var truePeakDetector: TruePeakDetector?
+        private var channelAnalyzers: [ChannelAnalyzer]
+        private let microFrames: Int
+        private let halfWindowFrames: Int
+
+        private var microTotalPower: [Double] = []
+        private var microVoicePower: [Double] = []
+        private var microKPower: [Double] = []
+        private var halfWindowKPower: [Double] = []
+
+        private var microTotalAccum = 0.0
+        private var microVoiceAccum = 0.0
+        private var microKAccum = 0.0
+        private var microCount = 0
+
+        private var halfWindowKAccum = 0.0
+        private var halfWindowCount = 0
+
+        private var totalEnergy = 0.0
+        private var rumbleEnergy = 0.0
+        private var totalKWeightedEnergy = 0.0
+        private var bandEnergy0 = 0.0
+        private var bandEnergy1 = 0.0
+        private var bandEnergy2 = 0.0
+        private var bandEnergy3 = 0.0
+        private var bandEnergy4 = 0.0
+
+        private var peakFrame: [Double]
+        private var maxTruePeak = 0.0
+        private var hasActiveFilterState = false
+        private var finishedProfile: AudioMatchProfile?
+
+        public init(
+            sampleRate: Double,
+            channels: Int,
+            channelWeights: [Double]? = nil
+        ) {
+            let validRate = sampleRate.isFinite && sampleRate > 0
+            let validChannels = channels > 0
+            self.sampleRate = validRate ? sampleRate : 0
+            self.channelCount = validChannels ? channels : 0
+
+            if validRate, validChannels {
+                let weights = AudioMatchProfile.resolveWeights(channelWeights, channelCount: channels)
+                loudnessMeter = AudioLoudnessMeter(rate: sampleRate, channels: channels, channelWeights: weights)
+                truePeakDetector = TruePeakDetector(channels: channels)
+                channelAnalyzers = (0..<channels).map { index in
+                    ChannelAnalyzer(sampleRate: sampleRate, weight: weights[index])
+                }
+                microFrames = max(1, Int((sampleRate * AudioMatchProfile.microFrameSeconds).rounded()))
+                halfWindowFrames = max(1, Int((sampleRate * AudioMatchProfile.shortWindowHopSeconds).rounded()))
+                peakFrame = [Double](repeating: 0, count: channels)
+            } else {
+                loudnessMeter = nil
+                truePeakDetector = nil
+                channelAnalyzers = []
+                microFrames = 1
+                halfWindowFrames = 1
+                peakFrame = []
+            }
+        }
+
+        /// Appends a frame-aligned chunk of interleaved Float32 PCM.
+        public mutating func append(interleaved samples: [Float]) {
+            samples.withUnsafeBufferPointer { append(interleaved: $0) }
+        }
+
+        /// Appends a frame-aligned chunk of interleaved Float32 PCM from an unsafe buffer.
+        public mutating func append(interleaved samples: UnsafeBufferPointer<Float>) {
+            guard finishedProfile == nil, isValid else { return }
+            let chunkFrames = samples.count / channelCount
+            guard chunkFrames > 0, let baseAddress = samples.baseAddress else { return }
+            loudnessMeter?.append(baseAddress, frames: chunkFrames, channels: channelCount)
+            processFrames(baseAddress: baseAddress, frames: chunkFrames)
+        }
+
+        /// Advances the accumulator across `frames` of digital silence (e.g. gaps, holds, or track leads).
+        ///
+        /// When filters hold active energy, up to 1.0 s of silence is processed sample-by-sample in
+        /// bounded chunks so all biquads and the 12-tap true-peak interpolator decay cleanly before
+        /// resetting negligible state and fast-advancing exact zero window summaries.
+        public mutating func appendSilence(
+            frames: Int,
+            checkCancellation: () throws -> Void = { try Task.checkCancellation() }
+        ) throws {
+            guard finishedProfile == nil, isValid, frames > 0 else { return }
+            if hasActiveFilterState {
+                let decayFrames = max(TruePeakDetector.taps, Int((sampleRate * 1.0).rounded()))
+                let tailFrames = min(frames, decayFrames)
+                for offset in stride(from: 0, to: tailFrames, by: Self.silenceChunkFrames) {
+                    try checkCancellation()
+                    let count = min(Self.silenceChunkFrames, tailFrames - offset)
+                    loudnessMeter?.append(nil, frames: count, channels: channelCount)
+                    processFrames(baseAddress: nil, frames: count)
+                }
+                let remaining = frames - tailFrames
+                guard remaining > 0 else { return }
+                try checkCancellation()
+                for index in channelAnalyzers.indices {
+                    channelAnalyzers[index].reset()
+                }
+                truePeakDetector?.reset()
+                hasActiveFilterState = false
+                try loudnessMeter?.appendSilence(frames: remaining, checkCancellation: checkCancellation)
+                advanceZeroSummaries(frames: remaining)
+            } else {
+                try checkCancellation()
+                try loudnessMeter?.appendSilence(frames: frames, checkCancellation: checkCancellation)
+                advanceZeroSummaries(frames: frames)
+            }
+        }
+
+        /// Flushes the true-peak interpolator tail once and finalizes the `AudioMatchProfile`.
+        /// Calling `finish()` again returns the same finalized profile without double-flushing.
+        public mutating func finish() -> AudioMatchProfile {
+            if let finishedProfile { return finishedProfile }
+            guard isValid, frameCount > 0 else {
+                let profile = AudioMatchProfile(
+                    sampleRate: sampleRate,
+                    channelCount: channelCount,
+                    frameCount: 0,
+                    clipClass: .silent
+                )
+                finishedProfile = profile
+                return profile
+            }
+
+            // Flush the BS.1770 Annex 2 interpolator so peaks near the final sample are measured.
+            for channel in 0..<channelCount { peakFrame[channel] = 0 }
+            for _ in 0..<TruePeakDetector.taps {
+                if let peak = truePeakDetector?.push(peakFrame, count: channelCount, measure: true) {
+                    maxTruePeak = max(maxTruePeak, peak)
+                }
+            }
+            let truePeakDBTP: Double? = maxTruePeak > 0 ? 20.0 * log10(maxTruePeak) : nil
+
+            guard let integratedLUFS = loudnessMeter?.integratedLUFS else {
+                let profile = AudioMatchProfile(
+                    sampleRate: sampleRate,
+                    channelCount: channelCount,
+                    frameCount: frameCount,
+                    clipClass: .silent,
+                    integratedLUFS: nil,
+                    speechLUFS: nil,
+                    noiseFloorLUFS: nil,
+                    speechFraction: 0,
+                    rumbleRatio: 0,
+                    bandLevelsDB: nil,
+                    truePeakDBTP: truePeakDBTP
+                )
+                finishedProfile = profile
+                return profile
+            }
+
+            let noiseFloorLUFS = AudioMatchProfile.computeNoiseFloorLUFS(
+                halfWindowKPower: halfWindowKPower,
+                totalKWeightedEnergy: totalKWeightedEnergy,
+                frameCount: frameCount
+            )
+
+            let speechAnalysis = AudioMatchProfile.analyzeSpeechActivity(
+                microTotalPower: microTotalPower,
+                microVoicePower: microVoicePower,
+                microKPower: microKPower,
+                envelopeRateHz: sampleRate / Double(microFrames)
+            )
+
+            let clipClass: ClipClass = (speechAnalysis.fraction >= AudioMatchProfile.speechClassificationThreshold && speechAnalysis.lufs != nil)
+                ? .speech
+                : .ambience
+
+            let rumbleRatio = totalEnergy > 0 ? AudioMatchProfile.clampUnit(rumbleEnergy / totalEnergy) : 0.0
+
+            let invFrames = 1.0 / Double(frameCount)
+            let bandLevelsDB = AudioMatchBandValues(
+                bass: AudioMatchProfile.bandPowerToDBFS(bandEnergy0 * invFrames),
+                lowMid: AudioMatchProfile.bandPowerToDBFS(bandEnergy1 * invFrames),
+                mid: AudioMatchProfile.bandPowerToDBFS(bandEnergy2 * invFrames),
+                highMid: AudioMatchProfile.bandPowerToDBFS(bandEnergy3 * invFrames),
+                treble: AudioMatchProfile.bandPowerToDBFS(bandEnergy4 * invFrames)
+            )
+
+            let profile = AudioMatchProfile(
+                sampleRate: sampleRate,
+                channelCount: channelCount,
+                frameCount: frameCount,
+                clipClass: clipClass,
+                integratedLUFS: integratedLUFS,
+                speechLUFS: speechAnalysis.lufs,
+                noiseFloorLUFS: noiseFloorLUFS,
+                speechFraction: speechAnalysis.fraction,
+                rumbleRatio: rumbleRatio,
+                bandLevelsDB: bandLevelsDB,
+                truePeakDBTP: truePeakDBTP
+            )
+            finishedProfile = profile
+            return profile
+        }
+
+        private mutating func processFrames(baseAddress: UnsafePointer<Float>?, frames: Int) {
+            let channels = channelCount
+            let invMicro = 1.0 / Double(microFrames)
+            for frame in 0..<frames {
+                let offset = frame * channels
+                var frameTotal = 0.0
+                var frameVoice = 0.0
+                var frameK = 0.0
+
+                for channel in 0..<channels {
+                    let sample: Double
+                    if let baseAddress {
+                        let raw = Double(baseAddress[offset + channel])
+                        sample = raw.isFinite ? raw : 0.0
+                        if sample != 0 { hasActiveFilterState = true }
+                    } else {
+                        sample = 0.0
+                    }
+                    peakFrame[channel] = sample
+
+                    let contribution = channelAnalyzers[channel].process(sample)
+                    frameTotal += contribution.total
+                    frameVoice += contribution.voice
+                    frameK += contribution.kWeighted
+                    rumbleEnergy += contribution.rumble
+                    bandEnergy0 += contribution.bass
+                    bandEnergy1 += contribution.lowMid
+                    bandEnergy2 += contribution.mid
+                    bandEnergy3 += contribution.highMid
+                    bandEnergy4 += contribution.treble
+                }
+
+                if let peak = truePeakDetector?.push(peakFrame, count: channels, measure: true) {
+                    maxTruePeak = max(maxTruePeak, peak)
+                }
+
+                totalEnergy += frameTotal
+                totalKWeightedEnergy += frameK
+
+                microTotalAccum += frameTotal
+                microVoiceAccum += frameVoice
+                microKAccum += frameK
+                microCount += 1
+                if microCount == microFrames {
+                    microTotalPower.append(microTotalAccum * invMicro)
+                    microVoicePower.append(microVoiceAccum * invMicro)
+                    microKPower.append(microKAccum * invMicro)
+                    microTotalAccum = 0
+                    microVoiceAccum = 0
+                    microKAccum = 0
+                    microCount = 0
+                }
+
+                halfWindowKAccum += frameK
+                halfWindowCount += 1
+                if halfWindowCount == halfWindowFrames {
+                    halfWindowKPower.append(halfWindowKAccum / Double(halfWindowFrames))
+                    halfWindowKAccum = 0
+                    halfWindowCount = 0
+                }
+            }
+            frameCount += frames
+        }
+
+        private mutating func advanceZeroSummaries(frames: Int) {
+            frameCount += frames
+
+            var remainingMicro = frames
+            if microCount > 0 {
+                let fill = min(remainingMicro, microFrames - microCount)
+                microCount += fill
+                remainingMicro -= fill
+                if microCount == microFrames {
+                    let invMicro = 1.0 / Double(microFrames)
+                    microTotalPower.append(microTotalAccum * invMicro)
+                    microVoicePower.append(microVoiceAccum * invMicro)
+                    microKPower.append(microKAccum * invMicro)
+                    microTotalAccum = 0
+                    microVoiceAccum = 0
+                    microKAccum = 0
+                    microCount = 0
+                }
+            }
+            if remainingMicro > 0 {
+                let wholeMicro = remainingMicro / microFrames
+                if wholeMicro > 0 {
+                    microTotalPower.append(contentsOf: repeatElement(0.0, count: wholeMicro))
+                    microVoicePower.append(contentsOf: repeatElement(0.0, count: wholeMicro))
+                    microKPower.append(contentsOf: repeatElement(0.0, count: wholeMicro))
+                }
+                microCount = remainingMicro % microFrames
+            }
+
+            var remainingHalf = frames
+            if halfWindowCount > 0 {
+                let fill = min(remainingHalf, halfWindowFrames - halfWindowCount)
+                halfWindowCount += fill
+                remainingHalf -= fill
+                if halfWindowCount == halfWindowFrames {
+                    halfWindowKPower.append(halfWindowKAccum / Double(halfWindowFrames))
+                    halfWindowKAccum = 0
+                    halfWindowCount = 0
+                }
+            }
+            if remainingHalf > 0 {
+                let wholeHalf = remainingHalf / halfWindowFrames
+                if wholeHalf > 0 {
+                    halfWindowKPower.append(contentsOf: repeatElement(0.0, count: wholeHalf))
+                }
+                halfWindowCount = remainingHalf % halfWindowFrames
+            }
+        }
+    }
+
     /// Profiles caller-provided interleaved Float32 PCM from an unsafe buffer.
     public static func measure(
         interleaved samples: UnsafeBufferPointer<Float>,
@@ -234,186 +573,9 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
         channels: Int,
         channelWeights: [Double]? = nil
     ) -> AudioMatchProfile {
-        let validRate = sampleRate.isFinite && sampleRate > 0
-        let validChannels = channels > 0
-        guard validRate, validChannels else {
-            return AudioMatchProfile(
-                sampleRate: validRate ? sampleRate : 0,
-                channelCount: validChannels ? channels : 0,
-                frameCount: 0,
-                clipClass: .silent
-            )
-        }
-
-        let frameCount = samples.count / channels
-        guard frameCount > 0, let baseAddress = samples.baseAddress else {
-            return AudioMatchProfile(
-                sampleRate: sampleRate,
-                channelCount: channels,
-                frameCount: 0,
-                clipClass: .silent
-            )
-        }
-
-        let weights = resolveWeights(channelWeights, channelCount: channels)
-
-        var loudnessMeter = AudioLoudnessMeter(rate: sampleRate, channels: channels, channelWeights: weights)
-        loudnessMeter.append(baseAddress, frames: frameCount, channels: channels)
-
-        var truePeakDetector = TruePeakDetector(channels: channels)
-        var channelAnalyzers = (0..<channels).map { index in
-            ChannelAnalyzer(sampleRate: sampleRate, weight: weights[index])
-        }
-
-        let microFrames = max(1, Int((sampleRate * Self.microFrameSeconds).rounded()))
-        let halfWindowFrames = max(1, Int((sampleRate * Self.shortWindowHopSeconds).rounded()))
-
-        var microTotalPower: [Double] = []
-        var microVoicePower: [Double] = []
-        var microKPower: [Double] = []
-        microTotalPower.reserveCapacity(frameCount / microFrames + 1)
-        microVoicePower.reserveCapacity(frameCount / microFrames + 1)
-        microKPower.reserveCapacity(frameCount / microFrames + 1)
-
-        var halfWindowKPower: [Double] = []
-        halfWindowKPower.reserveCapacity(frameCount / halfWindowFrames + 1)
-
-        var microTotalAccum = 0.0
-        var microVoiceAccum = 0.0
-        var microKAccum = 0.0
-        var microCount = 0
-
-        var halfWindowKAccum = 0.0
-        var halfWindowCount = 0
-
-        var totalEnergy = 0.0
-        var rumbleEnergy = 0.0
-        var totalKWeightedEnergy = 0.0
-        var bandEnergy0 = 0.0
-        var bandEnergy1 = 0.0
-        var bandEnergy2 = 0.0
-        var bandEnergy3 = 0.0
-        var bandEnergy4 = 0.0
-
-        var peakFrame = [Double](repeating: 0, count: channels)
-        var maxTruePeak = 0.0
-
-        for frame in 0..<frameCount {
-            let offset = frame * channels
-            var frameTotal = 0.0
-            var frameVoice = 0.0
-            var frameK = 0.0
-
-            for channel in 0..<channels {
-                let raw = Double(baseAddress[offset + channel])
-                let sample = raw.isFinite ? raw : 0.0
-                peakFrame[channel] = sample
-
-                let contribution = channelAnalyzers[channel].process(sample)
-                frameTotal += contribution.total
-                frameVoice += contribution.voice
-                frameK += contribution.kWeighted
-                rumbleEnergy += contribution.rumble
-                bandEnergy0 += contribution.bass
-                bandEnergy1 += contribution.lowMid
-                bandEnergy2 += contribution.mid
-                bandEnergy3 += contribution.highMid
-                bandEnergy4 += contribution.treble
-            }
-
-            maxTruePeak = max(maxTruePeak, truePeakDetector.push(peakFrame, count: channels, measure: true))
-
-            totalEnergy += frameTotal
-            totalKWeightedEnergy += frameK
-
-            microTotalAccum += frameTotal
-            microVoiceAccum += frameVoice
-            microKAccum += frameK
-            microCount += 1
-            if microCount == microFrames {
-                let inv = 1.0 / Double(microFrames)
-                microTotalPower.append(microTotalAccum * inv)
-                microVoicePower.append(microVoiceAccum * inv)
-                microKPower.append(microKAccum * inv)
-                microTotalAccum = 0
-                microVoiceAccum = 0
-                microKAccum = 0
-                microCount = 0
-            }
-
-            halfWindowKAccum += frameK
-            halfWindowCount += 1
-            if halfWindowCount == halfWindowFrames {
-                halfWindowKPower.append(halfWindowKAccum / Double(halfWindowFrames))
-                halfWindowKAccum = 0
-                halfWindowCount = 0
-            }
-        }
-
-        // Flush the BS.1770 Annex 2 interpolator so peaks near the final sample are measured.
-        for channel in 0..<channels { peakFrame[channel] = 0 }
-        for _ in 0..<TruePeakDetector.taps {
-            maxTruePeak = max(maxTruePeak, truePeakDetector.push(peakFrame, count: channels, measure: true))
-        }
-        let truePeakDBTP: Double? = maxTruePeak > 0 ? 20.0 * log10(maxTruePeak) : nil
-
-        guard let integratedLUFS = loudnessMeter.integratedLUFS else {
-            return AudioMatchProfile(
-                sampleRate: sampleRate,
-                channelCount: channels,
-                frameCount: frameCount,
-                clipClass: .silent,
-                integratedLUFS: nil,
-                speechLUFS: nil,
-                noiseFloorLUFS: nil,
-                speechFraction: 0,
-                rumbleRatio: 0,
-                bandLevelsDB: nil,
-                truePeakDBTP: truePeakDBTP
-            )
-        }
-
-        let noiseFloorLUFS = computeNoiseFloorLUFS(
-            halfWindowKPower: halfWindowKPower,
-            totalKWeightedEnergy: totalKWeightedEnergy,
-            frameCount: frameCount
-        )
-
-        let speechAnalysis = analyzeSpeechActivity(
-            microTotalPower: microTotalPower,
-            microVoicePower: microVoicePower,
-            microKPower: microKPower,
-            envelopeRateHz: sampleRate / Double(microFrames)
-        )
-
-        let clipClass: ClipClass = (speechAnalysis.fraction >= Self.speechClassificationThreshold && speechAnalysis.lufs != nil)
-            ? .speech
-            : .ambience
-
-        let rumbleRatio = totalEnergy > 0 ? clampUnit(rumbleEnergy / totalEnergy) : 0.0
-
-        let invFrames = 1.0 / Double(frameCount)
-        let bandLevelsDB = AudioMatchBandValues(
-            bass: bandPowerToDBFS(bandEnergy0 * invFrames),
-            lowMid: bandPowerToDBFS(bandEnergy1 * invFrames),
-            mid: bandPowerToDBFS(bandEnergy2 * invFrames),
-            highMid: bandPowerToDBFS(bandEnergy3 * invFrames),
-            treble: bandPowerToDBFS(bandEnergy4 * invFrames)
-        )
-
-        return AudioMatchProfile(
-            sampleRate: sampleRate,
-            channelCount: channels,
-            frameCount: frameCount,
-            clipClass: clipClass,
-            integratedLUFS: integratedLUFS,
-            speechLUFS: speechAnalysis.lufs,
-            noiseFloorLUFS: noiseFloorLUFS,
-            speechFraction: speechAnalysis.fraction,
-            rumbleRatio: rumbleRatio,
-            bandLevelsDB: bandLevelsDB,
-            truePeakDBTP: truePeakDBTP
-        )
+        var accumulator = Accumulator(sampleRate: sampleRate, channels: channels, channelWeights: channelWeights)
+        accumulator.append(interleaved: samples)
+        return accumulator.finish()
     }
 
     // MARK: - Private DSP helpers
@@ -498,6 +660,25 @@ public struct AudioMatchProfile: Codable, Equatable, Sendable {
                 highMid: weight * b3 * b3,
                 treble: weight * b4 * b4
             )
+        }
+
+        mutating func reset() {
+            kShelf.reset()
+            kHighPass.reset()
+            rumbleLP1.reset()
+            rumbleLP2.reset()
+            voiceHP1.reset()
+            voiceHP2.reset()
+            voiceLP1.reset()
+            voiceLP2.reset()
+            bassLP.reset()
+            lowMidHP.reset()
+            lowMidLP.reset()
+            midHP.reset()
+            midLP.reset()
+            highMidHP.reset()
+            highMidLP.reset()
+            trebleHP.reset()
         }
     }
 
