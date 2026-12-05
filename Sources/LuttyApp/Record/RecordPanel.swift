@@ -84,6 +84,37 @@ struct RecordPanel: View {
             ForEach(record.plan?.warnings ?? [], id: \.self) { text in
                 warning(text, symbol: "info.circle", color: LuttyTheme.secondary)
             }
+            if record.phase == .idle, !record.unfinishedTakes.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    warning(
+                        record.unfinishedTakes.count == 1
+                            ? "An unfinished take was found in your sessions folder."
+                            : "\(record.unfinishedTakes.count) unfinished takes were found in your sessions folder.",
+                        symbol: "arrow.clockwise.circle", color: .yellow)
+                    ForEach(record.unfinishedTakes) { take in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(take.name) · Take \(take.takeNumber)")
+                                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                                    .lineLimit(1).truncationMode(.middle)
+                                Text(take.sessionFolderName)
+                                    .font(LuttyTheme.secondaryFont)
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 0)
+                            Button(record.recoveringTakePath == take.takeDirectory.path ? "Recovering…" : "Recover") {
+                                record.recoverUnfinishedTake(take)
+                            }
+                            .controlSize(.small)
+                            .disabled(record.recoveringTakePath != nil)
+                        }
+                    }
+                }
+            }
+            if let notice = record.recoveryNotice, record.phase == .idle {
+                warning(notice, symbol: "checkmark.circle", color: LuttyTheme.secondary)
+            }
             if record.phase == .idle {
                 note("Turn on a Focus, such as Do Not Disturb, so notifications don’t appear in the screen "
                      + "recording.")
@@ -147,6 +178,9 @@ struct RecordPanel: View {
                 if let error = record.monitorError { warning(error, symbol: "mic.slash", color: .yellow) }
             }
             LuttyFormRow("Screen", field: true) { screenMenu }
+            if let error = record.pickerScreenError {
+                warning(error, symbol: "display.trianglebadge.exclamationmark", color: .yellow)
+            }
             Toggle("System audio", isOn: $record.systemAudio)
                 .disabled(record.screen == .none || record.phase != .idle)
                 .optionTooltip("System Audio", detail: "Record the sound your Mac plays into screen.mov. Lutty’s own "
@@ -170,6 +204,16 @@ struct RecordPanel: View {
     private var screenMenu: some View {
         Menu {
             screenItem(.none, "None")
+            Button {
+                record.presentScreenPicker()
+            } label: {
+                if record.screen == .picker {
+                    Label("Choose Screen…", systemImage: "checkmark")
+                } else {
+                    Text("Choose Screen…")
+                }
+            }
+            Divider()
             if let targets = record.screenTargets {
                 if !targets.displays.isEmpty {
                     Section("Displays") {
@@ -193,7 +237,7 @@ struct RecordPanel: View {
                     }
                 }
             } else if record.permission(.screen) != .authorized {
-                Button("Allow Screen Recording…") { record.requestPermission(.screen) }
+                Button("Allow Persistent List…") { record.requestPermission(.screen) }
             }
             Divider()
             Button("Refresh List", action: record.refreshScreenTargets)
@@ -234,6 +278,7 @@ struct RecordPanel: View {
         let targets = record.screenTargets
         switch record.screen {
         case .none: return "None"
+        case .picker: return record.pickerScreenFilter?.displayName ?? "Selected Screen"
         case .display(let id): return targets?.display(withID: id)?.name ?? "Display \(id)"
         case .window(let id): return targets?.window(withID: id)?.displayName ?? "Window \(id)"
         case .application(let bundle):
@@ -399,6 +444,8 @@ struct RecordPanel: View {
                 note("After allowing Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, "
                      + "quit and reopen Lutty.")
             }
+            note("“Choose Screen…” in Sources shares a display, window or app for the session without persistent "
+                 + "Screen Recording access. Allow Screen above only for the persistent Displays, Windows and Apps list.")
             note("Nothing you record leaves your Mac. The system’s camera, microphone and screen indicators stay on "
                  + "while Lutty uses them.")
         }

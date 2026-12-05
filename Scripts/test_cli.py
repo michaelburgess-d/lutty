@@ -2854,6 +2854,102 @@ def record_cli(cli, root):
     (bad_dir / "session.json").write_text("{not valid json")
     cli.call("record", "session", "show", bad_dir, expected=("E_INVALID", 1), without_workspace=True)
 
+    # 6. record session recover repairs a SIGKILL-unfinalized WAV in an in-progress take and updates session.json
+    recover_dir = root / "Recoverable 2026-12-05" / "Take 1"
+    recover_dir.mkdir(parents=True)
+    expected_frames = 4800
+    pcm_payload = struct.pack(f"<{expected_frames}f", *([0.125] * expected_frames))
+    # Build a 44-byte Float32 PCM WAV with zeroed RIFF and data chunk sizes plus 3 trailing partial-frame bytes.
+    unfinalized_wav = (
+        b"RIFF" + struct.pack("<I", 0) + b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 3, 1, 48000, 192000, 4, 32)
+        + b"data" + struct.pack("<I", 0)
+        + pcm_payload
+        + b"\xAB\xCD\xEF"
+    )
+    recover_wav = recover_dir / "voice.wav"
+    recover_wav.write_bytes(unfinalized_wav)
+    in_progress_manifest = {
+        "version": 2,
+        "id": str(uuid4()),
+        "name": "Recoverable",
+        "takeNumber": 1,
+        "createdAt": "2026-12-05T08:00:00Z",
+        "status": "in-progress",
+        "layoutID": "presenter",
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+        },
+        "streams": {
+            "microphone": {
+                "kind": "microphone",
+                "status": "recording",
+                "writerOutcome": "unfinalized",
+                "fileName": "voice.wav",
+                "container": "wav",
+                "isFragmented": False,
+                "timing": {
+                    "firstSampleNanoseconds": 1020000000,
+                    "startOffsetNanoseconds": 20000000,
+                    "isVariableFrameRate": False,
+                },
+                "audio": {
+                    "content": "microphone",
+                    "codec": "pcm",
+                    "sampleRate": 48000,
+                    "channels": 1,
+                },
+                "sourceDevice": {
+                    "deviceID": "mic-1",
+                    "displayName": "Test Mic",
+                },
+            }
+        },
+    }
+    (recover_dir / "session.json").write_text(json.dumps(in_progress_manifest))
+
+    recovered = cli.call("record", "session", "recover", recover_dir, without_workspace=True)
+    assert recovered["validation"]["valid"] is True, recovered
+    assert recovered["validation"]["status"] == "partially-recovered", recovered
+    assert recovered["manifest"]["status"] == "partially-recovered", recovered
+    assert recovered["validation"]["allDeclaredFilesReadable"] is True, recovered
+    assert len(recovered["validation"]["streams"]) == 1, recovered
+    mic_stream = recovered["validation"]["streams"][0]
+    assert mic_stream["kind"] == "microphone", mic_stream
+    assert mic_stream["status"] == "partially-recovered", mic_stream
+    assert mic_stream["codecPlayability"] == "playable", mic_stream
+    assert mic_stream["byteCount"] == 44 + len(pcm_payload), mic_stream
+    # Verify WAV header sizes were actually repaired and trailing partial bytes truncated.
+    repaired_bytes = recover_wav.read_bytes()
+    assert len(repaired_bytes) == 44 + len(pcm_payload), len(repaired_bytes)
+    assert struct.unpack("<I", repaired_bytes[4:8])[0] == 36 + len(pcm_payload)
+    assert struct.unpack("<I", repaired_bytes[40:44])[0] == len(pcm_payload)
+    # Persisted session.json reflects recovered state and re-running recover is rejected.
+    shown_recovered = cli.call("record", "session", "show", recover_dir, without_workspace=True)
+    assert shown_recovered["manifest"]["status"] == "partially-recovered", shown_recovered
+    cli.call("record", "session", "recover", recover_dir, expected=("E_RECORD", 1), without_workspace=True)
+    cli.call("record", "session", "recover", root / "does-not-exist", expected=("E_IO", 1), without_workspace=True)
+
+    # 7. Unmounted /Volumes/<name> target warns in record plan and fails cleanly in record run
+    missing_volume_folder = "/Volumes/NonexistentLUTTYHardeningVolume/Takes"
+    unmounted_plan = cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--folder", missing_volume_folder,
+        "--name", "External Drive Check",
+        without_workspace=True,
+    )
+    assert any("not mounted" in warning.lower() for warning in unmounted_plan["warnings"]), unmounted_plan["warnings"]
+    cli.call(
+        "record", "run",
+        "--camera", "cam-test",
+        "--folder", missing_volume_folder,
+        "--duration", "0.2",
+        expected=("E_IO", 1),
+        without_workspace=True,
+    )
+
 
 def cull(cli, root):
     import zlib

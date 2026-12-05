@@ -898,8 +898,8 @@ struct RecordAVCaptureAdapterTests {
         // Emit microphone buffers:
         // - Buffer 0: 4800 frames (100 ms) at source 5.000 s (host 100.050 s)
         // - Buffer 1: 4800 frames (100 ms) at source 5.100 s (host 100.150 s) - normal contiguous
-        // - Buffer 2: 4800 frames (100 ms) at source 5.450 s (host 100.500 s) - 250 ms dropout gap -> silence-filled!
-        // - Buffers 3..7: 5 buffers of 4800 frames drifting +25 ms per buffer (crossing 1-buffer threshold at buffer 7 -> drift silence-filled!)
+        // - Buffer 2: 4800 frames (100 ms) at source 5.450 s (host 100.500 s) - 250 ms true dropout gap -> silence-filled with smooth edge ramp!
+        // - Buffer 3: 4800 frames (100 ms) at source 5.550 s (host 100.600 s) - normal contiguous post-gap
         factory.micBackend.emit(.audioBuffer(
             buffer: try makeFloatToneBuffer(frameCount: 4800, startSampleIndex: 0, amplitude: 0.4),
             presentationTime: CMTime(value: 5_000, timescale: 1000),
@@ -915,20 +915,13 @@ struct RecordAVCaptureAdapterTests {
             presentationTime: CMTime(value: 5_450, timescale: 1000),
             clockMapper: micMapper
         ))
-        let driftOffsetsMs: [Int64] = [575, 700, 825, 950, 1075]
-        for (idx, offsetMs) in driftOffsetsMs.enumerated() {
-            factory.micBackend.emit(.audioBuffer(
-                buffer: try makeFloatToneBuffer(
-                    frameCount: 4800,
-                    startSampleIndex: (idx + 3) * 4800,
-                    amplitude: 0.4
-                ),
-                presentationTime: CMTime(value: 5_000 + offsetMs, timescale: 1000),
-                clockMapper: micMapper
-            ))
-        }
+        factory.micBackend.emit(.audioBuffer(
+            buffer: try makeFloatToneBuffer(frameCount: 4800, startSampleIndex: 14_400, amplitude: 0.4),
+            presentationTime: CMTime(value: 5_550, timescale: 1000),
+            clockMapper: micMapper
+        ))
 
-        hostClock.set(CMTime(value: 101_300, timescale: 1000))
+        hostClock.set(CMTime(value: 100_800, timescale: 1000))
         let finished = try await controller.stop()
 
         #expect(finished.status == .completed)
@@ -945,27 +938,34 @@ struct RecordAVCaptureAdapterTests {
         #expect(verified[.camera]?.isVerifiedPlayable == true)
         #expect(verified[.microphone]?.isVerifiedPlayable == true)
 
-        // Independent WAV verification: silence was filled for the 250 ms gap (12_000 frames)
-        // AND the +125 ms cumulative drift (6_000 frames), totaling 1175 ms = 56_400 frames.
+        // Independent WAV verification: exact silence fill for the 250 ms true drop (12_000 frames)
+        // plus smooth 2 ms (~96 sample) leading fade-in ramp on the post-gap buffer, totaling 650 ms = 31_200 frames.
         let wavFile = try AVAudioFile(forReading: takeDir.appendingPathComponent("voice.wav"))
-        #expect(wavFile.length == 56_400)
+        #expect(wavFile.length == 31_200)
         let readBuf = try #require(
             AVAudioPCMBuffer(pcmFormat: wavFile.processingFormat, frameCapacity: AVAudioFrameCount(wavFile.length))
         )
         try wavFile.read(into: readBuf)
         let wavSamples = try #require(readBuf.floatChannelData?[0])
-        // Frames 9600..<21600 correspond to the 250 ms silence gap.
+        // Frames 9600..<21600 correspond to the 250 ms true-drop silence gap (exact 0.0 interior).
         var maxGapMagnitude: Float = 0
         for i in 9600..<21_600 {
             maxGapMagnitude = max(maxGapMagnitude, abs(wavSamples[i]))
         }
         #expect(maxGapMagnitude == 0)
-        // Frames 45600..<51600 correspond to the 125 ms cumulative drift silence fill.
-        var maxDriftSilenceMagnitude: Float = 0
-        for i in 45_600..<51_600 {
-            maxDriftSilenceMagnitude = max(maxDriftSilenceMagnitude, abs(wavSamples[i]))
+        // Leading sample of post-gap buffer is smoothly ramped from 0.0 (no hard zero-step click),
+        // while post-ramp samples reach full tone amplitude (~0.4).
+        #expect(abs(wavSamples[21_600]) == 0)
+        var earlyRampPeak: Float = 0
+        for i in 21_600..<21_612 {
+            earlyRampPeak = max(earlyRampPeak, abs(wavSamples[i]))
         }
-        #expect(maxDriftSilenceMagnitude == 0)
+        var postRampPeak: Float = 0
+        for i in (21_600 + 96)..<26_400 {
+            postRampPeak = max(postRampPeak, abs(wavSamples[i]))
+        }
+        #expect(earlyRampPeak < 0.05)
+        #expect(postRampPeak > 0.35)
 
         // Excessive audio gap (> maxAudioGapDuration) faults ONLY microphone while camera survives!
         let gapFactory = SyntheticBackendFactory()
@@ -1659,5 +1659,816 @@ struct RecordAVCaptureAdapterTests {
         }
         #expect(monitorCleanedUp)
         #expect(deinitMonitorMic.stopCount == 1)
+    }
+
+    // MARK: - 7. Shared Audio Buffer Extractor (>2ch Layouts & Retained BlockBuffer Safety)
+
+    @Test func audioBufferExtractorHandlesFourChannelExplicitAndDiscreteFallbackLayouts() throws {
+        let frameCount = 8
+        let channels = 4
+
+        func makeFourChannelSampleBuffer(
+            interleaved: Bool,
+            channelLayoutTag: AudioChannelLayoutTag?
+        ) throws -> (CMSampleBuffer, [[Float]]) {
+            var perChannel: [[Float]] = Array(repeating: Array(repeating: 0, count: frameCount), count: channels)
+            for ch in 0..<channels {
+                for frame in 0..<frameCount {
+                    perChannel[ch][frame] = Float(ch + 1) * 0.1 + Float(frame) * 0.01
+                }
+            }
+
+            let formatFlags: AudioFormatFlags = interleaved
+                ? (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked)
+                : (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved)
+            let bytesPerFrame = UInt32(MemoryLayout<Float>.size * (interleaved ? channels : 1))
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: 48_000,
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: formatFlags,
+                mBytesPerPacket: bytesPerFrame,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: bytesPerFrame,
+                mChannelsPerFrame: UInt32(channels),
+                mBitsPerChannel: 32,
+                mReserved: 0
+            )
+
+            var formatDescription: CMAudioFormatDescription?
+            let fmtStatus: OSStatus
+            if let tag = channelLayoutTag {
+                var layout = AudioChannelLayout()
+                layout.mChannelLayoutTag = tag
+                layout.mChannelBitmap = AudioChannelBitmap(rawValue: 0)
+                layout.mNumberChannelDescriptions = 0
+                fmtStatus = CMAudioFormatDescriptionCreate(
+                    allocator: kCFAllocatorDefault,
+                    asbd: &asbd,
+                    layoutSize: MemoryLayout<AudioChannelLayout>.size,
+                    layout: &layout,
+                    magicCookieSize: 0,
+                    magicCookie: nil,
+                    extensions: nil,
+                    formatDescriptionOut: &formatDescription
+                )
+            } else {
+                fmtStatus = CMAudioFormatDescriptionCreate(
+                    allocator: kCFAllocatorDefault,
+                    asbd: &asbd,
+                    layoutSize: 0,
+                    layout: nil,
+                    magicCookieSize: 0,
+                    magicCookie: nil,
+                    extensions: nil,
+                    formatDescriptionOut: &formatDescription
+                )
+            }
+            try #require(fmtStatus == noErr)
+            let desc = try #require(formatDescription)
+
+            var rawSamples: [Float] = []
+            rawSamples.reserveCapacity(frameCount * channels)
+            if interleaved {
+                for frame in 0..<frameCount {
+                    for ch in 0..<channels {
+                        rawSamples.append(perChannel[ch][frame])
+                    }
+                }
+            } else {
+                for ch in 0..<channels {
+                    rawSamples.append(contentsOf: perChannel[ch])
+                }
+            }
+
+            let byteCount = rawSamples.count * MemoryLayout<Float>.size
+            var blockBuffer: CMBlockBuffer?
+            let bbStatus = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: byteCount,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: byteCount,
+                flags: kCMBlockBufferAssureMemoryNowFlag,
+                blockBufferOut: &blockBuffer
+            )
+            try #require(bbStatus == kCMBlockBufferNoErr)
+            let block = try #require(blockBuffer)
+            let replaceStatus = rawSamples.withUnsafeBytes { bytes in
+                CMBlockBufferReplaceDataBytes(
+                    with: bytes.baseAddress!,
+                    blockBuffer: block,
+                    offsetIntoDestination: 0,
+                    dataLength: byteCount
+                )
+            }
+            try #require(replaceStatus == kCMBlockBufferNoErr)
+
+            var sampleBuffer: CMSampleBuffer?
+            let sbStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: block,
+                formatDescription: desc,
+                sampleCount: frameCount,
+                presentationTimeStamp: CMTime(value: 100, timescale: 1),
+                packetDescriptions: nil,
+                sampleBufferOut: &sampleBuffer
+            )
+            try #require(sbStatus == noErr)
+            return (try #require(sampleBuffer), perChannel)
+        }
+
+        // 7a. 4-channel interleaved with nil embedded layout -> discrete fallback (kAudioChannelLayoutTag_DiscreteInOrder | 4).
+        let (nilLayoutInterleavedSB, expectedInterleaved) = try makeFourChannelSampleBuffer(
+            interleaved: true,
+            channelLayoutTag: nil
+        )
+        let copiedNilInterleaved = try RecordAudioBufferExtractor.copyAudioPCMBuffer(
+            from: nilLayoutInterleavedSB,
+            stream: .microphone
+        )
+        #expect(copiedNilInterleaved.frameLength == AVAudioFrameCount(frameCount))
+        #expect(copiedNilInterleaved.format.channelCount == 4)
+        #expect(copiedNilInterleaved.format.isInterleaved == true)
+        #expect(copiedNilInterleaved.format.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | 4))
+        let interleavedPtr = try #require(
+            UnsafeMutableAudioBufferListPointer(copiedNilInterleaved.mutableAudioBufferList)[0].mData
+        ).assumingMemoryBound(to: Float.self)
+        for frame in 0..<frameCount {
+            for ch in 0..<channels {
+                #expect(abs(interleavedPtr[frame * channels + ch] - expectedInterleaved[ch][frame]) < 1e-6)
+            }
+        }
+
+        // 7b. 4-channel planar with nil embedded layout -> discrete fallback.
+        let (nilLayoutPlanarSB, expectedPlanar) = try makeFourChannelSampleBuffer(
+            interleaved: false,
+            channelLayoutTag: nil
+        )
+        let copiedNilPlanar = try AVFoundationMicrophoneCaptureBackend.copyAudioPCMBuffer(from: nilLayoutPlanarSB)
+        #expect(copiedNilPlanar.frameLength == AVAudioFrameCount(frameCount))
+        #expect(copiedNilPlanar.format.channelCount == 4)
+        #expect(copiedNilPlanar.format.isInterleaved == false)
+        #expect(copiedNilPlanar.format.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | 4))
+        let planarData = try #require(copiedNilPlanar.floatChannelData)
+        for ch in 0..<channels {
+            for frame in 0..<frameCount {
+                #expect(abs(planarData[ch][frame] - expectedPlanar[ch][frame]) < 1e-6)
+            }
+        }
+
+        // 7c. 4-channel interleaved with explicit embedded channel layout (Quadraphonic).
+        let (explicitLayoutSB, expectedExplicit) = try makeFourChannelSampleBuffer(
+            interleaved: true,
+            channelLayoutTag: kAudioChannelLayoutTag_Quadraphonic
+        )
+        let copiedExplicit = try RecordAudioBufferExtractor.copyAudioPCMBuffer(
+            from: explicitLayoutSB,
+            stream: .microphone
+        )
+        #expect(copiedExplicit.frameLength == AVAudioFrameCount(frameCount))
+        #expect(copiedExplicit.format.channelCount == 4)
+        #expect(copiedExplicit.format.channelLayout?.layoutTag == kAudioChannelLayoutTag_Quadraphonic)
+        let explicitPtr = try #require(
+            UnsafeMutableAudioBufferListPointer(copiedExplicit.mutableAudioBufferList)[0].mData
+        ).assumingMemoryBound(to: Float.self)
+        for frame in 0..<frameCount {
+            for ch in 0..<channels {
+                #expect(abs(explicitPtr[frame * channels + ch] - expectedExplicit[ch][frame]) < 1e-6)
+            }
+        }
+
+        // 7d. channelLayoutData helper & microphoneAudioSettings AVChannelLayoutKey wiring.
+        #expect(RecordAudioBufferExtractor.channelLayoutData(channelCount: 0) == nil)
+        #expect(RecordAudioBufferExtractor.channelLayoutData(channelCount: -1) == nil)
+        #expect(RecordAudioBufferExtractor.channelLayoutData(channelCount: 70_000) == nil)
+
+        for (ch, expectedTag) in [
+            (1, kAudioChannelLayoutTag_Mono),
+            (2, kAudioChannelLayoutTag_Stereo),
+            (4, kAudioChannelLayoutTag_DiscreteInOrder | 4),
+        ] {
+            let data = try #require(RecordAudioBufferExtractor.channelLayoutData(channelCount: ch))
+            #expect(data.count == MemoryLayout<AudioChannelLayout>.size)
+            let decodedTag = data.withUnsafeBytes { raw in
+                raw.load(as: AudioChannelLayout.self).mChannelLayoutTag
+            }
+            #expect(decodedTag == expectedTag)
+
+            let settings = AVFoundationCaptureHelpers.microphoneAudioSettings(sampleRate: 48_000, channels: ch)
+            let settingsLayoutData = try #require(settings[AVChannelLayoutKey] as? Data)
+            #expect(settingsLayoutData == data)
+        }
+    }
+
+    @Test func audioBufferExtractorCopiesNon16ByteAlignedAndMultiChunkBlockBufferSafely() throws {
+        let channels = 2
+        let firstChunkFrames = 5
+        let secondChunkFrames = 7
+        let totalFrames = firstChunkFrames + secondChunkFrames
+
+        var allSamples: [Float] = []
+        allSamples.reserveCapacity(totalFrames * channels)
+        for frame in 0..<totalFrames {
+            allSamples.append(Float(frame + 1) * 0.05)
+            allSamples.append(-Float(frame + 1) * 0.025)
+        }
+
+        let firstChunkSamples = Array(allSamples[0..<(firstChunkFrames * channels)])
+        let secondChunkSamples = Array(allSamples[(firstChunkFrames * channels)...])
+
+        func makeMisalignedChunkBlock(samples: [Float], leadingPadBytes: Int) throws -> CMBlockBuffer {
+            let dataBytes = samples.count * MemoryLayout<Float>.size
+            let totalBytes = leadingPadBytes + dataBytes
+            var block: CMBlockBuffer?
+            let status = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: totalBytes,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: leadingPadBytes,
+                dataLength: dataBytes,
+                flags: kCMBlockBufferAssureMemoryNowFlag,
+                blockBufferOut: &block
+            )
+            try #require(status == kCMBlockBufferNoErr)
+            let created = try #require(block)
+            let copyStatus = samples.withUnsafeBytes { raw in
+                CMBlockBufferReplaceDataBytes(
+                    with: raw.baseAddress!,
+                    blockBuffer: created,
+                    offsetIntoDestination: 0,
+                    dataLength: dataBytes
+                )
+            }
+            try #require(copyStatus == kCMBlockBufferNoErr)
+            return created
+        }
+
+        let chunk1 = try makeMisalignedChunkBlock(samples: firstChunkSamples, leadingPadBytes: 3)
+        let chunk2 = try makeMisalignedChunkBlock(samples: secondChunkSamples, leadingPadBytes: 5)
+
+        var compositeBlock: CMBlockBuffer?
+        let emptyStatus = CMBlockBufferCreateEmpty(
+            allocator: kCFAllocatorDefault,
+            capacity: 2,
+            flags: 0,
+            blockBufferOut: &compositeBlock
+        )
+        try #require(emptyStatus == kCMBlockBufferNoErr)
+        let composite = try #require(compositeBlock)
+
+        try #require(
+            CMBlockBufferAppendBufferReference(
+                composite,
+                targetBBuf: chunk1,
+                offsetToData: 0,
+                dataLength: firstChunkSamples.count * MemoryLayout<Float>.size,
+                flags: 0
+            ) == kCMBlockBufferNoErr
+        )
+        try #require(
+            CMBlockBufferAppendBufferReference(
+                composite,
+                targetBBuf: chunk2,
+                offsetToData: 0,
+                dataLength: secondChunkSamples.count * MemoryLayout<Float>.size,
+                flags: 0
+            ) == kCMBlockBufferNoErr
+        )
+
+        let totalByteCount = allSamples.count * MemoryLayout<Float>.size
+        // Confirm the composite CMBlockBuffer is non-contiguous so CoreMedia must allocate
+        // a brand-new retained CMBlockBuffer for Assure16ByteAlignment.
+        #expect(!CMBlockBufferIsRangeContiguous(composite, atOffset: 0, length: totalByteCount))
+
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(MemoryLayout<Float>.size * channels),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(MemoryLayout<Float>.size * channels),
+            mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var formatDescription: CMAudioFormatDescription?
+        try #require(
+            CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: 0,
+                layout: nil,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescription
+            ) == noErr
+        )
+        let desc = try #require(formatDescription)
+
+        var sampleBuffer: CMSampleBuffer?
+        try #require(
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: composite,
+                formatDescription: desc,
+                sampleCount: totalFrames,
+                presentationTimeStamp: CMTime(value: 200, timescale: 1),
+                packetDescriptions: nil,
+                sampleBufferOut: &sampleBuffer
+            ) == noErr
+        )
+        let sb = try #require(sampleBuffer)
+
+        let copied = try RecordAudioBufferExtractor.copyAudioPCMBuffer(from: sb, stream: .microphone)
+        #expect(copied.frameLength == AVAudioFrameCount(totalFrames))
+        #expect(copied.format.channelCount == 2)
+        let copiedPtr = try #require(
+            UnsafeMutableAudioBufferListPointer(copied.mutableAudioBufferList)[0].mData
+        ).assumingMemoryBound(to: Float.self)
+        for index in 0..<allSamples.count {
+            #expect(abs(copiedPtr[index] - allSamples[index]) < 1e-6)
+        }
+    }
+
+    // MARK: - 8. Live AVFoundation Drift Telemetry (Raw PTS + Preconverted Clock Mapper)
+
+    @Test func liveAVFoundationTimestampMappingPreservesRawPTSAndReportsNonZeroDriftPPM() async throws {
+        // 8a. Direct helper + RecordCaptureClockDriftTracker verification at +500 ppm.
+        let driftMapper = try RecordCaptureAffineClockMapper(
+            sourceAnchor: CMTime(value: 10, timescale: 1),
+            hostAnchor: CMTime(value: 500, timescale: 1),
+            driftPPM: 500
+        )
+
+        var tracker = RecordCaptureClockDriftTracker()
+        var lastObservation: RecordCaptureClockDriftObservation?
+        for step in 0...4 {
+            let rawPTS = CMTime(value: 10_000 + Int64(step * 500), timescale: 1000)
+            let timing = try #require(
+                AVFoundationCaptureHelpers.makeTimestampMapping(
+                    rawPTS: rawPTS,
+                    sourceClock: nil,
+                    clockMapper: driftMapper
+                )
+            )
+            #expect(timing.rawPresentationTime == rawPTS)
+            #expect(timing.hostTime != rawPTS)
+            let mappedHost = try timing.clockMapper.convertToHostTime(timing.rawPresentationTime)
+            #expect(mappedHost == timing.hostTime)
+            if let obs = try tracker.observe(sourceTime: timing.rawPresentationTime, hostTime: mappedHost) {
+                lastObservation = obs
+            }
+        }
+        let directObservation = try #require(lastObservation)
+        #expect(abs(directObservation.driftPPM - 500.0) < 0.01)
+        #expect(abs(directObservation.rateRatio - 1.0005) < 1e-8)
+
+        // 8b. End-to-end RecordAVCaptureController (delegating to RecordLiveCaptureCoordinator)
+        // receives delegate-style (presentationTime: rawPTS, clockMapper: RecordPreconvertedClockMapper)
+        // events and reports ~ +500 ppm drift for both camera and microphone (not 0.0 ppm).
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let factory = SyntheticBackendFactory()
+        let hostClock = StubHostClock(CMTime(value: 500, timescale: 1))
+        let controller = RecordAVCaptureController(
+            authorizer: StubAuthorizer(camera: .authorized, microphone: .authorized),
+            backendFactory: factory,
+            hostClock: hostClock
+        )
+        try await controller.start(
+            configuration: RecordAVCaptureConfiguration(
+                sessionDirectory: scratch.appendingPathComponent("LiveAVDrift", isDirectory: true),
+                name: "Live AV Drift",
+                clockKind: .syntheticMonotonic,
+                camera: RecordCaptureVideoConfig(width: Self.frameWidth, height: Self.frameHeight, nominalFrameRate: 30),
+                microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1)
+            )
+        )
+
+        for index in 0..<5 {
+            let camRawPTS = CMTime(value: 10_050 + Int64(index * 200), timescale: 1000)
+            let camTiming = try #require(
+                AVFoundationCaptureHelpers.makeTimestampMapping(
+                    rawPTS: camRawPTS,
+                    sourceClock: nil,
+                    clockMapper: driftMapper
+                )
+            )
+            factory.cameraBackend.emit(.videoFrame(
+                pixelBuffer: try makePixelBuffer(rgb: (UInt8(80 + index * 20), 140, 200)),
+                presentationTime: camTiming.rawPresentationTime,
+                duration: CMTime(value: 1, timescale: 30),
+                clockMapper: camTiming.clockMapper
+            ))
+
+            let micRawPTS = CMTime(value: 10_050 + Int64(index * 100), timescale: 1000)
+            let micTiming = try #require(
+                AVFoundationCaptureHelpers.makeTimestampMapping(
+                    rawPTS: micRawPTS,
+                    sourceClock: nil,
+                    clockMapper: driftMapper
+                )
+            )
+            factory.micBackend.emit(.audioBuffer(
+                buffer: try makeFloatToneBuffer(frameCount: 4800, startSampleIndex: index * 4800, amplitude: 0.3),
+                presentationTime: micTiming.rawPresentationTime,
+                clockMapper: micTiming.clockMapper
+            ))
+        }
+
+        hostClock.set(CMTime(value: 502, timescale: 1))
+        let session = try await controller.stop()
+        #expect(session.status == .completed)
+
+        let driftSnapshot = await controller.clockDriftSnapshot()
+        let cameraDrift = try #require(driftSnapshot.camera?.latestObservation)
+        let micDrift = try #require(driftSnapshot.microphone?.latestObservation)
+        #expect(abs(cameraDrift.driftPPM - 500.0) < 1.0)
+        #expect(abs(micDrift.driftPPM - 500.0) < 1.0)
+
+        // Persisted drift telemetry in session.json matches measured driftPPM & rateRatio.
+        let persistedCamPPM = try #require(session.streams.camera?.timing.clockDriftPPM)
+        let persistedCamRatio = try #require(session.streams.camera?.timing.clockRateRatio)
+        let persistedMicPPM = try #require(session.streams.microphone?.timing.clockDriftPPM)
+        let persistedMicRatio = try #require(session.streams.microphone?.timing.clockRateRatio)
+        #expect(abs(persistedCamPPM - 500.0) < 1.0)
+        #expect(abs(persistedCamRatio - 1.0005) < 1e-6)
+        #expect(abs(persistedMicPPM - 500.0) < 1.0)
+        #expect(abs(persistedMicRatio - 1.0005) < 1e-6)
+    }
+
+    @Test func realisticCrystalDriftSlowAndFastClocksInjectZeroDropoutsAndPersistDriftInSessionJSON() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // Test both slow source crystal (+500 ppm host-per-source, observedSpan > writtenDuration)
+        // and fast source crystal (-500 ppm host-per-source, observedSpan < writtenDuration).
+        for (label, driftPPM) in [("SlowCrystal", Int64(500)), ("FastCrystal", Int64(-500))] {
+            let factory = SyntheticBackendFactory()
+            let hostClock = StubHostClock(CMTime(value: 300, timescale: 1))
+            let controller = RecordAVCaptureController(
+                authorizer: StubAuthorizer(camera: .authorized, microphone: .authorized),
+                backendFactory: factory,
+                hostClock: hostClock
+            )
+            let sessionDir = scratch.appendingPathComponent(label, isDirectory: true)
+            try await controller.start(
+                configuration: RecordAVCaptureConfiguration(
+                    sessionDirectory: sessionDir,
+                    name: "Crystal \(label)",
+                    clockKind: .syntheticMonotonic,
+                    camera: RecordCaptureVideoConfig(width: Self.frameWidth, height: Self.frameHeight, nominalFrameRate: 30),
+                    microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1)
+                )
+            )
+            let takeDir = try #require(await controller.activeTakeDirectory())
+            let mapper = try RecordCaptureAffineClockMapper(
+                sourceAnchor: CMTime(value: 10, timescale: 1),
+                hostAnchor: CMTime(value: 300_050, timescale: 1000),
+                driftPPM: driftPPM
+            )
+
+            // Emit 6 camera frames and 30 contiguous 100 ms tone buffers (3.0 s of audio).
+            for i in 0..<6 {
+                factory.cameraBackend.emit(.videoFrame(
+                    pixelBuffer: try makePixelBuffer(rgb: (UInt8(50 + i * 30), 120, 180)),
+                    presentationTime: CMTime(value: 10_000 + Int64(i * 100), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30),
+                    clockMapper: mapper
+                ))
+            }
+            let bufferCount = 30
+            let framesPerBuffer = 4800
+            for idx in 0..<bufferCount {
+                factory.micBackend.emit(.audioBuffer(
+                    buffer: try makeFloatToneBuffer(
+                        frameCount: framesPerBuffer,
+                        startSampleIndex: idx * framesPerBuffer,
+                        frequencyHz: 440,
+                        amplitude: 0.4
+                    ),
+                    presentationTime: CMTime(value: 10_000 + Int64(idx * 100), timescale: 1000),
+                    clockMapper: mapper
+                ))
+            }
+
+            hostClock.set(CMTime(value: 305, timescale: 1))
+            let finished = try await controller.stop()
+            #expect(finished.status == .completed)
+
+            // Verify zero silence dropouts were injected (exact 30 * 4800 = 144_000 frames,
+            // and every 5 ms window across the entire file has continuous tone energy).
+            let wavFile = try AVAudioFile(forReading: takeDir.appendingPathComponent("voice.wav"))
+            #expect(wavFile.length == Int64(bufferCount * framesPerBuffer))
+            let chunkCapacity: AVAudioFrameCount = 4800
+            let readBuf = try #require(
+                AVAudioPCMBuffer(pcmFormat: wavFile.processingFormat, frameCapacity: chunkCapacity)
+            )
+            let windowSize = 240 // 5 ms at 48 kHz (>2 full cycles of 440 Hz)
+            var minWindowPeak: Float = .greatestFiniteMagnitude
+            var totalReadFrames: Int64 = 0
+            while wavFile.framePosition < wavFile.length {
+                try wavFile.read(into: readBuf, frameCount: chunkCapacity)
+                guard readBuf.frameLength > 0 else { break }
+                let samples = try #require(readBuf.floatChannelData?[0])
+                let count = Int(readBuf.frameLength)
+                totalReadFrames += Int64(count)
+                var offset = 0
+                while offset + windowSize <= count {
+                    var peak: Float = 0
+                    for j in offset..<(offset + windowSize) {
+                        peak = max(peak, abs(samples[j]))
+                    }
+                    minWindowPeak = min(minWindowPeak, peak)
+                    offset += windowSize
+                }
+            }
+            #expect(totalReadFrames == Int64(bufferCount * framesPerBuffer))
+            #expect(minWindowPeak > 0.2)
+
+            // Reload session.json from disk and verify exact persisted clockDriftPPM and clockRateRatio.
+            let reloaded = try RecordSession.load(fromTakeDirectory: takeDir)
+            let expectedPPM = Double(driftPPM)
+            let expectedRatio = 1.0 + expectedPPM / 1_000_000.0
+            let micPPM = try #require(reloaded.streams.microphone?.timing.clockDriftPPM)
+            let micRatio = try #require(reloaded.streams.microphone?.timing.clockRateRatio)
+            let camPPM = try #require(reloaded.streams.camera?.timing.clockDriftPPM)
+            let camRatio = try #require(reloaded.streams.camera?.timing.clockRateRatio)
+            #expect(abs(micPPM - expectedPPM) < 1.0)
+            #expect(abs(micRatio - expectedRatio) < 1e-6)
+            #expect(abs(camPPM - expectedPPM) < 1.0)
+            #expect(abs(camRatio - expectedRatio) < 1e-6)
+        }
+    }
+
+    // MARK: - 9. Camera Format Scoring, Rotation Normalization & Native 420v Settings
+
+    @Test func cameraFormatScorerPrefersNative420vSmoothFPSOverMJPEGAndPoisonedSD() throws {
+        // 1. UVC webcam formats: low-fps MJPEG listed BEFORE 30/60 fps native 420v.
+        let uvcCandidates: [RecordCameraFormatCandidate] = [
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCMVideoCodecType_JPEG_OpenDML,
+                minFrameRate: 5,
+                maxFrameRate: 15
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCMVideoCodecType_JPEG_OpenDML,
+                minFrameRate: 15,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_32BGRA,
+                minFrameRate: 15,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 5,
+                maxFrameRate: 15
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 15,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 30,
+                maxFrameRate: 60
+            ),
+        ]
+
+        // Target 1080p30 picks index 4 or 5 (both native 420v supporting 30 fps; index 5 has 60 fps headroom while supporting 30).
+        let idx30 = try #require(RecordCameraFormatScorer.selectBestMatchingFormat(
+            from: uvcCandidates,
+            targetWidth: 1920,
+            targetHeight: 1080,
+            targetFrameRate: 30
+        ))
+        #expect(uvcCandidates[idx30].mediaSubType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        #expect(uvcCandidates[idx30].maxFrameRate >= 30)
+
+        // Target 1080p60 picks index 5 (the only 60 fps format).
+        let idx60 = try #require(RecordCameraFormatScorer.selectBestMatchingFormat(
+            from: uvcCandidates,
+            targetWidth: 1920,
+            targetHeight: 1080,
+            targetFrameRate: 60
+        ))
+        #expect(idx60 == 5)
+
+        // 2. Native discovery ignores poisoned 480x360 / 640x480 and low-fps MJPEG in favor of 1080p30 420v.
+        let discoveryCandidates: [RecordCameraFormatCandidate] = [
+            RecordCameraFormatCandidate(
+                width: 480,
+                height: 360,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 1,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 640,
+                height: 480,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 1,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCMVideoCodecType_JPEG_OpenDML,
+                minFrameRate: 5,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1280,
+                height: 720,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 1,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 1,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 3840,
+                height: 2160,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 1,
+                maxFrameRate: 30
+            ),
+        ]
+        let nativeIdx = try #require(RecordCameraFormatScorer.selectBestNativeFormat(
+            from: discoveryCandidates,
+            preferredMaxLongEdge: 1920,
+            preferredFrameRate: 30
+        ))
+        #expect(nativeIdx == 4)
+        #expect(RecordCameraFormatScorer.selectBestNativeFormat(from: []) == nil)
+
+        // 3. Rotation angle normalization covers 0/90/180/270/-90/360/non-finite.
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: 0) == 0)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: 90) == 90)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: 180) == 180)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: 270) == 270)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: -90) == 270)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: -180) == 180)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: 360) == 0)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: 450) == 90)
+        #expect(AVFoundationCaptureHelpers.normalizedRotationDegrees(from: .nan) == 0)
+
+        // 4. cameraVideoSettings requests native YCbCr 420v (NOT 32BGRA) for both native-match and scaled configs.
+        let nativeSettings = AVFoundationCaptureHelpers.cameraVideoSettings(
+            configWidth: 1920,
+            configHeight: 1080,
+            activeFormatWidth: 1920,
+            activeFormatHeight: 1080
+        )
+        #expect(nativeSettings[kCVPixelBufferPixelFormatTypeKey as String] as? OSType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        #expect(nativeSettings[kCVPixelBufferWidthKey as String] == nil)
+
+        let scaledSettings = AVFoundationCaptureHelpers.cameraVideoSettings(
+            configWidth: 1280,
+            configHeight: 720,
+            activeFormatWidth: 1920,
+            activeFormatHeight: 1080
+        )
+        #expect(scaledSettings[kCVPixelBufferPixelFormatTypeKey as String] as? OSType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        #expect(scaledSettings[kCVPixelBufferWidthKey as String] as? Int == 1280)
+        #expect(scaledSettings[kCVPixelBufferHeightKey as String] as? Int == 720)
+    }
+
+    @Test func audioBufferExtractorPreserves12ByteTaggedChannelLayout() throws {
+        let headerSize = try #require(MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions))
+        #expect(headerSize == 12)
+
+        let cases: [(channels: UInt32, tag: AudioChannelLayoutTag)] = [
+            (4, kAudioChannelLayoutTag_Quadraphonic),
+            (6, kAudioChannelLayoutTag_MPEG_5_1_A),
+        ]
+
+        for testCase in cases {
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: 48_000,
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+                mBytesPerPacket: 4,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: 4,
+                mChannelsPerFrame: testCase.channels,
+                mBitsPerChannel: 32,
+                mReserved: 0
+            )
+
+            // Allocate an exact 12-byte CoreMedia tagged AudioChannelLayout (header only, 0 channel descriptions).
+            let rawLayout = UnsafeMutableRawPointer.allocate(
+                byteCount: headerSize,
+                alignment: MemoryLayout<AudioChannelLayout>.alignment
+            )
+            defer { rawLayout.deallocate() }
+            rawLayout.initializeMemory(as: UInt8.self, repeating: 0, count: headerSize)
+            rawLayout.storeBytes(of: testCase.tag, toByteOffset: 0, as: AudioChannelLayoutTag.self)
+            rawLayout.storeBytes(of: AudioChannelBitmap(rawValue: 0), toByteOffset: 4, as: AudioChannelBitmap.self)
+            rawLayout.storeBytes(of: UInt32(0), toByteOffset: 8, as: UInt32.self)
+            let layoutPointer = rawLayout.assumingMemoryBound(to: AudioChannelLayout.self)
+
+            var formatDescription: CMAudioFormatDescription?
+            let fmtStatus = CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                asbd: &asbd,
+                layoutSize: headerSize,
+                layout: layoutPointer,
+                magicCookieSize: 0,
+                magicCookie: nil,
+                extensions: nil,
+                formatDescriptionOut: &formatDescription
+            )
+            #expect(fmtStatus == noErr)
+            let audioFormatDesc = try #require(formatDescription)
+
+            var queriedSize = 0
+            let queriedPtr = CMAudioFormatDescriptionGetChannelLayout(audioFormatDesc, sizeOut: &queriedSize)
+            #expect(queriedPtr != nil)
+            #expect(queriedSize == headerSize)
+
+            let sourceLayout = try #require(AVAudioChannelLayout(layoutTag: testCase.tag))
+            let sourceFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 48_000,
+                interleaved: false,
+                channelLayout: sourceLayout
+            )
+            let frameCount: AVAudioFrameCount = 64
+            let sourceBuffer = try #require(AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: frameCount))
+            sourceBuffer.frameLength = frameCount
+            let srcChannels = try #require(sourceBuffer.floatChannelData)
+            for ch in 0..<Int(testCase.channels) {
+                let marker = Float(ch + 1) * 0.1
+                for i in 0..<Int(frameCount) {
+                    srcChannels[ch][i] = marker
+                }
+            }
+
+            var sampleBuffer: CMSampleBuffer?
+            let createStatus = CMAudioSampleBufferCreateWithPacketDescriptions(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: nil,
+                dataReady: false,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: audioFormatDesc,
+                sampleCount: Int(frameCount),
+                presentationTimeStamp: CMTime(value: 1, timescale: 1),
+                packetDescriptions: nil,
+                sampleBufferOut: &sampleBuffer
+            )
+            #expect(createStatus == noErr)
+            let cmSample = try #require(sampleBuffer)
+            let setDataStatus = CMSampleBufferSetDataBufferFromAudioBufferList(
+                cmSample,
+                blockBufferAllocator: kCFAllocatorDefault,
+                blockBufferMemoryAllocator: kCFAllocatorDefault,
+                flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+                bufferList: sourceBuffer.audioBufferList
+            )
+            #expect(setDataStatus == noErr)
+
+            let extracted = try RecordAudioBufferExtractor.copyAudioPCMBuffer(
+                from: cmSample,
+                stream: .microphone
+            )
+            #expect(extracted.frameLength == frameCount)
+            #expect(extracted.format.channelCount == testCase.channels)
+            #expect(extracted.format.channelLayout?.layoutTag == testCase.tag)
+            let discreteTag = kAudioChannelLayoutTag_DiscreteInOrder | testCase.channels
+            #expect(extracted.format.channelLayout?.layoutTag != discreteTag)
+            let extractedChannels = try #require(extracted.floatChannelData)
+            for ch in 0..<Int(testCase.channels) {
+                let expected = Float(ch + 1) * 0.1
+                #expect(abs(extractedChannels[ch][0] - expected) < 1e-5)
+            }
+        }
     }
 }

@@ -1,7 +1,10 @@
 import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreVideo
 import Foundation
 import Testing
+import VideoToolbox
 @testable import LuttyCore
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))
@@ -594,5 +597,217 @@ struct RecordPlanTests {
         #expect(micOnlyConfig.screen == nil)
         #expect(micOnlyConfig.microphone?.fileName == "voice.wav")
         #expect(micOnlyConfig.microphoneDeviceID == "mic-1")
+    }
+
+    @Test func diskSpaceHelperRejectsMissingExternalVolumeAndQueriesTempDir() throws {
+        let missingDrive = URL(fileURLWithPath: "/Volumes/NonexistentLUTTYDrive/Takes", isDirectory: true)
+        #expect(RecordDiskSpace.isVolumeMissing(for: missingDrive) == true)
+        #expect(RecordDiskSpace.availableBytes(near: missingDrive) == nil)
+
+        let tempDir = FileManager.default.temporaryDirectory
+        #expect(RecordDiskSpace.isVolumeMissing(for: tempDir) == false)
+        let bytes = try #require(RecordDiskSpace.availableBytes(near: tempDir))
+        #expect(bytes > 0)
+
+        let nonExistentChildInTemp = tempDir.appendingPathComponent("Nonexistent-\(UUID().uuidString)/Sub", isDirectory: true)
+        let childBytes = try #require(RecordDiskSpace.availableBytes(near: nonExistentChildInTemp))
+        #expect(childBytes > 0)
+    }
+
+    @Test func screenChoiceApplicationCodableAndDisplayIDForwarding() throws {
+        // Without displayID
+        let legacyJSON = Data(#"{"kind":"application","bundleIdentifier":"com.apple.Keynote"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(RecordScreenChoice.self, from: legacyJSON)
+        #expect(decodedLegacy == .application(bundleIdentifier: "com.apple.Keynote", displayID: nil))
+        #expect(decodedLegacy.captureTarget == .application(bundleIdentifier: "com.apple.Keynote", displayID: nil))
+
+        // With explicit secondary displayID
+        let withDisplay = RecordScreenChoice.application(bundleIdentifier: "com.apple.Safari", displayID: 42)
+        let encoded = try JSONEncoder().encode(withDisplay)
+        let decoded = try JSONDecoder().decode(RecordScreenChoice.self, from: encoded)
+        #expect(decoded == withDisplay)
+        #expect(decoded.captureTarget == .application(bundleIdentifier: "com.apple.Safari", displayID: CGDirectDisplayID(42)))
+    }
+
+    @Test func liveCaptureConfigurationWiresBitrateGOPFragmentsAndBackpressure() throws {
+        let settings = RecordPlanSettings(
+            cameraDeviceID: "cam-1",
+            screen: .display(id: 1),
+            cameraCodec: .h264,
+            screenCodec: .hevc,
+            screenFrameRate: 60,
+            sessionsFolder: baseFolder,
+            name: "Encoder Wiring"
+        )
+        let plan = try RecordPlanner.plan(
+            settings,
+            camera: connectedCamera,
+            screenPixelSize: RecordScreenPixelSize(width: 3840, height: 2160),
+            date: fixedDate,
+            timeZone: utc
+        )
+        let liveConfig = try plan.liveCaptureConfiguration(createdAt: fixedDate)
+
+        let cam = try #require(liveConfig.camera)
+        #expect(cam.averageBitRate == RecordPlanner.targetVideoBitRate(width: 1920, height: 1080, frameRate: 30, codec: .h264))
+        #expect(cam.averageBitRate == 9_331_200)
+        #expect(cam.maxKeyFrameIntervalSeconds == 2.0)
+        #expect(cam.fragmentInterval == CMTime(value: 6, timescale: 1))
+        #expect(cam.backpressurePolicy == .dropWhenNotReady)
+
+        let scr = try #require(liveConfig.screen)
+        #expect(scr.averageBitRate == RecordPlanner.targetVideoBitRate(width: 3840, height: 2160, frameRate: 60, codec: .hevc))
+        #expect(scr.averageBitRate == 49_766_400)
+        #expect(scr.maxKeyFrameIntervalSeconds == 2.0)
+        #expect(scr.fragmentInterval == CMTime(value: 6, timescale: 1))
+        #expect(scr.backpressurePolicy == .dropWhenNotReady)
+
+        // Wave 3A live buffer capacity, dropOldestVideoFramesWhenFull, and YCbCr screen selection.
+        #expect(liveConfig.videoBufferCapacity == RecordLiveCaptureConfiguration.liveVideoBufferCapacity)
+        #expect(liveConfig.videoBufferCapacity == 3)
+        #expect(liveConfig.audioBufferCapacity == 4096)
+        #expect(liveConfig.dropOldestVideoFramesWhenFull == true)
+        #expect(liveConfig.screenOptions?.preferYCbCrPixelFormat == true)
+
+        // ProRes screen selects BGRA (preferYCbCrPixelFormat == false) to preserve 4:2:2 chroma.
+        let proResScreenPlan = try RecordPlanner.plan(
+            RecordPlanSettings(
+                screen: .display(id: 1),
+                screenCodec: .proRes,
+                sessionsFolder: baseFolder,
+                name: "ProRes Screen"
+            ),
+            camera: nil,
+            screenPixelSize: RecordScreenPixelSize(width: 1920, height: 1080),
+            date: fixedDate,
+            timeZone: utc
+        )
+        let proResLiveConfig = try proResScreenPlan.liveCaptureConfiguration(createdAt: fixedDate)
+        #expect(proResLiveConfig.screenOptions?.preferYCbCrPixelFormat == false)
+
+        // ProRes omits target averageBitRate.
+        #expect(RecordPlanner.targetVideoBitRate(width: 1920, height: 1080, frameRate: 30, codec: .proRes) == nil)
+    }
+
+    @Test func resolvedVideoAndAudioSettingsCoverCodecs10BitNCLCAndChannelLayout() throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LuttyVideoSettings-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        func makeDummyWriter(_ name: String) throws -> AVAssetWriter {
+            try AVAssetWriter(outputURL: scratch.appendingPathComponent(name), fileType: .mov)
+        }
+
+        // 1. H.264 camera (.deviceNative without attachments -> Rec.709 NCLC fallback, HighAutoLevel, bitrate, 2s GOP decoupled from 6s fragment).
+        let h264Config = RecordCaptureVideoConfig(
+            width: 1920,
+            height: 1080,
+            codec: .h264,
+            nominalFrameRate: 30,
+            colorSpace: .deviceNative,
+            fragmentInterval: CMTime(value: 6, timescale: 1),
+            averageBitRate: 9_331_200,
+            maxKeyFrameIntervalSeconds: 2.0
+        )
+        let h264Settings = RecordCaptureWriter.resolvedVideoSettings(
+            for: h264Config,
+            writer: try makeDummyWriter("h264.mov"),
+            sourcePixelBuffer: nil
+        )
+        #expect(h264Settings[AVVideoCodecKey] as? AVVideoCodecType == .h264)
+        let h264Compression = try #require(h264Settings[AVVideoCompressionPropertiesKey] as? [String: Any])
+        #expect(h264Compression[AVVideoAverageBitRateKey] as? Int == 9_331_200)
+        #expect(h264Compression[AVVideoProfileLevelKey] as? String == AVVideoProfileLevelH264HighAutoLevel)
+        #expect(h264Compression[AVVideoMaxKeyFrameIntervalDurationKey] as? Double == 2.0)
+        let h264Color = try #require(h264Settings[AVVideoColorPropertiesKey] as? [String: String])
+        #expect(h264Color[AVVideoColorPrimariesKey] == AVVideoColorPrimaries_ITU_R_709_2)
+        #expect(h264Color[AVVideoTransferFunctionKey] == AVVideoTransferFunction_ITU_R_709_2)
+        #expect(h264Color[AVVideoYCbCrMatrixKey] == AVVideoYCbCrMatrix_ITU_R_709_2)
+
+        // 2. HEVC 8-bit screen (.sRGB -> IEC_sRGB on macOS 15+, ITU_R_709_2 on macOS 14).
+        let hevc8Config = RecordCaptureVideoConfig(
+            width: 1920,
+            height: 1080,
+            codec: .hevc,
+            nominalFrameRate: 60,
+            colorSpace: .sRGB,
+            fragmentInterval: CMTime(value: 6, timescale: 1),
+            averageBitRate: 12_441_600,
+            maxKeyFrameIntervalSeconds: 2.0
+        )
+        let hevc8Result = RecordCaptureWriter.resolvedVideoSettingsAndColorProperties(
+            for: hevc8Config,
+            writer: try makeDummyWriter("hevc8.mov"),
+            sourcePixelBuffer: nil
+        )
+        let hevc8Compression = try #require(hevc8Result.settings[AVVideoCompressionPropertiesKey] as? [String: Any])
+        #expect(hevc8Compression[AVVideoProfileLevelKey] as? String == (kVTProfileLevel_HEVC_Main_AutoLevel as String))
+        #expect(hevc8Compression[AVVideoAverageBitRateKey] as? Int == 12_441_600)
+        #expect(hevc8Compression[AVVideoMaxKeyFrameIntervalDurationKey] as? Double == 2.0)
+        #expect(hevc8Result.colorProperties.bitDepth == 8)
+        if #available(macOS 15.0, *) {
+            #expect(hevc8Result.colorProperties.transferFunction == AVVideoTransferFunction_IEC_sRGB)
+        } else {
+            #expect(hevc8Result.colorProperties.transferFunction == AVVideoTransferFunction_ITU_R_709_2)
+        }
+
+        // 3. HEVC 10-bit pixel buffer (x420) -> Main10 profile + bitDepth == 10 + explicit HLG/BT.2020 NCLC.
+        var tenBitPB: CVPixelBuffer?
+        let pbStatus = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            64,
+            36,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            nil,
+            &tenBitPB
+        )
+        try #require(pbStatus == kCVReturnSuccess)
+        let x420Buffer = try #require(tenBitPB)
+        CVBufferSetAttachment(x420Buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(x420Buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+        CVBufferSetAttachment(x420Buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+        let hevc10Config = RecordCaptureVideoConfig(
+            width: 64,
+            height: 36,
+            codec: .hevc,
+            nominalFrameRate: 30,
+            colorSpace: .deviceNative
+        )
+        let hevc10Result = RecordCaptureWriter.resolvedVideoSettingsAndColorProperties(
+            for: hevc10Config,
+            writer: try makeDummyWriter("hevc10.mov"),
+            sourcePixelBuffer: x420Buffer
+        )
+        let hevc10Compression = try #require(hevc10Result.settings[AVVideoCompressionPropertiesKey] as? [String: Any])
+        #expect(hevc10Compression[AVVideoProfileLevelKey] as? String == (kVTProfileLevel_HEVC_Main10_AutoLevel as String))
+        #expect(hevc10Result.colorProperties.bitDepth == 10)
+        #expect(hevc10Result.colorProperties.colorPrimaries == AVVideoColorPrimaries_ITU_R_2020)
+        #expect(hevc10Result.colorProperties.transferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
+        #expect(hevc10Result.colorProperties.yCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_2020)
+
+        // 4. ProRes omits AVVideoCompressionPropertiesKey but still sets explicit NCLC color properties.
+        let proResConfig = RecordCaptureVideoConfig(
+            width: 1920,
+            height: 1080,
+            codec: .proRes,
+            colorSpace: .deviceNative,
+            averageBitRate: 50_000_000
+        )
+        let proResSettings = RecordCaptureWriter.resolvedVideoSettings(
+            for: proResConfig,
+            writer: try makeDummyWriter("prores.mov"),
+            sourcePixelBuffer: nil
+        )
+        #expect(proResSettings[AVVideoCodecKey] as? AVVideoCodecType == .proRes422)
+        #expect(proResSettings[AVVideoCompressionPropertiesKey] == nil)
+        #expect(proResSettings[AVVideoColorPropertiesKey] != nil)
+
+        // 5. Embedded audio settings include explicit AVChannelLayoutKey.
+        let aacAudioSettings = RecordCaptureWriter.resolvedAudioSettings(
+            for: RecordCaptureEmbeddedAudioConfig(content: .systemAudio, codec: .aac, sampleRate: 48_000, channels: 2)
+        )
+        #expect(aacAudioSettings[AVChannelLayoutKey] as? Data == RecordAudioBufferExtractor.channelLayoutData(channelCount: 2))
     }
 }

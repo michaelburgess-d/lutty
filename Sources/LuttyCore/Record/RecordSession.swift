@@ -329,16 +329,32 @@ public struct RecordVideoMetadata: Codable, Equatable, Sendable {
     public let codec: RecordVideoCodec?
     public let colorSpace: RecordColorSpace?
     public let rotationDegrees: Int?
+    /// Explicit NCLC color primaries tag written to the container (for example `ITU_R_709_2`, `P3_D65`, `ITU_R_2020`).
+    public let colorPrimaries: String?
+    /// Explicit NCLC transfer function tag written to the container (for example `ITU_R_709_2`, `IEC_sRGB`, `ITU_R_2100_HLG`).
+    public let transferFunction: String?
+    /// Explicit NCLC YCbCr matrix tag written to the container (for example `ITU_R_709_2`, `ITU_R_2020`).
+    public let yCbCrMatrix: String?
+    /// Encoded video bit depth (for example `8` or `10`).
+    public let bitDepth: Int?
 
     public init(width: Int, height: Int, nominalFrameRate: Double? = nil,
                 codec: RecordVideoCodec? = nil, colorSpace: RecordColorSpace? = nil,
-                rotationDegrees: Int? = nil) {
+                rotationDegrees: Int? = nil,
+                colorPrimaries: String? = nil,
+                transferFunction: String? = nil,
+                yCbCrMatrix: String? = nil,
+                bitDepth: Int? = nil) {
         self.width = width
         self.height = height
         self.nominalFrameRate = nominalFrameRate
         self.codec = codec
         self.colorSpace = colorSpace
         self.rotationDegrees = rotationDegrees
+        self.colorPrimaries = colorPrimaries
+        self.transferFunction = transferFunction
+        self.yCbCrMatrix = yCbCrMatrix
+        self.bitDepth = bitDepth
     }
 }
 
@@ -407,25 +423,47 @@ public struct RecordStreamTiming: Codable, Equatable, Sendable {
     public let durationNanoseconds: Int64?
     /// Whether frames arrive at irregular intervals (for example change-driven screen capture).
     public let isVariableFrameRate: Bool
+    /// Measured source-to-host clock drift in parts per million, when observed.
+    public let clockDriftPPM: Double?
+    /// Measured source-to-host clock rate ratio (`hostDelta / sourceDelta`), when observed.
+    public let clockRateRatio: Double?
+    /// Number of video frames dropped due to encoder/disk backpressure, omitted when zero.
+    public let droppedVideoFrameCount: Int?
 
-    public static func missingFirstSample(isVariableFrameRate: Bool = false) -> Self {
+    public static func missingFirstSample(
+        isVariableFrameRate: Bool = false,
+        clockDriftPPM: Double? = nil,
+        clockRateRatio: Double? = nil,
+        droppedVideoFrameCount: Int? = nil
+    ) -> Self {
         Self(firstSampleNanoseconds: nil, lastSampleNanoseconds: nil, startOffsetNanoseconds: nil,
-             durationNanoseconds: nil, isVariableFrameRate: isVariableFrameRate)
+             durationNanoseconds: nil, isVariableFrameRate: isVariableFrameRate,
+             clockDriftPPM: clockDriftPPM, clockRateRatio: clockRateRatio,
+             droppedVideoFrameCount: droppedVideoFrameCount)
     }
 
     public init(firstSampleNanoseconds: Int64?, lastSampleNanoseconds: Int64? = nil,
                 startOffsetNanoseconds: Int64?, durationNanoseconds: Int64? = nil,
-                isVariableFrameRate: Bool = false) {
+                isVariableFrameRate: Bool = false,
+                clockDriftPPM: Double? = nil,
+                clockRateRatio: Double? = nil,
+                droppedVideoFrameCount: Int? = nil) {
         self.firstSampleNanoseconds = firstSampleNanoseconds
         self.lastSampleNanoseconds = lastSampleNanoseconds
         self.startOffsetNanoseconds = startOffsetNanoseconds
         self.durationNanoseconds = durationNanoseconds
         self.isVariableFrameRate = isVariableFrameRate
+        self.clockDriftPPM = clockDriftPPM
+        self.clockRateRatio = clockRateRatio
+        self.droppedVideoFrameCount = droppedVideoFrameCount
     }
 
     public init(firstSampleNanoseconds: Int64?, lastSampleNanoseconds: Int64? = nil,
                 relativeTo originNanoseconds: Int64, durationNanoseconds: Int64? = nil,
-                isVariableFrameRate: Bool = false) throws {
+                isVariableFrameRate: Bool = false,
+                clockDriftPPM: Double? = nil,
+                clockRateRatio: Double? = nil,
+                droppedVideoFrameCount: Int? = nil) throws {
         guard originNanoseconds >= 0 else {
             throw RecordSessionError.validationFailed("Monotonic clock origin must be non-negative.")
         }
@@ -444,13 +482,19 @@ public struct RecordStreamTiming: Codable, Equatable, Sendable {
         }
         self.durationNanoseconds = durationNanoseconds
         self.isVariableFrameRate = isVariableFrameRate
+        self.clockDriftPPM = clockDriftPPM
+        self.clockRateRatio = clockRateRatio
+        self.droppedVideoFrameCount = droppedVideoFrameCount
     }
 
     /// Normalizes mapped sample `CMTime` values via `RecordClock.normalizeHostTimestamp` and computes
     /// `startOffsetNanoseconds` with checked integer subtraction.
     public init(firstSampleTime: CMTime?, lastSampleTime: CMTime? = nil,
                 relativeTo originNanoseconds: Int64, duration: CMTime? = nil,
-                isVariableFrameRate: Bool = false) throws {
+                isVariableFrameRate: Bool = false,
+                clockDriftPPM: Double? = nil,
+                clockRateRatio: Double? = nil,
+                droppedVideoFrameCount: Int? = nil) throws {
         let first = try firstSampleTime.map(RecordClock.normalizeHostTimestamp)
         let last = try lastSampleTime.map(RecordClock.normalizeHostTimestamp)
         let normalizedDuration = try duration.map(RecordClock.normalizeHostTimestamp)
@@ -459,7 +503,10 @@ public struct RecordStreamTiming: Codable, Equatable, Sendable {
             lastSampleNanoseconds: last,
             relativeTo: originNanoseconds,
             durationNanoseconds: normalizedDuration,
-            isVariableFrameRate: isVariableFrameRate
+            isVariableFrameRate: isVariableFrameRate,
+            clockDriftPPM: clockDriftPPM,
+            clockRateRatio: clockRateRatio,
+            droppedVideoFrameCount: droppedVideoFrameCount
         )
     }
 }
@@ -478,13 +525,16 @@ public struct RecordStream: Codable, Equatable, Sendable {
     public let audio: RecordAudioMetadata?
     public let sourceDevice: RecordDeviceMetadata?
     public let interruption: RecordInterruption?
+    /// Interruption metadata for an embedded audio track that faulted while the parent video stream survived.
+    public let embeddedAudioInterruption: RecordInterruption?
 
     public init(kind: RecordStreamKind, status: RecordStreamStatus,
                 writerOutcome: RecordWriterOutcome, fileName: String? = nil,
                 container: RecordContainerFormat? = nil, isFragmented: Bool = false,
                 timing: RecordStreamTiming, video: RecordVideoMetadata? = nil,
                 audio: RecordAudioMetadata? = nil, sourceDevice: RecordDeviceMetadata? = nil,
-                interruption: RecordInterruption? = nil) {
+                interruption: RecordInterruption? = nil,
+                embeddedAudioInterruption: RecordInterruption? = nil) {
         self.kind = kind
         self.status = status
         self.writerOutcome = writerOutcome
@@ -496,6 +546,7 @@ public struct RecordStream: Codable, Equatable, Sendable {
         self.audio = audio
         self.sourceDevice = sourceDevice
         self.interruption = interruption
+        self.embeddedAudioInterruption = embeddedAudioInterruption
     }
 }
 
@@ -818,6 +869,8 @@ public struct RecordSession: Codable, Equatable, Sendable {
     public let attachments: [RecordSessionAttachment]
     /// Live cues logged on the shared monotonic host clock during recording.
     public let cues: [RecordCue]
+    /// Optional safe single-component local filename for a sidecar pointer telemetry log inside the take directory.
+    public let pointerLogFileName: String?
 
     public init(version: Int = RecordSession.currentVersion,
                 id: UUID = UUID(),
@@ -830,7 +883,8 @@ public struct RecordSession: Codable, Equatable, Sendable {
                 interruption: RecordInterruption? = nil,
                 layoutID: String? = nil,
                 attachments: [RecordSessionAttachment] = [],
-                cues: [RecordCue] = []) throws {
+                cues: [RecordCue] = [],
+                pointerLogFileName: String? = nil) throws {
         self.version = version
         self.id = id
         self.name = name
@@ -843,12 +897,13 @@ public struct RecordSession: Codable, Equatable, Sendable {
         self.layoutID = layoutID
         self.attachments = attachments
         self.cues = cues
+        self.pointerLogFileName = pointerLogFileName
         try validate()
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, id, name, takeNumber, createdAt, status, clock, streams, interruption
-        case layoutID, attachments, cues
+        case layoutID, attachments, cues, pointerLogFileName
     }
 
     public init(from decoder: Decoder) throws {
@@ -873,6 +928,7 @@ public struct RecordSession: Codable, Equatable, Sendable {
         layoutID = try container.decodeIfPresent(String.self, forKey: .layoutID)
         attachments = try container.decodeIfPresent([RecordSessionAttachment].self, forKey: .attachments) ?? []
         cues = try container.decodeIfPresent([RecordCue].self, forKey: .cues) ?? []
+        pointerLogFileName = try container.decodeIfPresent(String.self, forKey: .pointerLogFileName)
         try validate()
     }
 
@@ -897,6 +953,7 @@ public struct RecordSession: Codable, Equatable, Sendable {
         if version >= 2 || !cues.isEmpty {
             try container.encode(cues, forKey: .cues)
         }
+        try container.encodeIfPresent(pointerLogFileName, forKey: .pointerLogFileName)
     }
 
     // MARK: - Validation
@@ -968,6 +1025,10 @@ public struct RecordSession: Codable, Equatable, Sendable {
         }
 
         var localFileNames: Set<String> = []
+        if let pointerLogFileName {
+            let validatedPointerLog = try RecordSessionPath.validateLocalFileName(pointerLogFileName)
+            try reserveLocalFileName(validatedPointerLog, in: &localFileNames)
+        }
         let configuredSlots: [(RecordStreamKind, RecordStream?)] = [
             (.camera, streams.camera),
             (.microphone, streams.microphone),
@@ -992,7 +1053,10 @@ public struct RecordSession: Codable, Equatable, Sendable {
             break
         case .interrupted:
             let hasStreamFault = allStreams.contains { stream in
-                stream.status == .interrupted || stream.status == .missingFirstSample || stream.status == .failed
+                stream.status == .interrupted
+                    || stream.status == .missingFirstSample
+                    || stream.status == .failed
+                    || stream.embeddedAudioInterruption != nil
             }
             guard interruption != nil || hasStreamFault else {
                 throw RecordSessionError.validationFailed(
@@ -1120,8 +1184,38 @@ public struct RecordSession: Codable, Equatable, Sendable {
             }
         }
 
+        if let ppm = stream.timing.clockDriftPPM {
+            guard ppm.isFinite else {
+                throw RecordSessionError.validationFailed(
+                    "Stream '\(expectedKind.rawValue)' clockDriftPPM must be finite."
+                )
+            }
+        }
+        if let ratio = stream.timing.clockRateRatio {
+            guard ratio.isFinite, ratio > 0 else {
+                throw RecordSessionError.validationFailed(
+                    "Stream '\(expectedKind.rawValue)' clockRateRatio must be finite and positive."
+                )
+            }
+        }
+        if let dropped = stream.timing.droppedVideoFrameCount {
+            guard dropped >= 0 else {
+                throw RecordSessionError.validationFailed(
+                    "Stream '\(expectedKind.rawValue)' droppedVideoFrameCount must be non-negative."
+                )
+            }
+        }
+
         if let streamInterruption = stream.interruption {
             try validateInterruption(streamInterruption, context: "stream '\(expectedKind.rawValue)'")
+        }
+        if let embeddedAudioInterruption = stream.embeddedAudioInterruption {
+            guard expectedKind != .microphone else {
+                throw RecordSessionError.validationFailed(
+                    "Standalone microphone stream must not carry embeddedAudioInterruption."
+                )
+            }
+            try validateInterruption(embeddedAudioInterruption, context: "stream '\(expectedKind.rawValue)' embedded audio")
         }
 
         // Per-stream lifecycle invariants.
@@ -1204,9 +1298,11 @@ public struct RecordSession: Codable, Equatable, Sendable {
                 )
             }
         case .completed:
-            guard stream.status == .completed, stream.writerOutcome == .finalized else {
+            guard stream.status == .completed,
+                  stream.writerOutcome == .finalized,
+                  stream.embeddedAudioInterruption == nil else {
                 throw RecordSessionError.validationFailed(
-                    "Completed take cannot contain non-completed stream '\(expectedKind.rawValue)' (\(stream.status.rawValue))."
+                    "Completed take cannot contain non-completed stream '\(expectedKind.rawValue)' (\(stream.status.rawValue)) or embedded audio interruption."
                 )
             }
         case .interrupted:
@@ -1258,6 +1354,27 @@ public struct RecordSession: Codable, Equatable, Sendable {
                 guard [0, 90, 180, 270].contains(rotation) else {
                     throw RecordSessionError.validationFailed(
                         "Stream '\(expectedKind.rawValue)' rotationDegrees must be 0, 90, 180, or 270."
+                    )
+                }
+            }
+            for (label, value) in [
+                ("colorPrimaries", video.colorPrimaries),
+                ("transferFunction", video.transferFunction),
+                ("yCbCrMatrix", video.yCbCrMatrix),
+            ] {
+                if let value {
+                    guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !RecordSessionPath.containsControlCharacters(value) else {
+                        throw RecordSessionError.validationFailed(
+                            "Stream '\(expectedKind.rawValue)' \(label) must be non-empty without control characters."
+                        )
+                    }
+                }
+            }
+            if let bitDepth = video.bitDepth {
+                guard bitDepth > 0 else {
+                    throw RecordSessionError.validationFailed(
+                        "Stream '\(expectedKind.rawValue)' bitDepth must be positive."
                     )
                 }
             }
@@ -1715,6 +1832,18 @@ public final class RecordTakeOwner: @unchecked Sendable {
     /// Fails without modifying disk if any entry (regular file, symlink, dangling symlink, directory,
     /// or FIFO) already exists at `session.json`.
     public func publishInitial(_ session: RecordSession) throws {
+        try publishInitial(
+            session,
+            renameExclusive: RecordTakeStorage.defaultRenameExclusive,
+            linkEntry: RecordTakeStorage.defaultLinkEntry
+        )
+    }
+
+    internal func publishInitial(
+        _ session: RecordSession,
+        renameExclusive: (Int32, String, String) -> Int32,
+        linkEntry: (Int32, String, String) -> Int32
+    ) throws {
         try withOpenDirectory { dirFD in
             try validateOwnershipTakeNumber(for: session)
             let data = try session.encode()
@@ -1746,15 +1875,28 @@ public final class RecordTakeOwner: @unchecked Sendable {
             try RecordTakeStorage.publishExclusively(
                 tempName: staged.tempName,
                 to: RecordSession.manifestFileName,
+                data: data,
                 in: dirFD,
-                targetPath: manifestPath
+                directoryPath: directoryPath,
+                targetPath: manifestPath,
+                renameExclusive: renameExclusive,
+                linkEntry: linkEntry
             )
             published = true
             try RecordTakeStorage.syncDirectoryIfSupported(dirFD, path: directoryPath)
+            guard let postPublishStat = try RecordTakeStorage.inspectEntryNoFollow(
+                named: RecordSession.manifestFileName,
+                in: dirFD,
+                path: manifestPath
+            ), (postPublishStat.st_mode & S_IFMT) == S_IFREG else {
+                throw RecordSessionError.invalidTarget(
+                    "Published manifest at '\(manifestPath)' could not be verified after initial publication."
+                )
+            }
             trackedManifest = TrackedManifest(
                 sessionID: session.id,
                 takeNumber: session.takeNumber,
-                fileIdentity: staged.identity
+                fileIdentity: RecordTakeStorage.FileIdentity(postPublishStat)
             )
         }
     }
@@ -1863,10 +2005,19 @@ public final class RecordTakeOwner: @unchecked Sendable {
             }
             published = true
             try RecordTakeStorage.syncDirectoryIfSupported(dirFD, path: directoryPath)
+            guard let postRenameStat = try RecordTakeStorage.inspectEntryNoFollow(
+                named: RecordSession.manifestFileName,
+                in: dirFD,
+                path: manifestPath
+            ), (postRenameStat.st_mode & S_IFMT) == S_IFREG else {
+                throw RecordSessionError.invalidTarget(
+                    "Published manifest at '\(manifestPath)' could not be verified after checkpoint replacement."
+                )
+            }
             trackedManifest = TrackedManifest(
                 sessionID: session.id,
                 takeNumber: session.takeNumber,
-                fileIdentity: staged.identity
+                fileIdentity: RecordTakeStorage.FileIdentity(postRenameStat)
             )
         }
     }
@@ -1957,7 +2108,7 @@ public final class RecordTakeOwner: @unchecked Sendable {
 
 // MARK: - Anchored POSIX Take Storage Helpers
 
-private enum RecordTakeStorage {
+internal enum RecordTakeStorage {
     struct FileIdentity: Equatable, Sendable {
         let device: Int32
         let inode: UInt64
@@ -2253,13 +2404,60 @@ private enum RecordTakeStorage {
         return StagedFile(tempName: tempName, identity: FileIdentity(stagedStat))
     }
 
-    static func publishExclusively(tempName: String, to targetName: String,
-                                   in dirFD: Int32, targetPath: String) throws {
-        let renameCode: Int32 = tempName.withCString { cSource in
+    static func defaultRenameExclusive(_ dirFD: Int32, _ sourceName: String, _ targetName: String) -> Int32 {
+        sourceName.withCString { cSource in
             targetName.withCString { cTarget in
                 Darwin.renameatx_np(dirFD, cSource, dirFD, cTarget, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
             }
         }
+    }
+
+    static func defaultLinkEntry(_ dirFD: Int32, _ sourceName: String, _ targetName: String) -> Int32 {
+        sourceName.withCString { cSource in
+            targetName.withCString { cTarget in
+                Darwin.linkat(dirFD, cSource, dirFD, cTarget, 0) == 0 ? 0 : errno
+            }
+        }
+    }
+
+    static func writeAllBytes(_ data: Data, to fd: Int32, operation: String, path: String) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var written = 0
+            while written < rawBuffer.count {
+                let count = Darwin.write(fd, base.advanced(by: written), rawBuffer.count - written)
+                if count < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    throw RecordSessionError.ioFailed(
+                        operation: operation,
+                        path: path,
+                        code: code
+                    )
+                }
+                if count == 0 {
+                    throw RecordSessionError.ioFailed(
+                        operation: operation,
+                        path: path,
+                        code: EIO
+                    )
+                }
+                written += count
+            }
+        }
+    }
+
+    static func publishExclusively(
+        tempName: String,
+        to targetName: String,
+        data: Data,
+        in dirFD: Int32,
+        directoryPath: String,
+        targetPath: String,
+        renameExclusive: (Int32, String, String) -> Int32 = defaultRenameExclusive,
+        linkEntry: (Int32, String, String) -> Int32 = defaultLinkEntry
+    ) throws {
+        let renameCode = renameExclusive(dirFD, tempName, targetName)
         if renameCode == 0 {
             return
         }
@@ -2270,11 +2468,7 @@ private enum RecordTakeStorage {
         }
         if renameCode == ENOTSUP || renameCode == ENOSYS || renameCode == EINVAL {
             // Fallback for volumes without RENAME_EXCL: linkat is atomic and never overwrites an existing entry.
-            let linkCode: Int32 = tempName.withCString { cSource in
-                targetName.withCString { cTarget in
-                    Darwin.linkat(dirFD, cSource, dirFD, cTarget, 0) == 0 ? 0 : errno
-                }
-            }
+            let linkCode = linkEntry(dirFD, tempName, targetName)
             if linkCode == 0 {
                 _ = unlinkEntry(named: tempName, in: dirFD)
                 return
@@ -2283,6 +2477,51 @@ private enum RecordTakeStorage {
                 throw RecordSessionError.invalidTarget(
                     "Refusing initial publication because '\(targetPath)' already exists."
                 )
+            }
+            if linkCode == ENOTSUP || linkCode == EPERM || linkCode == ENOSYS || linkCode == EINVAL {
+                // ExFAT/FAT32 fallback: neither RENAME_EXCL nor hard links are supported.
+                // Create targetName directly with O_CREAT | O_EXCL | O_NOFOLLOW for atomic exclusivity.
+                let fd = targetName.withCString { cTarget in
+                    Darwin.openat(
+                        dirFD,
+                        cTarget,
+                        O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
+                        mode_t(0o644)
+                    )
+                }
+                if fd < 0 {
+                    let code = errno
+                    if code == EEXIST {
+                        throw RecordSessionError.invalidTarget(
+                            "Refusing initial publication because '\(targetPath)' already exists."
+                        )
+                    }
+                    throw RecordSessionError.ioFailed(operation: "publish manifest", path: targetPath, code: code)
+                }
+                var closed = false
+                var succeeded = false
+                defer {
+                    if !closed {
+                        _ = Darwin.close(fd)
+                    }
+                    if !succeeded {
+                        _ = unlinkEntry(named: targetName, in: dirFD)
+                    }
+                }
+                try writeAllBytes(data, to: fd, operation: "publish manifest", path: targetPath)
+                while Darwin.fsync(fd) != 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    throw RecordSessionError.ioFailed(operation: "fsync manifest", path: targetPath, code: code)
+                }
+                closed = true
+                if Darwin.close(fd) != 0 {
+                    throw RecordSessionError.ioFailed(operation: "close manifest", path: targetPath, code: errno)
+                }
+                succeeded = true
+                _ = unlinkEntry(named: tempName, in: dirFD)
+                try syncDirectoryIfSupported(dirFD, path: directoryPath)
+                return
             }
             throw RecordSessionError.ioFailed(operation: "publish manifest", path: targetPath, code: linkCode)
         }

@@ -1015,4 +1015,735 @@ struct RecordCaptureWriterTests {
         #expect(!preCancelledRecheck.hasStoredCallback)
         #expect(!preCancelledWaiter.hasPendingCallback)
     }
+
+    @Test func perStreamConcurrencyAndDropWhenNotReadyBackpressure() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("ConcurrencySession", isDirectory: true)
+        let origin = CMTime(value: 10, timescale: 1)
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Concurrent Streams",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    fragmentInterval: CMTime(value: 1, timescale: 10),
+                    backpressurePolicy: .dropWhenNotReady
+                ),
+                screen: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    colorSpace: .sRGB,
+                    isVariableFrameRate: true,
+                    fragmentInterval: CMTime(value: 1, timescale: 10)
+                ),
+                microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1)
+            )
+        )
+
+        // Seed first frames so all streams are active.
+        try await writer.appendVideo(
+            RecordCaptureVideoSample(
+                pixelBuffer: try makePixelBuffer(rgb: (100, 100, 100)),
+                presentationTime: CMTime(value: 10_050, timescale: 1000)
+            ),
+            to: .camera
+        )
+        try await writer.appendVideo(
+            RecordCaptureVideoSample(
+                pixelBuffer: try makePixelBuffer(rgb: (50, 100, 150)),
+                presentationTime: CMTime(value: 10_050, timescale: 1000)
+            ),
+            to: .screen
+        )
+        try await writer.appendAudio(
+            RecordCaptureAudioSample(
+                buffer: try makeToneBuffer(frameCount: 4800, startSampleIndex: 0),
+                presentationTime: CMTime(value: 10_050, timescale: 1000)
+            )
+        )
+
+        // Stall .screen's second append while verifying .camera and .microphone both complete immediately!
+        let (screenBlocked, screenBlockedCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (unblockScreen, unblockScreenCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        writer.setVideoAppendHookForTesting { kind in
+            guard kind == .screen else { return }
+            screenBlockedCont.yield(())
+            screenBlockedCont.finish()
+            var iter = unblockScreen.makeAsyncIterator()
+            _ = await iter.next()
+        }
+
+        let screenPB = try makePixelBuffer(rgb: (60, 120, 180))
+        let screenTask = Task {
+            try await writer.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: screenPB,
+                    presentationTime: CMTime(value: 10_150, timescale: 1000)
+                ),
+                to: .screen
+            )
+        }
+        var blockedIter = screenBlocked.makeAsyncIterator()
+        _ = await blockedIter.next()
+
+        // While screen is blocked inside its gate, camera, microphone, and appendCue must complete promptly!
+        let clock = ContinuousClock()
+        let start = clock.now
+        try await writer.appendVideo(
+            RecordCaptureVideoSample(
+                pixelBuffer: try makePixelBuffer(rgb: (120, 120, 120)),
+                presentationTime: CMTime(value: 10_100, timescale: 1000)
+            ),
+            to: .camera
+        )
+        try await writer.appendAudio(
+            RecordCaptureAudioSample(
+                buffer: try makeToneBuffer(frameCount: 4800, startSampleIndex: 4800),
+                presentationTime: CMTime(value: 10_150, timescale: 1000)
+            )
+        )
+        try await writer.appendCue(RecordCue(kind: .mark, clockNanoseconds: 10_150_000_000))
+        #expect(start.duration(to: clock.now) < .seconds(2))
+
+        // Unblock screen and clear hook.
+        unblockScreenCont.yield(())
+        unblockScreenCont.finish()
+        try await screenTask.value
+        writer.setVideoAppendHookForTesting(nil)
+
+        // Force backpressure on .camera with .dropWhenNotReady -> drops immediately without blocking!
+        writer.setVideoReadinessOverrideForTesting { kind in kind != .camera }
+        let dropStart = clock.now
+        for idx in 0..<3 {
+            try await writer.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (180, 90, 60)),
+                    presentationTime: CMTime(value: 10_200 + Int64(idx * 33), timescale: 1000)
+                ),
+                to: .camera
+            )
+        }
+        #expect(dropStart.duration(to: clock.now) < .seconds(1))
+        #expect(writer.droppedVideoFrameCount(for: .camera) == 3)
+        writer.setVideoReadinessOverrideForTesting(nil)
+
+        // Resume accepting frames and verify droppedVideoFrameCount persists in session.json.
+        try await writer.appendVideo(
+            RecordCaptureVideoSample(
+                pixelBuffer: try makePixelBuffer(rgb: (200, 100, 80)),
+                presentationTime: CMTime(value: 10_350, timescale: 1000)
+            ),
+            to: .camera
+        )
+        let finished = try await writer.finish(at: CMTime(value: 10_400, timescale: 1000))
+        #expect(finished.status == .completed)
+        #expect(finished.streams.camera?.timing.droppedVideoFrameCount == 3)
+        #expect(finished.streams.screen?.timing.droppedVideoFrameCount == nil)
+    }
+
+    @Test func deviceNative420vMOVWritesExplicitNCLCExtensionsAndMetadata() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("NCLCSession", isDirectory: true)
+        let origin = CMTime(value: 5, timescale: 1)
+
+        func make420vRec709Buffer() throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                Self.frameWidth,
+                Self.frameHeight,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                nil,
+                &pb
+            )
+            try #require(status == kCVReturnSuccess)
+            let buffer = try #require(pb)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            if let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
+                let yBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) * CVPixelBufferGetHeightOfPlane(buffer, 0)
+                memset(yBase, 128, yBytes)
+            }
+            if let uvBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) {
+                let uvBytes = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) * CVPixelBufferGetHeightOfPlane(buffer, 1)
+                memset(uvBase, 128, uvBytes)
+            }
+            CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+            return buffer
+        }
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "NCLC Camera",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    colorSpace: .deviceNative,
+                    fragmentInterval: CMTime(value: 1, timescale: 10)
+                )
+            )
+        )
+        for i in 0..<4 {
+            try await writer.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try make420vRec709Buffer(),
+                    presentationTime: origin + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .camera
+            )
+        }
+        let finished = try await writer.finish(at: origin + CMTime(value: 200, timescale: 1000))
+        let camMeta = try #require(finished.streams.camera?.video)
+        #expect(camMeta.colorPrimaries == AVVideoColorPrimaries_ITU_R_709_2)
+        #expect(camMeta.transferFunction == AVVideoTransferFunction_ITU_R_709_2)
+        #expect(camMeta.yCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_709_2)
+        #expect(camMeta.bitDepth == 8)
+
+        // Inspect decoded AVAssetTrack CMFormatDescription for explicit NCLC color atoms!
+        let asset = AVURLAsset(url: writer.takeDirectory.appendingPathComponent("camera.mov"))
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let descriptions = try await track.load(.formatDescriptions)
+        let desc = try #require(descriptions.first)
+        let primaries = CMFormatDescriptionGetExtension(desc, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String
+        let transfer = CMFormatDescriptionGetExtension(desc, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+        let matrix = CMFormatDescriptionGetExtension(desc, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) as? String
+        #expect(primaries == (kCVImageBufferColorPrimaries_ITU_R_709_2 as String))
+        #expect(transfer == (kCVImageBufferTransferFunction_ITU_R_709_2 as String))
+        #expect(matrix == (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String))
+    }
+
+    @Test func earlyAudioDurationCapRetains600SmallBuffersWithoutDroppingOpeningAudio() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("EarlyAudioCap", isDirectory: true)
+        let origin = CMTime(value: 1, timescale: 1)
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Pro Audio Early Buffers",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    fragmentInterval: CMTime(value: 1, timescale: 10),
+                    embeddedAudio: RecordCaptureEmbeddedAudioConfig(
+                        content: .microphone,
+                        codec: .aac,
+                        sampleRate: 48_000,
+                        channels: 1,
+                        maxEarlyBufferSamples: 128, // Legacy count cap would drop 472 buffers!
+                        maxEarlyBufferDurationSeconds: 8.0
+                    )
+                )
+            )
+        )
+
+        // Feed 600 x 64-frame (800 ms) early audio buffers before first video frame arrives.
+        let bufferCount = 600
+        let framesPerBuffer = 64
+        for i in 0..<bufferCount {
+            let pts = CMTime(value: 48_000 + Int64(i * framesPerBuffer), timescale: 48_000)
+            let pcm = try makeToneBuffer(
+                sampleRate: 48_000,
+                channels: 1,
+                frameCount: framesPerBuffer,
+                startSampleIndex: i * framesPerBuffer
+            )
+            try await writer.appendEmbeddedAudio(
+                RecordCaptureAudioSample(buffer: pcm, presentationTime: pts),
+                to: .camera
+            )
+        }
+
+        // Now deliver first video frames after the 800 ms wake delay.
+        for i in 0..<4 {
+            try await writer.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (100, 180, 120)),
+                    presentationTime: CMTime(value: 1_800 + Int64(i * 33), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .camera
+            )
+        }
+
+        let finished = try await writer.finish(at: CMTime(value: 2_000, timescale: 1000))
+        #expect(finished.status == .completed)
+        // Session origin must remain at firstAudioHostTime (startOffset == 0), proving opening buffers were NOT dropped!
+        #expect(finished.streams.camera?.timing.firstSampleNanoseconds == 1_000_000_000)
+        #expect(finished.streams.camera?.timing.startOffsetNanoseconds == 0)
+
+        let asset = AVURLAsset(url: writer.takeDirectory.appendingPathComponent("camera.mov"))
+        let audioTrack = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let audioDuration = try await audioTrack.load(.timeRange).duration.seconds
+        #expect(audioDuration >= 0.78)
+    }
+
+    @Test func sigkillWAVHeaderRepairRecoversExactFrameCount() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("SigkillWAV", isDirectory: true)
+        let origin = CMTime(value: 1, timescale: 1)
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "SIGKILL WAV",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1)
+            )
+        )
+        let takeDir = writer.takeDirectory
+        let expectedFrames: AVAudioFramePosition = 4800
+        try await writer.appendAudio(
+            RecordCaptureAudioSample(
+                buffer: try makeToneBuffer(frameCount: Int(expectedFrames), startSampleIndex: 0),
+                presentationTime: CMTime(value: 1_020, timescale: 1000)
+            )
+        )
+        await writer.abandon()
+
+        // Simulate SIGKILL unfinalized RIFF WAV: zero RIFF size (offset 4) and data chunk size,
+        // and append 3 trailing partial-frame bytes (not aligned to 4-byte Float32 blockAlign).
+        let wavURL = takeDir.appendingPathComponent("voice.wav")
+        var wavData = try Data(contentsOf: wavURL)
+        let dataMarker = try #require(wavData.range(of: Data("data".utf8)))
+        let dataSizeOffset = dataMarker.upperBound
+        wavData.replaceSubrange(4..<8, with: [0, 0, 0, 0])
+        wavData.replaceSubrange(dataSizeOffset..<(dataSizeOffset + 4), with: [0, 0, 0, 0])
+        wavData.append(contentsOf: [0xAB, 0xCD, 0xEF])
+        try wavData.write(to: wavURL, options: .atomic)
+
+        let recovered = try await RecordCaptureWriter.recoverUnfinishedTake(
+            at: takeDir,
+            reason: .processTerminated,
+            detail: "Simulated SIGKILL WAV recovery"
+        )
+        #expect(recovered.session.status == .partiallyRecovered)
+        #expect(recovered[.microphone]?.stream.status == .partiallyRecovered)
+        #expect(recovered[.microphone]?.isVerifiedPlayable == true)
+
+        let readBack = try AVAudioFile(forReading: wavURL)
+        #expect(readBack.length == expectedFrames)
+        #expect(recovered[.microphone]?.stream.timing.durationNanoseconds == 100_000_000)
+    }
+
+    @Test func verifyVideoMediaFileCatchesMissingExpectedEmbeddedAudioTrack() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("MissingAudioCheck", isDirectory: true)
+        let origin = CMTime(value: 1, timescale: 1)
+
+        // Take 1: produce a valid video-only MOV.
+        let videoOnlyWriter = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "VideoOnly",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    fragmentInterval: CMTime(value: 1, timescale: 10)
+                )
+            )
+        )
+        for i in 0..<3 {
+            try await videoOnlyWriter.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (80, 140, 200)),
+                    presentationTime: origin + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .camera
+            )
+        }
+        _ = try await videoOnlyWriter.finish(at: origin + CMTime(value: 200, timescale: 1000))
+        let videoOnlyMOV = try Data(contentsOf: videoOnlyWriter.takeDirectory.appendingPathComponent("camera.mov"))
+
+        // Take 2: create a completed take with embedded audio, then overwrite camera.mov with video-only MOV.
+        let muxedWriter = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "MuxedCheck",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    fragmentInterval: CMTime(value: 1, timescale: 10),
+                    embeddedAudio: RecordCaptureEmbeddedAudioConfig(
+                        content: .microphone,
+                        codec: .aac,
+                        sampleRate: 48_000,
+                        channels: 1
+                    )
+                )
+            )
+        )
+        for i in 0..<3 {
+            try await muxedWriter.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (100, 150, 200)),
+                    presentationTime: origin + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .camera
+            )
+        }
+        try await muxedWriter.appendEmbeddedAudio(
+            RecordCaptureAudioSample(
+                buffer: try makeToneBuffer(frameCount: 4800, startSampleIndex: 0),
+                presentationTime: origin
+            ),
+            to: .camera
+        )
+        let muxedSession = try await muxedWriter.finish(at: origin + CMTime(value: 200, timescale: 1000))
+        #expect(muxedSession.streams.camera?.audio != nil)
+
+        // Initially playable with audio track present.
+        let goodInspection = try await RecordCaptureWriter.verifyTakePlayability(at: muxedWriter.takeDirectory)
+        #expect(goodInspection[.camera]?.isVerifiedPlayable == true)
+
+        // Overwrite camera.mov with video-only MOV while manifest still expects embedded audio.
+        try videoOnlyMOV.write(to: muxedWriter.takeDirectory.appendingPathComponent("camera.mov"), options: .atomic)
+        let badInspection = try await RecordCaptureWriter.verifyTakePlayability(at: muxedWriter.takeDirectory)
+        #expect(badInspection[.camera]?.isVerifiedPlayable == false)
+        if case let .unplayable(detail) = badInspection[.camera]?.codecPlayability {
+            #expect(detail.contains("embedded audio"))
+        } else {
+            Issue.record("Expected missing embedded audio track to report .unplayable.")
+        }
+    }
+
+    @Test func interruptEmbeddedAudioMarksTakeInterruptedWhileKeepingVideoCompletedAndPlayable() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("EmbeddedAudioInterrupt", isDirectory: true)
+        let origin = CMTime(value: 10, timescale: 1)
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Embedded Mic Loss",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    fragmentInterval: CMTime(value: 1, timescale: 10),
+                    embeddedAudio: RecordCaptureEmbeddedAudioConfig(
+                        content: .microphone,
+                        codec: .aac,
+                        sampleRate: 48_000,
+                        channels: 1
+                    )
+                )
+            )
+        )
+
+        try await writer.appendVideo(
+            RecordCaptureVideoSample(
+                pixelBuffer: try makePixelBuffer(rgb: (100, 120, 140)),
+                presentationTime: CMTime(value: 10_000, timescale: 1000),
+                duration: CMTime(value: 1, timescale: 30)
+            ),
+            to: .camera
+        )
+        try await writer.appendEmbeddedAudio(
+            RecordCaptureAudioSample(
+                buffer: try makeToneBuffer(frameCount: 4800, startSampleIndex: 0),
+                presentationTime: CMTime(value: 10_000, timescale: 1000)
+            ),
+            to: .camera
+        )
+        await writer.recordClockDrift(for: .camera, driftPPM: -18.25, rateRatio: 0.99998175)
+
+        // Disconnect embedded mic mid-take while camera video keeps recording.
+        try await writer.interruptEmbeddedAudio(
+            on: .camera,
+            reason: .deviceDisconnected,
+            at: CMTime(value: 10_120, timescale: 1000),
+            detail: "USB mic unplugged"
+        )
+
+        // Further embedded audio is rejected cleanly without disturbing camera video.
+        do {
+            try await writer.appendEmbeddedAudio(
+                RecordCaptureAudioSample(
+                    buffer: try makeToneBuffer(frameCount: 4800, startSampleIndex: 4800),
+                    presentationTime: CMTime(value: 10_150, timescale: 1000)
+                ),
+                to: .camera
+            )
+            Issue.record("Expected appendEmbeddedAudio after interruptEmbeddedAudio to throw.")
+        } catch let error as RecordCaptureWriterError {
+            #expect(error == .streamNotAcceptingSamples(stream: .camera, status: .interrupted))
+        }
+
+        // Camera video continues cleanly.
+        for i in 1..<5 {
+            try await writer.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (120, UInt8(100 + i * 20), 180)),
+                    presentationTime: CMTime(value: 10_000 + Int64(i * 40), timescale: 1000),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .camera
+            )
+        }
+
+        let finished = try await writer.finish(at: CMTime(value: 10_250, timescale: 1000))
+        #expect(finished.status == .interrupted)
+        #expect(finished.streams.camera?.status == .completed)
+        #expect(finished.streams.camera?.writerOutcome == .finalized)
+        #expect(finished.streams.camera?.interruption == nil)
+        #expect(finished.streams.camera?.embeddedAudioInterruption?.reason == .deviceDisconnected)
+        #expect(finished.streams.camera?.embeddedAudioInterruption?.offsetNanoseconds == 120_000_000)
+        #expect(finished.streams.camera?.timing.clockDriftPPM == -18.25)
+        #expect(finished.streams.camera?.timing.clockRateRatio == 0.99998175)
+
+        let verified = try await RecordCaptureWriter.verifyTakePlayability(at: writer.takeDirectory)
+        #expect(verified[.camera]?.isVerifiedPlayable == true)
+    }
+
+    @Test func appendAudioToleratesGentleSlowClockDriftWhileRejectingLargeUnfilledGap() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("DriftTolerance", isDirectory: true)
+        let origin = CMTime(value: 1, timescale: 1)
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Slow Clock Drift",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                microphone: RecordCaptureAudioConfig(sampleRate: 48_000, channels: 1)
+            )
+        )
+
+        // Simulate -500 ppm slow mic clock: each 100.00 ms PCM buffer (4800 frames) advances host time by 100.05 ms.
+        // Over 40 buffers (4.0 s), cumulative host span creeps 2.0 ms ahead of written PCM duration without throwing!
+        let startNS: Int64 = 1_000_000_000
+        let bufferFrames = 4800
+        let driftedStepNS: Int64 = 100_050_000 // +50 us per 100 ms = -500 ppm slow mic crystal
+        for i in 0..<40 {
+            let hostNS = startNS + Int64(i) * driftedStepNS
+            try await writer.appendAudio(
+                RecordCaptureAudioSample(
+                    buffer: try makeToneBuffer(frameCount: bufferFrames, startSampleIndex: i * bufferFrames),
+                    presentationTime: CMTime(value: hostNS, timescale: 1_000_000_000)
+                )
+            )
+        }
+
+        // A huge unfilled gap (> 500 ms beyond written PCM duration) is still rejected with .invalidSample.
+        let hugeGapNS = startNS + 40 * driftedStepNS + 800_000_000
+        do {
+            try await writer.appendAudio(
+                RecordCaptureAudioSample(
+                    buffer: try makeToneBuffer(frameCount: bufferFrames, startSampleIndex: 40 * bufferFrames),
+                    presentationTime: CMTime(value: hugeGapNS, timescale: 1_000_000_000)
+                )
+            )
+            Issue.record("Expected huge unfilled gap (> 500 ms) in appendAudio to throw invalidSample.")
+        } catch let error as RecordCaptureWriterError {
+            if case .invalidSample(stream: .microphone, detail: _) = error {
+                // Expected.
+            } else {
+                Issue.record("Expected invalidSample(.microphone), got \(error).")
+            }
+        }
+
+        let finished = try await writer.finish(at: CMTime(value: startNS + 41 * driftedStepNS, timescale: 1_000_000_000))
+        #expect(finished.status == .completed)
+        let verified = try await RecordCaptureWriter.verifyTakePlayability(at: writer.takeDirectory)
+        #expect(verified[.microphone]?.isVerifiedPlayable == true)
+    }
+
+    @Test func abandonWakesBlockedWaitForReadyAppendPromptly() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("AbandonWakesWaiter", isDirectory: true)
+        let origin = CMTime(value: 10, timescale: 1)
+
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Abandon Prompt Wake",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                camera: RecordCaptureVideoConfig(
+                    width: Self.frameWidth,
+                    height: Self.frameHeight,
+                    codec: .h264,
+                    nominalFrameRate: 30,
+                    fragmentInterval: CMTime(value: 1, timescale: 10),
+                    backpressurePolicy: .waitForReady
+                ),
+                operationTimeout: .seconds(15)
+            )
+        )
+
+        // Append first frame so VideoStreamWriter is live.
+        try await writer.appendVideo(
+            RecordCaptureVideoSample(
+                pixelBuffer: try makePixelBuffer(rgb: (80, 120, 200)),
+                presentationTime: CMTime(value: 10_000, timescale: 1000),
+                duration: CMTime(value: 1, timescale: 30)
+            ),
+            to: .camera
+        )
+
+        // Force readiness false so the second .waitForReady append parks in waitUntilReady.
+        writer.setVideoReadinessOverrideForTesting { _ in false }
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        writer.setVideoAppendHookForTesting { _ in
+            enteredContinuation.yield()
+            enteredContinuation.finish()
+        }
+
+        let secondFrame = try makePixelBuffer(rgb: (100, 140, 220))
+        let blockedAppend = Task<Error?, Never> {
+            do {
+                try await writer.appendVideo(
+                    RecordCaptureVideoSample(
+                        pixelBuffer: secondFrame,
+                        presentationTime: CMTime(value: 10_040, timescale: 1000),
+                        duration: CMTime(value: 1, timescale: 30)
+                    ),
+                    to: .camera
+                )
+                return nil
+            } catch {
+                return error
+            }
+        }
+
+        for await _ in enteredStream { break }
+        // Brief yield so the task has parked inside waitUntilReady.
+        try await Task.sleep(for: .milliseconds(50))
+
+        let abandonStart = ContinuousClock.now
+        await writer.abandon()
+        let appendError = await blockedAppend.value
+        let elapsed = ContinuousClock.now - abandonStart
+
+        #expect(elapsed < .seconds(2))
+        let writerError = try #require(appendError as? RecordCaptureWriterError)
+        #expect(writerError == .takeAlreadyClosed)
+    }
+
+    @Test func recoverUnfinishedTakePreservesPlayableSilentDesktopScreenMOVWithoutAudioBuffers() async throws {
+        let scratch = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let sessionDir = scratch.appendingPathComponent("SilentDesktopRecovery", isDirectory: true)
+        let origin = CMTime(value: 20, timescale: 1)
+
+        let screenConfig = RecordCaptureVideoConfig(
+            width: Self.frameWidth,
+            height: Self.frameHeight,
+            codec: .h264,
+            nominalFrameRate: 30,
+            isVariableFrameRate: true,
+            fragmentInterval: CMTime(value: 1, timescale: 10),
+            embeddedAudio: RecordCaptureEmbeddedAudioConfig(
+                content: .systemAudio,
+                codec: .aac,
+                sampleRate: 48_000,
+                channels: 2
+            )
+        )
+
+        // Take 1: produce a real fragmented silent-desktop screen.mov (video frames with zero audio buffers).
+        let seedWriter = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Silent Desktop Recovery",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                screen: screenConfig
+            )
+        )
+        for i in 0..<8 {
+            try await seedWriter.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (UInt8(40 + i * 20), 140, 210)),
+                    presentationTime: origin + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .screen
+            )
+        }
+        _ = try await seedWriter.finish(at: origin + CMTime(value: 350, timescale: 1000))
+        let silentDesktopMOV = try Data(contentsOf: seedWriter.takeDirectory.appendingPathComponent("screen.mov"))
+        #expect(!silentDesktopMOV.isEmpty)
+
+        // Take 2: start recording screen with embeddedAudio != nil (systemAudio: true), write video frames
+        // with ZERO audio buffers, and abandon (leaving session.json .inProgress and screen .unfinalized).
+        let writer = try RecordCaptureWriter.start(
+            configuration: RecordCaptureConfiguration(
+                sessionDirectory: sessionDir,
+                name: "Silent Desktop Recovery",
+                clockKind: .syntheticMonotonic,
+                originTime: origin,
+                screen: screenConfig
+            )
+        )
+        for i in 0..<6 {
+            try await writer.appendVideo(
+                RecordCaptureVideoSample(
+                    pixelBuffer: try makePixelBuffer(rgb: (UInt8(50 + i * 20), 150, 220)),
+                    presentationTime: origin + CMTime(value: Int64(i), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30)
+                ),
+                to: .screen
+            )
+        }
+        await writer.abandon()
+
+        // Model flushed playable silent-desktop fragmented MOV bytes (zero audio buffers) on disk.
+        try silentDesktopMOV.write(
+            to: writer.takeDirectory.appendingPathComponent("screen.mov"),
+            options: .atomic
+        )
+
+        let recovered = try await RecordCaptureWriter.recoverUnfinishedTake(
+            at: writer.takeDirectory,
+            reason: .processTerminated
+        )
+        #expect(recovered.session.status == .partiallyRecovered)
+        #expect(recovered.session.streams.screen?.status == .partiallyRecovered)
+        #expect(recovered.session.streams.screen?.writerOutcome == .unfinalized)
+        #expect(recovered[.screen]?.isVerifiedPlayable == true)
+    }
 }

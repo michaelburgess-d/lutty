@@ -11,12 +11,7 @@ public enum CompositeSpikeRenderer {
     /// Converts a top-left-origin rectangle (as returned by `CompositeLayout.resolvedFrames`)
     /// into Core Image's bottom-left-origin coordinate space on a canvas of `canvasHeight`.
     public static func ciRect(forTopLeft rect: CGRect, canvasHeight: CGFloat) -> CGRect {
-        CGRect(
-            x: rect.minX,
-            y: canvasHeight - rect.maxY,
-            width: rect.width,
-            height: rect.height
-        )
+        PictureFit.flipped(rect, height: canvasHeight)
     }
 
     /// Composes `sources` into `layout` on `canvas` using Core Image in `GradeEngine.rec709` working space.
@@ -36,19 +31,21 @@ public enum CompositeSpikeRenderer {
         var composite = CIImage(color: .black).cropped(to: canvas)
         let resolved = layout.resolvedFrames(
             canvasWidth: Double(canvas.width),
-            canvasHeight: Double(canvas.height)
+            canvasHeight: Double(canvas.height),
+            origin: .bottomLeft,
+            snapToPixels: true
         )
         let minCanvasDim = min(canvas.width, canvas.height)
         let shadowBlurRadius = Float(0.015 * minCanvasDim)
         let shadowOffsetY = -0.008 * canvas.height
 
-        for (slot, topLeftRect) in resolved {
+        for (slot, rawSlotRect) in resolved {
             guard let source = sources[slot.role] else { continue }
             let srcExtent = source.extent
             guard !srcExtent.isEmpty, srcExtent.width > 0, srcExtent.height > 0,
-                  topLeftRect.width > 0, topLeftRect.height > 0 else { continue }
+                  rawSlotRect.width > 0, rawSlotRect.height > 0 else { continue }
 
-            let slotRect = ciRect(forTopLeft: topLeftRect, canvasHeight: canvas.height)
+            let slotRect = rawSlotRect.offsetBy(dx: canvas.minX, dy: canvas.minY)
             let (placed, targetRect) = place(source, srcExtent: srcExtent, into: slotRect, fit: slot.fit)
             guard !targetRect.isEmpty else { continue }
 
@@ -88,17 +85,22 @@ public enum CompositeSpikeRenderer {
         let sy = slotRect.height / srcExtent.height
         switch fit {
         case .fill:
-            let scale = max(sx, sy)
+            let snapped = slotRect.integral
+            let targetRect = snapped.isEmpty ? slotRect : snapped
+            guard !targetRect.isEmpty else { return (.empty(), .zero) }
+            let fillSX = targetRect.width / srcExtent.width
+            let fillSY = targetRect.height / srcExtent.height
+            let scale = max(fillSX, fillSY)
             let scaledW = srcExtent.width * scale
             let scaledH = srcExtent.height * scale
-            let tx = slotRect.minX + (slotRect.width - scaledW) * 0.5 - srcExtent.minX * scale
-            let ty = slotRect.minY + (slotRect.height - scaledH) * 0.5 - srcExtent.minY * scale
+            let tx = targetRect.minX + (targetRect.width - scaledW) * 0.5 - srcExtent.minX * scale
+            let ty = targetRect.minY + (targetRect.height - scaledH) * 0.5 - srcExtent.minY * scale
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
             let placed = source
                 .clampedToExtent()
                 .transformed(by: transform)
-                .cropped(to: slotRect)
-            return (placed, slotRect)
+                .cropped(to: targetRect)
+            return (placed, targetRect)
 
         case .fit:
             let scale = min(sx, sy)
