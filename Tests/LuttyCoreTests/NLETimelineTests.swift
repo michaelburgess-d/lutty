@@ -655,4 +655,55 @@ struct NLETimelineTests {
         #expect(PaletteDestination.forInspectorSection("media.moments") == .mediaMoments)
         #expect(PaletteDestination.forInspectorSection("unknown.section") == nil)
     }
+
+    @Test func retouchOperationsEmitActiveOnlyBadges() throws {
+        var stillGrade = Grade()
+        let activeDodge = try RetouchStroke(
+            tool: .dodge,
+            points: [RetouchPoint(x: 0.4, y: 0.5)],
+            visible: true
+        )
+        let hiddenBurn = try RetouchStroke(
+            tool: .burn,
+            points: [RetouchPoint(x: 0.6, y: 0.5)],
+            visible: false
+        )
+        stillGrade.retouchOperations = [.stroke(activeDodge), .stroke(hiddenBurn)]
+        let stillSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: false, grade: stillGrade, sourceDuration: 0)
+        )
+        let stillRetouch = stillSnap.videoItems[0].effects.filter { $0.category == .retouch }
+        #expect(stillRetouch.count == 1)
+        #expect(stillRetouch[0].label == "Retouch")
+
+        var hiddenOnly = Grade()
+        hiddenOnly.retouchOperations = [.stroke(hiddenBurn)]
+        let hiddenSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: false, grade: hiddenOnly, sourceDuration: 0)
+        )
+        #expect(hiddenSnap.videoItems[0].effects.isEmpty)
+
+        // Timed operation overlaps only segment 0 (0...2s), not segment 1 (2...4s)
+        var videoGrade = Grade()
+        let sourceDuration = CMTime(value: 4, timescale: 1)
+        _ = videoGrade.splitTimeline(at: CMTime(value: 2, timescale: 1), sourceDuration: sourceDuration)
+        videoGrade.retouchOperations = [
+            .stroke(
+                try RetouchStroke(
+                    tool: .heal,
+                    points: [RetouchPoint(x: 0.5, y: 0.5)],
+                    sourceOffset: CGPoint(x: 0.1, y: 0.0),
+                    visible: true,
+                    start: 0.5,
+                    end: 1.5
+                )
+            )
+        ]
+        let videoSnap = SingleClipNLEAdapter.project(
+            SingleClipNLEInput(isVideo: true, grade: videoGrade, sourceDuration: 4.0)
+        )
+        #expect(videoSnap.videoItems.count == 2)
+        #expect(videoSnap.videoItems[0].effects.contains { $0.category == .retouch })
+        #expect(!videoSnap.videoItems[1].effects.contains { $0.category == .retouch })
+    }
 }

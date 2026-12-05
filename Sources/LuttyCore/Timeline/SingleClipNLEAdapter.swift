@@ -692,16 +692,25 @@ public enum SingleClipNLEAdapter {
             )
         }
 
-        // .retouch
-        if !grade.retouch.isEmpty {
-            let count = grade.retouch.count
+        // .retouch (Plan 13 circular spots + Plan 14 continuous strokes/patches)
+        let activeSpots = grade.retouch.count { $0.opacity > 0 }
+        let activeOperations = grade.retouchOperations.count { op in
+            guard op.visible, op.opacity > 0 else { return false }
+            guard let segment else { return !op.isTimed }
+            guard op.isTimed else { return true }
+            let opStart = op.start ?? 0
+            let opEnd = op.end ?? .infinity
+            return opEnd > segment.start && opStart < segment.end
+        }
+        let retouchCount = activeSpots + activeOperations
+        if retouchCount > 0 {
             badges.append(
                 NLEEffectBadge(
                     id: "retouch.spots",
                     category: .retouch,
-                    label: count == 1 ? "Retouch" : "Retouch \(count)",
+                    label: retouchCount == 1 ? "Retouch" : "Retouch \(retouchCount)",
                     shortCode: "RTC",
-                    detail: "\(count) retouch spot\(count == 1 ? "" : "s")",
+                    detail: "\(retouchCount) retouch edit\(retouchCount == 1 ? "" : "s")",
                     targetInspectorSection: "picture.retouch",
                     targetPaletteDestination: nil,
                     isActive: true,
