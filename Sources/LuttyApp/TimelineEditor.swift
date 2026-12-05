@@ -8,16 +8,8 @@ struct TimelineEditor: View {
         let segments = workspace.timelineSegments
         let suggestions = workspace.visibleShotSuggestions
         HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                SplitAtPlayhead(workspace: workspace)
-                LuttyIconButton(title: "Delete Section", systemImage: "trash",
-                                detail: "Select a section, then click here or press Delete.",
-                                shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
-                    .disabled(!workspace.canDeleteTimelineSegment)
-                SegmentSpeedButton(workspace: workspace)
-                FreezeFrameButton(workspace: workspace)
-            }
-            .frame(width: TimelineLaneLayout.leading, alignment: .leading)
+            TimelineEditorLeadingControls(workspace: workspace)
+                .frame(width: TimelineLaneLayout.leading, alignment: .leading)
             GeometryReader { proxy in
                 let scale = proxy.size.width / max(0.001, workspace.duration)
                 ZStack(alignment: .topLeading) {
@@ -123,52 +115,152 @@ struct TimelineEditor: View {
                       : "Click an amber tick to review a suggested cut. Accept it from Timeline Sections.")
             }
             .frame(height: 29)
-            HStack(spacing: 6) {
-                if workspace.isHighFPSConformEligible {
-                    HighFPSConformChip(workspace: workspace)
-                }
-                Toggle("Ripple", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
-                    .optionTooltip("Ripple Delete", detail: "Close the gap after deleting a section. Turn off to keep its original timing.")
-                LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
-                    ForEach(segments) { segment in
-                        Button(sectionLabel(segment)) {
-                            workspace.selectTimelineSegment(segment)
-                        }
-                    }
-                    Divider()
-                    Button("Segment Speed…") {
-                        workspace.showingSegmentSpeedPopover = true
-                    }
-                    .disabled(workspace.speedTarget == nil && workspace.selectedFreezeFrame == nil)
-                    speedMenu
-                    rampMenu
-                    if workspace.isHighFPSConformEligible {
-                        conformMenu
-                    }
-                    Button("Reset Segment Speed") {
-                        workspace.resetSelectedSegmentSpeed()
-                    }
-                    .disabled(workspace.speedTarget == nil)
-                    freezeItems
-                    Divider()
-                    ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
-                    Divider()
-                    MomentActionMenuItems(workspace: workspace, moments: workspace.moments)
-                    Divider()
-                    Button("Set as Reel Cover") { workspace.setReelCoverToPlayhead() }
-                        .disabled(!workspace.isVideo || workspace.duration <= 0)
-                    Divider()
-                    Button("Reset All Cuts", action: workspace.resetTimeline)
-                        .disabled(!workspace.grade.timeline.hasEdits)
-                }
-            }
-            .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
-                   alignment: .trailing)
+            TimelineEditorTrailingControls(workspace: workspace)
+                .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
+                       alignment: .trailing)
         }
         .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
         .padding(.horizontal, TimelineLaneLayout.inset)
         .frame(height: PreviewLayout.videoLaneHeight)
+    }
+
+    private func fill(_ segment: TimelineSegment, selected: Bool) -> Color {
+        if segment.isGap { return Color.secondary.opacity(0.20) }
+        if segment.isFreeze { return Color.cyan.opacity(selected ? 0.75 : 0.32) }
+        let retimed = segment.ramp != nil || (segment.rationalRate.map { !$0.isUnit } ?? false)
+        return Color.accentColor.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
+    }
+
+    private func badge(_ segment: TimelineSegment) -> String? {
+        if segment.isFreeze { return "❄ " + Workspace.holdTitle(segment.end - segment.start) }
+        guard !segment.isGap else { return nil }
+        if segment.ramp != nil { return "Ramp" }
+        guard let rate = segment.rationalRate, !rate.isUnit else { return nil }
+        if segment.isConformed { return "1:1 " + Workspace.speedTitle(rate.value) }
+        return Workspace.speedTitle(rate.value)
+    }
+
+    private func time(at x: CGFloat, width: CGFloat) -> Double {
+        guard width > 0 else { return 0 }
+        return min(width, max(0, x)) / width * workspace.duration
+    }
+
+    private func sectionLabel(_ segment: TimelineSegment) -> String {
+        Self.sectionLabel(segment, in: workspace)
+    }
+
+    @MainActor
+    static func sectionLabel(_ segment: TimelineSegment, in workspace: Workspace) -> String {
+        let base = baseSectionLabel(segment)
+        let prefixed: String
+        if workspace.showsShotPictureScope, !segment.isGap,
+           let shotIndex = workspace.shotIndex(for: segment.sectionID) {
+            prefixed = "Shot \(shotIndex), \(base)"
+        } else {
+            prefixed = base
+        }
+        return workspace.segmentHasShotPictureOverride(segment)
+            ? prefixed + ", has per-shot overrides" : prefixed
+    }
+
+    private static func baseSectionLabel(_ segment: TimelineSegment) -> String {
+        let start = segment.start.formatted(.number.precision(.fractionLength(2)))
+        let end = segment.end.formatted(.number.precision(.fractionLength(2)))
+        if segment.isFreeze {
+            let source = segment.sourceStart.formatted(.number.precision(.fractionLength(2)))
+            return "Freeze Frame \(start)–\(end) s, holds \(source) s for \(Workspace.holdTitle(segment.end - segment.start))"
+        }
+        let base = "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
+        if segment.ramp != nil { return base + ", speed ramp" }
+        guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return base }
+        let suffix = segment.isConformed ? " (1:1 conformed)" : " (\(Workspace.spokenSpeed(rate.value)))"
+        return base + ", \(Workspace.speedTitle(rate.value))\(suffix)"
+    }
+}
+
+/// Leading timeline tool buttons (Split, Delete, Speed, Freeze) shared by `TimelineEditor` and `WorkspaceTray`.
+struct TimelineEditorLeadingControls: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        HStack(spacing: 4) {
+            SplitAtPlayhead(workspace: workspace)
+            LuttyIconButton(title: "Delete Section", systemImage: "trash",
+                            detail: "Select a section, then click here or press Delete.",
+                            shortcut: .deleteSection, action: workspace.deleteTimelineSegment)
+                .disabled(!workspace.canDeleteTimelineSegment)
+            SegmentSpeedButton(workspace: workspace)
+            FreezeFrameButton(workspace: workspace)
+        }
+    }
+}
+
+/// Trailing timeline controls (High-FPS Conform chip, Ripple toggle, Timeline Sections menu) shared by
+/// `TimelineEditor` and `WorkspaceTray`.
+struct TimelineEditorTrailingControls: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        let segments = workspace.timelineSegments
+        let suggestions = workspace.visibleShotSuggestions
+        let nleState = workspace.nleTimelineState
+        HStack(spacing: 6) {
+            if workspace.isHighFPSConformEligible {
+                HighFPSConformChip(workspace: workspace)
+            }
+            Toggle("Ripple", isOn: Binding(get: { workspace.rippleDelete }, set: { workspace.rippleDelete = $0 }))
+                .optionTooltip("Ripple Delete", detail: "Close the gap after deleting a section. Turn off to keep its original timing.")
+            LuttyIconMenu(title: "Timeline Sections", systemImage: "ellipsis.circle") {
+                ForEach(segments) { segment in
+                    Button(TimelineEditor.sectionLabel(segment, in: workspace)) {
+                        workspace.selectTimelineSegment(segment)
+                    }
+                }
+                Divider()
+                Button("Segment Speed…") {
+                    workspace.showingSegmentSpeedPopover = true
+                }
+                .disabled(workspace.speedTarget == nil && workspace.selectedFreezeFrame == nil)
+                speedMenu
+                rampMenu
+                if workspace.isHighFPSConformEligible {
+                    conformMenu
+                }
+                Button("Reset Segment Speed") {
+                    workspace.resetSelectedSegmentSpeed()
+                }
+                .disabled(workspace.speedTarget == nil)
+                freezeItems
+                Divider()
+                Button("Zoom In Timeline") { workspace.zoomInTimeline() }
+                    .disabled(!workspace.canUseNLETimelineControls)
+                Button("Zoom Out Timeline") { workspace.zoomOutTimeline() }
+                    .disabled(!workspace.canUseNLETimelineControls || nleState.isFitted)
+                Button("Fit Timeline") { workspace.fitTimeline() }
+                    .disabled(!workspace.canUseNLETimelineControls || nleState.isFitted)
+                Button {
+                    workspace.toggleTimelineSnapping()
+                } label: {
+                    if nleState.snappingEnabled {
+                        Label("Magnetic Snapping", systemImage: "checkmark")
+                    } else {
+                        Text("Magnetic Snapping")
+                    }
+                }
+                .disabled(!workspace.canUseNLETimelineControls)
+                Divider()
+                ShotSuggestionMenuItems(workspace: workspace, suggestions: suggestions)
+                Divider()
+                MomentActionMenuItems(workspace: workspace, moments: workspace.moments)
+                Divider()
+                Button("Set as Reel Cover") { workspace.setReelCoverToPlayhead() }
+                    .disabled(!workspace.isVideo || workspace.duration <= 0)
+                Divider()
+                Button("Reset All Cuts", action: workspace.resetTimeline)
+                    .disabled(!workspace.grade.timeline.hasEdits)
+            }
+        }
     }
 
     /// Speed applies to the selected section, or to the one under the playhead when nothing is selected.
@@ -269,54 +361,6 @@ struct TimelineEditor: View {
             Button("Remove Selected Freeze Frame") { workspace.removeSelectedFreezeFrame() }
                 .accessibilityLabel("Remove freeze frame, \(Workspace.holdTitle(freeze.end - freeze.start))")
         }
-    }
-
-    private func fill(_ segment: TimelineSegment, selected: Bool) -> Color {
-        if segment.isGap { return Color.secondary.opacity(0.20) }
-        if segment.isFreeze { return Color.cyan.opacity(selected ? 0.75 : 0.32) }
-        let retimed = segment.ramp != nil || (segment.rationalRate.map { !$0.isUnit } ?? false)
-        return Color.accentColor.opacity(selected ? 0.85 : retimed ? 0.52 : 0.36)
-    }
-
-    private func badge(_ segment: TimelineSegment) -> String? {
-        if segment.isFreeze { return "❄ " + Workspace.holdTitle(segment.end - segment.start) }
-        guard !segment.isGap else { return nil }
-        if segment.ramp != nil { return "Ramp" }
-        guard let rate = segment.rationalRate, !rate.isUnit else { return nil }
-        if segment.isConformed { return "1:1 " + Workspace.speedTitle(rate.value) }
-        return Workspace.speedTitle(rate.value)
-    }
-
-    private func time(at x: CGFloat, width: CGFloat) -> Double {
-        guard width > 0 else { return 0 }
-        return min(width, max(0, x)) / width * workspace.duration
-    }
-
-    private func sectionLabel(_ segment: TimelineSegment) -> String {
-        let base = baseSectionLabel(segment)
-        let prefixed: String
-        if workspace.showsShotPictureScope, !segment.isGap,
-           let shotIndex = workspace.shotIndex(for: segment.sectionID) {
-            prefixed = "Shot \(shotIndex), \(base)"
-        } else {
-            prefixed = base
-        }
-        return workspace.segmentHasShotPictureOverride(segment)
-            ? prefixed + ", has per-shot overrides" : prefixed
-    }
-
-    private func baseSectionLabel(_ segment: TimelineSegment) -> String {
-        let start = segment.start.formatted(.number.precision(.fractionLength(2)))
-        let end = segment.end.formatted(.number.precision(.fractionLength(2)))
-        if segment.isFreeze {
-            let source = segment.sourceStart.formatted(.number.precision(.fractionLength(2)))
-            return "Freeze Frame \(start)–\(end) s, holds \(source) s for \(Workspace.holdTitle(segment.end - segment.start))"
-        }
-        let base = "\(segment.isGap ? "Gap" : "Section") \(start)–\(end) s"
-        if segment.ramp != nil { return base + ", speed ramp" }
-        guard !segment.isGap, let rate = segment.rationalRate, !rate.isUnit else { return base }
-        let suffix = segment.isConformed ? " (1:1 conformed)" : " (\(Workspace.spokenSpeed(rate.value)))"
-        return base + ", \(Workspace.speedTitle(rate.value))\(suffix)"
     }
 }
 
@@ -440,7 +484,7 @@ struct TimelineMarker: View {
 /// Thin 4 pt tracking coverage band pinned along the top edge of the cut strip (no extra lane added).
 /// Shows tracked intervals in `LuttyTheme.accent`, untracked intervals as a dimmed dashed band, and
 /// detected cut boundaries as 1.5 pt amber ticks.
-private struct SmartMaskTimelineCoverageBar: View {
+struct SmartMaskTimelineCoverageBar: View {
     let coverage: SmartMaskTimelineCoverage
     let width: CGFloat
     let scale: CGFloat
@@ -484,7 +528,7 @@ private struct SmartMaskTimelineCoverageBar: View {
 
 /// Thin 4 pt depth stabilization coverage band pinned along the top edge of the cut strip (shared with Plan 10).
 /// Shows stabilized shots in cyan/teal, pending intervals as a dimmed dashed band, and shot boundaries as ticks.
-private struct DepthTimelineCoverageBar: View {
+struct DepthTimelineCoverageBar: View {
     let coverage: DepthTimelineCoverage
     let width: CGFloat
     let scale: CGFloat
@@ -527,7 +571,7 @@ private struct DepthTimelineCoverageBar: View {
 }
 
 /// Diamond markers rendered along the timeline strip for video `DepthFocusKeyframe` focus-rack points.
-private struct DepthFocusKeyframeMarkers: View {
+struct DepthFocusKeyframeMarkers: View {
     let keyframes: [DepthTimelineCoverage.KeyframeMarker]
     let width: CGFloat
     let height: CGFloat

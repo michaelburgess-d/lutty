@@ -50,6 +50,78 @@ extension WorkspaceOperation {
                  "right": waveform?.right ?? []], nil)
     }
 
+    func inspectTimeline() async throws -> (Any, WorkspaceState?) {
+        let file = try state.item(command["file"])
+        let url = URL(fileURLWithPath: file)
+        let isVideo = GradeEngine.isVideo(url)
+        let decision = state.decision(file)
+        let grade = try decision.grade(library: state.styleURLs)
+        let playheadTime = (file == state.current) ? state.transport.time : 0
+
+        let snapshot: NLETimelineSnapshot
+        if isVideo {
+            let frames = try await VideoFrameTimeline.load(from: url)
+            let sourceTime = await frames.durationTime
+            let sourceDuration = sourceTime.seconds
+            let fps = await frames.fps
+            let resolvedSegments: [TimelineSegment]
+            if grade.timeline.hasRetimeEdits {
+                resolvedSegments = try await frames.retimedSegments(for: grade.timeline)
+            } else if let snapped = try? await frames.snappedSegments(for: grade.timeline), !snapped.isEmpty {
+                resolvedSegments = snapped
+            } else {
+                resolvedSegments = grade.timeline.segments(sourceDuration: sourceTime)
+            }
+            let moments = state.moments(for: file).moments
+            let waveform = try? await AudioEditing.waveform(from: url, timeline: grade.timeline, bins: 64)
+            let channelCount = waveform?.channelCount ?? 0
+            let focusKeyframes: [NLEFocusKeyframeInput] = (grade.picture.depth?.blur.keyframes ?? []).compactMap { keyframe in
+                let sourceCM = TimelineEdits.roundedTime(keyframe.sourceTime)
+                let edited = grade.timeline.editedTime(forSourceTime: sourceCM, sourceDuration: sourceTime)?.seconds
+                    ?? grade.timeline.editedTime(forSourceTime: keyframe.sourceTime, sourceDuration: sourceDuration)
+                guard let edited else { return nil }
+                return NLEFocusKeyframeInput(
+                    sourceTime: keyframe.sourceTime,
+                    editedTime: edited,
+                    focusDepth: keyframe.focusDepth
+                )
+            }
+            snapshot = SingleClipNLEAdapter.project(
+                SingleClipNLEInput(
+                    sourceURL: url,
+                    isVideo: true,
+                    grade: grade,
+                    sourceDuration: sourceDuration,
+                    frameRate: fps,
+                    playheadTime: playheadTime,
+                    segments: resolvedSegments,
+                    moments: moments,
+                    audioWaveform: waveform,
+                    audioChannelCount: channelCount,
+                    depthFocusKeyframes: focusKeyframes
+                )
+            )
+        } else {
+            snapshot = SingleClipNLEAdapter.project(
+                SingleClipNLEInput(
+                    sourceURL: url,
+                    isVideo: false,
+                    grade: grade,
+                    sourceDuration: 0,
+                    frameRate: 30,
+                    playheadTime: 0
+                )
+            )
+        }
+
+        let payload = TimelineInspectPayload(snapshot: snapshot)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(payload)
+        let object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        return (object, nil)
+    }
+
     mutating func editTimeline() async throws -> (Any, WorkspaceState?) {
         let video = try state.video()
         let frames = try await VideoFrameTimeline.load(from: video)
@@ -285,5 +357,33 @@ extension WorkspaceOperation {
         guard let reducedNumerator = Int32(exactly: numerator / a),
               let reducedDenominator = Int32(exactly: denominator / a) else { return nil }
         return RationalRate(numerator: reducedNumerator, denominator: reducedDenominator)
+    }
+}
+
+private struct TimelineInspectPayload: Encodable {
+    let version: Int
+    let schemaVersion: Int
+    let totalDuration: Double
+    let playheadTime: Double
+    let frameRate: Double
+    let capabilities: NLETimelineCapabilities
+    let lanes: [NLELane]
+    let segments: [NLEVideoItem]
+    let transitions: [NLETransitionItem]
+    let effects: [NLEEffectBadge]
+    let suggestedCutTimes: [Double]
+
+    init(snapshot: NLETimelineSnapshot) {
+        self.version = snapshot.version
+        self.schemaVersion = snapshot.schemaVersion
+        self.totalDuration = snapshot.totalDuration
+        self.playheadTime = snapshot.playheadTime
+        self.frameRate = snapshot.frameRate
+        self.capabilities = snapshot.capabilities
+        self.lanes = snapshot.lanes
+        self.segments = snapshot.videoItems
+        self.transitions = snapshot.transitions
+        self.effects = snapshot.activeEffectSummary
+        self.suggestedCutTimes = snapshot.suggestedCutTimes
     }
 }

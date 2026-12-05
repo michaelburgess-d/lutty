@@ -6822,6 +6822,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "timeline inspect",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "timeline split",
       "inCapabilities": true,
       "inCLIdoc": true

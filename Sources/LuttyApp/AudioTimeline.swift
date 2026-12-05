@@ -7,33 +7,14 @@ struct AudioTimeline: View {
     var body: some View {
         let edits = workspace.grade.audio
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                LuttyIconButton(title: edits.muted ? "Unmute Audio" : "Mute Audio",
-                                systemImage: edits.muted || edits.removed ? "speaker.slash" : "speaker.wave.2") {
-                    workspace.grade.audio.muted.toggle()
-                }
-                .disabled(workspace.audioChannelCount == 0 || edits.removed)
-                LuttyIconButton(title: edits.removed ? "Restore Audio Track" : "Remove Audio Track",
-                                systemImage: edits.removed ? "arrow.uturn.backward" : "trash",
-                                detail: "Remove audio from preview and export. The source is preserved.") {
-                    workspace.grade.audio.removed.toggle()
-                }
-                .disabled(workspace.audioChannelCount == 0)
-            }
-            .frame(width: TimelineLaneLayout.leading, alignment: .leading)
+            AudioTimelineLeadingControls(workspace: workspace)
+                .frame(width: TimelineLaneLayout.leading, alignment: .leading)
 
             lane(edits)
 
-            HStack(spacing: 7) {
-                Text(workspace.audioChannelCount == 1 ? "Mono" : "Audio")
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                LuttyIconButton(title: "Open Audio", systemImage: "slider.horizontal.3",
-                                detail: "Set loudness, equalizer, noise reduction and voice processing.",
-                                shortcut: .audioTab, action: workspace.openAudioTools)
-            }
-            .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
-                   alignment: .trailing)
+            AudioTimelineTrailingControls(workspace: workspace)
+                .frame(width: TimelineLaneLayout.trailingWidth(showingConformChip: workspace.isHighFPSConformEligible),
+                       alignment: .trailing)
         }
         .font(LuttyTheme.secondaryFont)
         .padding(.horizontal, TimelineLaneLayout.inset)
@@ -117,5 +98,98 @@ private struct AudioWaveformLane: View {
                 .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3))
                 .padding(.leading, 4)
         }
+    }
+}
+
+/// Leading audio controls (Mute / Remove Track) shared by `AudioTimeline` and `WorkspaceTray`.
+struct AudioTimelineLeadingControls: View {
+    @ObservedObject var workspace: Workspace
+    var compact = false
+
+    var body: some View {
+        let edits = workspace.grade.audio
+        HStack(spacing: 6) {
+            if compact {
+                AudioCompactIconButton(
+                    title: edits.muted ? "Unmute Audio" : "Mute Audio",
+                    systemImage: edits.muted || edits.removed ? "speaker.slash" : "speaker.wave.2",
+                    detail: ""
+                ) {
+                    workspace.grade.audio.muted.toggle()
+                }
+                .disabled(workspace.audioChannelCount == 0 || edits.removed)
+                AudioCompactIconButton(
+                    title: edits.removed ? "Restore Audio Track" : "Remove Audio Track",
+                    systemImage: edits.removed ? "arrow.uturn.backward" : "trash",
+                    detail: "Remove audio from preview and export. The source is preserved."
+                ) {
+                    workspace.grade.audio.removed.toggle()
+                }
+                .disabled(workspace.audioChannelCount == 0)
+            } else {
+                LuttyIconButton(title: edits.muted ? "Unmute Audio" : "Mute Audio",
+                                systemImage: edits.muted || edits.removed ? "speaker.slash" : "speaker.wave.2") {
+                    workspace.grade.audio.muted.toggle()
+                }
+                .disabled(workspace.audioChannelCount == 0 || edits.removed)
+                LuttyIconButton(title: edits.removed ? "Restore Audio Track" : "Remove Audio Track",
+                                systemImage: edits.removed ? "arrow.uturn.backward" : "trash",
+                                detail: "Remove audio from preview and export. The source is preserved.") {
+                    workspace.grade.audio.removed.toggle()
+                }
+                .disabled(workspace.audioChannelCount == 0)
+            }
+        }
+    }
+}
+
+/// Trailing audio controls (`Mono`/`Audio` label + `Open Audio` button) shared by `AudioTimeline` and `WorkspaceTray`.
+struct AudioTimelineTrailingControls: View {
+    @ObservedObject var workspace: Workspace
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Text(workspace.audioChannelCount == 1 ? "Mono" : "Audio")
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+            if compact {
+                AudioCompactIconButton(
+                    title: "Open Audio",
+                    systemImage: "slider.horizontal.3",
+                    detail: "Set loudness, equalizer, noise reduction and voice processing.",
+                    shortcut: .audioTab,
+                    action: workspace.openAudioTools
+                )
+            } else {
+                LuttyIconButton(title: "Open Audio", systemImage: "slider.horizontal.3",
+                                detail: "Set loudness, equalizer, noise reduction and voice processing.",
+                                shortcut: .audioTab, action: workspace.openAudioTools)
+            }
+        }
+    }
+}
+
+private struct AudioCompactIconButton: View {
+    let title: String
+    let systemImage: String
+    let detail: String
+    var shortcut: ShortcutAction? = nil
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(LuttyTheme.primary)
+                .frame(width: 26, height: 24)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.42)
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: detail, action: shortcut)
     }
 }

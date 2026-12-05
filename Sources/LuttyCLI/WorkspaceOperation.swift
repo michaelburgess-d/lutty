@@ -68,6 +68,9 @@ struct WorkspaceOperation {
             var operation = self
             return try operation.editNotes()
         }
+        if id == "timeline inspect" {
+            return try await inspectTimeline()
+        }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
