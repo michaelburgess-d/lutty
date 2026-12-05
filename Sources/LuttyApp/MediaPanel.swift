@@ -100,6 +100,15 @@ struct MediaPanel: View {
                 .paletteTarget(.folderEnhance)
             FolderAnalyzeToggle(workspace: workspace)
                 .paletteTarget(.folderAnalyze)
+            LuttyIconButton(
+                title: workspace.checkingMissingFiles ? "Checking Missing Media…" : "Check Missing Media",
+                systemImage: "magnifyingglass",
+                detail: "Scan all tracked library entries for missing or moved files, skipping unmounted volumes.",
+                showsTitle: true,
+                action: workspace.checkAllMissingFiles
+            )
+            .disabled(workspace.checkingMissingFiles || !workspace.saveEnabled)
+            .accessibilityIdentifier("lutty.media.library.checkMissing")
         }
         LuttyDisclosure("Search & Filter", id: "media.filter") {
             TextField("Search filenames or places", text: $workspace.mediaSearch)
@@ -221,9 +230,18 @@ struct MediaPanel: View {
         }
         if !workspace.missingFiles.isEmpty {
             LuttyDisclosure("Missing Media", id: "media.missing", detail: "\(workspace.missingFiles.count)") {
-                if workspace.missingFiles.count > 1 {
-                    HStack {
-                        Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    LuttyIconButton(
+                        title: workspace.checkingMissingFiles ? "Checking…" : "Check Missing Media",
+                        systemImage: "magnifyingglass",
+                        detail: "Scan all tracked library entries for missing or moved files, skipping unmounted volumes.",
+                        showsTitle: true,
+                        action: workspace.checkAllMissingFiles
+                    )
+                    .disabled(workspace.checkingMissingFiles || !workspace.saveEnabled)
+                    .accessibilityIdentifier("lutty.media.missing.checkAll")
+                    Spacer(minLength: 0)
+                    if workspace.missingFiles.count > 1 {
                         ClearMissingMediaButton(workspace: workspace)
                     }
                 }

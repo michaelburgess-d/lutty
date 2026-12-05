@@ -33,16 +33,18 @@ extension Workspace {
     /// Whether the open folder has Enhance on Open switched on. Off when the library cannot be saved.
     private var folderEnhanceSetting: Bool {
         guard saveEnabled, let currentFolder else { return false }
-        return snapshot.defaults[currentFolder.path]?.enhance == true
+        return libraryGlobal.defaults[LibraryPathKey.normalizedFolderPath(currentFolder.path)]?.enhance == true
     }
 
     /// Switches Enhance on Open for the open folder. A folder preference saved with the library, never an edit.
     func setFolderEnhance(_ enabled: Bool) {
         guard saveEnabled, let currentFolder else { return }
-        var settings = snapshot.defaults[currentFolder.path] ?? .init()
+        let folderKey = LibraryPathKey.normalizedFolderPath(currentFolder.path)
+        var settings = libraryGlobal.defaults[folderKey] ?? .init()
         guard (settings.enhance == true) != enabled else { return }
         settings.enhance = enabled ? true : nil
-        snapshot.defaults[currentFolder.path] = settings
+        libraryGlobal.defaults[folderKey] = settings
+        pendingLibraryMutations.setFolderDefaults(settings, forFolderPath: folderKey)
         scheduleLibraryWrite()
         folderEnhanceEnabled = enabled
         if enabled {
@@ -111,7 +113,8 @@ extension Workspace {
         guard url.path.hasPrefix(folder.path.hasSuffix("/") ? folder.path : folder.path + "/") else { return false }
         let video = GradeEngine.isVideo(url)
         guard video || GradeEngine.isStill(url), !EnhancePreferences.steps(video: video).isEmpty,
-              snapshot.edits[url.path] == nil, automation.recordingAsset != url else { return false }
+              librarySlice.edits[LibraryPathKey.normalizedFilePath(url.path)] == nil,
+              automation.recordingAsset != url else { return false }
         if url == selection, pictureDraftInProgress { return false }
         return EditHistoryChange(media: url, before: folderDefaultGrade(for: url),
                                  after: resolvedGrade(for: url)).inferredScope == nil
@@ -259,7 +262,7 @@ extension Workspace {
         var changes: [EditHistoryChange] = []
         var grades: [URL: Grade] = [:]
         var receipts: [EnhanceReceipt] = []
-        var records = snapshot.enhanceByFile ?? [:]
+        var updatedRecords: [String: EnhanceRecord] = [:]
         var marked = false
         var reopenCrop = false
         for item in items {
@@ -279,12 +282,12 @@ extension Workspace {
                 next.autoAdjustment = nil
             }
 
-            let key = url.standardizedFileURL.path
-            var record = records[key] ?? EnhanceRecord()
+            let key = LibraryPathKey.normalizedFilePath(url.path)
+            var record = updatedRecords[key] ?? librarySlice.enhanceByFile[key] ?? EnhanceRecord()
             let before = record
             record.markAttempted(applying.outcomes.map(\.step), revision: item.fingerprint)
             if record != before {
-                records[key] = record
+                updatedRecords[key] = record
                 marked = true
             }
 
@@ -311,7 +314,12 @@ extension Workspace {
         }
 
         // Markers first, so the edit's library write carries them too.
-        if marked { snapshot.enhanceByFile = records.isEmpty ? nil : records }
+        if marked {
+            for (key, record) in updatedRecords {
+                librarySlice.enhanceByFile[key] = record.isEmpty ? nil : record
+                pendingLibraryMutations.setEnhance(record, forFilePath: key)
+            }
+        }
         if !changes.isEmpty {
             if reopenCrop { cancelCrop() }
             applyGradeChanges(changes, grades: grades, label: "Enhance on Open", scope: .batch)

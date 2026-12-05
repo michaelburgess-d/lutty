@@ -342,7 +342,7 @@ Parsers never execute file contents. They read text or pixels up to a size cap (
 
 ### Data model
 
-Originals stay where they are. Lutty stores decisions in SQLite at `~/Library/Application Support/Lutty/library.sqlite`. If the snapshot is unreadable, Lutty preserves it and explains that session edits are temporary. Normal quit flushes pending edits. A save failure keeps the editor open. Relink preserves both records if the destination has conflicting decisions or marks.
+Originals stay where they are. Lutty stores decisions in SQLite at `~/Library/Application Support/Lutty/library.sqlite` using `LuttyCore`'s normalized v2 WAL schema (`library_meta`, `folder_defaults`, `media_edits`, `media_moments`, `media_marks`, `media_enhance`, `media_inherited_defaults`, `media_post_notes`, with `parent_dir` indexes for folder-scoped queries and dirty-row mutations). Opening a v1 library stages an atomic v1-to-v2 migration after writing a timestamped pre-migration backup; a read-only preflight rejects unreadable, corrupt, symlinked, or newer-capability databases without rewriting them and explains that session edits are temporary. Normal quit flushes pending edits and checkpoints/closes the WAL (`ExportAppDelegate`), a save failure keeps the editor open, and relink preserves both records if the destination already has conflicting decisions, notes, or marks.
 
 ```swift
 struct ItemDecision: Codable {
@@ -459,7 +459,7 @@ A "Copy Debug Info" item in the menu copies the last 200 log lines and the app v
 
 v1 ships as one Mac app behind the PR sequence at the bottom of this document. There is no feature flag service. The partial parsers are always on and always badged, so a bad parse is visible rather than gated.
 
-Rollback of a bad build is the previous Developer ID build. The SQLite schema is versioned. A newer app reads an older library. An older app refuses a newer library and says so, without rewriting it.
+Rollback of a bad build is the previous Developer ID build. The SQLite schema is versioned (`schema_version`, `min_supported_schema_version`, and `required_capabilities` including `smartMasks.v1`, `shotMatch.v1`, `compositeProjects.v1`, `customStyles.v1`, `stabilisation.v1`, `reelCover.v1`, and `depthEffects.v1`). A newer app migrates or reads an older library cleanly. An older app checks schema/capability requirements during read-only preflight, refuses a newer library, and says so without rewriting it.
 
 ## Risks
 

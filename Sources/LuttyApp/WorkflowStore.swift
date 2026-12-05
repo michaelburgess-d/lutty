@@ -16,8 +16,8 @@ final class WorkflowStore {
     private let defaults: UserDefaults
     private var saved: Saved
     private var marksTable: MediaMarkTable
-    /// Invoked when live marks change via `applyMarks(_:)` so the library persists them.
-    var onMarksChanged: (([String: MediaMark]?) -> Void)?
+    /// Invoked when live marks change via `applyMarks(_:)` with only the changed entries so the library writes dirty rows.
+    var onMarkDeltasChanged: (([URL: MediaMark]) -> Void)?
     /// Invoked whenever `markRevision` advances (marks or the mark filter changed).
     var onMarkVisibilityChanged: (() -> Void)?
     let recoveryMessage: String?
@@ -46,7 +46,7 @@ final class WorkflowStore {
                     throw LuttyError.message("A saved recipe requires a newer version of Lutty.")
                 }
                 saved = decoded
-                // Live marks stay empty until `loadLibraryMarks()` loads `LibrarySnapshot.marks` and runs
+                // Live marks stay empty until folder slices load from `LibraryStore` after
                 // one-time legacy migration from `legacyMarksForMigration`.
                 marksTable = MediaMarkTable()
             } else {
@@ -112,12 +112,18 @@ final class WorkflowStore {
     func applyMarks(_ changes: [URL: MediaMark]) -> [URL: MediaMark] {
         let previous = marksTable.applyMarks(changes)
         guard !previous.isEmpty else { return [:] }
+        var deltas: [URL: MediaMark] = [:]
+        deltas.reserveCapacity(previous.count)
+        for url in previous.keys {
+            let canonical = url.standardizedFileURL
+            deltas[canonical] = marksTable.mark(for: canonical)
+        }
         markRevision += 1
-        onMarksChanged?(marksTable.persistedMarks)
+        onMarkDeltasChanged?(deltas)
         return previous
     }
 
-    /// Replaces the live observable mark projection from `LibrarySnapshot.marks` without triggering a write.
+    /// Replaces the live observable mark projection from the loaded library slice without triggering a write.
     func replaceMarks(_ persisted: [String: MediaMark]?) {
         let updated = MediaMarkTable(persisted)
         guard updated != marksTable else { return }

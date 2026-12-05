@@ -2899,6 +2899,19 @@
     },
     {
       "kind": "workspaceMethod",
+      "id": "Workspace.checkAllMissingFiles",
+      "where": "Sources/LuttyApp/WorkspaceLibrary.swift:357",
+      "cli": [
+        "media missing list"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
       "id": "Workspace.findRetouchSource",
       "where": "Sources/LuttyApp/WorkspaceRetouch.swift:174",
       "cli": [
@@ -3702,7 +3715,7 @@
     {
       "kind": "editField",
       "id": "Edit.bookmark",
-      "where": "Sources/LuttyApp/LibraryStore.swift:15",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:240",
       "cli": [],
       "status": "none",
       "history": "n/a",
@@ -3713,7 +3726,7 @@
     {
       "kind": "editField",
       "id": "Edit.input",
-      "where": "Sources/LuttyApp/LibraryStore.swift:16",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:241",
       "cli": [
         "grade show",
         "grade input"
@@ -3727,7 +3740,7 @@
     {
       "kind": "editField",
       "id": "Edit.look",
-      "where": "Sources/LuttyApp/LibraryStore.swift:17",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:242",
       "cli": [
         "grade show",
         "look select",
@@ -3743,7 +3756,7 @@
     {
       "kind": "editField",
       "id": "Edit.technical",
-      "where": "Sources/LuttyApp/LibraryStore.swift:18",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:243",
       "cli": [
         "grade show",
         "grade input"
@@ -3757,7 +3770,7 @@
     {
       "kind": "editField",
       "id": "Edit.strength",
-      "where": "Sources/LuttyApp/LibraryStore.swift:19",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:244",
       "cli": [
         "grade show",
         "look select",
@@ -3772,7 +3785,7 @@
     {
       "kind": "editField",
       "id": "Edit.crop",
-      "where": "Sources/LuttyApp/LibraryStore.swift:20",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:245",
       "cli": [
         "grade show",
         "picture crop",
@@ -3787,7 +3800,7 @@
     {
       "kind": "editField",
       "id": "Edit.rectangle",
-      "where": "Sources/LuttyApp/LibraryStore.swift:21",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:246",
       "cli": [
         "grade show",
         "picture crop",
@@ -3803,7 +3816,7 @@
     {
       "kind": "editField",
       "id": "Edit.customCropRatio",
-      "where": "Sources/LuttyApp/LibraryStore.swift:22",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:247",
       "cli": [
         "grade show",
         "picture crop"
@@ -3817,7 +3830,7 @@
     {
       "kind": "editField",
       "id": "Edit.cropVariants",
-      "where": "Sources/LuttyApp/LibraryStore.swift:23",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:248",
       "cli": [
         "grade show",
         "picture variant"
@@ -3831,7 +3844,7 @@
     {
       "kind": "editField",
       "id": "Edit.geometry",
-      "where": "Sources/LuttyApp/LibraryStore.swift:24",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:249",
       "cli": [
         "picture geometry",
         "picture rotate",
@@ -3853,7 +3866,7 @@
     {
       "kind": "editField",
       "id": "Edit.auto",
-      "where": "Sources/LuttyApp/LibraryStore.swift:25",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:250",
       "cli": [
         "grade show",
         "grade auto",
@@ -3868,7 +3881,7 @@
     {
       "kind": "editField",
       "id": "Edit.autoBias",
-      "where": "Sources/LuttyApp/LibraryStore.swift:26",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:251",
       "cli": [
         "grade show",
         "auto bias update",
@@ -3883,7 +3896,7 @@
     {
       "kind": "editField",
       "id": "Edit.shotMatch",
-      "where": "Sources/LuttyApp/LibraryStore.swift:27",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:252",
       "cli": [
         "grade match apply",
         "grade match show",
@@ -3899,7 +3912,7 @@
     {
       "kind": "editField",
       "id": "Edit.picture",
-      "where": "Sources/LuttyApp/LibraryStore.swift:27",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:253",
       "cli": [
         "picture show",
         "picture set",
@@ -3916,7 +3929,7 @@
     {
       "kind": "editField",
       "id": "Edit.retouch",
-      "where": "Sources/LuttyApp/LibraryStore.swift:28",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:254",
       "cli": [
         "picture retouch list",
         "picture retouch add",
@@ -3933,7 +3946,7 @@
     {
       "kind": "editField",
       "id": "Edit.styleLayers",
-      "where": "Sources/LuttyApp/LibraryStore.swift:29",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:255",
       "cli": [
         "style layers list",
         "style layers add",
@@ -3951,7 +3964,7 @@
     {
       "kind": "editField",
       "id": "Edit.textOverlays",
-      "where": "Sources/LuttyApp/LibraryStore.swift:30",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:256",
       "cli": [
         "text list",
         "text add",
@@ -3968,7 +3981,7 @@
     {
       "kind": "editField",
       "id": "Edit.timeline",
-      "where": "Sources/LuttyApp/LibraryStore.swift:31",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:257",
       "cli": [
         "timeline list",
         "timeline split",
@@ -3989,7 +4002,7 @@
     {
       "kind": "editField",
       "id": "Edit.shotGrades",
-      "where": "Sources/LuttyApp/LibraryStore.swift:32",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:258",
       "cli": [],
       "status": "none",
       "history": "n/a",
@@ -4000,7 +4013,7 @@
     {
       "kind": "editField",
       "id": "Edit.moments",
-      "where": "Sources/LuttyApp/LibraryStore.swift:33",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:259",
       "cli": [
         "media moments list",
         "media moments add",
@@ -4016,7 +4029,7 @@
     {
       "kind": "editField",
       "id": "Edit.audio",
-      "where": "Sources/LuttyApp/LibraryStore.swift:34",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:260",
       "cli": [
         "audio show",
         "audio set",
@@ -4033,7 +4046,7 @@
     {
       "kind": "editField",
       "id": "Edit.rendering",
-      "where": "Sources/LuttyApp/LibraryStore.swift:35",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:261",
       "cli": [
         "grade show",
         "grade input"
@@ -4047,7 +4060,7 @@
     {
       "kind": "editField",
       "id": "Edit.reelCover",
-      "where": "Sources/LuttyApp/LibraryStore.swift:37",
+      "where": "Sources/LuttyCore/LibraryStore/LibraryModels.swift:263",
       "cli": [
         "edit reel-cover",
         "workspace status"

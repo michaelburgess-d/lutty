@@ -179,7 +179,13 @@ extension Workspace {
             return false
         }
         let refURL = URL(fileURLWithPath: path).standardizedFileURL
-        guard refURL == selection || decisions[refURL] != nil || snapshot.edits[refURL.path] != nil || media.contains(refURL) else {
+        let refKey = LibraryPathKey.normalizedFilePath(refURL.path)
+        if saveEnabled, !loadedLibraryFiles.contains(refKey) {
+            prefetchLibraryFiles([refURL]) { [weak self] in
+                self?.refreshActiveShotMatchStale()
+            }
+        }
+        guard refURL == selection || decisions[refURL] != nil || librarySlice.edits[refKey] != nil || media.contains(refURL) else {
             return false
         }
         var currentGrade = resolvedGrade(for: refURL)
@@ -276,10 +282,11 @@ extension Workspace {
                 return
             }
         }
-        guard let resolvedRef = resolveShotMatchReference(
+        guard let initialRef = resolveShotMatchReference(
             reference,
             defaultTargetURL: targetURL,
-            targetShotID: targetShotID
+            targetShotID: targetShotID,
+            prefetchIfUnloaded: false
         ) else {
             let message = "Could not read reference frame."
             shotMatchState.singleErrorMessage = message
@@ -304,8 +311,7 @@ extension Workspace {
             frameTime: nil,
             shotSectionID: targetShotID
         )
-        let referenceInput = resolvedRef.input
-        let referenceName = resolvedRef.displayName
+        let referenceName = initialRef.displayName
         status = "Matching to \(referenceName)…"
 
         // Delayed inline spinner (> 150 ms) and BackgroundJobs row (> 500 ms).
@@ -329,6 +335,23 @@ extension Workspace {
         }
 
         shotMatchRuntime.task = Task { [weak self] in
+            guard let self else { return }
+            var resolvedRef = initialRef
+            let refURL = initialRef.input.url.standardizedFileURL
+            let refKey = LibraryPathKey.normalizedFilePath(refURL.path)
+            if self.saveEnabled, !self.loadedLibraryFiles.contains(refKey) {
+                await self.loadLibrarySlice(forFiles: [refURL])
+                guard self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
+                if let reloaded = self.resolveShotMatchReference(
+                    reference,
+                    defaultTargetURL: targetURL,
+                    targetShotID: targetShotID,
+                    prefetchIfUnloaded: false
+                ) {
+                    resolvedRef = reloaded
+                }
+            }
+            let referenceInput = resolvedRef.input
             let request = Task.detached(priority: .userInitiated) {
                 let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
                 return await Result {
@@ -346,7 +369,7 @@ extension Workspace {
                 onCancel: { request.cancel() }
             )
 
-            guard let self, self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
+            guard self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
             self.finishSingleShotMatch(
                 outcome,
                 targetURL: targetURL,
@@ -394,18 +417,23 @@ extension Workspace {
         options: ShotMatchOptions = ShotMatchOptions(),
         skinAwareMode: ShotMatchSkinAwareMode = .auto
     ) {
-        guard let resolvedRef = resolveShotMatchReference(reference, defaultTargetURL: selection, targetShotID: nil) else {
+        guard let initialRef = resolveShotMatchReference(
+            reference,
+            defaultTargetURL: selection,
+            targetShotID: nil,
+            prefetchIfUnloaded: false
+        ) else {
             let message = "Could not read reference frame."
             shotMatchState.batchErrorMessage = message
             status = message
             return
         }
-        let refURL = resolvedRef.input.url.standardizedFileURL
+        let refURL = initialRef.input.url.standardizedFileURL
         let rawTargets = explicitTargets ?? selectedTargets
         let orderedTargets = LibrarySelection.ordered(rawTargets, shown: visibleMedia, library: media)
             .filter { $0.standardizedFileURL != refURL }
         guard !orderedTargets.isEmpty else {
-            let message = "Select at least one other photo or clip to match to \(resolvedRef.displayName)."
+            let message = "Select at least one other photo or clip to match to \(initialRef.displayName)."
             shotMatchState.batchErrorMessage = message
             status = message
             return
@@ -420,10 +448,8 @@ extension Workspace {
 
         shotMatchRuntime.requestID &+= 1
         let requestID = shotMatchRuntime.requestID
-        let referenceInput = resolvedRef.input
-        let referenceName = resolvedRef.displayName
-        let snapshots: [(url: URL, grade: Grade)] = orderedTargets.map { ($0, resolvedGrade(for: $0)) }
-        let total = snapshots.count
+        let referenceName = initialRef.displayName
+        let total = orderedTargets.count
 
         let jobID = jobs.start(
             "Match Selected to \(referenceName)",
@@ -437,6 +463,35 @@ extension Workspace {
 
         let concurrency = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount))
         shotMatchRuntime.task = Task { [weak self] in
+            guard let self else { return }
+            var resolvedRef = initialRef
+            let refKey = LibraryPathKey.normalizedFilePath(refURL.path)
+            if self.saveEnabled {
+                var unloaded: [URL] = []
+                if !self.loadedLibraryFiles.contains(refKey) {
+                    unloaded.append(refURL)
+                }
+                for target in orderedTargets {
+                    let targetKey = LibraryPathKey.normalizedFilePath(target.path)
+                    if !self.loadedLibraryFiles.contains(targetKey) {
+                        unloaded.append(target)
+                    }
+                }
+                if !unloaded.isEmpty {
+                    await self.loadLibrarySlice(forFiles: unloaded)
+                    guard self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
+                    if let reloaded = self.resolveShotMatchReference(
+                        reference,
+                        defaultTargetURL: self.selection,
+                        targetShotID: nil,
+                        prefetchIfUnloaded: false
+                    ) {
+                        resolvedRef = reloaded
+                    }
+                }
+            }
+            let referenceInput = resolvedRef.input
+            let snapshots: [(url: URL, grade: Grade)] = orderedTargets.map { ($0, self.resolvedGrade(for: $0)) }
             let request = Task.detached(priority: .userInitiated) { [weak self] in
                 let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
                 var resultsByIndex = [Result<ShotMatchLayer, Error>?](repeating: nil, count: snapshots.count)
@@ -502,7 +557,7 @@ extension Workspace {
                     onCancel: { request.cancel() }
                 )
 
-            guard let self, self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
+            guard self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
             self.finishBatchShotMatch(
                 batchOutcome,
                 originals: snapshots,
@@ -793,16 +848,28 @@ extension Workspace {
         let shotSectionID = session.shotSectionID
         let refMode = session.referenceMode
         let refGradeHash = session.referenceGradeHash
-        let refGrade: Grade = {
-            var resolved = resolvedGradeForReference(refURL)
-            if refURL == selection {
-                stripTargetOwnShotMatch(from: &resolved, targetShotID: activeShotMatchScopeSectionID)
-            }
-            return resolved
-        }()
         let cappedEdge = max(64, Int(maxLongEdge.rounded()))
 
         shotMatchRuntime.previewTask = Task { [weak self] in
+            guard let self else { return }
+            let refKey = LibraryPathKey.normalizedFilePath(refURL.path)
+            if self.saveEnabled, !self.loadedLibraryFiles.contains(refKey) {
+                await self.loadLibrarySlice(forFiles: [refURL])
+                guard self.shotMatchRuntime.previewRequestID == requestID, !Task.isCancelled else { return }
+                guard let current = self.matchReferenceSession,
+                      current.referenceURL == refURL,
+                      current.frameTime == frameTime,
+                      current.shotSectionID == shotSectionID,
+                      current.referenceMode == refMode,
+                      current.referenceGradeHash == refGradeHash else { return }
+            }
+            let refGrade: Grade = {
+                var resolved = self.resolvedGradeForReference(refURL)
+                if refURL == self.selection {
+                    self.stripTargetOwnShotMatch(from: &resolved, targetShotID: self.activeShotMatchScopeSectionID)
+                }
+                return resolved
+            }()
             let request = Task.detached(priority: .userInitiated) {
                 await Result {
                     try await Self.renderReferencePreviewOffMain(
@@ -821,7 +888,7 @@ extension Workspace {
                     onCancel: { request.cancel() }
                 )
 
-            guard let self, self.shotMatchRuntime.previewRequestID == requestID, !Task.isCancelled else { return }
+            guard self.shotMatchRuntime.previewRequestID == requestID, !Task.isCancelled else { return }
             self.shotMatchRuntime.previewTask = nil
             guard var current = self.matchReferenceSession,
                   current.referenceURL == refURL,
@@ -897,10 +964,16 @@ extension Workspace {
         return ("Adjust Shot Match", .styles)
     }
 
-    private func resolvedGradeForReference(_ url: URL) -> Grade {
+    private func resolvedGradeForReference(_ url: URL, prefetchIfUnloaded: Bool = true) -> Grade {
         let standardized = url.standardizedFileURL
+        let key = LibraryPathKey.normalizedFilePath(standardized.path)
+        if prefetchIfUnloaded, saveEnabled, !loadedLibraryFiles.contains(key) {
+            prefetchLibraryFiles([standardized]) { [weak self] in
+                self?.refreshActiveShotMatchStale()
+            }
+        }
         if standardized == selection || decisions[standardized] != nil ||
-            snapshot.edits[standardized.path] != nil || media.contains(standardized) {
+            librarySlice.edits[key] != nil || media.contains(standardized) {
             return resolvedGrade(for: standardized)
         }
         var fallback = Grade()
@@ -912,7 +985,8 @@ extension Workspace {
     private func resolveShotMatchReference(
         _ source: ShotMatchReferenceSource,
         defaultTargetURL: URL?,
-        targetShotID: UUID?
+        targetShotID: UUID?,
+        prefetchIfUnloaded: Bool = true
     ) -> ResolvedReference? {
         switch source {
         case .file(let url, let frameTime, let shotSectionID):
@@ -935,7 +1009,7 @@ extension Workspace {
             } else {
                 resolvedTime = nil
             }
-            var refGrade = resolvedGradeForReference(standardized)
+            var refGrade = resolvedGradeForReference(standardized, prefetchIfUnloaded: prefetchIfUnloaded)
             if let defaultTargetURL, standardized == defaultTargetURL.standardizedFileURL {
                 stripTargetOwnShotMatch(from: &refGrade, targetShotID: targetShotID)
             }
