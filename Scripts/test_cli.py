@@ -2991,8 +2991,16 @@ def models_store(cli, root):
     assert listed["modelsDirectory"] == str(models_dir), listed
     assert listed["totalInstalledBytes"] == 0, listed
     assert listed["totalPartialBytes"] == 0, listed
+    assert listed["totalStagingBytes"] == 0, listed
     by_id = {entry["id"]: entry for entry in listed["models"]}
     assert {"rnnoise", "apple-vision", "apple-sound", "sam2.1-small", "depth-anything-v2-small"} <= by_id.keys()
+
+    # Filtered list checks.
+    installed_only = cli.call("models", "list", "--status", "installed", without_workspace=True, env_overrides=env)
+    assert installed_only["models"] == [], installed_only
+
+    depth_only = cli.call("models", "list", "--feature", "depth-effects", without_workspace=True, env_overrides=env)
+    assert [entry["id"] for entry in depth_only["models"]] == ["depth-anything-v2-small"], depth_only
 
     sam = by_id["sam2.1-small"]
     assert sam["delivery"] == "download" and sam["status"] == "notInstalled" and sam["available"] is False, sam
@@ -3004,12 +3012,27 @@ def models_store(cli, root):
     assert depth["downloadBytes"] == 49_819_122 and depth["installedBytes"] == 0, depth
     assert depth["features"] == ["depth-effects"] and depth["license"]["spdx"] == "Apache-2.0", depth
 
-    # Offline fetch is rejected before network access.
+    # Removing a download model that is not installed returns it in skipped.
+    removed_missing = cli.call("models", "remove", "depth-anything-v2-small", without_workspace=True, env_overrides=env)
+    assert removed_missing["removed"] == [], removed_missing
+    assert removed_missing["skipped"] == [{"id": "depth-anything-v2-small", "reason": "notInstalled"}], removed_missing
+    assert removed_missing["freedBytes"] == 0, removed_missing
+
+    # Offline fetch is rejected before network access and reports per-model failures in the envelope.
     offline_env = {**env, "LUTTY_OFFLINE": "1"}
     cli.call("models", "fetch", "sam2.1-small", without_workspace=True, env_overrides=offline_env,
              expected=("E_MODEL_OFFLINE", 1))
     cli.call("models", "fetch", "--all", without_workspace=True, env_overrides=offline_env,
              expected=("E_MODEL_OFFLINE", 1))
+    fetch_all_proc = subprocess.run(
+        [cli.binary, "--json", "models", "fetch", "--all"],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, **offline_env},
+    )
+    assert fetch_all_proc.returncode == 1, fetch_all_proc.stdout
+    fetch_all_env = json.loads(fetch_all_proc.stdout)
+    assert fetch_all_env["ok"] is False and fetch_all_env["error"]["code"] == "E_MODEL_OFFLINE", fetch_all_env
+    assert {f["id"] for f in fetch_all_env["result"]["failures"]} >= {"sam2.1-small", "depth-anything-v2-small"}, fetch_all_env
 
     # Unknown IDs and usage validation.
     cli.call("models", "fetch", "nonexistent", without_workspace=True, env_overrides=env,
@@ -3025,11 +3048,23 @@ def models_store(cli, root):
     cli.call("models", "remove", "apple-vision", without_workspace=True, env_overrides=env,
              expected=("E_MODEL_NOT_REMOVABLE", 1))
 
-    # Verify checks bundled RNNoise cleanly and rejects missing/unknown downloads.
+    # Verify checks bundled RNNoise cleanly, reports all models on partial failure, and rejects missing/unknown downloads.
     verified = cli.call("models", "verify", without_workspace=True, env_overrides=env)
     assert verified["valid"] is True and any(item["id"] == "rnnoise" for item in verified["checked"]), verified
     cli.call("models", "verify", "sam2.1-small", without_workspace=True, env_overrides=env,
              expected=("E_MODEL_MISSING", 1))
+    mixed_verify_proc = subprocess.run(
+        [cli.binary, "--json", "models", "verify", "rnnoise", "sam2.1-small"],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, **env},
+    )
+    assert mixed_verify_proc.returncode == 1, mixed_verify_proc.stdout
+    mixed_verify_env = json.loads(mixed_verify_proc.stdout)
+    assert mixed_verify_env["ok"] is False and mixed_verify_env["error"]["code"] == "E_MODEL_MISSING", mixed_verify_env
+    assert mixed_verify_env["result"]["valid"] is False, mixed_verify_env
+    checked_by_id = {c["id"]: c for c in mixed_verify_env["result"]["checked"]}
+    assert checked_by_id["rnnoise"]["valid"] is True, checked_by_id
+    assert checked_by_id["sam2.1-small"]["valid"] is False, checked_by_id
     cli.call("models", "verify", "nonexistent", without_workspace=True, env_overrides=env,
              expected=("E_MODEL_NOT_FOUND", 1))
 

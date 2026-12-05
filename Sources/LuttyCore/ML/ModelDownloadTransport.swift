@@ -62,15 +62,20 @@ package protocol ModelDownloadTransport: Sendable {
 package final class URLSessionModelTransport: ModelDownloadTransport {
     private let session: URLSession
 
-    package init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 3600
-        self.session = URLSession(configuration: configuration)
+    package init(configuration: URLSessionConfiguration? = nil) {
+        let resolved: URLSessionConfiguration
+        if let configuration {
+            resolved = configuration
+        } else {
+            resolved = URLSessionConfiguration.ephemeral
+            resolved.httpCookieStorage = nil
+            resolved.urlCredentialStorage = nil
+            resolved.urlCache = nil
+            resolved.waitsForConnectivity = false
+            resolved.timeoutIntervalForRequest = 60
+            resolved.timeoutIntervalForResource = 3600
+        }
+        self.session = URLSession(configuration: resolved)
     }
 
     deinit {
@@ -174,7 +179,6 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
         private let partialURL: URL
         private let requestedOffset: Int64
         private let expectedBytes: Int64
-        private let maxAllowedBytes: Int64
         private let onProgress: @Sendable (ModelDownloadProgress) -> Void
 
         private weak var task: URLSessionDataTask?
@@ -195,7 +199,6 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             self.partialURL = partialURL
             self.requestedOffset = requestedOffset
             self.expectedBytes = expectedBytes
-            self.maxAllowedBytes = max(expectedBytes + 16 * 1024 * 1024, expectedBytes * 2)
             self.onProgress = onProgress
         }
 
@@ -271,11 +274,43 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             }
 
             if http.statusCode == 206 {
-                if let rangeHeader = http.value(forHTTPHeaderField: "Content-Range"),
-                   !Self.contentRangeStarts(rangeHeader, at: requestedOffset) {
+                guard let rangeHeader = http.value(forHTTPHeaderField: "Content-Range"),
+                      let parsedRange = Self.parseContentRange(rangeHeader),
+                      parsedRange.start == requestedOffset else {
                     lock.lock()
                     shouldRestartFromZero = true
                     lock.unlock()
+                    completionHandler(.cancel)
+                    return
+                }
+                if let total = parsedRange.total, total != expectedBytes {
+                    recordFailure(ModelStoreError.sizeMismatch(
+                        modelID: "",
+                        file: partialURL.lastPathComponent,
+                        expected: expectedBytes,
+                        actual: total
+                    ))
+                    completionHandler(.cancel)
+                    return
+                }
+                if parsedRange.end + 1 > expectedBytes {
+                    recordFailure(ModelStoreError.sizeMismatch(
+                        modelID: "",
+                        file: partialURL.lastPathComponent,
+                        expected: expectedBytes,
+                        actual: parsedRange.end + 1
+                    ))
+                    completionHandler(.cancel)
+                    return
+                }
+                if let contentLength = Self.knownContentLength(for: http),
+                   requestedOffset + contentLength > expectedBytes {
+                    recordFailure(ModelStoreError.sizeMismatch(
+                        modelID: "",
+                        file: partialURL.lastPathComponent,
+                        expected: expectedBytes,
+                        actual: requestedOffset + contentLength
+                    ))
                     completionHandler(.cancel)
                     return
                 }
@@ -295,6 +330,17 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             }
 
             if http.statusCode == 200 {
+                if let contentLength = Self.knownContentLength(for: http),
+                   contentLength != expectedBytes {
+                    recordFailure(ModelStoreError.sizeMismatch(
+                        modelID: "",
+                        file: partialURL.lastPathComponent,
+                        expected: expectedBytes,
+                        actual: contentLength
+                    ))
+                    completionHandler(.cancel)
+                    return
+                }
                 do {
                     let fd = try openForFreshWrite()
                     lock.lock()
@@ -322,8 +368,22 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             lock.lock()
             let fd = fileDescriptor
             let alreadyFailed = failure != nil || shouldRestartFromZero || cancelledByCaller
+            let projectedTotal = bytesReceived + Int64(data.count)
             lock.unlock()
             guard fd >= 0, !alreadyFailed else { return }
+
+            if projectedTotal > expectedBytes {
+                recordFailureAndCancel(
+                    ModelStoreError.sizeMismatch(
+                        modelID: "",
+                        file: partialURL.lastPathComponent,
+                        expected: expectedBytes,
+                        actual: projectedTotal
+                    ),
+                    task: dataTask
+                )
+                return
+            }
 
             do {
                 try writeAll(data, to: fd)
@@ -336,19 +396,6 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             bytesReceived += Int64(data.count)
             let totalSoFar = bytesReceived
             lock.unlock()
-
-            if totalSoFar > maxAllowedBytes {
-                recordFailureAndCancel(
-                    ModelStoreError.sizeMismatch(
-                        modelID: "",
-                        file: partialURL.lastPathComponent,
-                        expected: expectedBytes,
-                        actual: totalSoFar
-                    ),
-                    task: dataTask
-                )
-                return
-            }
 
             onProgress(ModelDownloadProgress(bytesReceived: totalSoFar, totalBytesExpected: expectedBytes))
         }
@@ -384,10 +431,20 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if nsError.domain == NSURLErrorDomain,
-                   nsError.code == NSURLErrorNotConnectedToInternet || nsError.code == NSURLErrorDataNotAllowed {
-                    continuation.resume(throwing: ModelStoreError.offline(error.localizedDescription))
-                    return
+                if nsError.domain == NSURLErrorDomain {
+                    switch nsError.code {
+                    case NSURLErrorNetworkConnectionLost,
+                         NSURLErrorCannotFindHost,
+                         NSURLErrorCannotConnectToHost,
+                         NSURLErrorTimedOut,
+                         NSURLErrorNotConnectedToInternet,
+                         NSURLErrorDataNotAllowed,
+                         NSURLErrorInternationalRoamingOff:
+                        continuation.resume(throwing: ModelStoreError.offline(error.localizedDescription))
+                        return
+                    default:
+                        break
+                    }
                 }
                 continuation.resume(throwing: ModelStoreError.downloadFailed(
                     modelID: "",
@@ -415,7 +472,15 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 return open(path, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
             }
             guard fd >= 0 else {
-                throw ModelStoreError.ioFailed("Could not open partial file for write at \(partialURL.path): errno \(errno).")
+                let code = errno
+                if code == ELOOP {
+                    throw ModelStoreError.unsafePath("Partial file is a symlink: \(partialURL.path).")
+                }
+                if code == ENOSPC || code == EDQUOT {
+                    let available = (try? ModelStore.defaultAvailableDiskSpace(at: partialURL.deletingLastPathComponent())) ?? 0
+                    throw ModelStoreError.insufficientDiskSpace(required: expectedBytes, available: available)
+                }
+                throw ModelStoreError.ioFailed("Could not open partial file for write at \(partialURL.path): errno \(code).")
             }
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
@@ -431,7 +496,15 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 return open(path, O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
             }
             guard fd >= 0 else {
-                throw ModelStoreError.ioFailed("Could not open partial file for resume at \(partialURL.path): errno \(errno).")
+                let code = errno
+                if code == ELOOP {
+                    throw ModelStoreError.unsafePath("Partial file is a symlink: \(partialURL.path).")
+                }
+                if code == ENOSPC || code == EDQUOT {
+                    let available = (try? ModelStore.defaultAvailableDiskSpace(at: partialURL.deletingLastPathComponent())) ?? 0
+                    throw ModelStoreError.insufficientDiskSpace(required: expectedBytes, available: available)
+                }
+                throw ModelStoreError.ioFailed("Could not open partial file for resume at \(partialURL.path): errno \(code).")
             }
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
@@ -453,21 +526,53 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 while written < raw.count {
                     let count = Darwin.write(fd, base.advanced(by: written), raw.count - written)
                     if count < 0 {
-                        if errno == EINTR { continue }
-                        throw ModelStoreError.ioFailed("Failed writing download data: errno \(errno).")
+                        let code = errno
+                        if code == EINTR { continue }
+                        if code == ENOSPC || code == EDQUOT {
+                            let available = (try? ModelStore.defaultAvailableDiskSpace(
+                                at: partialURL.deletingLastPathComponent()
+                            )) ?? 0
+                            throw ModelStoreError.insufficientDiskSpace(required: expectedBytes, available: available)
+                        }
+                        throw ModelStoreError.ioFailed("Failed writing download data: errno \(code).")
                     }
                     written += count
                 }
             }
         }
 
-        private static func contentRangeStarts(_ header: String, at offset: Int64) -> Bool {
+        private static func knownContentLength(for response: HTTPURLResponse) -> Int64? {
+            if response.expectedContentLength >= 0 {
+                return response.expectedContentLength
+            }
+            if let raw = response.value(forHTTPHeaderField: "Content-Length")?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               let parsed = Int64(raw), parsed >= 0 {
+                return parsed
+            }
+            return nil
+        }
+
+        private static func parseContentRange(_ header: String) -> (start: Int64, end: Int64, total: Int64?)? {
             let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.lowercased().hasPrefix("bytes ") else { return false }
-            let spec = trimmed.dropFirst(6)
-            guard let dashIndex = spec.firstIndex(of: "-") else { return false }
-            guard let start = Int64(spec[..<dashIndex]) else { return false }
-            return start == offset
+            guard trimmed.count > 6, trimmed.prefix(6).lowercased() == "bytes " else { return nil }
+            let spec = trimmed.dropFirst(6).trimmingCharacters(in: .whitespaces)
+            let slashParts = spec.split(separator: "/", omittingEmptySubsequences: false)
+            guard slashParts.count == 2 else { return nil }
+            let rangePart = slashParts[0]
+            let totalPart = slashParts[1]
+            let dashParts = rangePart.split(separator: "-", omittingEmptySubsequences: false)
+            guard dashParts.count == 2,
+                  let start = Int64(dashParts[0]),
+                  let end = Int64(dashParts[1]),
+                  start >= 0, end >= start else {
+                return nil
+            }
+            if totalPart == "*" {
+                return (start, end, nil)
+            }
+            guard let total = Int64(totalPart), total > end else { return nil }
+            return (start, end, total)
         }
     }
 }

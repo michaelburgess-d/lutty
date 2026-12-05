@@ -19,9 +19,9 @@ enum ModelCommands {
 
             switch model.delivery {
             case .bundled(let resource):
-                if statusFilter == "system" { continue }
+                if statusFilter == "system" || statusFilter == "installed" { continue }
                 let available = ModelInventory.isAvailable(model)
-                if (statusFilter == "available" || statusFilter == "installed") && !available { continue }
+                if statusFilter == "available" && !available { continue }
                 models.append([
                     "id": model.id,
                     "displayName": model.displayName,
@@ -103,6 +103,7 @@ enum ModelCommands {
             "modelsDirectory": store.rootDirectory.path,
             "totalInstalledBytes": usage.totalInstalledBytes,
             "totalPartialBytes": usage.totalPartialBytes,
+            "totalStagingBytes": usage.totalStagingBytes,
             "models": models,
         ]
     }
@@ -128,12 +129,23 @@ enum ModelCommands {
         let reporter = StderrProgressReporter()
         var fetched: [[String: Any]] = []
         var skipped: [[String: String]] = []
+        var failures: [[String: String]] = []
 
         for model in targets {
             switch model.delivery {
             case .bundled, .system:
                 skipped.append(["id": model.id, "reason": model.delivery.name])
             case .download:
+                if all {
+                    let support = await store.platformSupport(for: model.id)
+                    if !support.supported {
+                        skipped.append([
+                            "id": model.id,
+                            "reason": support.reason ?? "unsupported",
+                        ])
+                        continue
+                    }
+                }
                 do {
                     let result = try await store.install(model.id, force: force) { progress in
                         reporter.report(progress)
@@ -148,16 +160,42 @@ enum ModelCommands {
                         "path": result.path.path,
                     ])
                 } catch let error as ModelStoreError {
-                    throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
+                    failures.append([
+                        "id": model.id,
+                        "code": error.cliErrorCode,
+                        "message": error.localizedDescription,
+                    ])
+                } catch {
+                    failures.append([
+                        "id": model.id,
+                        "code": "E_OPERATION",
+                        "message": error.localizedDescription,
+                    ])
                 }
             }
         }
 
-        return [
+        let payload: [String: Any] = [
             "fetched": fetched,
             "skipped": skipped,
-            "failures": [] as [[String: Any]],
+            "failures": failures,
         ]
+
+        if !failures.isEmpty {
+            let codes = Set(failures.compactMap { $0["code"] })
+            let primaryCode = codes.count == 1 ? (codes.first ?? "E_OPERATION") : (failures[0]["code"] ?? "E_OPERATION")
+            let primaryMessage: String
+            if failures.count == 1 {
+                primaryMessage = failures[0]["message"] ?? "Model fetch failed."
+            } else {
+                let firstID = failures[0]["id"] ?? "model"
+                let firstMessage = failures[0]["message"] ?? "Model fetch failed."
+                primaryMessage = "\(failures.count) of \(targets.count) model(s) failed to fetch: \(firstID): \(firstMessage)"
+            }
+            emitPartialFailure(code: primaryCode, message: primaryMessage, result: payload)
+        }
+
+        return payload
     }
 
     static func remove(_ command: Invocation) async throws -> [String: Any] {
@@ -182,10 +220,15 @@ enum ModelCommands {
         }
 
         var removed: [[String: Any]] = []
+        var skipped: [[String: String]] = []
         var totalFreed: Int64 = 0
         for model in targets {
             do {
                 let result = try await store.remove(model.id)
+                if !result.didRemove {
+                    skipped.append(["id": model.id, "reason": "notInstalled"])
+                    continue
+                }
                 totalFreed += result.freedBytes
                 removed.append([
                     "id": result.modelID,
@@ -199,6 +242,7 @@ enum ModelCommands {
 
         return [
             "removed": removed,
+            "skipped": skipped,
             "freedBytes": totalFreed,
         ]
     }
@@ -230,6 +274,7 @@ enum ModelCommands {
 
         var checked: [[String: Any]] = []
         var skipped: [[String: String]] = []
+        var failures: [(id: String, code: String, message: String)] = []
         for model in models {
             switch model.delivery {
             case .system:
@@ -237,14 +282,24 @@ enum ModelCommands {
             case .bundled(let resource):
                 do {
                     try ModelInventory.verify(resource)
+                    checked.append(["id": model.id, "version": resource.version, "valid": true, "reason": NSNull()])
                 } catch {
+                    let code: String
+                    let message: String
                     switch error {
-                    case .missing(let message): throw CLIError.failed("E_MODEL_MISSING", message)
-                    case .checksum(let message): throw CLIError.failed("E_MODEL_CHECKSUM", message)
-                    case .runtime(let message): throw CLIError.failed("E_MODEL_RUNTIME", message)
+                    case .missing(let msg): (code, message) = ("E_MODEL_MISSING", msg)
+                    case .checksum(let msg): (code, message) = ("E_MODEL_CHECKSUM", msg)
+                    case .runtime(let msg): (code, message) = ("E_MODEL_RUNTIME", msg)
                     }
+                    checked.append([
+                        "id": model.id,
+                        "version": resource.version,
+                        "valid": false,
+                        "code": code,
+                        "reason": message,
+                    ])
+                    failures.append((id: model.id, code: code, message: message))
                 }
-                checked.append(["id": model.id, "version": resource.version, "valid": true, "reason": NSNull()])
             case .download:
                 do {
                     let result = try await store.verify(model.id)
@@ -254,12 +309,72 @@ enum ModelCommands {
                         "valid": result.valid,
                         "reason": result.reason ?? NSNull(),
                     ])
+                    if !result.valid {
+                        let reason = result.reason ?? "Model '\(model.id)' failed verification."
+                        failures.append((id: model.id, code: "E_MODEL_CHECKSUM", message: reason))
+                    }
                 } catch let error as ModelStoreError {
-                    throw CLIError.failed(error.cliErrorCode, error.localizedDescription)
+                    let installedVersion = await store.installedVersion(for: model.id)
+                    checked.append([
+                        "id": model.id,
+                        "version": installedVersion ?? NSNull(),
+                        "valid": false,
+                        "code": error.cliErrorCode,
+                        "reason": error.localizedDescription,
+                    ])
+                    failures.append((id: model.id, code: error.cliErrorCode, message: error.localizedDescription))
+                } catch {
+                    let installedVersion = await store.installedVersion(for: model.id)
+                    checked.append([
+                        "id": model.id,
+                        "version": installedVersion ?? NSNull(),
+                        "valid": false,
+                        "code": "E_OPERATION",
+                        "reason": error.localizedDescription,
+                    ])
+                    failures.append((id: model.id, code: "E_OPERATION", message: error.localizedDescription))
                 }
             }
         }
-        return ["valid": true, "checked": checked, "skipped": skipped]
+
+        let allValid = failures.isEmpty && checked.allSatisfy { ($0["valid"] as? Bool) == true }
+        let payload: [String: Any] = [
+            "valid": allValid,
+            "checked": checked,
+            "skipped": skipped,
+        ]
+
+        if !allValid {
+            let codes = Set(failures.map(\.code))
+            let primaryCode: String
+            if codes.count == 1 {
+                primaryCode = codes.first ?? "E_MODEL_CHECKSUM"
+            } else if codes.contains("E_MODEL_CHECKSUM") {
+                primaryCode = "E_MODEL_CHECKSUM"
+            } else {
+                primaryCode = failures.first?.code ?? "E_MODEL_CHECKSUM"
+            }
+            let primaryMessage: String
+            if failures.count == 1 {
+                primaryMessage = failures[0].message
+            } else if let first = failures.first {
+                primaryMessage = "\(failures.count) of \(checked.count) model(s) failed verification: \(first.id): \(first.message)"
+            } else {
+                primaryMessage = "One or more models failed verification."
+            }
+            emitPartialFailure(code: primaryCode, message: primaryMessage, result: payload)
+        }
+
+        return payload
+    }
+
+    private static func emitPartialFailure(code: String, message: String, result: [String: Any]) -> Never {
+        try? LuttyCLI.emit([
+            "ok": false,
+            "error": ["code": code, "message": message],
+            "result": result,
+        ])
+        exit(1)
     }
 
     private static func resolveUniqueModels(_ ids: [String]) throws -> [ModelDescriptor] {

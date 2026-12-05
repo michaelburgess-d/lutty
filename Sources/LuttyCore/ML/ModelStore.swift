@@ -23,7 +23,8 @@ package enum ModelStoreError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .modelNotFound: "E_MODEL_NOT_FOUND"
         case .notRemovable: "E_MODEL_NOT_REMOVABLE"
-        case .checksumMismatch, .sizeMismatch, .verificationFailed, .unsafePath: "E_MODEL_CHECKSUM"
+        case .checksumMismatch, .sizeMismatch, .verificationFailed: "E_MODEL_CHECKSUM"
+        case .unsafePath: "E_MODEL_UNSAFE_PATH"
         case .offline: "E_MODEL_OFFLINE"
         case .unsupportedPlatform: "E_MODEL_UNSUPPORTED"
         case .untrustedHost: "E_MODEL_UNTRUSTED_HOST"
@@ -127,6 +128,14 @@ package struct ModelRemoveResult: Sendable, Equatable {
     package let modelID: String
     package let version: String?
     package let freedBytes: Int64
+    package let didRemove: Bool
+
+    package init(modelID: String, version: String?, freedBytes: Int64, didRemove: Bool = true) {
+        self.modelID = modelID
+        self.version = version
+        self.freedBytes = freedBytes
+        self.didRemove = didRemove
+    }
 }
 
 package struct ModelDiskUsage: Sendable, Equatable {
@@ -139,6 +148,19 @@ package struct ModelDiskUsage: Sendable, Equatable {
     package let entries: [Entry]
     package let totalInstalledBytes: Int64
     package let totalPartialBytes: Int64
+    package let totalStagingBytes: Int64
+
+    package init(
+        entries: [Entry],
+        totalInstalledBytes: Int64,
+        totalPartialBytes: Int64,
+        totalStagingBytes: Int64 = 0
+    ) {
+        self.entries = entries
+        self.totalInstalledBytes = totalInstalledBytes
+        self.totalPartialBytes = totalPartialBytes
+        self.totalStagingBytes = totalStagingBytes
+    }
 }
 
 package struct ModelVerificationResult: Sendable, Equatable {
@@ -168,6 +190,7 @@ package struct ActiveModelPointer: Codable, Sendable, Equatable {
 package actor ModelStore {
     package static let shared = ModelStore()
     package static let diskHeadroomBytes: Int64 = 256 * 1024 * 1024
+    package static let stagingRetentionSeconds: TimeInterval = 3600
     private static let hashChunkSize = 1024 * 1024
 
     package nonisolated let rootDirectory: URL
@@ -178,8 +201,11 @@ package actor ModelStore {
     private let isOffline: @Sendable () -> Bool
     private let currentMacOSVersion: @Sendable () -> OperatingSystemVersion
     private let isAppleSilicon: @Sendable () -> Bool
+    private var beforeStageHook: (@Sendable (String, URL) async throws -> Void)?
 
-    private var activeInstalls: Set<String> = []
+    internal func setBeforeStageHook(_ hook: (@Sendable (String, URL) async throws -> Void)?) {
+        self.beforeStageHook = hook
+    }
 
     package static func defaultRootDirectory() -> URL {
         if let override = ProcessInfo.processInfo.environment["LUTTY_MODELS_DIR"], !override.isEmpty {
@@ -191,9 +217,21 @@ package actor ModelStore {
     }
 
     package static func defaultCompileModel(at packageURL: URL) async throws -> URL {
-        try await Task.detached(priority: .userInitiated) {
-            try await MLModel.compileModel(at: packageURL)
-        }.value
+        try Task.checkCancellation()
+        let compileTask = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let compiledURL = try await MLModel.compileModel(at: packageURL)
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: compiledURL)
+                throw CancellationError()
+            }
+            return compiledURL
+        }
+        return try await withTaskCancellationHandler {
+            try await compileTask.value
+        } onCancel: {
+            compileTask.cancel()
+        }
     }
 
     package static func defaultAvailableDiskSpace(at directory: URL) throws -> Int64 {
@@ -237,11 +275,12 @@ package actor ModelStore {
         #endif
     }
 
-    package static func requiredDiskSpace(for downloadBytes: Int64) -> Int64 {
+    package static func requiredDiskSpace(for downloadBytes: Int64, alreadyDownloadedBytes: Int64 = 0) -> Int64 {
         // Plan 00 formula: max(2.5 * totalDownloadBytes, totalDownloadBytes + totalInstalledBytes) + 256 MiB
-        // (with compiled size ~= download size, 2.5 * downloadBytes dominates).
+        // minus bytes already present in verified/partial files for this download.
         let scaled = ((downloadBytes * 5) + 1) / 2
-        return scaled + diskHeadroomBytes
+        let clampedExisting = min(max(0, downloadBytes), max(0, alreadyDownloadedBytes))
+        return max(0, scaled - clampedExisting) + diskHeadroomBytes
     }
 
     package init(
@@ -343,8 +382,9 @@ package actor ModelStore {
         return nil
     }
 
-    package func installedBytes(for id: String) -> Int64 {
-        directoryByteCount(at: modelDirectory(id: id))
+    package func installedBytes(for id: String) async -> Int64 {
+        let dir = modelDirectory(id: id)
+        return await Self.runOffActor { Self.directoryByteCount(at: dir) }
     }
 
     package func noticeURL(for id: String) -> URL? {
@@ -379,25 +419,37 @@ package actor ModelStore {
         return url
     }
 
-    package func diskUsage() -> ModelDiskUsage {
-        var entries: [ModelDiskUsage.Entry] = []
-        var totalInstalled: Int64 = 0
-        var totalPartial: Int64 = 0
-
-        for model in manifest {
-            guard case .download(let package) = model.delivery else { continue }
-            let installed = directoryByteCount(at: modelDirectory(id: model.id))
-            let partial = partialBytes(for: model.id, version: package.version)
-            entries.append(.init(modelID: model.id, installedBytes: installed, partialBytes: partial))
-            totalInstalled += installed
-            totalPartial += partial
+    package func diskUsage() async -> ModelDiskUsage {
+        let root = rootDirectory
+        let staging = stagingDirectory
+        let downloads = downloadsDirectory
+        let targets: [(id: String, version: String)] = manifest.compactMap { model in
+            guard case .download(let package) = model.delivery else { return nil }
+            return (model.id, package.version)
         }
 
-        return ModelDiskUsage(
-            entries: entries,
-            totalInstalledBytes: totalInstalled,
-            totalPartialBytes: totalPartial
-        )
+        return await Self.runOffActor {
+            var entries: [ModelDiskUsage.Entry] = []
+            var totalInstalled: Int64 = 0
+            var totalPartial: Int64 = 0
+
+            for target in targets {
+                let modelDir = root.appending(path: target.id, directoryHint: .isDirectory)
+                let installed = Self.directoryByteCount(at: modelDir)
+                let partial = Self.partialBytes(in: downloads, id: target.id, version: target.version)
+                entries.append(.init(modelID: target.id, installedBytes: installed, partialBytes: partial))
+                totalInstalled += installed
+                totalPartial += partial
+            }
+
+            let totalStaging = Self.directoryByteCount(at: staging)
+            return ModelDiskUsage(
+                entries: entries,
+                totalInstalledBytes: totalInstalled,
+                totalPartialBytes: totalPartial,
+                totalStagingBytes: totalStaging
+            )
+        }
     }
 
     package func install(
@@ -415,52 +467,7 @@ package actor ModelStore {
             )
         }
 
-        // Wait if another in-process task is already installing the same model.
-        while activeInstalls.contains(id) {
-            try Task.checkCancellation()
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        activeInstalls.insert(id)
-        defer { activeInstalls.remove(id) }
-
-        let previousVersion: String?
-        switch status(for: id) {
-        case .installed(let existingVersion):
-            previousVersion = existingVersion
-            if !force && existingVersion == package.version {
-                if (try? verify(id)) != nil {
-                    let versionDir = versionDirectory(id: id, version: existingVersion)
-                    let receipt = try? readReceipt(at: versionDir.appending(path: "receipt.json"))
-                    return ModelInstallResult(
-                        modelID: id,
-                        version: existingVersion,
-                        action: .alreadyInstalled,
-                        downloadedBytes: 0,
-                        installedBytes: receipt?.installedBytes ?? directoryByteCount(at: versionDir),
-                        compileMilliseconds: 0,
-                        path: versionDir
-                    )
-                }
-            }
-        default:
-            previousVersion = nil
-        }
-
-        let totalBytes = package.downloadBytes
-        let totalFiles = package.components.reduce(0) { $0 + $1.files.count }
-
-        progress?(ModelInstallProgress(
-            modelID: id, stage: .preflight, bytesDownloaded: 0, totalBytes: totalBytes,
-            componentName: nil, fileIndex: nil, totalFiles: totalFiles
-        ))
-
-        // 1. Platform preflight
-        let support = checkPlatformSupport(package)
-        if !support.supported {
-            throw ModelStoreError.unsupportedPlatform(modelID: id, reason: support.reason ?? "Unsupported platform.")
-        }
-
-        // 2. Validate manifest paths, names, notice text, and URLs before touching disk or network.
+        // Validate manifest paths, names, notice text, and URLs before touching disk or locks.
         try Self.validateSinglePathComponent(id, label: "model ID")
         try Self.validateSinglePathComponent(package.version, label: "version")
         for component in package.components {
@@ -480,291 +487,427 @@ package actor ModelStore {
             throw ModelStoreError.ioFailed("Missing bundled licence notice for '\(noticeID)'.")
         }
 
-        // 3. Offline preflight (before transport)
-        if isOffline() {
-            throw ModelStoreError.offline("Offline mode is enabled (LUTTY_OFFLINE=1); cannot download model '\(id)'.")
-        }
+        // Hold per-model POSIX flock for the entire install (download -> verify -> assemble -> compile -> commit).
+        // Lock order invariant: always acquire the per-model lock before the store-wide lock.
+        return try await withModelLock(id) {
+            try Task.checkCancellation()
 
-        // 4. Disk space preflight
-        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-        let requiredBytes = Self.requiredDiskSpace(for: totalBytes)
-        let availableBytes = try freeDiskSpace(rootDirectory)
-        if availableBytes < requiredBytes {
-            throw ModelStoreError.insufficientDiskSpace(required: requiredBytes, available: availableBytes)
-        }
+            // Sweep stale staging directories (> ~1 hour old) and obsolete partials under the store lock.
+            try await runGarbageCollection()
 
-        // 5. Download and verify each file into .downloads/
-        try FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
-        var verifiedPartials: [(component: ModelDescriptor.DownloadPackage.Component, file: ModelDescriptor.DownloadPackage.File, partialURL: URL)] = []
-        var completedBytes: Int64 = 0
-        var downloadedThisRun: Int64 = 0
-        var globalFileIndex = 0
-
-        for component in package.components {
-            for (fileIndex, file) in component.files.enumerated() {
-                try Task.checkCancellation()
-                globalFileIndex += 1
-                let currentFileNumber = globalFileIndex
-                let partialURL = partialFileURL(id: id, version: package.version, component: component.name, fileIndex: fileIndex)
-                let fileLabel = "\(component.packageName)/\(file.relativePath)"
-
-                var alreadyVerified = false
-                if let existingSize = regularFileSize(at: partialURL) {
-                    if existingSize > file.byteCount {
-                        try? FileManager.default.removeItem(at: partialURL)
-                    } else if existingSize == file.byteCount {
-                        if let (digest, size) = try? Self.sha256AndByteCount(of: partialURL),
-                           size == file.byteCount,
-                           Self.constantTimeEquals(digest, file.sha256) {
-                            alreadyVerified = true
+            let previousVersion: String?
+            switch status(for: id) {
+            case .installed(let existingVersion):
+                previousVersion = existingVersion
+                if !force && existingVersion == package.version {
+                    do {
+                        _ = try await verify(id)
+                        let versionDir = versionDirectory(id: id, version: existingVersion)
+                        let receipt = try? readReceipt(at: versionDir.appending(path: "receipt.json"))
+                        let existingBytes: Int64
+                        if let recorded = receipt?.installedBytes {
+                            existingBytes = recorded
                         } else {
-                            try? FileManager.default.removeItem(at: partialURL)
+                            existingBytes = await Self.runOffActor { Self.directoryByteCount(at: versionDir) }
                         }
+                        return ModelInstallResult(
+                            modelID: id,
+                            version: existingVersion,
+                            action: .alreadyInstalled,
+                            downloadedBytes: 0,
+                            installedBytes: existingBytes,
+                            compileMilliseconds: 0,
+                            path: versionDir
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Existing install failed verification; proceed with clean reinstall.
                     }
                 }
+            default:
+                previousVersion = nil
+            }
 
-                if !alreadyVerified {
-                    let sizeBefore = regularFileSize(at: partialURL) ?? 0
-                    let baseBytes = completedBytes
-                    guard let fileURL = URL(string: file.url) else {
-                        throw ModelStoreError.untrustedHost(file.url)
+            let totalBytes = package.downloadBytes
+            let totalFiles = package.components.reduce(0) { $0 + $1.files.count }
+
+            progress?(ModelInstallProgress(
+                modelID: id, stage: .preflight, bytesDownloaded: 0, totalBytes: totalBytes,
+                componentName: nil, fileIndex: nil, totalFiles: totalFiles
+            ))
+
+            // 1. Platform preflight
+            let support = checkPlatformSupport(package)
+            if !support.supported {
+                throw ModelStoreError.unsupportedPlatform(modelID: id, reason: support.reason ?? "Unsupported platform.")
+            }
+
+            // 2. Offline preflight (before transport)
+            if isOffline() {
+                throw ModelStoreError.offline("Offline mode is enabled (LUTTY_OFFLINE=1); cannot download model '\(id)'.")
+            }
+
+            // 3. Disk space preflight (subtract bytes already present in valid partial/verified files)
+            try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+            try Self.ensureDirectoryOrMissingIsNotSymlink(at: downloadsDirectory, label: ".downloads directory")
+            try Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDirectory, label: ".staging directory")
+
+            var existingPartialBytes: Int64 = 0
+            for component in package.components {
+                for (fileIndex, file) in component.files.enumerated() {
+                    let partialURL = partialFileURL(id: id, version: package.version, component: component.name, fileIndex: fileIndex)
+                    try Self.ensureRegularFileOrMissing(at: partialURL, label: "partial file")
+                    if let size = Self.regularFileSize(at: partialURL), size <= file.byteCount {
+                        existingPartialBytes += size
                     }
-                    do {
-                        try await transport.download(
-                            url: fileURL,
-                            to: partialURL,
-                            expectedBytes: file.byteCount
-                        ) { fileProgress in
-                            let clamped = min(file.byteCount, max(0, fileProgress.bytesReceived))
-                            progress?(ModelInstallProgress(
-                                modelID: id,
-                                stage: .downloading,
-                                bytesDownloaded: baseBytes + clamped,
-                                totalBytes: totalBytes,
-                                componentName: component.name,
-                                fileIndex: currentFileNumber,
-                                totalFiles: totalFiles
-                            ))
-                        }
-                    } catch let error as ModelStoreError {
-                        switch error {
-                        case .downloadFailed(_, let reason):
-                            throw ModelStoreError.downloadFailed(modelID: id, reason: reason)
-                        case .sizeMismatch(_, _, let expected, let actual):
+                }
+            }
+            let requiredBytes = Self.requiredDiskSpace(for: totalBytes, alreadyDownloadedBytes: existingPartialBytes)
+            let availableBytes = try freeDiskSpace(rootDirectory)
+            if availableBytes < requiredBytes {
+                throw ModelStoreError.insufficientDiskSpace(required: requiredBytes, available: availableBytes)
+            }
+
+            // 4. Download and verify each file into .downloads/
+            try FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+            var verifiedPartials: [(component: ModelDescriptor.DownloadPackage.Component, file: ModelDescriptor.DownloadPackage.File, partialURL: URL)] = []
+            var completedBytes: Int64 = 0
+            var downloadedThisRun: Int64 = 0
+            var globalFileIndex = 0
+
+            for component in package.components {
+                for (fileIndex, file) in component.files.enumerated() {
+                    try Task.checkCancellation()
+                    globalFileIndex += 1
+                    let currentFileNumber = globalFileIndex
+                    let partialURL = partialFileURL(id: id, version: package.version, component: component.name, fileIndex: fileIndex)
+                    let fileLabel = "\(component.packageName)/\(file.relativePath)"
+
+                    try Self.ensureRegularFileOrMissing(at: partialURL, label: "partial file")
+
+                    var alreadyVerified = false
+                    if let existingSize = Self.regularFileSize(at: partialURL) {
+                        if existingSize > file.byteCount {
                             try? FileManager.default.removeItem(at: partialURL)
-                            throw ModelStoreError.sizeMismatch(modelID: id, file: fileLabel, expected: expected, actual: actual)
-                        default:
-                            throw error
+                        } else if existingSize == file.byteCount {
+                            do {
+                                let (digest, size) = try await Self.runOffActor {
+                                    try Self.sha256AndByteCount(of: partialURL)
+                                }
+                                if size == file.byteCount, Self.constantTimeEquals(digest, file.sha256) {
+                                    alreadyVerified = true
+                                } else {
+                                    try? FileManager.default.removeItem(at: partialURL)
+                                }
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                try? FileManager.default.removeItem(at: partialURL)
+                            }
                         }
                     }
 
-                    let sizeAfter = regularFileSize(at: partialURL) ?? 0
-                    if sizeAfter > sizeBefore {
-                        downloadedThisRun += (sizeAfter - sizeBefore)
+                    if !alreadyVerified {
+                        let sizeBefore = Self.regularFileSize(at: partialURL) ?? 0
+                        let transferCounter = FileTransferCounter(initialSize: sizeBefore)
+                        let baseBytes = completedBytes
+                        guard let fileURL = URL(string: file.url) else {
+                            throw ModelStoreError.untrustedHost(file.url)
+                        }
+                        do {
+                            try await transport.download(
+                                url: fileURL,
+                                to: partialURL,
+                                expectedBytes: file.byteCount
+                            ) { fileProgress in
+                                transferCounter.record(bytesReceived: fileProgress.bytesReceived)
+                                let clamped = min(file.byteCount, max(0, fileProgress.bytesReceived))
+                                progress?(ModelInstallProgress(
+                                    modelID: id,
+                                    stage: .downloading,
+                                    bytesDownloaded: baseBytes + clamped,
+                                    totalBytes: totalBytes,
+                                    componentName: component.name,
+                                    fileIndex: currentFileNumber,
+                                    totalFiles: totalFiles
+                                ))
+                            }
+                        } catch let error as ModelStoreError {
+                            switch error {
+                            case .downloadFailed(_, let reason):
+                                throw ModelStoreError.downloadFailed(modelID: id, reason: reason)
+                            case .sizeMismatch(_, _, let expected, let actual):
+                                try? FileManager.default.removeItem(at: partialURL)
+                                throw ModelStoreError.sizeMismatch(modelID: id, file: fileLabel, expected: expected, actual: actual)
+                            default:
+                                throw error
+                            }
+                        }
+
+                        downloadedThisRun += transferCounter.totalTransferred
+
+                        progress?(ModelInstallProgress(
+                            modelID: id,
+                            stage: .verifying,
+                            bytesDownloaded: completedBytes + file.byteCount,
+                            totalBytes: totalBytes,
+                            componentName: component.name,
+                            fileIndex: currentFileNumber,
+                            totalFiles: totalFiles
+                        ))
+
+                        let (actualDigest, actualSize) = try await Self.runOffActor {
+                            try Self.sha256AndByteCount(of: partialURL)
+                        }
+                        guard actualSize == file.byteCount else {
+                            try? FileManager.default.removeItem(at: partialURL)
+                            throw ModelStoreError.sizeMismatch(
+                                modelID: id,
+                                file: fileLabel,
+                                expected: file.byteCount,
+                                actual: actualSize
+                            )
+                        }
+                        guard Self.constantTimeEquals(actualDigest, file.sha256) else {
+                            try? FileManager.default.removeItem(at: partialURL)
+                            throw ModelStoreError.checksumMismatch(
+                                modelID: id,
+                                file: fileLabel,
+                                expected: file.sha256,
+                                actual: actualDigest
+                            )
+                        }
                     }
 
-                    progress?(ModelInstallProgress(
-                        modelID: id,
-                        stage: .verifying,
-                        bytesDownloaded: completedBytes + file.byteCount,
-                        totalBytes: totalBytes,
-                        componentName: component.name,
-                        fileIndex: currentFileNumber,
-                        totalFiles: totalFiles
-                    ))
+                    completedBytes += file.byteCount
+                    verifiedPartials.append((component: component, file: file, partialURL: partialURL))
+                }
+            }
 
-                    let (actualDigest, actualSize) = try Self.sha256AndByteCount(of: partialURL)
-                    guard actualSize == file.byteCount else {
-                        try? FileManager.default.removeItem(at: partialURL)
-                        throw ModelStoreError.sizeMismatch(
-                            modelID: id,
-                            file: fileLabel,
-                            expected: file.byteCount,
-                            actual: actualSize
+            if let beforeStageHook {
+                for entry in verifiedPartials {
+                    try await beforeStageHook(id, entry.partialURL)
+                }
+            }
+
+            // 5. Assemble packages in .staging/<id>-<version>-<uuid>/ (hashing the staged copy) and compile.
+            try Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDirectory, label: ".staging directory")
+            try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+            let stagingDir = stagingDirectory.appending(
+                path: "\(id)-\(package.version)-\(UUID().uuidString)",
+                directoryHint: .isDirectory
+            )
+            let compiledDir = stagingDir.appending(path: "compiled", directoryHint: .isDirectory)
+            var committed = false
+
+            do {
+                try FileManager.default.createDirectory(at: compiledDir, withIntermediateDirectories: true)
+
+                progress?(ModelInstallProgress(
+                    modelID: id, stage: .assembling, bytesDownloaded: totalBytes, totalBytes: totalBytes,
+                    componentName: nil, fileIndex: totalFiles, totalFiles: totalFiles
+                ))
+
+                for entry in verifiedPartials {
+                    try Task.checkCancellation()
+                    let packageRoot = stagingDir.appending(path: entry.component.packageName, directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: packageRoot, withIntermediateDirectories: true)
+                    let fileLabel = "\(entry.component.packageName)/\(entry.file.relativePath)"
+                    let (stagedDigest, stagedSize) = try await Self.runOffActor {
+                        try Self.copyRegularFileAndHash(
+                            from: entry.partialURL,
+                            into: packageRoot,
+                            relativePath: entry.file.relativePath
                         )
                     }
-                    guard Self.constantTimeEquals(actualDigest, file.sha256) else {
-                        try? FileManager.default.removeItem(at: partialURL)
+                    if stagedSize != entry.file.byteCount || !Self.constantTimeEquals(stagedDigest, entry.file.sha256) {
+                        try? FileManager.default.removeItem(at: entry.partialURL)
                         throw ModelStoreError.checksumMismatch(
                             modelID: id,
                             file: fileLabel,
-                            expected: file.sha256,
-                            actual: actualDigest
+                            expected: entry.file.sha256,
+                            actual: stagedDigest
                         )
                     }
                 }
 
-                completedBytes += file.byteCount
-                verifiedPartials.append((component: component, file: file, partialURL: partialURL))
-            }
-        }
-
-        // 6. Assemble packages in .staging/<id>-<version>-<uuid>/ and compile.
-        try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-        let stagingDir = stagingDirectory.appending(
-            path: "\(id)-\(package.version)-\(UUID().uuidString)",
-            directoryHint: .isDirectory
-        )
-        let compiledDir = stagingDir.appending(path: "compiled", directoryHint: .isDirectory)
-        var committed = false
-        defer {
-            if !committed {
-                try? FileManager.default.removeItem(at: stagingDir)
-            }
-        }
-
-        try FileManager.default.createDirectory(at: compiledDir, withIntermediateDirectories: true)
-
-        progress?(ModelInstallProgress(
-            modelID: id, stage: .assembling, bytesDownloaded: totalBytes, totalBytes: totalBytes,
-            componentName: nil, fileIndex: totalFiles, totalFiles: totalFiles
-        ))
-
-        for entry in verifiedPartials {
-            try Task.checkCancellation()
-            let packageRoot = stagingDir.appending(path: entry.component.packageName, directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: packageRoot, withIntermediateDirectories: true)
-            try Self.copyRegularFile(
-                from: entry.partialURL,
-                into: packageRoot,
-                relativePath: entry.file.relativePath
-            )
-        }
-
-        // Compile each .mlpackage into compiled/<Component>.mlmodelc
-        let compileStart = ContinuousClock.now
-        for component in package.components {
-            try Task.checkCancellation()
-            progress?(ModelInstallProgress(
-                modelID: id, stage: .compiling, bytesDownloaded: totalBytes, totalBytes: totalBytes,
-                componentName: component.name, fileIndex: nil, totalFiles: totalFiles
-            ))
-            let stagedPackageURL = stagingDir.appending(path: component.packageName, directoryHint: .isDirectory)
-            let compiledTempURL: URL
-            do {
-                compiledTempURL = try await compiler(stagedPackageURL)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw ModelStoreError.compilationFailed(
-                    modelID: id,
-                    component: component.name,
-                    reason: error.localizedDescription
-                )
-            }
-            let targetCompiledURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
-            do {
-                if FileManager.default.fileExists(atPath: targetCompiledURL.path) {
-                    try FileManager.default.removeItem(at: targetCompiledURL)
+                // Compile each .mlpackage into compiled/<Component>.mlmodelc
+                let compileStart = ContinuousClock.now
+                for component in package.components {
+                    try Task.checkCancellation()
+                    progress?(ModelInstallProgress(
+                        modelID: id, stage: .compiling, bytesDownloaded: totalBytes, totalBytes: totalBytes,
+                        componentName: component.name, fileIndex: nil, totalFiles: totalFiles
+                    ))
+                    let stagedPackageURL = stagingDir.appending(path: component.packageName, directoryHint: .isDirectory)
+                    let compiledTempURL: URL
+                    do {
+                        compiledTempURL = try await compiler(stagedPackageURL)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        if Task.isCancelled { throw CancellationError() }
+                        throw ModelStoreError.compilationFailed(
+                            modelID: id,
+                            component: component.name,
+                            reason: error.localizedDescription
+                        )
+                    }
+                    if Task.isCancelled {
+                        await Self.removeItemOffActor(at: compiledTempURL)
+                        throw CancellationError()
+                    }
+                    let targetCompiledURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+                    do {
+                        if FileManager.default.fileExists(atPath: targetCompiledURL.path) {
+                            await Self.removeItemOffActor(at: targetCompiledURL)
+                        }
+                        try FileManager.default.moveItem(at: compiledTempURL, to: targetCompiledURL)
+                    } catch {
+                        await Self.removeItemOffActor(at: compiledTempURL)
+                        throw ModelStoreError.ioFailed("Could not place compiled model '\(component.name).mlmodelc': \(error.localizedDescription)")
+                    }
+                    // Reclaim staging .mlpackage space immediately after compilation.
+                    await Self.removeItemOffActor(at: stagedPackageURL)
+                    try Task.checkCancellation()
                 }
-                try FileManager.default.moveItem(at: compiledTempURL, to: targetCompiledURL)
+                try Task.checkCancellation()
+
+                let compileElapsed = compileStart.duration(to: .now)
+                let compileMilliseconds = Int(
+                    compileElapsed.components.seconds * 1000
+                        + compileElapsed.components.attoseconds / 1_000_000_000_000_000
+                )
+
+                // 6. Write NOTICE.txt and receipt.json
+                let noticeURL = stagingDir.appending(path: "NOTICE.txt")
+                try Self.writeAtomicFile(Data(noticeText.utf8), to: noticeURL)
+
+                let (treeDigest, compiledBytes) = try await Self.runOffActor {
+                    let digest = try Self.computeTreeDigest(at: compiledDir)
+                    let bytes = Self.directoryByteCount(at: compiledDir)
+                    return (digest, bytes)
+                }
+                let installedBytes = compiledBytes + (Self.regularFileSize(at: noticeURL) ?? 0)
+                var fileDigests: [String: String] = [:]
+                for component in package.components {
+                    for file in component.files {
+                        fileDigests["\(component.packageName)/\(file.relativePath)"] = file.sha256
+                    }
+                }
+                let osVersion = currentMacOSVersion()
+                let osString = "\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)"
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+                let receipt = ModelReceipt(
+                    schemaVersion: 1,
+                    modelID: id,
+                    version: package.version,
+                    fileDigests: fileDigests,
+                    treeDigest: treeDigest,
+                    macOSVersion: osString,
+                    architecture: isAppleSilicon() ? "arm64" : "x86_64",
+                    installedAt: formatter.string(from: Date()),
+                    installedBytes: installedBytes,
+                    licenseSPDX: package.license.spdx
+                )
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let receiptData = try encoder.encode(receipt)
+                try Self.writeAtomicFile(receiptData, to: stagingDir.appending(path: "receipt.json"))
+
+                // 7. Atomic commit under store-wide POSIX flock
+                try Task.checkCancellation()
+                progress?(ModelInstallProgress(
+                    modelID: id, stage: .installing, bytesDownloaded: totalBytes, totalBytes: totalBytes,
+                    componentName: nil, fileIndex: nil, totalFiles: totalFiles
+                ))
+
+                let finalVersionDir = versionDirectory(id: id, version: package.version)
+                var deferredDeletes: [URL] = []
+
+                try await withStoreLock {
+                    try Task.checkCancellation()
+                    let modelDir = modelDirectory(id: id)
+                    try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+
+                    var backupDir: URL?
+                    if FileManager.default.fileExists(atPath: finalVersionDir.path) {
+                        let backup = stagingDirectory.appending(path: "replaced-\(UUID().uuidString)", directoryHint: .isDirectory)
+                        try Self.renameAtomically(from: finalVersionDir, to: backup)
+                        Self.touchModificationDate(at: backup)
+                        backupDir = backup
+                    }
+
+                    do {
+                        try Self.renameAtomically(from: stagingDir, to: finalVersionDir)
+                        committed = true
+                        let activeData = try encoder.encode(ActiveModelPointer(version: package.version))
+                        try Self.writeAtomicFile(activeData, to: activePointerURL(id: id))
+                    } catch {
+                        if let backup = backupDir, !FileManager.default.fileExists(atPath: finalVersionDir.path) {
+                            try? Self.renameAtomically(from: backup, to: finalVersionDir)
+                        }
+                        throw error
+                    }
+
+                    if let backup = backupDir {
+                        deferredDeletes.append(backup)
+                    }
+                    // Remove partials for this installed version.
+                    for entry in verifiedPartials {
+                        try? FileManager.default.removeItem(at: entry.partialURL)
+                    }
+                    // Atomically move previous version directory out after upgrade for off-actor deletion.
+                    if let old = previousVersion, old != package.version {
+                        let oldDir = versionDirectory(id: id, version: old)
+                        if FileManager.default.fileExists(atPath: oldDir.path) {
+                            let removedOld = stagingDirectory.appending(path: "removed-\(UUID().uuidString)", directoryHint: .isDirectory)
+                            if (try? Self.renameAtomically(from: oldDir, to: removedOld)) != nil {
+                                Self.touchModificationDate(at: removedOld)
+                                deferredDeletes.append(removedOld)
+                            } else {
+                                deferredDeletes.append(oldDir)
+                            }
+                        }
+                    }
+                }
+
+                for url in deferredDeletes {
+                    await Self.removeItemOffActor(at: url)
+                }
+
+                let action: ModelInstallResult.Action = if let previousVersion, previousVersion != package.version {
+                    .upgraded
+                } else {
+                    .installed
+                }
+
+                return ModelInstallResult(
+                    modelID: id,
+                    version: package.version,
+                    action: action,
+                    downloadedBytes: downloadedThisRun,
+                    installedBytes: installedBytes,
+                    compileMilliseconds: compileMilliseconds,
+                    path: finalVersionDir
+                )
             } catch {
-                try? FileManager.default.removeItem(at: compiledTempURL)
-                throw ModelStoreError.ioFailed("Could not place compiled model '\(component.name).mlmodelc': \(error.localizedDescription)")
-            }
-            // Reclaim staging .mlpackage space immediately after compilation.
-            try? FileManager.default.removeItem(at: stagedPackageURL)
-        }
-        let compileElapsed = compileStart.duration(to: .now)
-        let compileMilliseconds = Int(
-            compileElapsed.components.seconds * 1000
-                + compileElapsed.components.attoseconds / 1_000_000_000_000_000
-        )
-
-        // 7. Write NOTICE.txt and receipt.json
-        let noticeURL = stagingDir.appending(path: "NOTICE.txt")
-        try Self.writeAtomicFile(Data(noticeText.utf8), to: noticeURL)
-
-        let treeDigest = try Self.computeTreeDigest(at: compiledDir)
-        let installedBytes = directoryByteCount(at: compiledDir) + (regularFileSize(at: noticeURL) ?? 0)
-        var fileDigests: [String: String] = [:]
-        for component in package.components {
-            for file in component.files {
-                fileDigests["\(component.packageName)/\(file.relativePath)"] = file.sha256
-            }
-        }
-        let osVersion = currentMacOSVersion()
-        let osString = "\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)"
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
-        let receipt = ModelReceipt(
-            schemaVersion: 1,
-            modelID: id,
-            version: package.version,
-            fileDigests: fileDigests,
-            treeDigest: treeDigest,
-            macOSVersion: osString,
-            architecture: isAppleSilicon() ? "arm64" : "x86_64",
-            installedAt: formatter.string(from: Date()),
-            installedBytes: installedBytes,
-            licenseSPDX: package.license.spdx
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let receiptData = try encoder.encode(receipt)
-        try Self.writeAtomicFile(receiptData, to: stagingDir.appending(path: "receipt.json"))
-
-        // 8. Atomic commit under store-wide POSIX flock
-        progress?(ModelInstallProgress(
-            modelID: id, stage: .installing, bytesDownloaded: totalBytes, totalBytes: totalBytes,
-            componentName: nil, fileIndex: nil, totalFiles: totalFiles
-        ))
-
-        let finalVersionDir = versionDirectory(id: id, version: package.version)
-        try await withStoreLock {
-            let modelDir = modelDirectory(id: id)
-            try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
-
-            var backupDir: URL?
-            if FileManager.default.fileExists(atPath: finalVersionDir.path) {
-                let backup = stagingDirectory.appending(path: "replaced-\(UUID().uuidString)", directoryHint: .isDirectory)
-                try Self.renameAtomically(from: finalVersionDir, to: backup)
-                backupDir = backup
-            }
-
-            do {
-                try Self.renameAtomically(from: stagingDir, to: finalVersionDir)
-                committed = true
-                let activeData = try encoder.encode(ActiveModelPointer(version: package.version))
-                try Self.writeAtomicFile(activeData, to: activePointerURL(id: id))
-            } catch {
-                if let backup = backupDir, !FileManager.default.fileExists(atPath: finalVersionDir.path) {
-                    try? Self.renameAtomically(from: backup, to: finalVersionDir)
+                if !committed {
+                    await Self.removeItemOffActor(at: stagingDir)
                 }
                 throw error
             }
-
-            if let backup = backupDir {
-                try? FileManager.default.removeItem(at: backup)
-            }
-            // Remove partials for this installed version.
-            for entry in verifiedPartials {
-                try? FileManager.default.removeItem(at: entry.partialURL)
-            }
-            // Prune previous version directory after upgrade.
-            if let old = previousVersion, old != package.version {
-                try? FileManager.default.removeItem(at: versionDirectory(id: id, version: old))
-            }
         }
-
-        let action: ModelInstallResult.Action = if let previousVersion, previousVersion != package.version {
-            .upgraded
-        } else {
-            .installed
-        }
-
-        return ModelInstallResult(
-            modelID: id,
-            version: package.version,
-            action: action,
-            downloadedBytes: downloadedThisRun,
-            installedBytes: installedBytes,
-            compileMilliseconds: compileMilliseconds,
-            path: finalVersionDir
-        )
     }
 
+    /// Removes an installed or partial downloadable model.
+    ///
+    /// Acquires the per-model POSIX lock (`<root>/.downloads/<id>.lock`) before mutating the store,
+    /// so a `remove` called concurrently with an in-progress `install` waits (honouring cancellation)
+    /// until the install finishes or cancels, then removes the resulting files atomically.
     package func remove(_ id: String) async throws -> ModelRemoveResult {
         guard let model = descriptor(for: id) else {
             throw ModelStoreError.modelNotFound(id)
@@ -775,28 +918,60 @@ package actor ModelStore {
             )
         }
 
-        return try await withStoreLock {
-            let modelDir = modelDirectory(id: id)
-            let version = (try? readActivePointer(id: id))?.version
-            var freed: Int64 = directoryByteCount(at: modelDir)
-            if FileManager.default.fileExists(atPath: modelDir.path) {
-                try FileManager.default.removeItem(at: modelDir)
-            }
+        try Self.validateSinglePathComponent(id, label: "model ID")
 
-            var versionsToClean: Set<String> = [package.version]
-            if let version { versionsToClean.insert(version) }
-            for v in versionsToClean {
-                for file in partialFiles(for: id, version: v) {
-                    freed += regularFileSize(at: file) ?? 0
-                    try? FileManager.default.removeItem(at: file)
+        return try await withModelLock(id) {
+            try Task.checkCancellation()
+            try await runGarbageCollection()
+
+            var removedStagingDir: URL?
+            var version: String?
+            var partialFreed: Int64 = 0
+            var removedAnyPartial = false
+
+            try await withStoreLock {
+                let modelDir = modelDirectory(id: id)
+                version = (try? readActivePointer(id: id))?.version
+
+                var dirInfo = stat()
+                let hasModelDir = modelDir.withUnsafeFileSystemRepresentation { path -> Bool in
+                    guard let path else { return false }
+                    return lstat(path, &dirInfo) == 0
+                }
+                if hasModelDir {
+                    try Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDirectory, label: ".staging directory")
+                    try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+                    let target = stagingDirectory.appending(path: "removed-\(UUID().uuidString)", directoryHint: .isDirectory)
+                    try Self.renameAtomically(from: modelDir, to: target)
+                    Self.touchModificationDate(at: target)
+                    removedStagingDir = target
+                }
+
+                var versionsToClean: Set<String> = [package.version]
+                if let version { versionsToClean.insert(version) }
+                for v in versionsToClean {
+                    for file in partialFiles(for: id, version: v) {
+                        partialFreed += Self.regularFileSize(at: file) ?? 0
+                        if (try? FileManager.default.removeItem(at: file)) != nil {
+                            removedAnyPartial = true
+                        }
+                    }
                 }
             }
 
-            return ModelRemoveResult(modelID: id, version: version, freedBytes: freed)
+            var freed = partialFreed
+            if let removedDir = removedStagingDir {
+                let dirBytes = await Self.runOffActor { Self.directoryByteCount(at: removedDir) }
+                freed += dirBytes
+                await Self.removeItemOffActor(at: removedDir)
+            }
+
+            let didRemove = removedStagingDir != nil || removedAnyPartial
+            return ModelRemoveResult(modelID: id, version: version, freedBytes: freed, didRemove: didRemove)
         }
     }
 
-    package func verify(_ id: String) throws -> ModelVerificationResult {
+    package func verify(_ id: String) async throws -> ModelVerificationResult {
         guard let model = descriptor(for: id) else {
             throw ModelStoreError.modelNotFound(id)
         }
@@ -875,8 +1050,10 @@ package actor ModelStore {
             }
         }
 
-        // Recompute tree digest over compiled/ and compare against receipt.
-        let actualTreeDigest = try Self.computeTreeDigest(at: compiledDir)
+        // Recompute tree digest over compiled/ off-actor and compare against receipt.
+        let actualTreeDigest = try await Self.runOffActor {
+            try Self.computeTreeDigest(at: compiledDir)
+        }
         guard Self.constantTimeEquals(actualTreeDigest, receipt.treeDigest) else {
             throw ModelStoreError.checksumMismatch(
                 modelID: id,
@@ -912,8 +1089,16 @@ package actor ModelStore {
     }
 
     private func partialFiles(for id: String, version: String) -> [URL] {
+        Self.partialFiles(in: downloadsDirectory, id: id, version: version)
+    }
+
+    private func partialBytes(for id: String, version: String) -> Int64 {
+        Self.partialBytes(in: downloadsDirectory, id: id, version: version)
+    }
+
+    private nonisolated static func partialFiles(in downloadsDir: URL, id: String, version: String) -> [URL] {
         guard let items = try? FileManager.default.contentsOfDirectory(
-            at: downloadsDirectory,
+            at: downloadsDir,
             includingPropertiesForKeys: nil
         ) else {
             return []
@@ -925,8 +1110,9 @@ package actor ModelStore {
         }
     }
 
-    private func partialBytes(for id: String, version: String) -> Int64 {
-        partialFiles(for: id, version: version).reduce(0) { $0 + (regularFileSize(at: $1) ?? 0) }
+    private nonisolated static func partialBytes(in downloadsDir: URL, id: String, version: String) -> Int64 {
+        partialFiles(in: downloadsDir, id: id, version: version)
+            .reduce(0) { $0 + (regularFileSize(at: $1) ?? 0) }
     }
 
     private func readActivePointer(id: String) throws -> ActiveModelPointer {
@@ -968,37 +1154,234 @@ package actor ModelStore {
         return (nums[0], nums[1], nums[2])
     }
 
+    // MARK: - Garbage Collection
+
+    private func runGarbageCollection(now: Date = Date()) async throws {
+        var validPartialNames: Set<String> = []
+        for model in manifest {
+            guard case .download(let package) = model.delivery else { continue }
+            for component in package.components {
+                for fileIndex in component.files.indices {
+                    validPartialNames.insert("\(model.id)-\(package.version)-\(component.name)-\(fileIndex).partial")
+                }
+            }
+        }
+        let cutoff = now.timeIntervalSince1970 - Self.stagingRetentionSeconds
+        let stagingDir = stagingDirectory
+        let downloadsDir = downloadsDirectory
+
+        let staleStagingURLs: [URL] = try await withStoreLock {
+            var toDelete: [URL] = []
+
+            // 1. Remove obsolete .partial files whose (id, version, component, index) is not in the manifest.
+            // Never remove .lock files.
+            var dlInfo = stat()
+            let dlExists = downloadsDir.withUnsafeFileSystemRepresentation { path -> Bool in
+                guard let path else { return false }
+                return lstat(path, &dlInfo) == 0 && (dlInfo.st_mode & S_IFMT) == S_IFDIR
+            }
+            if dlExists, let dlNames = try? FileManager.default.contentsOfDirectory(atPath: downloadsDir.path) {
+                for name in dlNames where name.hasSuffix(".partial") {
+                    if !validPartialNames.contains(name) {
+                        try? FileManager.default.removeItem(at: downloadsDir.appending(path: name))
+                    }
+                }
+            }
+
+            // 2. Sweep .staging children older than ~1 hour (including replaced-*, removed-*, and crashed installs).
+            var stInfo = stat()
+            let stExists = stagingDir.withUnsafeFileSystemRepresentation { path -> Bool in
+                guard let path else { return false }
+                return lstat(path, &stInfo) == 0 && (stInfo.st_mode & S_IFMT) == S_IFDIR
+            }
+            if stExists, let stagingNames = try? FileManager.default.contentsOfDirectory(atPath: stagingDir.path) {
+                for name in stagingNames {
+                    let child = stagingDir.appending(path: name)
+                    var info = stat()
+                    let st = child.withUnsafeFileSystemRepresentation { path -> Int32 in
+                        guard let path else { errno = EINVAL; return -1 }
+                        return lstat(path, &info)
+                    }
+                    guard st == 0 else { continue }
+                    let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000.0
+                    guard mtime < cutoff else { continue }
+
+                    let sweepTarget = stagingDir.appending(path: ".gc-\(UUID().uuidString)")
+                    if (try? Self.renameAtomically(from: child, to: sweepTarget)) != nil {
+                        Self.touchModificationDate(at: sweepTarget)
+                        toDelete.append(sweepTarget)
+                    } else {
+                        toDelete.append(child)
+                    }
+                }
+            }
+
+            return toDelete
+        }
+
+        for url in staleStagingURLs {
+            await Self.removeItemOffActor(at: url)
+        }
+    }
+
     // MARK: - Locking
 
-    private func withStoreLock<T>(_ operation: () throws -> T) async throws -> T {
-        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-        let fd = lockFileURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+    private func acquireExclusiveLock(at lockURL: URL, label: String) async throws -> Int32 {
+        try Task.checkCancellation()
+        let parent = lockURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let fd = lockURL.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
             return open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         }
         guard fd >= 0 else {
-            throw ModelStoreError.ioFailed("Could not open store lock at \(lockFileURL.path): errno \(errno).")
+            let code = errno
+            if code == ELOOP {
+                throw ModelStoreError.unsafePath("\(label) is a symlink: \(lockURL.path).")
+            }
+            throw ModelStoreError.ioFailed("Could not open \(label) at \(lockURL.path): errno \(code).")
         }
-        defer { close(fd) }
 
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            throw ModelStoreError.unsafePath("Store lock path is not a regular file: \(lockFileURL.path).")
+            close(fd)
+            throw ModelStoreError.unsafePath("\(label) is not a regular file: \(lockURL.path).")
         }
 
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
             if code == EINTR { continue }
             if code == EWOULDBLOCK || code == EAGAIN {
-                try Task.checkCancellation()
-                try await Task.sleep(for: .milliseconds(10))
+                do {
+                    try Task.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(10))
+                } catch {
+                    close(fd)
+                    throw error
+                }
                 continue
             }
-            throw ModelStoreError.ioFailed("Could not acquire store lock: errno \(code).")
+            close(fd)
+            throw ModelStoreError.ioFailed("Could not acquire \(label): errno \(code).")
         }
-        defer { _ = flock(fd, LOCK_UN) }
+        return fd
+    }
 
+    private func withModelLock<T>(_ id: String, _ operation: () async throws -> T) async throws -> T {
+        try Self.validateSinglePathComponent(id, label: "model ID")
+        try Self.ensureDirectoryOrMissingIsNotSymlink(at: downloadsDirectory, label: ".downloads directory")
+        let lockURL = downloadsDirectory.appending(path: "\(id).lock")
+        let fd = try await acquireExclusiveLock(at: lockURL, label: "model lock")
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        return try await operation()
+    }
+
+    private func withStoreLock<T>(_ operation: () throws -> T) async throws -> T {
+        let fd = try await acquireExclusiveLock(at: lockFileURL, label: "store lock")
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
         return try operation()
+    }
+
+    // MARK: - Off-actor helpers & transfer tracking
+
+    private final class FileTransferCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastReceived: Int64
+        private var transferred: Int64 = 0
+
+        init(initialSize: Int64) {
+            self.lastReceived = max(0, initialSize)
+        }
+
+        func record(bytesReceived: Int64) {
+            let clamped = max(0, bytesReceived)
+            lock.lock()
+            if clamped < lastReceived {
+                transferred += clamped
+                lastReceived = clamped
+            } else {
+                transferred += (clamped - lastReceived)
+                lastReceived = clamped
+            }
+            lock.unlock()
+        }
+
+        var totalTransferred: Int64 {
+            lock.lock()
+            defer { lock.unlock() }
+            return transferred
+        }
+    }
+
+    private nonisolated static func runOffActor<T: Sendable>(
+        priority: TaskPriority = .userInitiated,
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let task = Task.detached(priority: priority) {
+            try Task.checkCancellation()
+            return try work()
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private nonisolated static func runOffActor<T: Sendable>(
+        priority: TaskPriority = .utility,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        await Task.detached(priority: priority) {
+            work()
+        }.value
+    }
+
+    private nonisolated static func removeItemOffActor(at url: URL) async {
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: url)
+        }.value
+    }
+
+    private nonisolated static func touchModificationDate(at url: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    }
+
+    private nonisolated static func ensureDirectoryOrMissingIsNotSymlink(at url: URL, label: String) throws {
+        var info = stat()
+        let st = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return lstat(path, &info)
+        }
+        if st == 0 {
+            guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                throw ModelStoreError.unsafePath("\(label) is not a regular directory: \(url.path)")
+            }
+        } else if errno != ENOENT {
+            throw ModelStoreError.ioFailed("Could not inspect \(label) at \(url.path): errno \(errno).")
+        }
+    }
+
+    private nonisolated static func ensureRegularFileOrMissing(at url: URL, label: String) throws {
+        var info = stat()
+        let st = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return lstat(path, &info)
+        }
+        if st == 0 {
+            guard (info.st_mode & S_IFMT) == S_IFREG else {
+                throw ModelStoreError.unsafePath("\(label) is not a regular file: \(url.path)")
+            }
+        } else if errno != ENOENT {
+            throw ModelStoreError.ioFailed("Could not inspect \(label) at \(url.path): errno \(errno).")
+        }
     }
 
     // MARK: - Path & File safety helpers
@@ -1033,8 +1416,21 @@ package actor ModelStore {
         }
     }
 
-    private static func copyRegularFile(from sourceURL: URL, into rootDir: URL, relativePath: String) throws {
+    package nonisolated static func copyRegularFileAndHash(
+        from sourceURL: URL,
+        into rootDir: URL,
+        relativePath: String
+    ) throws -> (sha256: String, byteCount: Int64) {
         try validateRelativePath(relativePath)
+
+        var rootInfo = stat()
+        let rootStat = rootDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { errno = EINVAL; return -1 }
+            return lstat(path, &rootInfo)
+        }
+        guard rootStat == 0, (rootInfo.st_mode & S_IFMT) == S_IFDIR else {
+            throw ModelStoreError.unsafePath("Package root is not a regular directory: \(rootDir.path)")
+        }
 
         let components = relativePath.split(separator: "/").map(String.init)
         var current = rootDir
@@ -1067,7 +1463,11 @@ package actor ModelStore {
             return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         }
         guard srcFD >= 0 else {
-            throw ModelStoreError.ioFailed("Could not open verified partial at \(sourceURL.path): errno \(errno).")
+            let code = errno
+            if code == ELOOP {
+                throw ModelStoreError.unsafePath("Source partial is a symlink: \(sourceURL.path)")
+            }
+            throw ModelStoreError.ioFailed("Could not open verified partial at \(sourceURL.path): errno \(code).")
         }
         defer { close(srcFD) }
         var srcInfo = stat()
@@ -1080,10 +1480,20 @@ package actor ModelStore {
             return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o644)
         }
         guard dstFD >= 0 else {
-            throw ModelStoreError.ioFailed("Could not create staged file at \(destinationURL.path): errno \(errno).")
+            let code = errno
+            if code == ELOOP {
+                throw ModelStoreError.unsafePath("Destination staging file is a symlink: \(destinationURL.path)")
+            }
+            if code == ENOSPC || code == EDQUOT {
+                let available = (try? defaultAvailableDiskSpace(at: rootDir)) ?? 0
+                throw ModelStoreError.insufficientDiskSpace(required: Int64(srcInfo.st_size), available: available)
+            }
+            throw ModelStoreError.ioFailed("Could not create staged file at \(destinationURL.path): errno \(code).")
         }
         defer { close(dstFD) }
 
+        var hasher = SHA256()
+        var totalBytes: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: hashChunkSize)
         while true {
             try Task.checkCancellation()
@@ -1093,29 +1503,45 @@ package actor ModelStore {
                 if errno == EINTR { continue }
                 throw ModelStoreError.ioFailed("Read failed while assembling \(relativePath): errno \(errno).")
             }
+            buffer.withUnsafeBytes { raw in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: raw.baseAddress, count: readCount))
+            }
             var written = 0
             while written < readCount {
                 let writeCount = buffer.withUnsafeBytes { raw in
                     Darwin.write(dstFD, raw.baseAddress!.advanced(by: written), readCount - written)
                 }
                 if writeCount < 0 {
-                    if errno == EINTR { continue }
-                    throw ModelStoreError.ioFailed("Write failed while assembling \(relativePath): errno \(errno).")
+                    let code = errno
+                    if code == EINTR { continue }
+                    if code == ENOSPC || code == EDQUOT {
+                        let available = (try? defaultAvailableDiskSpace(at: rootDir)) ?? 0
+                        throw ModelStoreError.insufficientDiskSpace(required: Int64(srcInfo.st_size), available: available)
+                    }
+                    throw ModelStoreError.ioFailed("Write failed while assembling \(relativePath): errno \(code).")
                 }
                 written += writeCount
             }
+            totalBytes += Int64(readCount)
         }
+
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest, totalBytes)
     }
 
     // MARK: - Hashing & Tree Digest
 
-    package static func sha256AndByteCount(of fileURL: URL) throws -> (sha256: String, byteCount: Int64) {
+    package nonisolated static func sha256AndByteCount(of fileURL: URL) throws -> (sha256: String, byteCount: Int64) {
         let fd = fileURL.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
             return open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         }
         guard fd >= 0 else {
-            throw ModelStoreError.ioFailed("Could not open file for hashing at \(fileURL.path): errno \(errno).")
+            let code = errno
+            if code == ELOOP {
+                throw ModelStoreError.unsafePath("Refused to hash symlink: \(fileURL.path)")
+            }
+            throw ModelStoreError.ioFailed("Could not open file for hashing at \(fileURL.path): errno \(code).")
         }
         defer { close(fd) }
 
@@ -1218,7 +1644,11 @@ package actor ModelStore {
             return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         }
         guard fd >= 0 else {
-            throw ModelStoreError.ioFailed("Could not open \(url.path): errno \(errno).")
+            let code = errno
+            if code == ELOOP {
+                throw ModelStoreError.unsafePath("Refused to read symlink at \(url.path).")
+            }
+            throw ModelStoreError.ioFailed("Could not open \(url.path): errno \(code).")
         }
         defer { close(fd) }
 
@@ -1253,7 +1683,15 @@ package actor ModelStore {
             return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o644)
         }
         guard fd >= 0 else {
-            throw ModelStoreError.ioFailed("Could not create temporary file at \(tempURL.path): errno \(errno).")
+            let code = errno
+            if code == ELOOP {
+                throw ModelStoreError.unsafePath("Temporary file path is a symlink: \(tempURL.path).")
+            }
+            if code == ENOSPC || code == EDQUOT {
+                let available = (try? defaultAvailableDiskSpace(at: parent)) ?? 0
+                throw ModelStoreError.insufficientDiskSpace(required: Int64(data.count), available: available)
+            }
+            throw ModelStoreError.ioFailed("Could not create temporary file at \(tempURL.path): errno \(code).")
         }
         var closed = false
         defer {
@@ -1267,8 +1705,13 @@ package actor ModelStore {
             while written < raw.count {
                 let count = Darwin.write(fd, base.advanced(by: written), raw.count - written)
                 if count < 0 {
-                    if errno == EINTR { continue }
-                    throw ModelStoreError.ioFailed("Write failed at \(tempURL.path): errno \(errno).")
+                    let code = errno
+                    if code == EINTR { continue }
+                    if code == ENOSPC || code == EDQUOT {
+                        let available = (try? defaultAvailableDiskSpace(at: parent)) ?? 0
+                        throw ModelStoreError.insufficientDiskSpace(required: Int64(data.count), available: available)
+                    }
+                    throw ModelStoreError.ioFailed("Write failed at \(tempURL.path): errno \(code).")
                 }
                 written += count
             }
@@ -1292,7 +1735,7 @@ package actor ModelStore {
         }
     }
 
-    private func regularFileSize(at url: URL) -> Int64? {
+    private nonisolated static func regularFileSize(at url: URL) -> Int64? {
         var info = stat()
         let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }
@@ -1302,7 +1745,7 @@ package actor ModelStore {
         return Int64(info.st_size)
     }
 
-    private func directoryByteCount(at directory: URL) -> Int64 {
+    private nonisolated static func directoryByteCount(at directory: URL) -> Int64 {
         var info = stat()
         let st = directory.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { errno = EINVAL; return -1 }

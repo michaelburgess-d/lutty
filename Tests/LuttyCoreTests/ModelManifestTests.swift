@@ -88,6 +88,28 @@ struct ModelManifestTests {
         #expect(text.contains("Copyright (c) 2005-2017, Xiph.Org Foundation"))
     }
 
+    @Test func everyManifestPathComponentPassesStoreValidators() throws {
+        for model in ModelManifest.models {
+            try ModelStore.validateSinglePathComponent(model.id, label: "model ID")
+            switch model.delivery {
+            case .bundled(let resource):
+                try ModelStore.validateSinglePathComponent(resource.version, label: "version")
+                try ModelStore.validateSinglePathComponent(resource.fileName, label: "file name")
+            case .system:
+                break
+            case .download(let package):
+                try ModelStore.validateSinglePathComponent(package.version, label: "version")
+                for component in package.components {
+                    try ModelStore.validateSinglePathComponent(component.name, label: "component name")
+                    try ModelStore.validateSinglePathComponent(component.packageName, label: "package name")
+                    for file in component.files {
+                        try ModelStore.validateRelativePath(file.relativePath)
+                    }
+                }
+            }
+        }
+    }
+
     @Test func everyModelHasItsAcknowledgementNotice() throws {
         for model in ModelManifest.models {
             let text = ModelInventory.noticeText(for: model)
