@@ -156,12 +156,15 @@ public struct ShotGradeOverride: Codable, Equatable, Hashable, Sendable {
             if pictureDelta?.isEmpty == true { pictureDelta = nil }
         }
     }
+    /// Per-shot editable Shot Match layer that replaces any clip-level `Grade.shotMatch` for this shot.
+    public var shotMatch: ShotMatchLayer?
 
-    public init(pictureDelta: ShotPictureDelta? = nil) {
+    public init(pictureDelta: ShotPictureDelta? = nil, shotMatch: ShotMatchLayer? = nil) {
         self.pictureDelta = pictureDelta?.isEmpty == true ? nil : pictureDelta
+        self.shotMatch = shotMatch
     }
 
-    public var isEmpty: Bool { pictureDelta?.isEmpty ?? true }
+    public var isEmpty: Bool { (pictureDelta?.isEmpty ?? true) && shotMatch == nil }
 
     public func validate() throws {
         try pictureDelta?.validate()
@@ -169,6 +172,7 @@ public struct ShotGradeOverride: Codable, Equatable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case pictureDelta
+        case shotMatch
     }
 
     public init(from decoder: Decoder) throws {
@@ -180,12 +184,16 @@ public struct ShotGradeOverride: Codable, Equatable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let decoded = try container.decodeIfPresent(ShotPictureDelta.self, forKey: .pictureDelta)
         self.pictureDelta = decoded?.isEmpty == true ? nil : decoded
+        self.shotMatch = try container.decodeIfPresent(ShotMatchLayer.self, forKey: .shotMatch)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         if let pictureDelta, !pictureDelta.isEmpty {
             try container.encode(pictureDelta, forKey: .pictureDelta)
+        }
+        if let shotMatch {
+            try container.encode(shotMatch, forKey: .shotMatch)
         }
     }
 }
@@ -220,6 +228,28 @@ public struct ShotGrades: Codable, Equatable, Hashable, Sendable {
     public func pictureDelta(for sectionID: UUID?) -> ShotPictureDelta? {
         guard let sectionID else { return nil }
         return overrides[sectionID]?.pictureDelta
+    }
+
+    public func shotMatch(for sectionID: UUID?) -> ShotMatchLayer? {
+        guard let sectionID else { return nil }
+        return overrides[sectionID]?.shotMatch
+    }
+
+    public mutating func setShotMatch(_ match: ShotMatchLayer?, for sectionID: UUID) {
+        guard let match else {
+            if var existing = overrides[sectionID] {
+                existing.shotMatch = nil
+                if existing.isEmpty {
+                    overrides.removeValue(forKey: sectionID)
+                } else {
+                    overrides[sectionID] = existing
+                }
+            }
+            return
+        }
+        var existing = overrides[sectionID] ?? ShotGradeOverride()
+        existing.shotMatch = match
+        overrides[sectionID] = existing
     }
 
     public mutating func setOverride(_ override: ShotGradeOverride?, for sectionID: UUID) throws {
@@ -409,17 +439,33 @@ public extension Grade {
         return resolved
     }
 
-    /// Returns a render copy with the shot's manual Picture delta baked in (used by surfaces without `pictureOwner`).
-    package func resolvingShotPicture(for sectionID: UUID?) -> Grade {
-        guard let delta = shotGrades.pictureDelta(for: sectionID) else { return self }
-        var resolved = self
-        if resolved.autoMode != .off, let adjustment = resolved.autoAdjustment,
-           resolved.autoMode == .folderDefault || resolved.autoMode == adjustment.mode,
-           adjustment.mode != .off, let bias = resolved.autoBias {
-            resolved.picture = bias.applying(to: resolved.picture)
-            resolved.autoBias = nil
+    /// Effective Shot Match layer for `sectionID`: a per-shot override replaces the clip-level match.
+    func effectiveShotMatch(for sectionID: UUID?) -> ShotMatchLayer? {
+        if let sectionID, let overrideMatch = shotGrades.shotMatch(for: sectionID) {
+            return overrideMatch
         }
-        resolved.picture = delta.applying(to: resolved.picture)
+        return shotMatch
+    }
+
+    /// Returns a render copy with the shot's manual Picture delta and Shot Match override baked in
+    /// (used by surfaces without `pictureOwner`).
+    package func resolvingShotPicture(for sectionID: UUID?) -> Grade {
+        let delta = shotGrades.pictureDelta(for: sectionID)
+        let overrideMatch = shotGrades.shotMatch(for: sectionID)
+        guard delta != nil || overrideMatch != nil else { return self }
+        var resolved = self
+        if let delta {
+            if resolved.autoMode != .off, let adjustment = resolved.autoAdjustment,
+               resolved.autoMode == .folderDefault || resolved.autoMode == adjustment.mode,
+               adjustment.mode != .off, let bias = resolved.autoBias {
+                resolved.picture = bias.applying(to: resolved.picture)
+                resolved.autoBias = nil
+            }
+            resolved.picture = delta.applying(to: resolved.picture)
+        }
+        if let overrideMatch {
+            resolved.shotMatch = overrideMatch
+        }
         resolved.shotGrades.resetAll()
         return resolved
     }
@@ -512,6 +558,7 @@ public extension Grade {
             unresolvedTechnicalStyle == other.unresolvedTechnicalStyle &&
             autoMode == other.autoMode &&
             autoBias == other.autoBias &&
+            shotMatch == other.shotMatch &&
             look?.id == other.look?.id &&
             unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
             strength == other.strength &&

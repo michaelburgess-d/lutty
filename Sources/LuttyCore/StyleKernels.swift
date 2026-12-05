@@ -751,4 +751,8 @@ enum StyleKernels {
             return premultiply(vec4(rgb, p.a));
         }
         """)!
+
+    /// Single-pass editable Shot Match kernel (exposure EV, white balance, 7-knot PCHIP L curve,
+    /// Oklab 2x2 MKL chroma transfer, soft skin-hue protection, strength, HDR-safe gamut soft-clip).
+    static let shotMatch = CIColorKernel(source: rec709 + ShotMatchKernel.kernelSource)!
 }

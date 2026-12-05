@@ -203,6 +203,8 @@ public struct Grade: Sendable {
     public var autoMode: AutoMode = .folderDefault
     public var autoAdjustment: AutoAdjustment?
     public var autoBias: AutoBias?
+    /// Clip-level editable Shot Match layer applied after normalization/Auto and before Picture controls and looks.
+    public var shotMatch: ShotMatchLayer?
     public var look: Cube? {
         didSet { unresolvedCreativeStyle = nil }
     }
@@ -405,6 +407,7 @@ public struct GradeEngine: Sendable {
         if let pictureOwner, let delta = grade.shotGrades.pictureDelta(for: pictureOwner) {
             grade.picture = delta.applying(to: grade.picture)
         }
+        let activeShotMatch = grade.effectiveShotMatch(for: pictureOwner)
         var picture = grade.picture
         let resolve: (String) -> Cube? = { key in grade.layerStyles[key] ?? StockLook.namedLayerStyles[key] }
         let sourceFraming = grade.framing(in: image.extent)
@@ -431,6 +434,13 @@ public struct GradeEngine: Sendable {
         if grade.geometry.removeVignetting || grade.geometry.removeFringing {
             result = framing.applyLensCorrections(to: result, removeVignetting: grade.geometry.removeVignetting,
                                                   removeFringing: grade.geometry.removeFringing, sourceScale: sourceScale)
+        }
+        // Shot Match runs after normalization/Auto and optical lens corrections, and before display Picture
+        // controls, creative looks, and style layers. On the `rendersScene` path, `renderScene` has already
+        // developed log/RAW scene light into the working Rec.709 space, so applying `applyShotMatch` here keeps
+        // preview, export, stills, and thumbnails on one unified render path matching `renderForShotMatchTarget`.
+        if let activeShotMatch {
+            result = applyShotMatch(result, layer: activeShotMatch)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.lookStrength > 0 {
