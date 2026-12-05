@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 
 public struct TimelineSegment: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
         case clip, freeze, gap
     }
 
@@ -16,13 +16,23 @@ public struct TimelineSegment: Identifiable, Equatable, Sendable {
     public let sourceStartTime: CMTime
     public let sourceEndTime: CMTime
     public let sectionID: UUID
-    let kind: Kind
+    public let kind: Kind
     public let rationalRate: RationalRate?
     private let usesRetimeMath: Bool
 
     public var isGap: Bool { kind == .gap }
     public var isFreeze: Bool { kind == .freeze }
     var rate: Double { kind == .freeze ? 0 : rationalRate?.value ?? 1 }
+
+    public init(id: UUID = UUID(), sectionID: UUID? = nil, kind: Kind, rationalRate: RationalRate? = nil,
+                startTime: CMTime, endTime: CMTime, sourceStartTime: CMTime, sourceEndTime: CMTime) {
+        self.init(id: id, sectionID: sectionID ?? id, kind: kind, rationalRate: rationalRate,
+                  start: startTime.seconds, end: endTime.seconds,
+                  sourceStart: sourceStartTime.seconds, sourceEnd: sourceEndTime.seconds,
+                  startTime: startTime, endTime: endTime,
+                  sourceStartTime: sourceStartTime, sourceEndTime: sourceEndTime,
+                  usesRetimeMath: true)
+    }
 
     init(id: UUID, sectionID: UUID, kind: Kind, rationalRate: RationalRate?,
          start: Double, end: Double, sourceStart: Double, sourceEnd: Double,
@@ -300,6 +310,13 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         return segments(sourceDuration: sourceDuration, snappedBoundaries: sections.enumerated().map { index, section in
             index == 0 ? .zero : min(section.time(scale: scale), sourceDuration)
         })
+    }
+
+    /// Produces a unified rational time map (`edited CMTime <-> source CMTime`) for this timeline.
+    public func timeMap(sourceDuration: CMTime, conformedFrameRate: FrameRate? = nil) -> TimelineTimeMap {
+        TimelineTimeMap(segments: segments(sourceDuration: sourceDuration),
+                        sourceDuration: sourceDuration,
+                        conformedFrameRate: conformedFrameRate)
     }
 
     private func segments(sourceDuration: CMTime, snappedBoundaries: [CMTime]) -> [TimelineSegment] {

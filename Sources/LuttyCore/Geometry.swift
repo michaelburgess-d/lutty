@@ -147,6 +147,8 @@ public struct PictureGeometry: Codable, Equatable, Hashable, Sendable {
 
 /// The transform from a source frame to its canvas, and the region of the canvas that holds picture.
 /// Crop rectangles are normalized to the canvas from its lower-left corner.
+public typealias PictureTransform = PictureFraming
+
 public struct PictureFraming: Sendable {
     public let source: CGRect
     /// Bounding box of the transformed frame. Its origin matches the source origin.
@@ -319,6 +321,30 @@ public struct PictureFraming: Sendable {
         let slack = 1e-9
         guard x >= -slack, x <= 1 + slack, y >= -slack, y <= 1 + slack else { return nil }
         return CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+    }
+
+    /// Map a canvas pixel position back to source pixels, returning nil when the point is behind the virtual camera,
+    /// past the fold of a strong barrel correction, or outside `source` when `requireInsideSource` is true.
+    public func checkedSourcePoint(_ canvasPoint: CGPoint, requireInsideSource: Bool = true) -> CGPoint? {
+        guard canvasPoint.x.isFinite, canvasPoint.y.isFinite, source.width > 0, source.height > 0 else { return nil }
+        let value = inverse * SIMD3(Double(canvasPoint.x), Double(canvasPoint.y), 1)
+        guard value.z > 1e-4 else { return nil }
+        let flat = SIMD2(value.x / value.z - source.midX, value.y / value.z - source.midY)
+        let bend = distortionK * simd_length_squared(flat) / (sourceRadius * sourceRadius)
+        guard 3 * bend < 0.999 else { return nil }
+        let mapped = flat * (1 - bend)
+        let px = mapped.x + source.midX
+        let py = mapped.y + source.midY
+        guard px.isFinite, py.isFinite else { return nil }
+        if requireInsideSource {
+            let slackX = 1e-6 * max(1, source.width)
+            let slackY = 1e-6 * max(1, source.height)
+            guard px >= source.minX - slackX, px <= source.maxX + slackX,
+                  py >= source.minY - slackY, py <= source.maxY + slackY else { return nil }
+            return CGPoint(x: min(source.maxX, max(source.minX, px)),
+                           y: min(source.maxY, max(source.minY, py)))
+        }
+        return CGPoint(x: px, y: py)
     }
 
     /// Splits a brush drag drawn on the canvas, in normalized canvas points, into strokes on the source picture.

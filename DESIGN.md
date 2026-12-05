@@ -430,7 +430,7 @@ Sandbox: v1 is a Developer ID app with sandbox entitlements for user-selected fi
 
 ## Observability
 
-`os.Logger` subsystem `d.michaelburgess.lutty`, categories `parse`, `grade`, `decode`, `export`.
+`os.Logger` subsystem `d.michaelburgess.lutty`, categories `parse`, `grade`, `decode`, `export`, `models`, `record`, `library`, `cache`, `app` (implemented via `LuttyLog` with `redactedPath(_:)` / `redactPaths(in:)` and bounded `OSLogStore` tailing for "Copy Debug Info").
 
 Logged:
 
@@ -440,6 +440,8 @@ Logged:
 - Cache eviction when the cap is hit, as a count, not a path list.
 
 A "Copy Debug Info" item in the menu copies the last 200 log lines and the app version. There is no crash uploader.
+
+**Shared coordinate contracts:** `FrameTransformStack` (`source <-> stabilised <-> geometry canvas <-> cropped output <-> viewport`) and `TimelineTimeMap` (`edited CMTime <-> source CMTime`) are the shared `LuttyCore` spatial and temporal coordinate contracts.
 
 ## Rollout
 
