@@ -101,10 +101,10 @@ Multi is a view. It changes no edits and records nothing in Automation.
 
 Overlays are preview chrome, not content:
 
-- **Controls:** no longer an overlay (owner, 2026-12-04). Single | Multi, Enhance ([plan 90](90-one-press-enhance.md)), Clean Up, Expand Preview (the inspector toggle, moved off the rail) and Full Screen sit as plain icons in a row below the preview, on the right: in a clip's transport row, or in their own 34 pt row.
+- **Controls:** no longer an overlay (owner, 2026-12-04). Single | Multi, Enhance ([plan 90](90-one-press-enhance-LATER.md)), Clean Up, Expand Preview (the inspector toggle, moved off the rail) and Full Screen sit as plain icons in a row below the preview, on the right: in a clip's transport row, or in their own 34 pt row.
 - **Info:** the current file's name, size, time code and style. Hidden by default.
 
-Text overlays and crop handles are edits and are not affected. Scopes ([plan 60](60-scopes.md)) will join this list.
+Text overlays and crop handles are edits and are not affected. Scopes ([plan 60](60-scopes-LATER.md)) will join this list.
 
 A right-click on an overlay offers **Move To** (the nine anchors), **Hide** and **Reset Position**. (Revised 2026-12-04, owner: the drag grip and its Lock option were removed. The grip read as stray chrome and its padlock looked out of place.) A hidden overlay comes back from Settings › UI › Layout, the View menu or the preview's context menu. While cropping, the Controls overlay still hides, as it does today, so it never covers crop handles.
 

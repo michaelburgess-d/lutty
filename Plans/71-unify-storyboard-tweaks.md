@@ -30,7 +30,7 @@ Transition in: [Style default ▾]     Sound: [On ▾]
 [Swap…]  [Remove]  [Reset]
 ```
 
-- The strip is the whole source clip with its audio level, and ticks for its moments ([plan 54](54-moments.md)).
+- The strip is the whole source clip with its audio level, and ticks for its moments ([plan 54](54-moments-NEXT.md)).
 - The bracket is this segment's range.
 
 ### Tweaks

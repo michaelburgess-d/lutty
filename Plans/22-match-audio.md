@@ -55,7 +55,7 @@ Bringing a quiet open-water clip up to the same loudness as a clip with people t
 
 - integrated loudness, and loudness gated to speech bins when speech is present;
 - noise floor, taken as the 10th percentile of short-term loudness;
-- speech fraction, from the sound classes in [plan 54](54-moments.md), or a simple voice-band activity measure until that exists;
+- speech fraction, from the sound classes in [plan 54](54-moments-NEXT.md), or a simple voice-band activity measure until that exists;
 - rumble ratio, the share of energy below about 120 Hz;
 - level in each of the five existing EQ bands;
 - true peak.
@@ -89,7 +89,7 @@ A shared rule, used by profiling, moments and the Unify reader: use the first st
 
 ### Using the spatial track
 
-Ignoring the spatial track is the safe start, but it may be the best source for a clean voice. Recent iPhones record it so the system can re-balance voice against surroundings afterwards. If macOS offers that mix to apps (to be confirmed by the probe in [plan 94](94-macos-platform-apis.md)), Match Audio gains a **Voice focus** option for clips that have the track: it brings the speaker forward and lowers wind and engine noise before the levels are matched. Clips without the track are unaffected.
+Ignoring the spatial track is the safe start, but it may be the best source for a clean voice. Recent iPhones record it so the system can re-balance voice against surroundings afterwards. If macOS offers that mix to apps (to be confirmed by the probe in [plan 94](94-macos-platform-apis-NEXT.md)), Match Audio gains a **Voice focus** option for clips that have the track: it brings the speaker forward and lowers wind and engine noise before the levels are matched. Clips without the track are unaffected.
 
 ### Joins and beds
 
@@ -153,8 +153,8 @@ Size: **M**.
 
 ## Relation to other plans
 
-- **[21 · Music Ducking and Stem Separation](21-music-ducking-and-stem-separation.md)** shapes music against speech inside one clip. Match Audio levels clips against each other. Both write to the same audio settings and should share the loudness measurement.
-- **[54 · Moments](54-moments.md)** supplies speech detection. Until it lands, the profile uses a simpler voice-band measure.
+- **[21 · Music Ducking and Stem Separation](21-music-ducking-and-stem-separation-LATER.md)** shapes music against speech inside one clip. Match Audio levels clips against each other. Both write to the same audio settings and should share the loudness measurement.
+- **[54 · Moments](54-moments-NEXT.md)** supplies speech detection. Until it lands, the profile uses a simpler voice-band measure.
 - **[70 · Unify Auto Edit and Parts](70-unify-auto-edit-and-parts.md)** uses the match so several excerpts of one clip keep a steady level.
 
 ## Risks and open questions

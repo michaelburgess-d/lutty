@@ -5,7 +5,7 @@ Detect, track, and redact faces and manually selected regions across photos and 
 ## Experience
 
 ### Where it lives and why
-- **Picture › Privacy** (`PicturePanel.swift`): A collapsible `InspectorSection(title: "Privacy", symbol: "eye.slash")` placed below `Depth Effects` (`Plans/11-depth-effects.md`). Privacy redaction is a per-clip frame modification (not a color style), and placing it in **Picture** keeps the primary viewer and timeline visible while reviewing faces.
+- **Picture › Privacy** (`PicturePanel.swift`): A collapsible `InspectorSection(title: "Privacy", symbol: "eye.slash")` placed below `Depth Effects` (`Plans/11-depth-effects-NEXT.md`). Privacy redaction is a per-clip frame modification (not a color style), and placing it in **Picture** keeps the primary viewer and timeline visible while reviewing faces.
 - **Export › Output Settings** (`ExportPanel.swift`): Adds a `Toggle("Blur faces on export", isOn: $workspace.exportBlurFaces)` directly alongside the existing `Toggle("Include Location", isOn: $workspace.exportLocation)` (line 206). When a sharing preset (`Instagram Feed`, `Instagram Story`, `YouTube 1080p`, `YouTube 4K`, `WhatsApp`, `WhatsApp 480p`) is active, a compact privacy pill summarizes the active state (`"3 faces redacted · 1 kept"` or `"Auto-blur all faces on export"` with a `Review Faces…` button that jumps straight to `Picture › Privacy`).
 - **Batch** (`BatchPanel.swift`): Adds `Toggle("Blur faces on export", isOn: $workspace.batchBlurFaces)` right beside `Preset` and inside `sharedAdjustments`, allowing a user to batch-export a folder of family or street clips with automatic face redaction in one click.
 - **Viewer overlay** (`PrivacyOverlay` mounted inside `previewCanvas` in `LuttyApp.swift`): When `Privacy` is expanded (or `Show Privacy Boxes` is enabled), displays crisp dashed outlines over every detected face — solid amber/red badge (`eye.slash`) for redacted people, subtle green outline (`eye`) for excluded/kept people — and lets the user click any face directly in the viewer to flip its redact/keep state or drag a manual redaction box/oval.
@@ -186,7 +186,7 @@ A single missed frame in a 30 fps clip creates a visible flash of an unblurred f
    - Cancellable background tracker implementing bidirectional `VNTrackObjectRequest` (Rev 2), adaptive keyframe re-detection, shot-cut awareness, ±3-frame occlusion hold, and feature-print clustering into `[PrivacyEntityDecision]`.
    - Also tracks `ManualPrivacyRegion` boxes via `VNTrackObjectRequest`.
 4. **`PrivacyTrackStore.swift`**:
-   - Integrates with `Plans/00-ml-foundation.md` analysis cache.
+   - Integrates with `Plans/00-ml-foundation-NEXT.md` analysis cache.
    - Very lightweight storage: per-frame face and manual tracks are vector geometry (`[FrameObservation]` containing `entityID`, normalized `CGRect`, `roll`, optional 12-point contour polygon, `confidence`), NOT per-frame bitmaps!
    - **Memory & disk budget**:
      - 10 faces × 1,800 frames (60 s @ 30 fps) ≈ **1.2 MB** raw JSON/binary (~250 KB LZ4 compressed) — orders of magnitude smaller than bitmap masks.

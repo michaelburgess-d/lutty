@@ -16,7 +16,7 @@ Unify's current pick is the loudest window in each clip. Loudness alone is a wea
 
 - **Point and range.** A moment has a `time` and a `start…end` range, all in source time, so it survives cuts and re-ordering. The timeline maps it to edited time for display.
 - **Score and reasons.** `score` is 0–1. `reasons` lists what triggered it: `speech`, `laughter`, `shout`, `motion`, `subject`, `faces`, `trim`, `manual`.
-- **Origin.** `auto` (detector), `user` (added by hand) or `trim` (a trimmed copy located by [plan 53](53-capture-metadata-and-clip-organisation.md)).
+- **Origin.** `auto` (detector), `user` (added by hand) or `trim` (a trimmed copy located by [plan 53](53-capture-metadata-and-clip-organisation-NEXT.md)).
 - **State.** `suggested`, `kept` or `dismissed`.
 
 ### Suggestions are not edits

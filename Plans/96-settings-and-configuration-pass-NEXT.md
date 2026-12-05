@@ -2,7 +2,7 @@
 
 Find the behaviour that is fixed in code but that people would reasonably want to change, and bring it to the Settings screen in an organised way. Build one registry of settings that drives the Settings screen, the CLI, the command palette and the documentation, so a setting is defined once.
 
-It is the second closing pass, after [95 CLI parity](95-cli-parity-pass.md) and before [97 UI polish](97-ui-polish-pass.md).
+It is the second closing pass, after [95 CLI parity](95-cli-parity-pass.md) and before [97 UI polish](97-ui-polish-pass-NEXT.md).
 
 ## Why
 
@@ -42,7 +42,7 @@ The registry drives:
 
 - **The Settings screen.** Rows are generated from entries, so every setting has the same layout, reset control and help text.
 - **The CLI.** `settings list/get/set/reset`, with validation from the same ranges.
-- **The command palette** ([plan 93](93-command-palette.md)). Every setting is a searchable entry.
+- **The command palette** ([plan 93](93-command-palette-NEXT.md)). Every setting is a searchable entry.
 - **Export and import.** One JSON file of overrides, like shortcut profiles.
 - **Documentation.** A generated reference table.
 

@@ -11,7 +11,7 @@ Cull is a Media mode and uses the shared search field from plan 50. Switching to
 - **Media tab (`Sources/LuttyApp/MediaPanel.swift`, `Filmstrip.swift`, `Viewer.swift`):** Culling happens immediately after opening a shoot folder, before styling or cropping. Placing a **Browse | Cull** mode switcher at the top of the Media inspector turns the existing viewer + grid/filmstrip into a fast review station without adding a new top-level rail tab.
 - **Batch tab (`Sources/LuttyApp/BatchBrowser.swift`, `BatchPanel.swift`):** Adds a **Cull Folder…** button in the Batch toolbar (switches to Media in Cull mode) and displays quality badges and group stacks when filtering by Mark (`Picks`, `Rejects`, `Unmarked`).
 - **Right-click menus & Keyboard (`MediaPanel.swift`, `Filmstrip.swift`, `BatchBrowser.swift`, `Shortcuts.swift`):** Existing `MediaMarkMenu` (`Pick`, `Reject`, `Unmarked`) gains default single-key shortcuts (`P`, `X`, `U`) and group actions (`Pick Best in Group`, `Reject Others in Group`).
-- **Jobs tray (`BackgroundJobs.swift`):** Folder analysis registers as a single cancellable background job (kind `.analysis`, per `Plans/00-ml-foundation.md`) so the user can begin pressing `P`/`X` on early shots while the rest of the folder finishes scoring.
+- **Jobs tray (`BackgroundJobs.swift`):** Folder analysis registers as a single cancellable background job (kind `.analysis`, per `Plans/00-ml-foundation-NEXT.md`) so the user can begin pressing `P`/`X` on early shots while the rest of the folder finishes scoring.
 
 ### Primary workflow (first click to export)
 
@@ -101,14 +101,14 @@ Cull is a Media mode and uses the shared search field from plan 50. Switching to
 - **Batch (`BatchBrowser`, `BatchPanel`):** `Select Picks for Batch` sets `workspace.batchSelection` to all `.pick` items and switches to `.batch`. `BatchBrowser` continues to filter by `MediaMark` and displays subtle `★` Best / warning icons on tiles when cull analysis is cached.
 - **Export (`ExportPanel`):** Add `.picked = "Picked Media"` to `AppExportScope` (alongside `.current`, `.selected`, `.filtered`) matching CLI's existing `--scope picked` (`CLI.md`), so **Export Picks** works in one click from Media or Export.
 - **Help tutorials (`TutorialGuide`):** Add a guided tutorial `Cull a Shoot` using the bundled `Samples/` + `Samples/Extra/` items (`tab:media` → `cull:enter` → `mark:pick` → `cull:select-picks`).
-- **Settings (`LuttySettingsPanel.swift`):** Under **Settings › Models** (`Plans/00-ml-foundation.md`), display `Batch Culling (Apple Vision)` as **Built-in · 0 MB** with macOS 15 Aesthetics status (`Available` on macOS 15+, `macOS 15+ required — using technical quality fallback` on macOS 14). Under **Settings › Keyboard Shortcuts**, expose `P`, `X`, `U`, `⌥C`, `G`, `F`, `I`, `⌥Space` in the `Media` group.
+- **Settings (`LuttySettingsPanel.swift`):** Under **Settings › Models** (`Plans/00-ml-foundation-NEXT.md`), display `Batch Culling (Apple Vision)` as **Built-in · 0 MB** with macOS 15 Aesthetics status (`Available` on macOS 15+, `macOS 15+ required — using technical quality fallback` on macOS 14). Under **Settings › Keyboard Shortcuts**, expose `P`, `X`, `U`, `⌥C`, `G`, `F`, `I`, `⌥Space` in the `Media` group.
 
 ### Empty, failure, slow-machine states and "great" latency
 
 - **Empty / single-item folder:** Cull mode still opens cleanly; burst grouping shows `"No burst groups detected"` and disables `Auto-Pick Best in Groups` while keeping sharpness, exposure, face, and aesthetics badges active.
 - **macOS 14.x (Sonoma):** `VNCalculateImageAestheticsScoresRequest` is unavailable. Lutty uses the technical quality fallback formula seamlessly, hides the `Utility` filter chip, and shows one concise info tooltip (`"Aesthetics and utility detection require macOS 15 or later"`). No errors or dead buttons.
 - **Corrupt / undecodable file:** Individual file failure marks that item `analysisFailed` with an inline warning icon and never stalls the folder job.
-- **Slow / Intel / large 2,000-photo folder:** Analysis streams results per-item (updating visible viewport items first via priority queue — current selection and visible grid tiles analyze ahead of off-screen files!), uses embedded EXIF previews (`PreviewMedia.poster(longEdge: 1024)` instead of full RAW demosaic for stills — 10× faster on Sony ARW!), caps concurrent Vision handlers to 2, and caches results in `AnalysisCache` (`Plans/00-ml-foundation.md`).
+- **Slow / Intel / large 2,000-photo folder:** Analysis streams results per-item (updating visible viewport items first via priority queue — current selection and visible grid tiles analyze ahead of off-screen files!), uses embedded EXIF previews (`PreviewMedia.poster(longEdge: 1024)` instead of full RAW demosaic for stills — 10× faster on Sony ARW!), caps concurrent Vision handlers to 2, and caches results in `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`).
 - **What "great" feels like:**
   - `P`/`X`/arrow keypress to next displayed image in Cull mode: **< 25 ms** (with 2-ahead prefetch in `RawPreviewCache` / poster cache).
   - Per-still Vision + technical analysis (at 1024 px embedded preview on Apple silicon): **~30–55 ms** (~20–30 stills/sec across 2 workers).
@@ -159,7 +159,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs media.c
   - Decodes stills at 1024 px long edge via `PreviewMedia.poster(from:longEdge: 1024)` (avoiding full RAW demosaic while preserving orientation and color). For video clips, extracts 5 evenly spaced frames (10%, 30%, 50%, 70%, 90%) via `AVAssetImageGenerator`, applying `GradeEngine.renderScene` if `MediaFiles.input(for:)` is log, then aggregates top-2 frame scores and keeps the highest-scoring frame's feature print.
   - Batches Vision requests in a single `VNImageRequestHandler.perform([...])` call per image (`VNGenerateImageFeaturePrintRequest` Rev 2, `VNDetectFaceCaptureQualityRequest` Rev 3, and `#available(macOS 15, *) VNCalculateImageAestheticsScoresRequest`) so Vision shares the internal image pyramid; runs `VNDetectFaceLandmarksRequest` Rev 3 (`constellation76Points`) only when faces are found.
   - Computes `vImage` sharpness and exposure histogram directly on the decoded `CGImage` buffer.
-  - Reads/writes results through `AnalysisCache` (`Plans/00-ml-foundation.md`) keyed using the shared cull analysis key above.
+  - Reads/writes results through `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`) keyed using the shared cull analysis key above.
 - `CullGrouper.swift` — Pure, deterministic burst/near-duplicate clustering:
   - Sorts items by `captureDate` (EXIF `DateTimeOriginal` / QuickTime creation date, falling back to file mtime).
   - Performs bounded-window single-linkage clustering (within ±60 s capture window, plus an optional visual-only pass for files without timestamps) using `VNFeaturePrintObservation.computeDistance(_:to:)` against `CullSensitivity` threshold (`0.32` / `0.45` / `0.60`), capping max cluster diameter (`1.25 × threshold`) so chains don't over-merge dissimilar frames.
@@ -189,7 +189,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs media.c
 
 ### Caching, concurrency, and memory budgets
 
-- **Caching:** Per-item `CullAnalysis` (including serialized `VNFeaturePrintObservation` ~8 KB for Rev 2) is cached in `AnalysisCache` (`Plans/00-ml-foundation.md`) keyed using the shared cull analysis key above. Re-opening an already-analyzed 500-photo folder loads scores and recomputes burst groups in **< 100 ms**.
+- **Caching:** Per-item `CullAnalysis` (including serialized `VNFeaturePrintObservation` ~8 KB for Rev 2) is cached in `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`) keyed using the shared cull analysis key above. Re-opening an already-analyzed 500-photo folder loads scores and recomputes burst groups in **< 100 ms**.
 - **Concurrency:** `CullAnalyzer` runs at `.userInitiated` for the currently selected item + 2 adjacent items, and `.utility` (max concurrency 2) for the rest of the folder. Automatically pauses while `workspace.playing || workspace.exporting`.
 - **Memory budget:** Each image decodes at 1024 px (`~4 MB` transient inside `autoreleasepool`). Cached in-memory `CullAnalysis` + `VNFeaturePrintObservation` for 2,000 items ≈ **18 MB**.
 

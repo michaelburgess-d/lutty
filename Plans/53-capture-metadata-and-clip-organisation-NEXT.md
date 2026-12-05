@@ -1,6 +1,6 @@
 # Capture Metadata, Grouping and Clip Versions
 
-Read each file's capture date, location, duration, orientation and camera once, then sort, group and filter by them in Media, Batch and Unify. On top of that index, stack re-saved and trimmed copies of the same recording, and flag clips that are too short or accidental. This is the organising layer under [54 · Moments](54-moments.md) and [70 · Unify Auto Edit and Parts](70-unify-auto-edit-and-parts.md).
+Read each file's capture date, location, duration, orientation and camera once, then sort, group and filter by them in Media, Batch and Unify. On top of that index, stack re-saved and trimmed copies of the same recording, and flag clips that are too short or accidental. This is the organising layer under [54 · Moments](54-moments-NEXT.md) and [70 · Unify Auto Edit and Parts](70-unify-auto-edit-and-parts.md).
 
 The native reader, shared metadata cache, Media grouping and filters, Info disclosure, headers and badges are available. CLI `media versions` reports metadata candidates without writing the workspace. Separate local audio and frame comparisons supported all five original candidate pairs, including the four trimmed copies. Those offline comparisons are distinct from the current command's evidence. In-app stacks, confirmed trim ranges, mark actions and Batch or Unify grouping remain open.
 
@@ -96,7 +96,7 @@ Built-in frameworks only, no downloads.
 
 | Data | API | Notes |
 |---|---|---|
-| First answer for a whole folder | Spotlight metadata (`MDItem`): content creation date, duration, pixel size, codecs, latitude and longitude | Already indexed by macOS, so sorting works at once. It can be missing on external or excluded volumes and does not keep the capture time zone, so each file is then confirmed in the background by the rows below. See [plan 94](94-macos-platform-apis.md). |
+| First answer for a whole folder | Spotlight metadata (`MDItem`): content creation date, duration, pixel size, codecs, latitude and longitude | Already indexed by macOS, so sorting works at once. It can be missing on external or excluded volumes and does not keep the capture time zone, so each file is then confirmed in the background by the rows below. See [plan 94](94-macos-platform-apis-NEXT.md). |
 | Instant tiles | `QLThumbnailGenerator` | The system's cached thumbnail is shown until Lutty's own poster is ready. `⌘Y` previews the original with Quick Look; Space stays play and pause. |
 | Video capture date | `AVAsset.load(.metadata)` with `AVMetadataIdentifier.quickTimeMetadataCreationDate`, then `.creationDate` | Keep the UTC offset from the QuickTime string. Fall back to file creation date. |
 | Video location | `quickTimeMetadataLocationISO6709` | Parse latitude and longitude. |

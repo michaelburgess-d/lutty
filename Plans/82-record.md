@@ -5,8 +5,8 @@ One **Record** tab holds everything for recording, compositing and presenting, i
 | Subtab | What it does | Plan |
 |---|---|---|
 | **Capture** | Choose camera, microphone and screen, then record them as separate synced files | This plan |
-| **Composite** | Arrange sources with layouts, switch between them, add title cards, export | [80](80-composite.md), [81](81-composite-single-recording.md) |
-| **Stream** | Show the live composition on a virtual display for sharing into a call | [83](83-stream.md) |
+| **Composite** | Arrange sources with layouts, switch between them, add title cards, export | [80](80-composite-NEXT.md), [81](81-composite-single-recording-NEXT.md) |
+| **Stream** | Show the live composition on a virtual display for sharing into a call | [83](83-stream-NEXT.md) |
 
 The Capture take manifest and sample-fed writer have headless coverage for exact offsets, partial recovery, and callback and readiness deadlines, and the separate camera and microphone AVFoundation adapter (`RecordCaptureClock`, `RecordCaptureDevices`, `RecordAVCaptureAdapter`, `RecordAVCaptureAdapterTests`) now feeds the writer with host-clock conversion, pre-setup permission checks, and runtime fault/disconnect handling. ScreenCaptureKit, live multi-stream sync, real-hardware permission/drift/abrupt-termination checks, Composite handover and the Record UI/CLI remain open. [Development handoff](development-resume.md)
 
@@ -14,7 +14,7 @@ The owner chose this structure on 4 December 2026 and named the tab and the Comp
 
 The three subtabs share **one project**: the sources, the layout, the title cards and the output size. Pick a camera in Capture and it is the Camera source in Composite and Stream. Choose a layout in any of them and the others show it. The subtab bar sits at the top of the tab; a recording or a stream keeps running when you move between subtabs, and a small indicator on the bar shows which are active.
 
-This plan covers the tab itself and the Capture subtab, which captures everything a talk or demo needs in one press: the webcam, the microphone and a chosen display or window, each as its own file in a session folder, together with the background and content videos you picked. The session opens in [Composite](80-composite.md) already in sync, with roles set and a standard layout applied, so there is a watchable result seconds after you stop.
+This plan covers the tab itself and the Capture subtab, which captures everything a talk or demo needs in one press: the webcam, the microphone and a chosen display or window, each as its own file in a session folder, together with the background and content videos you picked. The session opens in [Composite](80-composite-NEXT.md) already in sync, with roles set and a standard layout applied, so there is a watchable result seconds after you stop.
 
 ## Why
 
@@ -26,7 +26,7 @@ Composite needs separate streams. Getting them today means running a camera app 
 
 Lutty has no capture code today: no camera, microphone or screen recording APIs are used anywhere in the app.
 
-[Plan 83](83-stream.md) covers the Stream subtab, which shows the live composition on a virtual display for sharing into a call.
+[Plan 83](83-stream-NEXT.md) covers the Stream subtab, which shows the live composition on a virtual display for sharing into a call.
 
 ## Experience
 
@@ -71,7 +71,7 @@ Any source can be set to None. Camera and microphone alone, or screen alone, are
 | Layout 1–9 | `⌃⌥1`…`⌃⌥9` | A scene cut to that layout |
 | Next focus | `⌃⌥Tab` | A scene cut changing the focus source |
 | Start Content 1 / 2 | `⌃⌥[` / `⌃⌥]` | That content video placed to start at this moment |
-| Mark | `⌃⌥M` | A moment at this time ([plan 54](54-moments.md)) |
+| Mark | `⌃⌥M` | A moment at this time ([plan 54](54-moments-NEXT.md)) |
 | Redo from here | `⌃⌥⌫` | A marker; Composite offers to cut back to the previous one |
 | Stop | `⌃⌥.` | Ends the recording |
 
@@ -114,7 +114,7 @@ Background and content files are referenced where they are by default, with an o
 |---|---|---|
 | Screen | ScreenCaptureKit `SCStream` | Display, window or app. Excludes Lutty's windows. Delivers frames only when the screen changes, so timestamps are irregular. |
 | System audio | The same `SCStream` with audio capture | Excludes Lutty's own sound. |
-| One app's audio | Core Audio process taps, where the system has them | Record sound from the chosen app only, such as the slides or demo app, and leave out everything else. Falls back to system audio. See [plan 94](94-macos-platform-apis.md). |
+| One app's audio | Core Audio process taps, where the system has them | Record sound from the chosen app only, such as the slides or demo app, and leave out everything else. Falls back to system audio. See [plan 94](94-macos-platform-apis-NEXT.md). |
 | Screen target picker | `SCContentSharingPicker` | The system picker; avoids repeated permission prompts on recent macOS. |
 | Camera | `AVCaptureSession` with a video data output | Any system camera, including an iPhone used as a camera. An iPhone's Desk View appears as its own camera and can be added as a content source: an overhead view of the desk with no extra hardware. |
 | System video effects | The system's own Center Stage, Portrait and Studio Light | Lutty shows which are active on the chosen camera and a button that opens the system's control for them. It does not reimplement them. |
@@ -230,8 +230,8 @@ Size: **L**. Stage 1 is **M** and is useful on its own as a multi-stream recorde
 
 ## Dependencies
 
-- **[80 · Composite](80-composite.md)** stage 1 for the review and hand-over. Stage 1 of this plan does not need it.
-- **[54 · Moments](54-moments.md)** for Mark cues. Without it, marks are kept in the manifest only.
+- **[80 · Composite](80-composite-NEXT.md)** stage 1 for the review and hand-over. Stage 1 of this plan does not need it.
+- **[54 · Moments](54-moments-NEXT.md)** for Mark cues. Without it, marks are kept in the manifest only.
 - **[22 · Match Audio](22-match-audio.md)** for the primary-track rule, which the duplicate-audio flag relies on.
 
 ## Risks and open questions

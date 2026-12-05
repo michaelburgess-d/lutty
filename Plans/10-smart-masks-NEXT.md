@@ -1,6 +1,6 @@
 # Smart Masks for Style Layers
 
-Select subjects, people or clicked objects, including sky with a prompt as a mask on a Style Layer, refine the result with the existing brush and edge controls, and track the mask cleanly across video cuts. All segmentation and tracking run on-device using Apple Vision and Core ML (never uploading media, distinct from cloud AI Generation), sharing the `ModelStore`, analysis cache, Jobs tray, and Settings › Models defined in `Plans/00-ml-foundation.md`. Preview and export render the same masks pixel-for-pixel.
+Select subjects, people or clicked objects, including sky with a prompt as a mask on a Style Layer, refine the result with the existing brush and edge controls, and track the mask cleanly across video cuts. All segmentation and tracking run on-device using Apple Vision and Core ML (never uploading media, distinct from cloud AI Generation), sharing the `ModelStore`, analysis cache, Jobs tray, and Settings › Models defined in `Plans/00-ml-foundation-NEXT.md`. Preview and export render the same masks pixel-for-pixel.
 
 ## Experience
 
@@ -16,7 +16,7 @@ The Mask picker occupies one compact row in `StyleLayerControls`, with Whole, Su
 
 ### Primary workflow (first click to export)
 1. User opens a photo or video in **Media**, switches to **Styles** (`⌘2`), and adds or selects a layer in **Style Layers** (for example, `Layer 2` with `Warm` or `Rich Contrast`).
-2. In the layer's **Mask** row, the user sees a single compact Mask picker: `Whole`, `Subject`, `Person`, `Click`, `Brush`. (A `Depth` option joins this picker in `Plans/11-depth-effects.md`.)
+2. In the layer's **Mask** row, the user sees a single compact Mask picker: `Whole`, `Subject`, `Person`, `Click`, `Brush`. (A `Depth` option joins this picker in `Plans/11-depth-effects-NEXT.md`.)
 3. **One-click photo mask (`Subject` or `Person`)**:
    - Clicking `Subject` or `Person` runs Apple Vision immediately (0 MB download). Within ~150 ms on Apple silicon, the layer's style restricts to the detected mask and briefly flashes a subtle 400 ms cyan outline so the user confirms what was selected.
    - If `Person` detects 2–4 individuals (`VNGeneratePersonInstanceMaskRequest`), an inline chip strip (`All`, `Person 1`, `Person 2`, …) appears below the row; hovering a chip highlights that person on the viewer, clicking toggles them in or out.
@@ -143,7 +143,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs masks.f
 
 ### Core types and files to add (`Sources/LuttyCore/`)
 1. **`SmartMask.swift`**:
-   - `public enum SmartMaskKind: String, Codable, CaseIterable, Sendable` — `subject`, `person`, `click` (and `depth` added in `Plans/11-depth-effects.md`).
+   - `public enum SmartMaskKind: String, Codable, CaseIterable, Sendable` — `subject`, `person`, `click` (and `depth` added in `Plans/11-depth-effects-NEXT.md`).
    - `public struct SmartMaskPrompt: Codable, Hashable, Sendable` — `id: UUID`, `kind: Kind` (`.point(x: Double, y: Double, positive: Bool)` | `.box(CGRect)`), `sourceTime: Double?` (source-timeline seconds for video keyframes; `nil` for stills), `segmentID: UUID?`.
    - `public struct SmartMaskRefinement: Codable, Equatable, Sendable` — `invert: Bool = false`, `feather: Double = 0` (`0...1`), `expand: Double = 0` (`-0.5...0.5`), `fineEdges: Bool = true`.
    - `public struct SmartMaskConfig: Codable, Equatable, Sendable` — `kind: SmartMaskKind`, `personInstances: [Int]?` (`nil` = all people; non-empty = selected 1-based instance indices), `prompts: [SmartMaskPrompt]`, `refinement: SmartMaskRefinement`, `trackedSegments: [UUID]` (video `TimelineSegment` IDs tracked), `modelVersion: String?`.
@@ -156,12 +156,12 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs masks.f
    - Fast Metal/Core Image **Guided Filter** (`CIKernel` / separable box-filter implementation using source luminance as guide image, radius 4–8 px at working resolution, $\epsilon = 10^{-3}$) to sharpen coarse 256×256 (SAM) mattes onto fine hair, branches, and horizon lines.
    - Morphological `Expand / Contract` via `CIMorphologyMaximum` / `CIMorphologyMinimum` (radius scaled to working resolution) and `Feather` via `CIGaussianBlur` clamped to extent.
 4. **`MaskTrackStore.swift`**:
-   - Integrates with the shared analysis cache from `Plans/00-ml-foundation.md`.
+   - Integrates with the shared analysis cache from `Plans/00-ml-foundation-NEXT.md`.
    - Still mask storage: single 8-bit grayscale (`L8`) PNG/LZ4 blob at max 1024 px long edge, keyed by `(sourceIdentity, modelID, modelVersion, maskParamsHash)`.
    - Video mask pack (`.lmask`): chunked indexed file storing per-frame `L8` masks (max 1024 px long edge, LZ4-compressed via Apple `Compression` framework) indexed by rational frame timestamp (`CMTimeValue` + `CMTimeScale`) and `shotID`.
    - **Memory budget**:
      - Raw 1024×576 `L8` frame = ~590 KB; LZ4 compressed ≈ 35–80 KB.
-     - 60 s @ 30 fps (1,800 frames) ≈ 63–144 MB on disk (bounded by the analysis cache LRU budget in `Plans/00-ml-foundation.md`).
+     - 60 s @ 30 fps (1,800 frames) ≈ 63–144 MB on disk (bounded by the analysis cache LRU budget in `Plans/00-ml-foundation-NEXT.md`).
      - In-memory LRU ring cache in `MaskTrackStore`: max **32 decoded `CGImage`/`MTLTexture` frames (~19 MB RAM)** per active clip; hard cap **64 MB RAM** across all active smart-mask layers.
 5. **`SmartMaskTracker.swift`**:
    - Runs off the main actor, cancellable via `Task.checkCancellation()`, reporting frame progress to `BackgroundJobs`.
@@ -297,4 +297,4 @@ Example `mask track` JSON result:
 
 ## Related additions (4 December 2026)
 
-- [Plan 94](94-macos-platform-apis.md) adds masks carried inside iPhone photos (person, hair, skin, sky) as ready-made choices in the Mask picker, used before any model runs.
+- [Plan 94](94-macos-platform-apis-NEXT.md) adds masks carried inside iPhone photos (person, hair, skin, sky) as ready-made choices in the Mask picker, used before any model runs.

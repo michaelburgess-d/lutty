@@ -1,12 +1,12 @@
 # Depth Effects & Depth Masks
 
-Estimate per-frame relative depth on-device with Depth Anything V2 Small (Apache-2.0) to power physically plausible Lens Blur (click-to-focus bokeh), Atmospheric Haze / Fog, and Depth Range Masks on any Style Layer. Depth-driven optical effects execute in scene-linear `RGBAh` light before the tone curve so specular highlights bloom naturally into circular bokeh discs and haze lifts shadows cleanly before LUTs and film grain. Video clips use per-shot affine depth alignment and optical-flow-guided temporal smoothing so focus planes and fog density stay rock-steady across pans and moving subjects. Model download, storage, caching, Jobs reporting, and `Settings › Models` reuse `Plans/00-ml-foundation.md`; depth masks plug directly into the Mask picker defined in `Plans/10-smart-masks.md`.
+Estimate per-frame relative depth on-device with Depth Anything V2 Small (Apache-2.0) to power physically plausible Lens Blur (click-to-focus bokeh), Atmospheric Haze / Fog, and Depth Range Masks on any Style Layer. Depth-driven optical effects execute in scene-linear `RGBAh` light before the tone curve so specular highlights bloom naturally into circular bokeh discs and haze lifts shadows cleanly before LUTs and film grain. Video clips use per-shot affine depth alignment and optical-flow-guided temporal smoothing so focus planes and fog density stay rock-steady across pans and moving subjects. Model download, storage, caching, Jobs reporting, and `Settings › Models` reuse `Plans/00-ml-foundation-NEXT.md`; depth masks plug directly into the Mask picker defined in `Plans/10-smart-masks-NEXT.md`.
 
 ## Experience
 
 ### Where it lives and why
 - **Picture › Depth Effects** (`PicturePanel.swift`): A new collapsible `InspectorSection(title: "Depth Effects", symbol: "camera.aperture")` placed directly below `Picture Controls`. Lens blur and atmospheric haze are camera/optical adjustments applied to the scene before creative styles, so they belong alongside exposure, contrast, sharpness, and vignette rather than in a separate top-level tab.
-- **Styles › Style Layers › Mask shelf** (`StyleLayerControls.swift`): Adds a `Depth` option to the Mask picker introduced in `Plans/10-smart-masks.md` (`Whole`, `Subject`, `Person`, `Click`, `Depth`, `Brush`). Users can warm only the foreground, cool distant mountains, or brighten a mid-ground subject using the exact same cached depth map with zero duplicate inference.
+- **Styles › Style Layers › Mask shelf** (`StyleLayerControls.swift`): Adds a `Depth` option to the Mask picker introduced in `Plans/10-smart-masks-NEXT.md` (`Whole`, `Subject`, `Person`, `Click`, `Depth`, `Brush`). Users can warm only the foreground, cool distant mountains, or brighten a mid-ground subject using the exact same cached depth map with zero duplicate inference.
 - **Viewer overlay** (`DepthFocusOverlay` mounted inside `previewCanvas` in `LuttyApp.swift`):
   - When **Pick Focus** is active in Lens Blur, hovering the viewer shows a live focus-plane preview band (soft cyan contour highlighting pixels at the cursor's depth) and a circular focus reticle; clicking locks focus to that depth.
   - When **Depth Overlay** (`D`) is toggled, displays a smooth perceptual depth map (`Turbo` / `Grayscale` / `Focus Band`) over the preview so the user can inspect focus falloff or `Near`–`Far` mask boundaries.
@@ -67,7 +67,7 @@ Estimate per-frame relative depth on-device with Depth Anything V2 Small (Apache
   └───────────────────────────────────────────────────┘
 ```
 
-In **Styles › Style Layers › Mask** (extending `Plans/10-smart-masks.md`):
+In **Styles › Style Layers › Mask** (extending `Plans/10-smart-masks-NEXT.md`):
 ```text
 Mask
   Mask [ Depth ▾ ]
@@ -112,7 +112,7 @@ Mask
 - **Batch (`BatchPanel`)**: Batch shared Picture settings and recipes carry `DepthAdjustments`; each file computes its own depth map during batch export.
 - **Export (`ProductionExport`)**: Identical Metal bokeh & haze kernels run in preview and export, scaling blur radius proportionally to output resolution (`radiusPx = blurAmount * maxRadiusFraction * min(outputWidth, outputHeight)` with `maxRadiusFraction = 0.045`, so 100% blur looks identical at 1080p preview and 4K/24MP export). If a video clip has unanalyzed frames at export time, `ProductionExport.Plan.warnings` notes `"Depth map will be analyzed before encoding"` and runs stabilization automatically.
 - **Help Tutorials (`TutorialGuide`)**: Add a short step or optional guide `"Depth Blur & Haze"` using bundled `Samples/Extra/Sony-RX100V-Flower.ARW` (clear foreground flower/pot vs distant foliage) so users experience click-to-focus bokeh on a real RAW photo.
-- **Settings (`Settings › Models` from `Plans/00-ml-foundation.md`)**: Lists `Depth Effects (Depth Anything V2 Small · 50 MB · Apache-2.0)` with Download / Verify / Remove actions and analysis cache size.
+- **Settings (`Settings › Models` from `Plans/00-ml-foundation-NEXT.md`)**: Lists `Depth Effects (Depth Anything V2 Small · 50 MB · Apache-2.0)` with Download / Verify / Remove actions and analysis cache size.
 
 ### Latency targets & slow-machine behaviour
 - Still depth inference (`DepthAnythingV2SmallF16` at 518×396 on ANE): **< 50 ms** on M1–M4; **< 250 ms** on Intel Mac (GPU/CPU).
@@ -195,7 +195,7 @@ Depth estimation and depth-driven effects sit at two distinct points in the pipe
 Depth Anything V2 outputs frame-relative inverse depth with arbitrary per-frame scale and shift. Naive per-frame min/max normalization causes visible focus breathing and haze pumping whenever a foreground object enters or leaves frame. Video stabilization runs per shot in three passes:
 
 1. **Shot boundary segmentation**:
-   - Split the clip at explicit `TimelineEdits` cuts and visual cuts (shared cut detector from `Plans/10-smart-masks.md` / `Plans/30-shot-detection-and-per-shot-grading.md`). Depth normalization never bridges across a cut.
+   - Split the clip at explicit `TimelineEdits` cuts and visual cuts (shared cut detector from `Plans/10-smart-masks-NEXT.md` / `Plans/30-shot-detection-and-per-shot-grading.md`). Depth normalization never bridges across a cut.
 2. **Per-shot robust affine alignment**:
    - Anchor frame 0 of each shot using robust percentiles ($p_2$ = far, $p_{98}$ = near) mapped to $[0, 1]$ (stored as `d = 1 - normalizedInverseDepth` so `0 = near`, `1 = far`).
    - For each subsequent frame $t$, compute dense optical flow $F_{t-1 \to t}$ (`VNGenerateOpticalFlowRequest` Rev 2) and warp aligned depth $d'_{t-1}$ onto frame $t$.
@@ -219,12 +219,12 @@ Depth Anything V2 outputs frame-relative inverse depth with arbitrary per-frame 
    - `public struct DepthMaskRange: Codable, Equatable, Sendable` — `near: Double = 0`, `far: Double = 0.45`, `falloff: Double = 0.18` (attached to `SmartMaskConfig` when `kind == .depth`).
    - `public enum DepthOverlayMode: String, Codable, CaseIterable, Sendable` — `off`, `focusBand`, `depthMap`.
 2. **`DepthEngine.swift`**:
-   - Actor managing `DepthAnythingV2SmallF16.mlpackage` loaded through `ModelStore` (`Plans/00-ml-foundation.md`), resizing to the artifact’s declared input shape and recording the inverse geometry, returning 16-bit normalized inverse-depth buffer (`Float16` / `UInt16`).
+   - Actor managing `DepthAnythingV2SmallF16.mlpackage` loaded through `ModelStore` (`Plans/00-ml-foundation-NEXT.md`), resizing to the artifact’s declared input shape and recording the inverse geometry, returning 16-bit normalized inverse-depth buffer (`Float16` / `UInt16`).
    - Automatic foreground focus estimator: computes depth histogram weighted by center-biased Gaussian + high-frequency sharpness to pick initial `focus` depth when `focusMode == .autoForeground`.
 3. **`DepthStabilizer.swift`**:
    - Cancellable background task reporting progress to `BackgroundJobs`; executes the 3-pass per-shot affine alignment and flow-guided temporal EMA across a shot or clip.
 4. **`DepthTrackStore.swift`**:
-   - Integrates with `Plans/00-ml-foundation.md` analysis cache.
+   - Integrates with `Plans/00-ml-foundation-NEXT.md` analysis cache.
    - Stores **16-bit (`UInt16`, linear `[0, 65535]`)** depth maps at inference resolution (518×396 ≈ 410 KB raw, ~140–210 KB LZ4 compressed) — 16-bit avoids the visible stair-stepping/banding that 8-bit depth causes in smooth bokeh transitions and gradual haze.
    - **Memory & disk budget**:
      - 60 s @ 30 fps (1,800 frames) ≈ 250–380 MB on disk (bounded by analysis cache LRU).
@@ -342,9 +342,9 @@ Example `depth analyze` JSON result:
 
 ## Stages
 
-1. **Stage 1 — Core depth inference & model integration**: Register `depth-anything-v2-small` (Apache-2.0) in `ModelStore` (`Plans/00-ml-foundation.md`), build `DepthEngine` (with neutral-rendered log input tap) and `DepthTrackStore` (16-bit LZ4 cache), add `depth analyze|export|status` CLI commands, verify macOS 14 compatibility and ANE latency on `Sony-RX100V-Flower.ARW`.
+1. **Stage 1 — Core depth inference & model integration**: Register `depth-anything-v2-small` (Apache-2.0) in `ModelStore` (`Plans/00-ml-foundation-NEXT.md`), build `DepthEngine` (with neutral-rendered log input tap) and `DepthTrackStore` (16-bit LZ4 cache), add `depth analyze|export|status` CLI commands, verify macOS 14 compatibility and ANE latency on `Sony-RX100V-Flower.ARW`.
 2. **Stage 2 — Scene-linear Haze & Lens Blur kernels + still UI**: Implement `DepthAdjustments`, `DepthEffects.metal` (Beer-Lambert haze + two-layer Vogel-disk bokeh with foreground edge protection), wire into `Grade.swift` / `StyleKernels.swift` before `SceneRendering`, build `Picture › Depth Effects` UI, `Pick Focus` viewer reticle, `Depth View` overlay, and `depth blur|haze` CLI commands.
-3. **Stage 3 — Depth Mask source for Style Layers**: Add `SmartMaskKind.depth`, `DepthMaskRange`, dual-handle `Near`–`Far` slider + `Pick Depth` in `StyleLayerControls.swift`, sharing `DepthTrackStore` and `MaskEdgeRefinement` with `Plans/10-smart-masks.md`.
+3. **Stage 3 — Depth Mask source for Style Layers**: Add `SmartMaskKind.depth`, `DepthMaskRange`, dual-handle `Near`–`Far` slider + `Pick Depth` in `StyleLayerControls.swift`, sharing `DepthTrackStore` and `MaskEdgeRefinement` with `Plans/10-smart-masks-NEXT.md`.
 4. **Stage 4 — Video temporal stabilization & focus keyframes**: Build `DepthStabilizer` (shot boundary split, `VNGenerateOpticalFlowRequest` Rev 2 affine alignment, bilateral temporal EMA), depth coverage band within the video strip, optional `Focus` keyframes, and `ProductionExport` full-resolution video parity.
 5. **Stage 5 — Batch, Automation, Tutorials & polish**: Wire `AutomationStep`, `PortableEditRecipe`, `BatchPanel` auto-foreground mode, shortcuts (`F`, `D`), optional Flower RAW tutorial guide, and performance/visual regression suite.
 
@@ -358,4 +358,4 @@ Example `depth analyze` JSON result:
 
 ## Related additions (4 December 2026)
 
-- [Plan 94](94-macos-platform-apis.md) uses the depth map carried inside iPhone photos, and the recorded depth and focus of Cinematic-mode video, in place of estimated depth when a file has them.
+- [Plan 94](94-macos-platform-apis-NEXT.md) uses the depth map carried inside iPhone photos, and the recorded depth and focus of Cinematic-mode video, in place of estimated depth when a file has them.

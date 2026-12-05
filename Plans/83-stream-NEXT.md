@@ -131,7 +131,7 @@ If a camera is wanted later, the live compositor built here is what would feed i
 
 ### The live compositor
 
-The Capture preview becomes a full-size, real-time compositor: live camera and screen frames, playing content videos, the layout code from [Composite](80-composite.md), at the project's size and frame rate. It produces one frame at a time and hands it to whichever outputs are active: the programme view, the output window on the virtual or real display, and nothing else. Recording still saves raw streams and cues, not the composite.
+The Capture preview becomes a full-size, real-time compositor: live camera and screen frames, playing content videos, the layout code from [Composite](80-composite-NEXT.md), at the project's size and frame rate. It produces one frame at a time and hands it to whichever outputs are active: the programme view, the output window on the virtual or real display, and nothing else. Recording still saves raw streams and cues, not the composite.
 
 ### The virtual display
 
@@ -209,7 +209,7 @@ Size: **L**. With the spike passed, stage 1 is **M**.
 ## Dependencies
 
 - **[82 · Record](82-record.md)** for the tab, capture, the shared project and cue keys.
-- **[80 · Composite](80-composite.md)** for layouts and the compositing code.
+- **[80 · Composite](80-composite-NEXT.md)** for layouts and the compositing code.
 
 ## Risks and open questions
 

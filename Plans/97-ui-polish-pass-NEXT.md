@@ -2,7 +2,7 @@
 
 A deep review of the whole interface once the new features exist: every screen, every state and the common workflows end to end, judged against written principles. It produces a findings list and fixes all of it, so the app feels like one tool designed at once and not a set of tabs added over time.
 
-It is the third closing pass, after [95 CLI parity](95-cli-parity-pass.md) and [96 Settings](96-settings-and-configuration-pass.md), and before [98 Help and tutorials](98-help-and-tutorials-pass.md), which documents the interface this pass settles.
+It is the third closing pass, after [95 CLI parity](95-cli-parity-pass.md) and [96 Settings](96-settings-and-configuration-pass-NEXT.md), and before [98 Help and tutorials](98-help-and-tutorials-pass-NEXT.md), which documents the interface this pass settles.
 
 ## Why
 
@@ -117,9 +117,9 @@ Each gets a target: the fewest steps that could work. The gap between target and
 - Drag and drop: what can be dropped where, with a visible target.
 - Hover previews and tooltips: timing and when they dismiss.
 - Viewer: zoom, pan, compare, full screen, and which mode owns the pointer.
-- Small system feedback from [plan 94](94-macos-platform-apis.md): a trackpad tick when a crop, slider or timeline handle snaps; export and render progress on the Dock icon; a notification when a long job finishes while Lutty is in the background.
+- Small system feedback from [plan 94](94-macos-platform-apis-NEXT.md): a trackpad tick when a crop, slider or timeline handle snaps; export and render progress on the Dock icon; a notification when a long job finishes while Lutty is in the background.
 
-Latency itself (how long a slider frame or a scrub takes) is measured in [plan 99](99-robustness-performance-and-code-quality-pass.md). This pass records where slowness is felt.
+Latency itself (how long a slider frame or a scrub takes) is measured in [plan 99](99-robustness-performance-and-code-quality-pass-NEXT.md). This pass records where slowness is felt.
 
 ## Deliverables
 

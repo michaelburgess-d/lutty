@@ -1,8 +1,8 @@
 # Composite
 
-**Composite** is a subtab of the [Record](82-record.md) tab, beside Capture and [Stream](83-stream.md). It builds one video from several sources recorded together: a face-to-camera video, a desktop recording, slides or demo videos, a background, and one or more audio tracks. You choose a layout template, Lutty places the sources, and you switch layouts and focus along the timeline. Title cards are templated and filled in when inserted.
+**Composite** is a subtab of the [Record](82-record.md) tab, beside Capture and [Stream](83-stream-NEXT.md). It builds one video from several sources recorded together: a face-to-camera video, a desktop recording, slides or demo videos, a background, and one or more audio tracks. You choose a layout template, Lutty places the sources, and you switch layouts and focus along the timeline. Title cards are templated and filled in when inserted.
 
-This plan covers several separate sources ("multi-source"). [Plan 81](81-composite-single-recording.md) covers one pre-composited recording, such as a meeting export, treated as if it were several sources. [Plan 82](82-record.md) defines the Record tab and its Capture subtab, which creates the sources; a session recorded there opens here with roles, sync and scenes already set, so the sync and role guessing below are only needed for files made elsewhere.
+This plan covers several separate sources ("multi-source"). [Plan 81](81-composite-single-recording-NEXT.md) covers one pre-composited recording, such as a meeting export, treated as if it were several sources. [Plan 82](82-record.md) defines the Record tab and its Capture subtab, which creates the sources; a session recorded there opens here with roles, sync and scenes already set, so the sync and role guessing below are only needed for files made elsewhere.
 
 ## Scope guard
 
@@ -83,7 +83,7 @@ Every automatic result is a suggestion the user can see and change. None is hidd
 
 | What | How | Stage |
 |---|---|---|
-| **Sync** | Line sources up by matching their audio, by envelope correlation or a ShazamKit signature match, whichever [plan 94](94-macos-platform-apis.md)'s probe shows to be more reliable. Fall back to capture time ([plan 53](53-capture-metadata-and-clip-organisation.md)), then to a manual nudge against the waveforms. | 2 |
+| **Sync** | Line sources up by matching their audio, by envelope correlation or a ShazamKit signature match, whichever [plan 94](94-macos-platform-apis-NEXT.md)'s probe shows to be more reliable. Fall back to capture time ([plan 53](53-capture-metadata-and-clip-organisation-NEXT.md)), then to a manual nudge against the waveforms. | 2 |
 | **Roles** | A face filling much of the frame suggests Camera. Flat colour, sharp edges and a moving cursor suggest Screen. Long still periods with sudden full-frame changes suggest slides. A still image suggests Background. An audio-only file suggests Voice or Music. | 2 |
 | **Camera framing** | Centre the camera's circle or panel on the face, and follow it smoothly, using the face cues Auto Frame already reads. | 2 |
 | **Scene names** | Read the largest text on a slide or screen with Vision text recognition and use it as the scene's name in the lane, for example "Pricing" instead of "Scene 7". The same text makes scenes searchable. | 5 |
@@ -133,7 +133,7 @@ Stage 0 is a spike to choose between them on real files: a 4K screen recording, 
 
 ### Suggestions versus commits
 
-As with [moments](54-moments.md), detector output is a suggestion and is not in history. Accepting a suggested scene, role or sync offset is a commit and is undoable.
+As with [moments](54-moments-NEXT.md), detector output is a suggestion and is not in history. Accepting a suggested scene, role or sync offset is a commit and is undoable.
 
 ## Implementation
 
@@ -190,17 +190,17 @@ The project file is the document the app saves. `composite plan` returns the sce
 3. **Title cards and lower thirds.**
 4. **Custom layouts.** Slot dragging, saved layouts, per-aspect variants.
 5. **Suggest Scenes and zoom on activity.**
-6. **Background removal.** With [plan 10](10-smart-masks.md)'s person mask.
+6. **Background removal.** With [plan 10](10-smart-masks-NEXT.md)'s person mask.
 
 Size: **L**, the largest plan in the set. Stage 1 alone is **L**; it delivers a usable tab with no automation.
 
 ## Dependencies
 
-- **[53](53-capture-metadata-and-clip-organisation.md)** for capture times as a sync fallback.
-- **[54](54-moments.md)** shares the activity and speech signals used by Suggest Scenes.
-- **[22](22-match-audio.md)** and **[21](21-music-ducking-and-stem-separation.md)** for audio.
-- **[10](10-smart-masks.md)** for background removal.
-- **[32](32-transitions.md)** for transition definitions shared with the per-file editor.
+- **[53](53-capture-metadata-and-clip-organisation-NEXT.md)** for capture times as a sync fallback.
+- **[54](54-moments-NEXT.md)** shares the activity and speech signals used by Suggest Scenes.
+- **[22](22-match-audio.md)** and **[21](21-music-ducking-and-stem-separation-LATER.md)** for audio.
+- **[10](10-smart-masks-NEXT.md)** for background removal.
+- **[32](32-transitions-LATER.md)** for transition definitions shared with the per-file editor.
 
 ## Risks and open questions
 

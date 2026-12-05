@@ -192,7 +192,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs shots.m
 
 ### Caching, concurrency, and memory budgets
 
-- **Analysis cache (`AnalysisCache` in `Plans/00-ml-foundation.md`):** Cache per-frame `(OklabStats, FaceSkinSummary)` using the shared stats key above. Re-matching multiple targets against the same reference reuses the reference's cached stats and face mask (`0 ms` repeat work).
+- **Analysis cache (`AnalysisCache` in `Plans/00-ml-foundation-NEXT.md`):** Cache per-frame `(OklabStats, FaceSkinSummary)` using the shared stats key above. Re-matching multiple targets against the same reference reuses the reference's cached stats and face mask (`0 ms` repeat work).
 - **Concurrency:** `ShotMatcher` runs off the main actor; batch matching uses a `TaskGroup` capped at `min(4, ProcessInfo.processInfo.activeProcessorCount)` concurrent tasks so memory stays bounded.
 - **Memory budget:** Each 384 px float32 RGBA proxy is `~2.3 MB`; 4 concurrent batch tasks stay under `< 25 MB` peak RSS. Reference preview texture held by `Viewer` during side-by-side mode is capped to viewer backing size (`<= 2560 px`, `~20 MB` GPU texture) and released immediately when leaving side-by-side mode.
 

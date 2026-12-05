@@ -42,9 +42,9 @@ Each chip has an arrow that opens the tab and control that owns the setting.
 | Colour and tone | Stills, video | Existing Auto (`AutoMode.auto`) | Auto is already on |
 | Level and frame | Stills, video | Existing Auto Frame (`VNDetectHorizonRequest`, faces) | Tilt under 0.3° and no crop suggested |
 | Audio clean-up | Video with audio | Existing loudness normalise and denoise | Loudness within 1 LU of target and noise floor low |
-| Stabilise | Video | [Plan 41](41-stabilisation.md) | Measured shake below a threshold |
-| Moments | Video over 60 s | [Plan 54](54-moments.md) | Already analysed |
-| Captions | Video with speech | [Plan 20](20-captions-and-transcript-editing.md) | Off by default; needs a model |
+| Stabilise | Video | [Plan 41](41-stabilisation-NEXT.md) | Measured shake below a threshold |
+| Moments | Video over 60 s | [Plan 54](54-moments-NEXT.md) | Already analysed |
+| Captions | Video with speech | [Plan 20](20-captions-and-transcript-editing-LATER.md) | Off by default; needs a model |
 
 The first three exist today and make up stage 1. The others join as their plans land.
 
@@ -58,7 +58,7 @@ The first three exist today and make up stage 1. The others join as their plans 
 - **"Off" must persist.** Switching a chip off sets the underlying field to its off value (for Auto, the existing explicit Off) so a later Enhance or folder default does not turn it back on without being asked.
 - **One transaction.** Enhance collects every step's change and commits them together. Toggling a chip later is its own transaction.
 - **Analysis runs off the main actor**, in parallel where the steps are independent, and applies in a fixed order: colour, frame, audio, then the later steps.
-- **Personal Auto.** When [plan 92](92-personal-auto.md) is in place, the Colour step includes the user's saved offset.
+- **Personal Auto.** When [plan 92](92-personal-auto-LATER.md) is in place, the Colour step includes the user's saved offset.
 
 ## Implementation
 

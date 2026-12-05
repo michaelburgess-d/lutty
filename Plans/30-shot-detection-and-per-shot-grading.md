@@ -28,7 +28,7 @@ On-device badge: Every shot-detection entry point displays a subtle lock/device 
 1. User opens a multi-shot video clip (for example, a 3-minute edited vlog or camera reel) in `Styles` or `Picture`.
 2. User clicks **Detect Shots** (`⇧B` or toolbar icon in `TimelineEditor`).
 3. **First-use model prompt (if `transnetv2` is not yet cached in `ModelStore`):** An inline popover anchored to the `Detect Shots` button offers:
-   - Primary button: `Download Shot Detection model · <manifest size>` (downloads via `ModelStore` from `Plans/00-ml-foundation.md`, progress bar inline + mirrored in `BackgroundJobs` tray).
+   - Primary button: `Download Shot Detection model · <manifest size>` (downloads via `ModelStore` from `Plans/00-ml-foundation-NEXT.md`, progress bar inline + mirrored in `BackgroundJobs` tray).
    - Secondary button: `Use Fast Heuristic Now` (runs immediately with zero download using the classical histogram/feature-difference detector).
 4. Once analysis starts, the `Detect Shots` button turns into an inline progress ring with a cancel `×` button (and adds a cancellable `.analysis` job to `BackgroundJobs` for clips longer than 5 seconds).
 5. When analysis finishes, dashed amber markers appear along the timeline strip at each detected cut (and shaded amber bands for gradual transitions/dissolves), and a compact review bar docks above the right end of the timeline strip: `8 cuts found · [Accept All] [Dismiss]`.
@@ -112,7 +112,7 @@ On-device badge: Every shot-detection entry point displays a subtle lock/device 
 - **Help Tutorials (`TutorialGuide.swift`, `GuidedTutorials.swift`):**
   - Add a new `TutorialGuide.multiShot` (`"Grade a Multi-Shot Clip"`, subtitle `"Detect cuts and balance each shot"`) using a bundled multi-shot test clip (or synthetic split of `Lavender-Rec709.mp4`), with `TutorialAction.Kind` cases `.detectShots`, `.acceptShotSplits`, `.selectShotScope`, and `.shotAuto`.
 - **Settings (`LuttySettingsPanel.swift`):**
-  - `Settings › Models` (defined in `Plans/00-ml-foundation.md`) lists `TransNetV2 Shot Detector` with version, size, MIT license link, status (`Bundled` / `Downloaded` / `Not Downloaded`), and `Download` / `Remove`.
+  - `Settings › Models` (defined in `Plans/00-ml-foundation-NEXT.md`) lists `TransNetV2 Shot Detector` with version, size, MIT license link, status (`Bundled` / `Downloaded` / `Not Downloaded`), and `Download` / `Remove`.
   - `Settings › Tools` adds `Default shot detector` (`TransNetV2 (On-device)` | `Fast Heuristic`) and `Minimum shot length` (`0.5 s` default).
 
 ### Empty, failure, and slow-machine states & latency targets
@@ -198,7 +198,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs shots.t
 | `Sources/LuttyApp/StylesPanel.swift` & `PicturePanel.swift` | Insert `GradeScopeHeader` above adjustments when `keptSegments.count > 1`; route slider/Auto/style-layer mutations through `Workspace` to either clip base or active `ShotGradeOverride`; add `ShotListSection` to `StylesPanel`. |
 | `Sources/LuttyApp/LuttyApp.swift` | Add transient per-media state `suggestedShots: [UUID: ShotDetectionResult]` (not persisted to SQLite until accepted), `gradeScope: GradeEditScope` (`.clip` \| `.shot(UUID)`), `detectShots(for:)`, `acceptSuggestedSplit(_:)`, `acceptAllSuggestedSplits()`, `autoGradeShot(_:)`, `autoGradeAllShots()`. Update `Workspace.edit(...)` to persist `shotGrades`. |
 | `Sources/LuttyApp/BatchPanel.swift` | Add video-selection `Detect & Split` and `Auto Per Shot` actions backed by `BackgroundJobs`. |
-| `Sources/LuttyApp/BackgroundJobs.swift` | Use `.analysis` job kind from `Plans/00-ml-foundation.md` for shot detection and batch per-shot Auto. |
+| `Sources/LuttyApp/BackgroundJobs.swift` | Use `.analysis` job kind from `Plans/00-ml-foundation-NEXT.md` for shot detection and batch per-shot Auto. |
 | `Sources/LuttyCLI/Workspace.swift`, `UIActions.swift`, `Contract.swift` | Mirror `shotGrades` on CLI `Decision`, expose `shots` subcommand and UI actions (`detect-shots`, `accept-shot-splits`, `select-shot`, `shot-auto`). |
 
 ### Data model and override resolution semantics
@@ -221,7 +221,7 @@ public struct ShotGradeOverride: Codable, Equatable, Sendable {
 - `AutoAdjustment` replaces the clip's `AutoAdjustment` for that shot because a shot's exposure/WB anchor is a direct measurement of that shot's pixels, not a delta over a whole-clip average.
 - `styleLayersOverride` defaults to `nil` (inherits clip `styleLayers` cleanly). When a user adds, edits, or disables a creative style in `Shot N` scope, `styleLayersOverride` clones the clip's `styleLayers` on copy-on-write so per-shot creative look tweaks are completely independent and reversible via `Reset Shot`.
 - **Pipeline placement:** `GradeEngine.render(_ image: CIImage, with grade: Grade, at time: Double?, includeText: Bool)` resolves the segment via binary search `TimelineSegment.containing(time, in: segments)` (`O(log N)` — microseconds even for 500 shots), merges `ShotGradeOverride` into an effective `Grade`, and runs the exact existing render graph. Preview (`Viewer.swift`) and export (`VideoExport.swift` / `ProductionExport.swift`) share this single code path, guaranteeing pixel-identical output.
-- **Interaction with transitions (`Plans/32-transitions.md`):** During a transition between Shot A and Shot B, `TransitionComposer` calls `GradeEngine.render` independently on Frame A with `grade.resolvedGrade(forSegmentID: shotA.id)` and Frame B with `grade.resolvedGrade(forSegmentID: shotB.id)` before blending, preventing abrupt grade pops mid-dissolve.
+- **Interaction with transitions (`Plans/32-transitions-LATER.md`):** During a transition between Shot A and Shot B, `TransitionComposer` calls `GradeEngine.render` independently on Frame A with `grade.resolvedGrade(forSegmentID: shotA.id)` and Frame B with `grade.resolvedGrade(forSegmentID: shotB.id)` before blending, preventing abrupt grade pops mid-dissolve.
 
 ### Caching, concurrency, and memory budgets
 

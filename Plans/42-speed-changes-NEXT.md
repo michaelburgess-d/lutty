@@ -1,6 +1,6 @@
 # Timeline Speed Changes, Freeze Frames & High-FPS Conform
 
-Lutty turns video speed from a playback-only preview shuttle into real, non-destructive timeline edits that render identically in the viewer and every video export. Users can change constant speed per timeline segment, insert freeze frames at the playhead, conform 100/120/240 fps camera footage into native 1:1 slow motion at 24/25/30 fps, and shape optional smooth speed ramps—with pitch-preserved audio time-stretching, optical-flow or blended slow-motion synthesis (building on [`Plans/40-frame-processing.md`](40-frame-processing.md)), and synchronized text/caption retiming.
+Lutty turns video speed from a playback-only preview shuttle into real, non-destructive timeline edits that render identically in the viewer and every video export. Users can change constant speed per timeline segment, insert freeze frames at the playhead, conform 100/120/240 fps camera footage into native 1:1 slow motion at 24/25/30 fps, and shape optional smooth speed ramps—with pitch-preserved audio time-stretching, optical-flow or blended slow-motion synthesis (building on [`Plans/40-frame-processing-LATER.md`](40-frame-processing-LATER.md)), and synchronized text/caption retiming.
 
 ## Experience
 
@@ -128,7 +128,7 @@ Lutty already has two distinct places for time: the **Transport bar** (`Transpor
 
 - **Clip without audio:** Audio pitch controls show disabled subtitle `"This clip has no audio track."`
 - **Extreme speed values:** Clamp user input strictly to `[0.1, 16.0]` (well inside Apple's `[1/32, 32]` audio time-pitch envelope). Guard against creating segments shorter than 1 output frame (`1 / fps`): if speeding up a tiny 0.05 s cut by 16× would collapse below 1 frame, clamp max rate for that segment and display `"Maximum speed for this short section is 1.5×."`
-- **Preview performance on slow machines:** Live playback of optical-flow slow motion defaults to `Frame Blend` (or `VTLowLatencyFrameInterpolationConfiguration` on macOS 26+ when Live Frame FX is on), keeping playback at smooth 30/60 fps; full `VTFrameRateConversionConfiguration` optical flow runs on export and during `Preview 2 s` (`Plans/40-frame-processing.md`).
+- **Preview performance on slow machines:** Live playback of optical-flow slow motion defaults to `Frame Blend` (or `VTLowLatencyFrameInterpolationConfiguration` on macOS 26+ when Live Frame FX is on), keeping playback at smooth 30/60 fps; full `VTFrameRateConversionConfiguration` optical flow runs on export and during `Preview 2 s` (`Plans/40-frame-processing-LATER.md`).
 - **What "great" feels like:**
   - Changing speed or inserting a freeze frame updates the timeline, waveform, playhead, and `AVPlayerItem` in **< 80 ms** (preserving playhead position on the same source frame!).
   - Zero audio clicks or pops at speed boundaries, freeze edges, or ramps (enforced by 8 ms equal-power fades).
@@ -144,7 +144,7 @@ Use plan 00’s SDK flags and plan 40’s capability adapter. AVFoundation and A
 |---|---|---|---|---|---|
 | **Constant-speed picture and audio** | Rational picture scheduling and an isolated offline `AVAudioUnitTimePitch` graph per audible run | [AVAudioUnitTimePitch](https://developer.apple.com/documentation/avfaudio/avaudiounittimepitch) · [Offline manual rendering](https://developer.apple.com/documentation/avfaudio/avaudioengine/enablemanualrenderingmode(_:format:maximumframecount:)) | System frameworks (AVFoundation and AVFAudio) | **macOS 14.0+** API target | Qualify the shared preview and export path before enabling retimes |
 | **Speed-ramp continuous audio time-stretch** | `AVAudioEngine` offline manual rendering (`enableManualRenderingMode(.offline, ...)`) + `AVAudioUnitTimePitch` (`rate`: `1/32...32`, `overlap`: `8.0–16.0`) | [AVAudioUnitTimePitch](https://developer.apple.com/documentation/avfaudio/avaudiounittimepitch) · [enableManualRenderingMode](https://developer.apple.com/documentation/avfaudio/avaudioengine/enablemanualrenderingmode(_:format:maximumframecount:)) | System framework (AVFAudio) | **macOS 14.0+** (API since 10.10 / 10.13) | Qualify a bounded offline fallback before exposing ramp audio |
-| **Slow-motion optical flow** | `VTFrameRateConversionConfiguration` / `VTLowLatencyFrameInterpolationConfiguration` (shared from `Plans/40-frame-processing.md`) | [VTFrameRateConversionConfiguration](https://developer.apple.com/documentation/videotoolbox/vtframerateconversionconfiguration) | System framework (VideoToolbox) | **macOS 15.4+** (low-latency **macOS 26.0+**) | Core Image `Frame Blend` |
+| **Slow-motion optical flow** | `VTFrameRateConversionConfiguration` / `VTLowLatencyFrameInterpolationConfiguration` (shared from `Plans/40-frame-processing-LATER.md`) | [VTFrameRateConversionConfiguration](https://developer.apple.com/documentation/videotoolbox/vtframerateconversionconfiguration) | System framework (VideoToolbox) | **macOS 15.4+** (low-latency **macOS 26.0+**) | Core Image `Frame Blend` |
 | **Slow-motion frame blending** | Linear-light Core Image blend kernel (custom 5-line `CIColorKernel` blending `frameA` and `frameB` in linear Rec.709 light) | Built-in Core Image / Metal | System framework | **macOS 14.0+** | None needed (always available, < 0.5 ms/frame @ 4K) |
 
 ---
@@ -228,12 +228,12 @@ When a timeline speed edit, freeze insertion, or conform transforms `oldTimeline
     - **Gap:** emits `(nil, T_k)` (black frame).
     - **Freeze:** caches the decoded `CVPixelBuffer` at `freezeSourceTime` once and re-emits it for every $T_k$ in the freeze span (zero redundant decode!).
     - **Conformed 1:1 slow-mo:** pops the next sequential decoded source frame directly (1:1 mapping, zero interpolation).
-    - **Fast-forward (`rate > 1`):** emits the latest source sample at or before `sourceTime`. Compare on original-track timestamps so composition timestamp rounding cannot choose the previous frame at an exact boundary. Qualify the 7× off-grid join against preview. When motion blur from `Plans/40-frame-processing.md` is enabled, feed adjacent frames into `VTMotionBlur`.
+    - **Fast-forward (`rate > 1`):** emits the latest source sample at or before `sourceTime`. Compare on original-track timestamps so composition timestamp rounding cannot choose the previous frame at an exact boundary. Qualify the 7× off-grid join against preview. When motion blur from `Plans/40-frame-processing-LATER.md` is enabled, feed adjacent frames into `VTMotionBlur`.
     - **Slow-motion (`0 < rate < 1`, non-conformed):** holds `(prevFrame, nextFrame)` bracketing `sourceTime` with exact phase $\phi = (t_{\text{src}} - t_{\text{prev}}) / (t_{\text{next}} - t_{\text{prev}}) \in [0, 1]$:
       - `.nearest`: holds `prevFrame` until the next source sample begins, using the same sample choice as preview.
       - `.blend`: blends `prevFrame` and `nextFrame` by $\phi$ in linear light via Core Image.
-      - `.opticalFlow` / `.automatic`: passes `(prevFrame, nextFrame, [Float(phi)])` to `Plans/40-frame-processing.md`'s `VTFrameRateConversionConfiguration` when eligible, otherwise uses the resolved Frame Blend path, resetting at segment/cut/freeze boundaries!
-  - Note on interaction with `Plans/41-stabilisation.md`: `RetimedFrameScheduler` passes exact `sourceTime` (`CMTime`) into `GradeEngine.render`, so stabilisation interpolates the smooth camera trajectory smoothly across slow-motion intermediate frames!
+      - `.opticalFlow` / `.automatic`: passes `(prevFrame, nextFrame, [Float(phi)])` to `Plans/40-frame-processing-LATER.md`'s `VTFrameRateConversionConfiguration` when eligible, otherwise uses the resolved Frame Blend path, resetting at segment/cut/freeze boundaries!
+  - Note on interaction with `Plans/41-stabilisation-NEXT.md`: `RetimedFrameScheduler` passes exact `sourceTime` (`CMTime`) into `GradeEngine.render`, so stabilisation interpolates the smooth camera trajectory smoothly across slow-motion intermediate frames!
 
 #### 2. Audio path (`AudioEditing.swift` & `AudioExportPipe.swift`)
 - **Constant-speed segments:**
@@ -243,7 +243,7 @@ When a timeline speed edit, freeze insertion, or conform transforms `oldTimeline
   - Check transient position as well as duration and pitch. Compare reads after a seek with a sequential render. At a converted sample rate, align decoder pre-roll to the phase established at the original run start. Measure isolated run edges and qualify overlapping fades at rate changes before enabling edits.
 - **Speed-ramp segments (variable rate within a segment):**
   - Implement `RampAudioRenderer` (`Sources/LuttyCore/SpeedRampAudio.swift`) using `AVAudioEngine` in offline manual rendering mode (`enableManualRenderingMode(.offline, format: float48kStereo, maximumFrameCount: 512)`) driving an `AVAudioPlayerNode` → `AVAudioUnitTimePitch` (with `overlap = 16.0` for both preview and export; `pitch = 0` for `.keepPitch` or linked pitch shift $1200 \log_2(\text{rate})$ cents for `.varispeed`).
-  - Steps every 512 output frames, updating `timePitch.rate = Float(instantaneousRate)` smoothly along the ramp curve, writes a temporary PCM buffer/CAF cached in `AnalysisCache` (`Plans/00-ml-foundation.md`) for preview, and streams directly into `AudioPipe` during export—ensuring matching ramp audio using the same DSP settings and absolute source positions. Check a stereo transient across a rate change after latency compensation, with loudness measurement (`AudioEditing.measureLoudness`) and waveform bins (`AudioEditing.waveform`) operating on the retimed audio!
+  - Steps every 512 output frames, updating `timePitch.rate = Float(instantaneousRate)` smoothly along the ramp curve, writes a temporary PCM buffer/CAF cached in `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`) for preview, and streams directly into `AudioPipe` during export—ensuring matching ramp audio using the same DSP settings and absolute source positions. Check a stereo transient across a rate change after latency compensation, with loudness measurement (`AudioEditing.measureLoudness`) and waveform bins (`AudioEditing.waveform`) operating on the retimed audio!
 
 ### New files to add
 
@@ -261,7 +261,7 @@ When a timeline speed edit, freeze insertion, or conform transforms `oldTimeline
   - Add mutating operations: `setSpeed(segmentID:rate:audioMode:slowMotionMethod:sourceDuration:)`, `setSpeedRamp(segmentID:ramp:audioMode:slowMotionMethod:sourceDuration:)`, `insertFreezeFrame(at:duration:sourceDuration:)`, `setFreezeDuration(segmentID:duration:sourceDuration:)`, `conform(sourceFPS:to:sourceDuration:)`, and `resetSpeed(segmentID:)`.
   - Update `changesPlayback`, `segments(sourceDuration:)`, `sourceTime(at:sourceDuration:)`, `editedTime(forSourceTime:sourceDuration:)`, `split(at:sourceDuration:)` (splitting a ramped segment splits its ramp curve cleanly at the split fraction!), `delete(segmentID:sourceDuration:)`, `asset(from:)`, and `AutomationChange`.
 - `Sources/LuttyCore/VideoExport.swift` & `Sources/LuttyCore/ProductionExport.swift`:
-  - Integrate `RetimedFrameScheduler` (wiring linear-light frame blending and `Plans/40-frame-processing.md`'s optical-flow interpolator for slow motion).
+  - Integrate `RetimedFrameScheduler` (wiring linear-light frame blending and `Plans/40-frame-processing-LATER.md`'s optical-flow interpolator for slow motion).
   - Honor `timeline.conformedFrameRate` in `ExportVideoSource` and `ProductionExport.Configuration.resolve`.
   - Feed retimed constant-speed PCM through the shared sample source and its exact edited frame positions. Ramp audio follows after the constant-speed path passes parity.
 - `Sources/LuttyCore/AudioEditing.swift`:
@@ -274,7 +274,7 @@ When a timeline speed edit, freeze insertion, or conform transforms `oldTimeline
 
 ### Caching, concurrency, and memory budgets
 
-- **Ramp audio cache:** Rendered PCM buffers for speed-ramp segments cache in `AnalysisCache` (`Plans/00-ml-foundation.md`) keyed by `(sourceIdentity, segmentSourceRange, rampPointsHash, audioMode)`. Typical 5-second stereo ramp @ 48 kHz 32-bit float = ~1.9 MB.
+- **Ramp audio cache:** Rendered PCM buffers for speed-ramp segments cache in `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`) keyed by `(sourceIdentity, segmentSourceRange, rampPointsHash, audioMode)`. Typical 5-second stereo ramp @ 48 kHz 32-bit float = ~1.9 MB.
 - **Freeze frame cache:** Export holds exactly 1 `CVPixelBuffer` per active freeze frame (~8–32 MB at 1080p–4K), released as soon as the scheduler moves past the freeze segment.
 - **Concurrency:** `RampAudioRenderer` and `AudioEditing.waveform` run off `@MainActor` with cooperative cancellation so dragging the speed slider or ramp handles never blocks the UI thread; superseded rebuilds cancel immediately.
 
@@ -381,7 +381,7 @@ The development worktree supports constant rates and freeze frames through the T
 
 1. **Stage 1 — Rational retiming model:** The shared segment map stores constant rates and leading holds with legacy-compatible optional keys. Tests cover exact boundaries, malformed optional data, frozen-frame ownership and legacy replay. Workflow version 8 records speed and hold edits and preserves cut-only workflow encoding.
 2. **Stage 2 — Constant-speed and freeze rendering:** Native export, capture and preview share snapped cut positions. The audio plan, isolated time-pitch graph and streamed PCM adapters provide edited sample ranges for the writer, preview tap, waveform, loudness and AAC calibration. A generated half-speed clip with a silent hold passed exact decoded-duration and loudness checks. Thirteen muted headless player seeks matched exported frame indices. Reader-driven tap tests exercised nonzero starts and silence on underrun and unsupported slices. Sustained A/V playback, speech transients, physical channels and macOS 14 runtime still need qualification.
-3. **Stage 3 — Optical-flow slow motion integration:** Connect `RetimedFrameScheduler`'s `.opticalFlow` / `.automatic` path to `Plans/40-frame-processing.md`'s `VTFrameRateConversionConfiguration` with the Frame Blend fallback, verifying cut/freeze discontinuity resets.
+3. **Stage 3 — Optical-flow slow motion integration:** Connect `RetimedFrameScheduler`'s `.opticalFlow` / `.automatic` path to `Plans/40-frame-processing-LATER.md`'s `VTFrameRateConversionConfiguration` with the Frame Blend fallback, verifying cut/freeze discontinuity resets.
 4. **Stage 4 — Continuous speed-ramp audio (`SpeedRampAudio.swift`):** Implement `RampAudioRenderer` with `AVAudioEngine` offline manual rendering + `AVAudioUnitTimePitch`, `AnalysisCache` caching, and waveform/loudness integration.
 5. **Stage 5 — App UI:** The Timeline Sections menu has Speed presets and hold lengths. Badges show rate and freeze duration. Shift-F inserts a two-second hold. Edits participate in history and Automation. The Speed popover, High-FPS Conform chip, ramp editor and overlay retiming remain open.
 6. **Stage 6 — CLI contract, visual checks, and guided tutorial:** The CLI has `timeline speed`, `timeline freeze`, an expanded `timeline list` and persistent undo and redo. A headless key test exercises Shift-F. Conform, ramps, the Batch conform flag, visual checks and the tutorial remain open.

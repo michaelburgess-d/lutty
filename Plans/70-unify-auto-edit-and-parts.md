@@ -1,6 +1,6 @@
 # Unify Auto Edit and Parts
 
-Let Unify start from an automatic edit: take several excerpts from each long clip using [moments](54-moments.md), keep short clips whole, order by capture date, and split the result into parts of a chosen length. Add optional chapter cards per day or event, and use [Match Audio](22-match-audio.md) across the set.
+Let Unify start from an automatic edit: take several excerpts from each long clip using [moments](54-moments-NEXT.md), keep short clips whole, order by capture date, and split the result into parts of a chosen length. Add optional chapter cards per day or event, and use [Match Audio](22-match-audio.md) across the set.
 
 > The Unify generator is owned by a separate thread (`AGENTS.md`, `UNIFY-RESUME.md`). This plan describes changes to `Sources/LuttyCore/Unify/` and the Unify tab for that thread to schedule. Nothing here should be built by another agent without its agreement.
 
@@ -29,7 +29,7 @@ Not yet checked, and part of stage 1: what `UnifyCompositor.layers` is keyed by,
 
 ### Auto
 
-1. In the Unify browser, group by day ([plan 53](53-capture-metadata-and-clip-organisation.md)) and click a group's **Add Group in Order**, or select files by hand.
+1. In the Unify browser, group by day ([plan 53](53-capture-metadata-and-clip-organisation-NEXT.md)) and click a group's **Add Group in Order**, or select files by hand.
 2. Click **Auto**. Unify:
    - drops rejects, duplicates and too-short clips;
    - orders by capture date;
@@ -172,8 +172,8 @@ Size: **L**. Stage 1 is **M**.
 
 ## Dependencies
 
-- **[54 · Moments](54-moments.md)** for the excerpts. Stage 1 can be built and tested with hand-added moments before any detector exists.
-- **[53 · Capture Metadata](53-capture-metadata-and-clip-organisation.md)** for day and event groups, duplicates and the too-short flag.
+- **[54 · Moments](54-moments-NEXT.md)** for the excerpts. Stage 1 can be built and tested with hand-added moments before any detector exists.
+- **[53 · Capture Metadata](53-capture-metadata-and-clip-organisation-NEXT.md)** for day and event groups, duplicates and the too-short flag.
 - **[22 · Match Audio](22-match-audio.md)** for stage 5.
 
 ## Risks and open questions

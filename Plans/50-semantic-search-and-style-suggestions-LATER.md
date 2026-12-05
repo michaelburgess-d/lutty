@@ -1,6 +1,6 @@
 # Semantic Search and Style Suggestions
 
-Search stills and video clips in Media and Batch by plain-English description ("sunset beach", "people laughing"), find visually similar shots in one click, and get a "Suggested for this shot" row in Styles ranked by scene content and the looks the user previously chose on similar shots. Everything runs on-device using a permissively licensed OpenCLIP model managed by `ModelStore` (see `Plans/00-ml-foundation.md`); media never leaves the Mac.
+Search stills and video clips in Media and Batch by plain-English description ("sunset beach", "people laughing"), find visually similar shots in one click, and get a "Suggested for this shot" row in Styles ranked by scene content and the looks the user previously chose on similar shots. Everything runs on-device using a permissively licensed OpenCLIP model managed by `ModelStore` (see `Plans/00-ml-foundation-NEXT.md`); media never leaves the Mac.
 
 ## Experience
 
@@ -11,7 +11,7 @@ Media Search stays shared with Browse and Cull. In Cull, keep the active search 
 - **Media inspector (`Sources/LuttyApp/MediaPanel.swift`) and Batch toolbar (`Sources/LuttyApp/BatchBrowser.swift`):** The existing search field (`workspace.mediaSearch` / `workspace.workflow.batchQuery`) is already the single place users reach for with `⌘F`. Extending it to return filename matches first and visual semantic matches directly beneath avoids adding a second search box or mode switch.
 - **Media tile & Filmstrip context menus (`MediaPanel.swift`, `Filmstrip.swift`, `BatchBrowser.swift`):** Right-clicking any tile offers **Find Similar**, and an inline sparkles/magnifying-glass button beside the search bar runs **Find Similar** for the current selection.
 - **Styles inspector (`Sources/LuttyApp/StylesPanel.swift`) and Media style carousel (`Sources/LuttyApp/PhotoStyleCarousel.swift`):** A single-row **Suggested for this shot** strip sits at the top of the `Style Library` section (and optionally leads `PhotoStyleCarousel` for stills in Media), reusing `StyleTile` so hover-preview, single-click replace, double-click stack, scroll-wheel strength, and Undo behave identically to every other style tile.
-- **Jobs tray (`Sources/LuttyApp/BackgroundJobsTray.swift`) and Settings › Models (`Sources/LuttyApp/LuttySettingsPanel.swift`, per `Plans/00-ml-foundation.md`):** Background folder indexing appears as one coalesced cancellable job; model download/removal, index size, Clear Index, and Reset Style Suggestions live in Settings › Models.
+- **Jobs tray (`Sources/LuttyApp/BackgroundJobsTray.swift`) and Settings › Models (`Sources/LuttyApp/LuttySettingsPanel.swift`, per `Plans/00-ml-foundation-NEXT.md`):** Background folder indexing appears as one coalesced cancellable job; model download/removal, index size, Clear Index, and Reset Style Suggestions live in Settings › Models.
 
 ### Primary workflow (first click to export)
 
@@ -101,7 +101,7 @@ Media Search stays shared with Browse and Cull. In Cull, keep the active search 
 - **Batch (`BatchBrowser`, `BatchPanel`):** `BatchBrowser`'s search bar shares the exact same `SemanticSearchEngine` and supports both text queries and `Find Similar` from tile context menus. `Select Visible` works directly on semantic search results.
 - **Export:** Unchanged; video frame timestamp jumps from search only move the viewer playhead (`workspace.seek(to:)`), never altering `TimelineEdits`.
 - **Help tutorials (`TutorialGuide`):** Add a short optional tutorial tile `Semantic Search` (or extend the photo guide notes) gated on model availability; if the model is not yet installed, the first step anchors on the inline Download button.
-- **Settings (`LuttySettingsPanel.swift`):** Under **Settings › Models** (defined in `Plans/00-ml-foundation.md`), list `Semantic Search (OpenCLIP ViT-B/32)` with size, MIT licence link, status, Download/Remove, plus three local controls:
+- **Settings (`LuttySettingsPanel.swift`):** Under **Settings › Models** (defined in `Plans/00-ml-foundation-NEXT.md`), list `Semantic Search (OpenCLIP ViT-B/32)` with size, MIT licence link, status, Download/Remove, plus three local controls:
   - Toggle: **Index opened folders automatically** (default `On` once model is downloaded; `Off` lets users trigger indexing manually from the search bar).
   - Readout + button: **Search index cache** (`14.2 MB · 1,840 items`) + **Clear Index**.
   - Button: **Reset Style Suggestions** (clears learned per-style preference embeddings without touching edits or recipes).
@@ -197,7 +197,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs media.e
 | `Sources/LuttyApp/StylesPanel.swift` | Insert `SuggestedStylesRow(workspace: workspace)` above the `StyleTile` grid inside `Style Library` when `workspace.selection != nil && workspace.styleSearch.isEmpty`. |
 | `Sources/LuttyApp/LibraryStore.swift` | Add optional `styleUsageHistory: [StyleUsageRecord]?` to `LibrarySnapshot` (or a dedicated `style_history` SQLite table in `library.sqlite`). |
 | `Sources/LuttyCore/Shortcuts.swift` | Add `case findSimilar` in `.browser` scope (group `.media`, default `⇧⌘F`, title `"Find Similar Media"`), guarded in `ShortcutProfile.init(from:)` for older user profiles. |
-| `Sources/LuttyApp/LuttySettings.swift` & `LuttySettingsPanel.swift` | Add `autoIndexOpenedFolders: Bool` (default `true`) and wire Semantic Search model row + the shared cache’s feature-level controls + `Reset Style Suggestions` under Settings › Models (from `Plans/00-ml-foundation.md`). |
+| `Sources/LuttyApp/LuttySettings.swift` & `LuttySettingsPanel.swift` | Add `autoIndexOpenedFolders: Bool` (default `true`) and wire Semantic Search model row + the shared cache’s feature-level controls + `Reset Style Suggestions` under Settings › Models (from `Plans/00-ml-foundation-NEXT.md`). |
 | `Sources/LuttyCLI/Contract.swift`, `WorkspaceOperation.swift`, `UIActions.swift` | Register `media index`, `media search`, `media similar`, `style suggest` commands and `find-similar` UI action. |
 
 ### Pipeline, caching, concurrency, and memory budgets
@@ -216,7 +216,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs media.e
 
 ## CLI contract
 
-Consistent with `CLI.md` (`version: 1`, `ok`, `result`/`error`, exit codes `0`/`1`/`2`/`3`; model lifecycle via `lutty-cli models fetch openclip-vit-b32` from `Plans/00-ml-foundation.md`):
+Consistent with `CLI.md` (`version: 1`, `ok`, `result`/`error`, exit codes `0`/`1`/`2`/`3`; model lifecycle via `lutty-cli models fetch openclip-vit-b32` from `Plans/00-ml-foundation-NEXT.md`):
 
 ```sh
 lutty-cli --workspace "$session" media index [--force] [--status]

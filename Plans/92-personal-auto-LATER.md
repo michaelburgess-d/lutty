@@ -53,7 +53,7 @@ Most specific first:
 2. input profile (for example S-Log3), plus kind;
 3. the "all cameras" offset, if one was saved.
 
-Camera identity comes from the metadata reader in [plan 53](53-capture-metadata-and-clip-organisation.md). Until that lands, stage 1 keys by input profile and kind only.
+Camera identity comes from the metadata reader in [plan 53](53-capture-metadata-and-clip-organisation-NEXT.md). Until that lands, stage 1 keys by input profile and kind only.
 
 ### Edits must not change behind the user's back
 

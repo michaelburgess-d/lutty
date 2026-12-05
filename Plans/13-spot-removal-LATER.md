@@ -60,13 +60,13 @@ Spots are stored in source picture coordinates and applied to the neutral image,
 
 ### Video
 
-A spot on a clip is applied at the same place on every frame. That suits sensor dust, a mark on the lens and a fixed object in a locked-off shot. Each spot has an optional start and end time, like text overlays. Following a moving subject needs tracking and belongs with [plan 10](10-smart-masks.md) and [plan 12](12-face-privacy.md); it is out of scope here.
+A spot on a clip is applied at the same place on every frame. That suits sensor dust, a mark on the lens and a fixed object in a locked-off shot. Each spot has an optional start and end time, like text overlays. Following a moving subject needs tracking and belongs with [plan 10](10-smart-masks-NEXT.md) and [plan 12](12-face-privacy-LATER.md); it is out of scope here.
 
 ### Larger removals
 
 Patch healing handles marks up to a few percent of the frame. For a person or a car, the results will smear. Two later routes, both outside the first release:
 
-- an on-device inpainting model, installed through [plan 00](00-ml-foundation.md), once a model with a clear licence is chosen;
+- an on-device inpainting model, installed through [plan 00](00-ml-foundation-NEXT.md), once a model with a clear licence is chosen;
 - sending the marked area to the existing AI Generation tab, with its cost review.
 
 ## Design

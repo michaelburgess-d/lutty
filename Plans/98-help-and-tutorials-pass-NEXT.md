@@ -2,7 +2,7 @@
 
 Write the guided tutorials, in-place help and written documentation for everything added since the first two tutorials, and extend the tutorial system so it can teach them. It runs after the interface is settled, so nothing is documented twice.
 
-It is the fourth closing pass, after [97 UI polish](97-ui-polish-pass.md) and before [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass.md).
+It is the fourth closing pass, after [97 UI polish](97-ui-polish-pass-NEXT.md) and before [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass-NEXT.md).
 
 ## Why
 

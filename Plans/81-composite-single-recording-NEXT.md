@@ -1,6 +1,6 @@
 # Composite from a Single Recording
 
-Take one pre-composited recording, such as a Zoom, Teams or Meet export, or a screen recording with a webcam bubble already in it, and treat its parts as if they were separate sources. Mark the face region and the shared-screen region, and [Composite](80-composite.md) can re-lay them out, zoom into the screen, add title cards and a new background, and crop away the meeting app's chrome.
+Take one pre-composited recording, such as a Zoom, Teams or Meet export, or a screen recording with a webcam bubble already in it, and treat its parts as if they were separate sources. Mark the face region and the shared-screen region, and [Composite](80-composite-NEXT.md) can re-lay them out, zoom into the screen, add title cards and a new background, and crop away the meeting app's chrome.
 
 ## Why
 
@@ -73,7 +73,7 @@ With several faces, the first release asks the user to pick, showing each face w
 A carved region is small. In a 1080p meeting recording a face tile may be about 320 pixels wide and the shared screen about 1,500.
 
 - A face in a circle or small panel looks fine.
-- A face full-frame will be soft. The Talking head preset warns, and offers enhancement once [plan 40](40-frame-processing.md) provides it.
+- A face full-frame will be soft. The Talking head preset warns, and offers enhancement once [plan 40](40-frame-processing-LATER.md) provides it.
 - A screen region placed in a panel at 1080p needs little or no enlargement.
 
 Each region shows its pixel size, and a layout that enlarges a region more than about 1.5 times is flagged.
@@ -84,7 +84,7 @@ This is plan 80's focus region, applied to the Screen region. Zoom on activity f
 
 ### Privacy
 
-Other participants' faces and names are often in the frame. Marking their regions Ignore removes them from layouts that do not show the whole recording. Where they would still be visible, **Hide Others** covers or blurs them, reusing [plan 12](12-face-privacy.md)'s blur.
+Other participants' faces and names are often in the frame. Marking their regions Ignore removes them from layouts that do not show the whole recording. Where they would still be visible, **Hide Others** covers or blurs them, reusing [plan 12](12-face-privacy-LATER.md)'s blur.
 
 ## Implementation
 

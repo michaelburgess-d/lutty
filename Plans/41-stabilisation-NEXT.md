@@ -1,6 +1,6 @@
 # Video Stabilisation
 
-Lutty adds on-device video stabilisation that removes handheld camera shake and locks static shots with zero cloud uploads and no external model downloads. Motion analysis runs once per source clip via Apple's Vision framework, caches the compact per-frame trajectory through the shared analysis cache from [`Plans/00-ml-foundation.md`](00-ml-foundation.md), and lets the user adjust smoothing strength, Tripod lock, maximum zoom, and rolling-shutter reduction live at 60 fps in the viewer before exporting with identical pixel framing.
+Lutty adds on-device video stabilisation that removes handheld camera shake and locks static shots with zero cloud uploads and no external model downloads. Motion analysis runs once per source clip via Apple's Vision framework, caches the compact per-frame trajectory through the shared analysis cache from [`Plans/00-ml-foundation-NEXT.md`](00-ml-foundation-NEXT.md), and lets the user adjust smoothing strength, Tripod lock, maximum zoom, and rolling-shutter reduction live at 60 fps in the viewer before exporting with identical pixel framing.
 
 ## Experience
 
@@ -19,7 +19,7 @@ Stabilisation directly affects framing, crop margin, and zoom, so it lives in **
 
 1. The user opens a handheld clip (e.g., `Samples/Extra/Pacific-Arena-Cove-Stereo.mp4`) and opens the **Picture** tab.
 2. Under **Stabilisation**, the user clicks **Stabilise Video** (a single primary toggle/action button; no pre-flight modal).
-3. Lutty checks the shared `AnalysisCache` (`Plans/00-ml-foundation.md`) for this clip's source identity. On a cold cache, inline progress appears (`Analysing motion · 38%` with a **Cancel** button) and registers in the **Jobs** tray. Analysis runs off `@MainActor` on downsampled 640 px luma frames at ~150–300 fps on Apple silicon.
+3. Lutty checks the shared `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`) for this clip's source identity. On a cold cache, inline progress appears (`Analysing motion · 38%` with a **Cancel** button) and registers in the **Jobs** tray. Analysis runs off `@MainActor` on downsampled 640 px luma frames at ~150–300 fps on Apple silicon.
 4. Once analysis completes (~1–2 s for an 8 s clip), **Stabilisation** transitions immediately to **Ready** and enables **Smooth** mode at `50%` strength and `125%` max zoom. The viewer immediately plays back smoothly at 60 fps with zero re-encoding.
 5. The inspector displays the live framing readout right beneath the controls:
    `Zoom: 109% · Effective 1762 × 991` (or `Extra zoom: 0% · Using crop margin` when the user's existing crop already supplies enough border slack).
@@ -106,7 +106,7 @@ Stabilisation directly affects framing, crop margin, and zoom, so it lives in **
 - **Batch (`BatchPanel.swift`):** Applying a recipe or workflow with stabilisation runs per-clip Vision analysis inside the Batch job pipeline (reporting `Analysing motion…` then `Encoding…` in `BackgroundJobs`).
 - **Export (`ExportPanel.swift`):** If stabilisation forces effective resolution below 85% of the export preset's dimensions (e.g., `130%` zoom on a 1080p clip exported to 1080p), `ProductionExport.Plan.warnings` notes `"Stabilisation zooms to 130% (effective 1476 × 830); consider Enhance Resolution or lowering Strength."`
 - **Help tutorials (`TutorialGuide.swift`):** Add guided tutorial tile `"Stabilise Handheld Video"` (`stabilise`) using `Samples/Extra/Pacific-Arena-Cove-Stereo.mp4`.
-- **Settings (`LuttySettingsPanel.swift`):** No model downloads needed (Apple Vision is built-in); analysis cache disk usage is included under the shared Analysis Cache total in **Settings › Models** (per `Plans/00-ml-foundation.md`).
+- **Settings (`LuttySettingsPanel.swift`):** No model downloads needed (Apple Vision is built-in); analysis cache disk usage is included under the shared Analysis Cache total in **Settings › Models** (per `Plans/00-ml-foundation-NEXT.md`).
 
 ### Empty, failure, and slow-machine states
 
@@ -171,7 +171,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs stabili
    - The segment's final constant zoom is $Z_{\text{seg}} = \min(Z_{\max}, \max_i z_i)$ (a constant zoom per segment avoids distracting "breathing" zoom changes mid-shot!). Record `minimumZoom = Z_seg` and `effectiveSize = (cropPixels.width / Z_seg, cropPixels.height / Z_seg)`.
 5. **Render Pipeline Placement (`GradeEngine.render` & `ProductionExport.render`):**
    - After source-domain temporal denoise and motion blur, normalize the oriented source into its scene working space and apply stabilisation with the shared full-source-to-output transform before crop, vignette and text. Use the same transform for generated mattes, depth and privacy regions.
-   - At render time $t_{\text{src}}$ (exact source `CMTime`, interpolating smoothly between adjacent source frames when slow-motion/FRC from `Plans/42-speed-changes.md` samples between source frames!):
+   - At render time $t_{\text{src}}$ (exact source `CMTime`, interpolating smoothly between adjacent source frames when slow-motion/FRC from `Plans/42-speed-changes-NEXT.md` samples between source frames!):
      - Apply optional rolling-shutter `CIWarpKernel` (`rollingShutterShear` horizontal offset $x' = x - \alpha(t) \cdot (y - 0.5)$).
      - Apply `CIPerspectiveTransform` (or `CGAffineTransform` with Lanczos/bicubic sampling via `clampedToExtent()` only as safety guard; valid pixels stay strictly inside bounds thanks to $Z_{\text{seg}}$).
      - Scale around $R_{\text{user}}$'s center by $Z_{\text{seg}}$, then crop to `cropBounds`.
@@ -183,7 +183,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs stabili
   - `StabilisationMotionTrack` (`Codable, Sendable`): versioned binary/JSON-serializable per-source frame table (`frameTimestamps: [RationalTime]`, `deltas: [FrameMotionDelta]`, `shearSlopes: [Float]?`, `sceneCuts: [Int]`, `sourceDimensions: CGSize`).
   - `StabilisationSolution` (`Sendable`): solved per-frame corrective transforms, `minimumZoom: Double`, `effectiveSize: CGSize`, `clampedFrameCount: Int`, `safeAreaNormalizedRect: CGRect`, and `transform(atSourceTime: CMTime) -> StabilisationFrameTransform` (with smooth cubic interpolation for fractional slow-mo times).
 - `Sources/LuttyCore/StabilisationAnalyzer.swift`:
-  - Off-main-actor actor executing sequential decode + Vision registration (`VNHomographicImageRegistrationRequest` / `VNTranslationalImageRegistrationRequest`) + optional rolling-shutter strip flow, with cancellation and progress callback (`@Sendable (Double) async -> Void`), backed by `AnalysisCache` (`Plans/00-ml-foundation.md`).
+  - Off-main-actor actor executing sequential decode + Vision registration (`VNHomographicImageRegistrationRequest` / `VNTranslationalImageRegistrationRequest`) + optional rolling-shutter strip flow, with cancellation and progress callback (`@Sendable (Double) async -> Void`), backed by `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`).
 - `Sources/LuttyCore/StabilisationSolver.swift`:
   - Pure, deterministic Swift math module (no Vision/AVFoundation dependency, blazing fast to unit-test): path integration, Gaussian smoother, Tripod lock, exact 4-corner inscribed-rectangle zoom solver against `CropGeometry`, and soft border clamping.
 - `Sources/LuttyApp/StabilisationControls.swift`:
@@ -211,7 +211,7 @@ Use plan 00’s `AnalysisCacheKey` with `SourceFingerprint`, feature IDs stabili
 
 ### Caching, concurrency, and memory budgets
 
-- **Analysis Cache (`Plans/00-ml-foundation.md`):** Use the shared raw-motion key above. A 1-minute 30 fps clip (1,800 frames × ~36 bytes/frame) is **~65 KB** serialized—negligible disk footprint, instant load (< 1 ms) on reopen.
+- **Analysis Cache (`Plans/00-ml-foundation-NEXT.md`):** Use the shared raw-motion key above. A 1-minute 30 fps clip (1,800 frames × ~36 bytes/frame) is **~65 KB** serialized—negligible disk footprint, instant load (< 1 ms) on reopen.
 - **Concurrency:** `StabilisationAnalyzer` runs on a detached cooperative task with `Task.checkCancellation()` every frame; `StabilisationSolver` runs synchronously or on a lightweight actor in < 2 ms; `Viewer` reads an immutable `Sendable` `StabilisationSolution` snapshot with zero locking on the render thread.
 - **Memory budget:** Analyzer keeps only 2 downsampled 640 px buffers (`previous` and `current`, < 3 MB total) resident at a time, wrapped in `autoreleasepool` per frame. Peak RSS increase during analysis of a 4K clip: **< 120 MB**.
 
@@ -295,7 +295,7 @@ lutty-cli --workspace "$session" picture stabilize --off
 ## Stages
 
 1. **Stage 1 — Data model, `StabilisationSolver`, and synthetic math tests:** Add `Stabilisation.swift` and `StabilisationSolver.swift` (Gaussian smoothing, Tripod lock, exact 4-corner crop-to-fill zoom solver, crop-margin reuse, soft border clamping, timeline segment partitioning). Verify all math invariants purely in Swift tests.
-2. **Stage 2 — Vision `StabilisationAnalyzer` + `AnalysisCache` integration:** Implement `StabilisationAnalyzer.swift` using `VNHomographicImageRegistrationRequest` with translational fallback, scene-cut detection, cancellation, progress reporting, and `AnalysisCache` persistence (`Plans/00-ml-foundation.md`).
+2. **Stage 2 — Vision `StabilisationAnalyzer` + `AnalysisCache` integration:** Implement `StabilisationAnalyzer.swift` using `VNHomographicImageRegistrationRequest` with translational fallback, scene-cut detection, cancellation, progress reporting, and `AnalysisCache` persistence (`Plans/00-ml-foundation-NEXT.md`).
 3. **Stage 3 — `GradeEngine` & `VideoExport` rendering pipeline:** Wire `StabilisationSolution` into `GradeEngine.render`, `Viewer.swift`, `VideoExport.swift`, and `ProductionExport.swift` using exact rational source `CMTime` mapping; verify preview/export parity and zero black borders.
 4. **Stage 4 — Rolling-shutter strip shear estimation & Metal `CIWarpKernel`:** Add horizontal-band optical flow (`VTOpticalFlowConfiguration` / `VNGenerateOpticalFlowRequest`), MAD outlier rejection, linear shear fit, and `CIWarpKernel` pre-warp.
 5. **Stage 5 — App UI, `CropOverlay` safe-area guide, History, Automation, and Recipes:** Build `StabilisationControls.swift`, connect `BackgroundJobs`, `EditHistory`, `AutomationWorkflow`, `PortableEditRecipe`, `LibrarySnapshot`, and `BatchPanel`.
@@ -305,7 +305,7 @@ lutty-cli --workspace "$session" picture stabilize --off
 
 ## Risks and open questions
 
-- **Large moving foreground objects fooling global registration:** Vision's `VNHomographicImageRegistrationRequest` registers dominant visual content; if a person walks directly across 70% of the lens, registration can briefly track the person rather than the background. Mitigation: detect sudden registration velocity spikes against neighbors and clamp/blend confidence; future enhancement could mask foreground subjects using the subject mask from `Plans/00-ml-foundation.md` / Vision segmentation before registration.
+- **Large moving foreground objects fooling global registration:** Vision's `VNHomographicImageRegistrationRequest` registers dominant visual content; if a person walks directly across 70% of the lens, registration can briefly track the person rather than the background. Mitigation: detect sudden registration velocity spikes against neighbors and clamp/blend confidence; future enhancement could mask foreground subjects using the subject mask from `Plans/00-ml-foundation-NEXT.md` / Vision segmentation before registration.
 - **Extreme rolling-shutter wobble on ultra-wide lenses:** Linear vertical-strip horizontal shear corrects diagonal pan skew cleanly but cannot fix non-rigid 3D parallax wobble or vertical focal-length breathing. Document this clearly in the tooltip (`"Best for horizontal pan jello; severe lens wobble may need lower strength."`) and keep `Rolling Shutter` off by default.
 - **Brush parity.** Transform the existing source-space brush matte with the same source-to-output geometry. Check preview and export at large stabilisation offsets and with legacy inverse masks.
 - **Non-uniform zoom vs constant-per-segment zoom:** Constant zoom per timeline segment prevents distracting breathing zoom changes, at the cost of sizing the whole segment to its worst un-clamped bump. Soft border clamping (`maxZoom`) solves the outlier-bump case well; evaluate during Stage 1 testing whether a slow adaptive zoom option (like iMovie/Final Cut "InertiaCam") is ever needed.

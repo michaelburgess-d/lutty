@@ -272,7 +272,7 @@ Owner decisions on 2026-12-04, in two rounds:
 - The fast tier passed 908 tests.
 - `Scripts/test_cli.py --suite full` passed 142 scenarios, including `custom_layout`, `media_preview_layout` and `one_press_enhance`.
 
-**Follow-up.** The owner's 2026-12-05 feedback on this pass is planned in [plan 57](Plans/57-sections-reset-and-layout-fixes.md): sections and Collapse All everywhere, Reset UI, centring the picture when the tray is hidden, a steady and smaller rail, the status line split, and full screen reaching the top.
+**Follow-up.** The owner's 2026-12-05 feedback on this pass is planned in [plan 57](Plans/57-sections-reset-and-layout-fixes-NEXT.md): sections and Collapse All everywhere, Reset UI, centring the picture when the tray is hidden, a steady and smaller rail, the status line split, and full screen reaching the top.
 
 **Needs hands-on checks** (the GUI was not launched):
 - **Header.**
@@ -300,7 +300,7 @@ Owner decisions on 2026-12-04, in two rounds:
 
 ### Sections, Reset UI and Help
 
-The implementation covers picture anchoring, the steady rail, the status line and Reset UI, inspector sections, and Help beside the shared preview. The interface change reduces all rail icons, including Help and Export. Confirm that interpretation and sizing in the running app. Moving AI Generation and Workflows into the inspector awaits owner approval. [Plan 57](Plans/57-sections-reset-and-layout-fixes.md)
+The implementation covers picture anchoring, the steady rail, the status line and Reset UI, inspector sections, and Help beside the shared preview. The interface change reduces all rail icons, including Help and Export. Confirm that interpretation and sizing in the running app. Moving AI Generation and Workflows into the inspector awaits owner approval. [Plan 57](Plans/57-sections-reset-and-layout-fixes-NEXT.md)
 
 **Headless verification.** The app and CLI built. The fast tier passed with 914 tests reported, including 169 tier skips. All 143 full CLI scenarios passed. The section inventory matched 81 registered sections and detected all seven planted errors.
 
@@ -313,7 +313,7 @@ The implementation covers picture anchoring, the steady rail, the status line an
 
 ### UI foundation review
 
-At `a53e5bd`, source review found that a command palette jump to an inspector control can report success while the inspector is hidden. The target never mounts in that state. The CLI reports the destination without checking visibility. The proposed fix will verify destination and visibility headlessly, then check scroll, focus, highlight and the accessibility announcement on a mounted target. [UI foundation proposal](Plans/ui-foundation-proposal.md)
+At `a53e5bd`, source review found that a command palette jump to an inspector control can report success while the inspector is hidden. The target never mounts in that state. The CLI reports the destination without checking visibility. The proposed fix will verify destination and visibility headlessly, then check scroll, focus, highlight and the accessibility announcement on a mounted target. [UI foundation proposal](Plans/ui-foundation-proposal-NEXT.md)
 
 The review also identified repeated picture placement math and separate app and CLI region decisions. Plan 57 uses the placement finding and tracks the hands-on layout checks. The broader refactor awaits owner approval.
 

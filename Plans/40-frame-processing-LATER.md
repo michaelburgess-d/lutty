@@ -1,6 +1,6 @@
 # Video Frame Processing (`VTFrameProcessor`)
 
-Lutty adds on-device temporal and ML video effects powered by Apple's VideoToolbox `VTFrameProcessor` framework: smooth optical-flow frame-rate conversion and super-resolution upscaling during export, plus temporal video denoising and synthetic motion blur in the Picture inspector. All processing runs locally on Apple silicon (with explicit Core ML or graceful-hide fallbacks on older macOS), renders identically between range previews and exports, and surfaces render-time estimates before encoding starts. Model downloads, caching, Settings › Models, and Jobs tray integration build on [`Plans/00-ml-foundation.md`](00-ml-foundation.md).
+Lutty adds on-device temporal and ML video effects powered by Apple's VideoToolbox `VTFrameProcessor` framework: smooth optical-flow frame-rate conversion and super-resolution upscaling during export, plus temporal video denoising and synthetic motion blur in the Picture inspector. All processing runs locally on Apple silicon (with explicit Core ML or graceful-hide fallbacks on older macOS), renders identically between range previews and exports, and surfaces render-time estimates before encoding starts. Model downloads, caching, Settings › Models, and Jobs tray integration build on [`Plans/00-ml-foundation-NEXT.md`](00-ml-foundation-NEXT.md).
 
 ## Experience
 
@@ -196,7 +196,7 @@ AVAssetReader (source frames, native cadence)
   │     ├─ VTOpticalFlow (shared once if BOTH Motion Blur & FRC are active)
   │     ├─ VTMotionBlur (if motionBlur > 0; resets across cuts/gaps)
   │     └─ VTFrameRateConversion / Frame Blend (if frameRateMode == .opticalFlow
-  │          or slow-mo interpolation from Plans/42-speed-changes.md)
+  │          or slow-mo interpolation from Plans/42-speed-changes-NEXT.md)
   │          • Synthesizes frames on exact rational target FrameRate grid
   │          • Never interpolates across timeline cuts or gaps
   │
@@ -231,7 +231,7 @@ AVAssetReader (source frames, native cadence)
   - `@available(macOS 15.4, *)` actor/class wrappers for `VTFrameProcessor` sessions (`TemporalDenoiseStage`, `OpticalFlowStage`, `MotionBlurStage`, `FrameRateConversionStage`, and `@available(macOS 26.0, *)` `SuperResolutionStage` + low-latency preview helpers).
   - Pixel-buffer pool allocator honoring `configuration.sourcePixelBufferAttributes` / `destinationPixelBufferAttributes` and propagating `CVBuffer` color attachments (`kCVImageBufferColorPrimariesKey`, transfer function, YCbCr matrix).
 - `Sources/LuttyCore/FrameFXPreviewRenderer.swift`:
-  - Renders a bounded 2-second loop (or single paused frame neighborhood) into an in-memory ring buffer / temporary cache entry via `AnalysisCache` (`Plans/00-ml-foundation.md`), respecting cancellation.
+  - Renders a bounded 2-second loop (or single paused frame neighborhood) into an in-memory ring buffer / temporary cache entry via `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`), respecting cancellation.
 - `Sources/LuttyApp/FrameProcessingControls.swift`:
   - SwiftUI controls for `PicturePanel` Motion subsection, `ExportPanel` Frame Processing disclosure, inline model download banner, and viewer `FX Preview` pill.
 
@@ -266,7 +266,7 @@ AVAssetReader (source frames, native cadence)
 
 ### Caching, concurrency, and memory budgets
 
-- **Caching:** Paused single-frame FX results and 2-second preview loops cache via `AnalysisCache` (`Plans/00-ml-foundation.md`) keyed by `(sourceIdentity, timelineHash, gradePreFXHash, fxParamsHash, startTime, duration)`. Evicted under the shared cache byte cap.
+- **Caching:** Paused single-frame FX results and 2-second preview loops cache via `AnalysisCache` (`Plans/00-ml-foundation-NEXT.md`) keyed by `(sourceIdentity, timelineHash, gradePreFXHash, fxParamsHash, startTime, duration)`. Evicted under the shared cache byte cap.
 - **Concurrency:** `VTFrameProcessor` sessions are single-threaded stateful pipelines; each export or preview job owns an isolated actor-confined `VTFrameProcessorPipeline` running off `@MainActor`. Cancellation checks run between every frame; `endSession()` executes in `defer` to release Metal/ANE allocations immediately.
 - **Memory budget:**
   - Sliding reference window keeps at most `max(previousFrameCount, 1) + 1 + max(nextFrameCount, 1)` `CVPixelBuffer`s resident (typically 3–5 frames: ~30–80 MB at 1080p, ~120–240 MB at 4K 10-bit).
