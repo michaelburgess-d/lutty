@@ -222,6 +222,8 @@ public struct Grade: Sendable {
     }
     public var styleLayers: [StyleLayerDecision] = []
     public var layerStyles: [String: Cube] = [:]
+    /// Runtime-only smart-mask mattes; never persisted, not in undo history, never recorded by Automation.
+    public var smartMattes = SmartMatteSet()
     public var textOverlays: [TextOverlay] = []
     public var timeline = TimelineEdits()
     public var shotGrades = ShotGrades()
@@ -370,9 +372,10 @@ public struct GradeEngine: Sendable {
     /// copy, so lens corrections judge detail in source pixels and the result matches the shrunk export.
     public func render(_ image: CIImage, with grade: Grade, at time: Double? = nil, includeText: Bool = true,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
-                       pictureOwner: UUID? = nil) -> CIImage {
+                       pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil) -> CIImage {
         let rendered = renderPicture(image, with: grade, at: time, showFullCanvas: showFullCanvas,
-                                     sourceScale: sourceScale, pictureOwner: pictureOwner)
+                                     sourceScale: sourceScale, pictureOwner: pictureOwner,
+                                     maskOverlay: maskOverlay)
         let result = rendered.applyingGrain(at: time)
         guard includeText, !grade.textOverlays.isEmpty else { return result }
         if let frame = rendered.textFrame {
@@ -390,7 +393,7 @@ public struct GradeEngine: Sendable {
     /// the picture's coordinates, so an export can place it like the picture and add it at output resolution.
     func renderPicture(_ sourceImage: CIImage, with sourceGrade: Grade, at time: Double? = nil,
                        showFullCanvas: Bool = false, sourceScale: CGFloat = 1,
-                       pictureOwner: UUID? = nil) -> RenderedPicture {
+                       pictureOwner: UUID? = nil, maskOverlay: StyleMaskOverlay? = nil) -> RenderedPicture {
         let image = retouched(sourceImage, spots: sourceGrade.retouch)
         var grade = sourceGrade
         var result: CIImage
@@ -439,9 +442,22 @@ public struct GradeEngine: Sendable {
         let delivered = grade.cropBounds(in: result.extent)
         let crop = showFullCanvas ? framing.canvas : delivered
         let layered = applyStyleLayers(result, layers: grade.styleLayers, at: time, cropBounds: crop,
-                                       bloomsFromSceneLight: grade.rendersScene, resolve: resolve)
+                                       bloomsFromSceneLight: grade.rendersScene, mattes: grade.smartMattes,
+                                       resolve: resolve)
         result = layered.image
         var grain = layered.grain
+        if let maskOverlay, maskOverlay.mode != .off,
+           let targetLayer = grade.styleLayers.first(where: { $0.id == maskOverlay.layerID }) {
+            switch Self.coverage(of: targetLayer, extent: result.extent, mattes: grade.smartMattes) {
+            case .mask(let mask):
+                result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: mask, to: result)
+            case .whole:
+                let full = CIImage(color: .white).cropped(to: result.extent)
+                result = SmartMaskOverlayRenderer.apply(maskOverlay.mode, mask: full, to: result)
+            case .none:
+                break
+            }
+        }
         if !grade.geometry.isSpatialIdentity {
             result = framing.apply(to: result)
             grain = grain.map(framing.apply(to:))

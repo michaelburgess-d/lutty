@@ -200,7 +200,7 @@ import simd
         #expect(StyleStackEditing.position(of: painted.id, in: stack) == "Layer 1 of 3 from the top")
         #expect(StyleStackEditing.position(of: warm.id, in: stack) == "Layer 3 of 3 from the top")
         #expect(StyleStackEditing.position(of: UUID(), in: stack) == nil)
-        #expect(StyleMaskMode.allCases.map(\.title) == ["Whole Frame", "Brush", "Inverse Brush"])
+        #expect(StyleMaskMode.allCases.map(\.title) == ["Whole Frame", "Brush", "Inverse Brush", "Smart Mask"])
     }
 }
 

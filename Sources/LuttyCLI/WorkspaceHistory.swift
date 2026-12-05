@@ -57,7 +57,8 @@ struct WorkspaceHistory: Codable {
                  "picture lens", "picture swap-orientation", "picture variant", "picture geometry":
                 self = .crop
             case "text add", "text set", "text remove": self = .text
-            case "style layers add", "style layers set", "style layers move", "style layers remove": self = .styles
+            case "style layers add", "style layers set", "style layers move", "style layers remove",
+                 "mask set", "mask clear": self = .styles
             case "audio set", "audio preset", "audio match": self = .audio
             case "timeline split", "timeline speed", "timeline freeze", "timeline delete", "timeline reset", "shots split": self = .timeline
             case "shots grade set", "shots grade reset": self = .shotGrades

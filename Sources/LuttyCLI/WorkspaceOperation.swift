@@ -23,6 +23,9 @@ struct WorkspaceOperation {
         if id == "style layers list" {
             return try StyleLayerCommands.run(command, state: state)
         }
+        if id == "mask status" {
+            return try await MaskCommands.run(command, state: state)
+        }
         if id.hasPrefix("media moments ") {
             return try await MomentCommands.run(command, state: state)
         }
@@ -75,6 +78,8 @@ struct WorkspaceOperation {
             return try await TextCommands.run(command, state: state)
         case "style layers add", "style layers set", "style layers move", "style layers remove":
             return try StyleLayerCommands.run(command, state: state)
+        case "mask set", "mask clear", "mask export":
+            return try await MaskCommands.run(command, state: state)
         case "workspace defaults", "workspace recent", "workspace relink", "debug info":
             return try AdditionalCommands.workspace(command, state: &state)
         case "workspace status":

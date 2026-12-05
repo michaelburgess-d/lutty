@@ -167,8 +167,13 @@ struct EditRecipe {
 
     static func updatingStyleLayer(_ layer: StyleLayerDecision, with changes: [String: Any],
                                    state: WorkspaceState) throws -> StyleLayerDecision {
-        var value = try updating(layer, with: changes, optional: ["styleKey", "texture"])
+        var value = try updating(layer, with: changes, optional: ["styleKey", "texture", "smartMask"])
         if changes["styleKey"] != nil, let key = value.styleKey { value.styleKey = try state.creative(key) }
+        if changes["mask"] != nil, changes["smartMask"] == nil, value.mask != .smart {
+            value.smartMask = nil
+        }
+        do { try SmartMaskEditing.validate(value) }
+        catch { throw CLIError.usage(error.localizedDescription) }
         return value
     }
 

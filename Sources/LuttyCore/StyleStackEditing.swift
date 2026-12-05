@@ -153,6 +153,9 @@ extension StyleStackEditing {
             let strokes = layer.strokes.count
             parts.append(layer.mask.title)
             parts.append(strokes == 0 ? "not painted" : strokes == 1 ? "1 stroke" : "\(strokes) strokes")
+        } else if layer.mask == .smart, let config = layer.smartMask {
+            parts.append(config.kind.title)
+            if config.refinement.invert { parts.append("inverted") }
         }
         return parts.joined(separator: ", ")
     }

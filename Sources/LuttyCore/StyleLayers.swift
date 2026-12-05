@@ -7,8 +7,10 @@ public enum StyleMaskMode: String, Codable, CaseIterable, Sendable {
     case whole
     case brush
     case inverseBrush
+    case smart
 
-    public var usesBrush: Bool { self != .whole }
+    public var usesBrush: Bool { self == .brush || self == .inverseBrush }
+    public var isSmart: Bool { self == .smart }
 
     /// The name shown in the layer controls, the layer menus and VoiceOver.
     public var title: String {
@@ -16,6 +18,7 @@ public enum StyleMaskMode: String, Codable, CaseIterable, Sendable {
         case .whole: "Whole Frame"
         case .brush: "Brush"
         case .inverseBrush: "Inverse Brush"
+        case .smart: "Smart Mask"
         }
     }
 }
@@ -56,9 +59,11 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
     public var mask: StyleMaskMode
     public var strokes: [StyleBrushStroke]
     public var texture: StyleTexture?
+    public var smartMask: SmartMaskConfig?
 
     public init(id: UUID = UUID(), name: String = "Style layer", styleKey: String? = nil, strength: Double = 1,
-                enabled: Bool = true, mask: StyleMaskMode = .whole, strokes: [StyleBrushStroke] = [], texture: StyleTexture? = nil) {
+                enabled: Bool = true, mask: StyleMaskMode = .whole, strokes: [StyleBrushStroke] = [],
+                texture: StyleTexture? = nil, smartMask: SmartMaskConfig? = nil) {
         self.id = id
         self.name = name
         self.styleKey = styleKey
@@ -67,6 +72,7 @@ public struct StyleLayerDecision: Codable, Equatable, Identifiable, Sendable {
         self.mask = mask
         self.strokes = strokes
         self.texture = texture
+        self.smartMask = smartMask
     }
 }
 
@@ -98,16 +104,44 @@ public enum StyleTileSelection {
     }
 }
 
+enum StyleLayerCoverage {
+    case whole
+    case none
+    case mask(CIImage)
+}
+
 extension GradeEngine {
+    static func coverage(of layer: StyleLayerDecision, extent: CGRect, mattes: SmartMatteSet) -> StyleLayerCoverage {
+        switch layer.mask {
+        case .whole:
+            return .whole
+        case .brush:
+            guard !layer.strokes.isEmpty,
+                  let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { return .none }
+            return .mask(raster)
+        case .inverseBrush:
+            guard !layer.strokes.isEmpty else { return .whole }
+            guard let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { return .none }
+            return .mask(raster.applyingFilter("CIColorInvert"))
+        case .smart:
+            guard let config = layer.smartMask, config.kind.isSupported,
+                  let matte = mattes.matte(for: config), !matte.isEmpty,
+                  let refined = SmartMatteRefinement.refined(matte, config.refinement),
+                  let placed = StyleMaskCache.place(refined, in: extent) else { return .none }
+            return .mask(placed)
+        }
+    }
+
     public func applyStyleLayers(
         _ source: CIImage,
         layers: [StyleLayerDecision],
         at time: Double? = nil,
         cropBounds: CGRect? = nil,
+        mattes: SmartMatteSet = .init(),
         resolve: (String) -> Cube?
     ) -> CIImage {
         let result = applyStyleLayers(source, layers: layers, at: time, cropBounds: cropBounds,
-                                      bloomsFromSceneLight: false, resolve: resolve)
+                                      bloomsFromSceneLight: false, mattes: mattes, resolve: resolve)
         guard let grain = result.grain else { return result.image }
         return StyleTexture.applyGrain(to: result.image, amount: grain,
                                        reference: StyleTexture.valid(cropBounds) ?? result.image.extent, at: time)
@@ -122,6 +156,7 @@ extension GradeEngine {
         at time: Double? = nil,
         cropBounds: CGRect? = nil,
         bloomsFromSceneLight: Bool,
+        mattes: SmartMatteSet = .init(),
         resolve: (String) -> Cube?
     ) -> (image: CIImage, grain: CIImage?) {
         var image = source
@@ -130,12 +165,10 @@ extension GradeEngine {
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard strength > 0, let styleKey = layer.styleKey, let style = resolve(styleKey) else { continue }
             let mask: CIImage?
-            if layer.mask == .brush && layer.strokes.isEmpty { continue }
-            if layer.mask.usesBrush && !layer.strokes.isEmpty {
-                guard let raster = StyleMaskCache.shared.mask(for: layer, extent: image.extent) else { continue }
-                mask = layer.mask == .inverseBrush ? raster.applyingFilter("CIColorInvert") : raster
-            } else {
-                mask = nil
+            switch Self.coverage(of: layer, extent: image.extent, mattes: mattes) {
+            case .none: continue
+            case .whole: mask = nil
+            case .mask(let raster): mask = raster
             }
             var styled = style.apply(to: image, strength: strength)
             if let texture = layer.texture {
@@ -187,10 +220,17 @@ final class StyleMaskCache: Sendable {
             )
             bitmap = newBitmap
         }
+        return Self.place(bitmap, in: extent)
+    }
+
+    static func place(_ bitmap: CGImage, in extent: CGRect) -> CIImage? {
+        guard !extent.isInfinite, !extent.isEmpty,
+              extent.width.isFinite, extent.height.isFinite,
+              bitmap.width > 0, bitmap.height > 0 else { return nil }
         return CIImage(cgImage: bitmap, options: [.colorSpace: NSNull()])
             .clampedToExtent()
-            .transformed(by: CGAffineTransform(a: extent.width / CGFloat(width), b: 0, c: 0,
-                                              d: extent.height / CGFloat(height), tx: extent.minX, ty: extent.minY))
+            .transformed(by: CGAffineTransform(a: extent.width / CGFloat(bitmap.width), b: 0, c: 0,
+                                               d: extent.height / CGFloat(bitmap.height), tx: extent.minX, ty: extent.minY))
             .cropped(to: extent)
     }
 

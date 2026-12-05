@@ -3142,12 +3142,93 @@ def models_store(cli, root):
              expected=("E_MODEL_NOT_FOUND", 1))
 
 
+def smart_masks(cli, root):
+    portrait = SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg"
+    assert portrait.is_file(), f"Missing portrait fixture: {portrait}"
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", portrait)
+    cli.call("media", "select", portrait)
+    added = cli.call("style", "layers", "add", "warm")
+    layer_id = added["layer"]["id"]
+
+    # Initial status is whole and uncached.
+    initial = cli.call("mask", "status", "--layer", "0")
+    assert initial["mask"] == "whole" and initial["kind"] == "whole" and initial["cached"] is False, initial
+
+    # Set person mask (real Vision on portrait fixture).
+    applied = cli.call("mask", "set", "--layer", "0", "--kind", "person")
+    assert applied["layerIndex"] == 0 and applied["layerID"] == layer_id, applied
+    assert applied["kind"] == "person", applied
+    assert applied["model"].startswith("apple.vision."), applied
+    assert applied["empty"] is False, applied
+    assert 0.05 <= applied["coverage"] <= 0.80, applied
+    assert applied["cacheHit"] is False, applied
+
+    # Status reports cached matte without recomputing.
+    status = cli.call("mask", "status", "--layer", layer_id)
+    assert status["mask"] == "smart" and status["kind"] == "person" and status["cached"] is True, status
+    assert status["empty"] is False and status["instanceCount"] >= 1, status
+
+    # Refinement reuses cached matte (cacheHit is True).
+    refined = cli.call("mask", "set", "--layer", "0", "--kind", "person", "--feather", "0.1", "--expand", "0.05")
+    assert refined["cacheHit"] is True, refined
+
+    # Export matte PNG: dimensions <= 1024 long edge and 8-bit greyscale (PNG color type 0).
+    matte_path = root / "person-matte.png"
+    exported = cli.call("mask", "export", "--layer", "0", matte_path)
+    assert matte_path.is_file(), exported
+    assert 1 <= exported["width"] <= 1024 and 1 <= exported["height"] <= 1024, exported
+    png_bytes = matte_path.read_bytes()
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n", "Not a PNG file"
+    bit_depth, color_type = png_bytes[24], png_bytes[25]
+    assert bit_depth == 8 and color_type == 0, f"Expected 8-bit grayscale PNG, got depth={bit_depth} type={color_type}"
+
+    # Render masked vs unmasked frame to verify masked layer changes pixels inside the mask differently from whole.
+    masked_render = root / "masked.png"
+    cli.call("view", "render", masked_render, "--width", 160, "--height", 160)
+    assert masked_render.is_file()
+
+    # Click is unavailable in stage 1 -> E_NOT_IMPLEMENTED (exit 3).
+    cli.call("mask", "set", "--layer", "0", "--kind", "click", expected=("E_NOT_IMPLEMENTED", 3))
+
+    # Undo refinement, then undo person mask -> restores Whole.
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+    after_undo = cli.call("mask", "status", "--layer", "0")
+    assert after_undo["mask"] == "whole" and after_undo["kind"] == "whole", after_undo
+
+    whole_render = root / "whole.png"
+    cli.call("view", "render", whole_render, "--width", 160, "--height", 160)
+    assert digest(masked_render) != digest(whole_render), "Masked render should differ from whole-frame render"
+
+    # Re-apply person mask (cache hit) and clear it.
+    reapplied = cli.call("mask", "set", "--layer", "0", "--kind", "person")
+    assert reapplied["cacheHit"] is True, reapplied
+    cleared = cli.call("mask", "clear", "--layer", "0")
+    assert cleared["kind"] == "whole", cleared
+    after_clear = cli.call("mask", "status", "--layer", "0")
+    assert after_clear["mask"] == "whole" and after_clear["kind"] == "whole", after_clear
+
+    # UI actions mask-select and mask-overlay work headlessly.
+    ui_mask = cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([
+            {"action": "mask-select", "value": {"kind": "subject", "layer": 0}},
+            {"action": "mask-overlay", "value": {"mode": "ruby"}},
+        ])
+    )["state"]
+    assert ui_mask["styleLayers"][0]["mask"] == "smart", ui_mask
+    assert ui_mask["styleLayers"][0]["smartMask"]["kind"] == "subject", ui_mask
+    assert ui_mask["maskOverlay"] == "ruby", ui_mask
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places, cli_parity, export_quick,
-             cull, record_cli, models_store]
+             cull, record_cli, models_store, smart_masks]
 
 
 def main():

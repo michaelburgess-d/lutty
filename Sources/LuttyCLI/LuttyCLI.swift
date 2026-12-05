@@ -242,7 +242,7 @@ struct LuttyCLI {
         let path = WorkspaceState.path(workspace)
         if id == "media versions" || (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
             id == "media moments list" || id == "picture retouch list" ||
-            id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "history list" ||
+            id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "mask status" || id == "history list" ||
             id == "audio profile" ||
             id == "media cull analyze" || id == "media cull list" || id == "media cull groups" ||
             (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick",

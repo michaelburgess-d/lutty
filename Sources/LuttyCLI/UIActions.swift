@@ -52,6 +52,11 @@ enum WorkspaceInteraction {
         let clicks: Int
     }
 
+    enum LayerRef: Sendable {
+        case index(Int)
+        case id(UUID)
+    }
+
     struct TimelineDelete: Decodable {
         let time: Double
         let ripple: Bool?
@@ -91,6 +96,8 @@ enum WorkspaceInteraction {
     case scrub(Double)
     case dragCrop(CGRect)
     case styleClick(StyleClick)
+    case maskSelect(StyleMaskChoice, LayerRef?)
+    case maskOverlay(MaskOverlayMode)
     case resetEdits
     case deleteOverlay(Int)
     case timelineCut(Double)
@@ -147,6 +154,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let shortcutAction: String?
     let paletteDestination: String?
     let styleLayers: [StyleLayerDecision]
+    let maskOverlay: MaskOverlayMode?
     let overlayCount: Int
     let timelineDuration: Double?
     let moments: [Moment]?
@@ -189,6 +197,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var selectionAnchor: String?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
+    private var maskOverlay: MaskOverlayMode?
     /// The Unify tab's reel. Like the app's, it starts empty and has its own undo history.
     private var reel = HeadlessUnifyReel()
 
@@ -224,7 +233,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             cropGeometry: geometryDraft,
             playhead: state.transport.time, playing: state.transport.playing, shortcutAction: shortcutAction?.rawValue,
             paletteDestination: paletteDestination?.entryID,
-            styleLayers: layers, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
+            styleLayers: layers, maskOverlay: maskOverlay, overlayCount: grade?.textOverlays.count ?? original?.textOverlays?.count ?? 0,
             timelineDuration: source.flatMap { edits.duration(for: $0, in: state) },
             moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID,
             shotSuggestions: source.flatMap { edits.shotSuggestions(for: $0, in: state) }, history: edits.entries,
@@ -275,6 +284,11 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .styleClick(let click):
             previewLook = nil
             committedStyle = try edits.style(click.style, clicks: click.clicks, in: state)
+        case .maskSelect(let choice, let layer):
+            previewLook = nil
+            try edits.selectMask(choice, layer: layer, in: state)
+        case .maskOverlay(let mode):
+            maskOverlay = mode
         case .resetEdits:
             previewLook = nil
             discardCropDraft()
@@ -850,6 +864,37 @@ extension AdditionalCommands {
                 throw CLIError.usage("Style clicks need a style name and a click count of 1 or 2.")
             }
             return .styleClick(click)
+        case "mask-select":
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let kindRaw = object["kind"] as? String,
+                  let choice = StyleMaskChoice(rawValue: kindRaw) else {
+                throw CLIError.usage("Mask select needs {\"kind\":\"whole|subject|person|click|brush\"} with optional \"layer\".")
+            }
+            let layerRef: WorkspaceInteraction.LayerRef?
+            if let rawLayer = object["layer"], !(rawLayer is NSNull) {
+                if let number = rawLayer as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                   let index = Int(exactly: number.doubleValue), index >= 0 {
+                    layerRef = .index(index)
+                } else if let text = rawLayer as? String, let uuid = UUID(uuidString: text) {
+                    layerRef = .id(uuid)
+                } else {
+                    throw CLIError.usage("Mask select layer must be a zero-based index or layer UUID.")
+                }
+            } else {
+                layerRef = nil
+            }
+            return .maskSelect(choice, layerRef)
+        case "mask-overlay":
+            let modeRaw: String?
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                modeRaw = object["mode"] as? String
+            } else {
+                modeRaw = jsonString(data)
+            }
+            guard let modeRaw, let mode = MaskOverlayMode(rawValue: modeRaw) else {
+                throw CLIError.usage("Mask overlay needs {\"mode\":\"off|ruby|outline|alpha\"}.")
+            }
+            return .maskOverlay(mode)
         case "reset-edits": return .resetEdits
         case "delete-overlay":
             guard let index = try? decoder.decode(Int.self, from: data), index >= 0 else {

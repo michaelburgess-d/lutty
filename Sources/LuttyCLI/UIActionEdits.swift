@@ -67,6 +67,52 @@ struct UIActionEdits {
         return record(file, previous: previous, next: next, label: clicks == 1 ? "Choose \(title)" : "Toggle \(title)", scope: .styles)
     }
 
+    mutating func selectMask(_ choice: StyleMaskChoice, layer: WorkspaceInteraction.LayerRef?, in state: WorkspaceState) throws {
+        guard choice.isAvailable else { throw CLIError.pending("mask.\(choice.rawValue)") }
+        let file = URL(fileURLWithPath: try state.item())
+        let previous = try grade(for: file, in: state)
+        var next = previous
+        if let legacy = next.look, let token = state.decision(file.path).look {
+            next.styleLayers.insert(.init(name: legacy.title, styleKey: token, strength: next.strength), at: 0)
+            next.look = nil
+        }
+        guard !next.styleLayers.isEmpty else {
+            throw CLIError.failed("E_LOOK", "Add a style layer before selecting a mask.")
+        }
+        let index: Int
+        switch layer {
+        case .none:
+            index = next.styleLayers.indices.last!
+        case .index(let i):
+            guard next.styleLayers.indices.contains(i) else {
+                throw CLIError.failed("E_LOOK", "Choose an existing style layer index.")
+            }
+            index = i
+        case .id(let id):
+            guard let found = next.styleLayers.firstIndex(where: { $0.id == id }) else {
+                throw CLIError.failed("E_LOOK", "Choose an existing style layer ID.")
+            }
+            index = found
+        }
+        let label: String
+        switch choice {
+        case .whole, .brush:
+            SmartMaskEditing.setChoice(choice, on: &next.styleLayers[index])
+            label = "Set Mask to \(choice.title)"
+        case .subject:
+            let config = SmartMaskConfig(kind: .subject)
+            SmartMaskEditing.apply(config, to: &next.styleLayers[index])
+            label = "Mask Subject"
+        case .person:
+            let config = SmartMaskConfig(kind: .person)
+            SmartMaskEditing.apply(config, to: &next.styleLayers[index])
+            label = "Mask Person"
+        case .click:
+            throw CLIError.pending("mask.click")
+        }
+        record(file, previous: previous, next: next, label: label, scope: .styles)
+    }
+
     mutating func enhance(in state: WorkspaceState, keepingCropDraft: Bool) async throws {
         let file = URL(fileURLWithPath: try state.item())
         let previous = try grade(for: file, in: state)

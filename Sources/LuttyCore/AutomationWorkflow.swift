@@ -17,11 +17,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// Version 5 adds saved Personal Auto offset changes. Version 6 adds per-source Enhance requests.
     /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
     /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
-    public static let currentVersion = 10
+    /// Version 11 adds smart masks on style layers.
+    public static let currentVersion = 11
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if steps.contains(where: \.usesSmartMasks) { return 11 }
         if !audioMatch.isEmpty { return 10 }
         if steps.contains(where: \.changesShotGrades) { return 9 }
         if steps.contains(where: \.usesExactTimelineTimes) { return 8 }
@@ -44,6 +46,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledRetimeChanges: Bool
     private let mislabelledShotGradeChanges: Bool
     private let mislabelledAudioMatchSteps: Bool
+    private let mislabelledSmartMaskSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
@@ -64,6 +67,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledRetimeChanges = false
         self.mislabelledShotGradeChanges = false
         self.mislabelledAudioMatchSteps = false
+        self.mislabelledSmartMaskSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
@@ -92,6 +96,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledRetimeChanges = false
             mislabelledShotGradeChanges = false
             mislabelledAudioMatchSteps = false
+            mislabelledSmartMaskSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -122,6 +127,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledRetimeChanges = declaredVersion < 8 && steps.contains(where: \.usesExactTimelineTimes)
         mislabelledShotGradeChanges = declaredVersion < 9 && steps.contains(where: \.changesShotGrades)
         mislabelledAudioMatchSteps = declaredVersion < 10 && !audioMatch.isEmpty
+        mislabelledSmartMaskSteps = declaredVersion < 11 && steps.contains(where: \.usesSmartMasks)
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -174,6 +180,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         guard !mislabelledAudioMatchSteps else {
             throw LuttyError.message("Match Audio steps need a version 10 workflow.")
+        }
+        guard !mislabelledSmartMaskSteps else {
+            throw LuttyError.message("Smart masks need a version 11 workflow.")
         }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
@@ -484,6 +493,11 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     fileprivate var changesRetouch: Bool { retouch != nil }
     fileprivate var usesExactTimelineTimes: Bool { timeline?.usesExactTimes == true }
     fileprivate var changesShotGrades: Bool { shotGrades != nil }
+    fileprivate var usesSmartMasks: Bool {
+        guard let styles else { return false }
+        if styles.upserts.contains(where: { $0.mask == .smart || $0.smartMask != nil }) { return true }
+        return styles.changedFields?.values.contains(where: { $0.contains("smartMask") }) == true
+    }
 
     private struct RetouchChange: Codable, Sendable {
         let before: [RetouchSpot]
@@ -714,6 +728,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         if var layers = try AutomationStackChange.capture(before: before.styleLayers, after: after.styleLayers,
                                                           fields: Self.styleFields) {
             for index in layers.upserts.indices {
+                layers.upserts[index] = SmartMaskEditing.portable(layers.upserts[index])
                 if let key = layers.upserts[index].styleKey {
                     layers.upserts[index].styleKey = try portable(key, name: layers.upserts[index].name,
                                                                   style: library[key])
@@ -778,6 +793,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             guard styles.upserts.allSatisfy({ (0...1).contains($0.strength) }) else {
                 throw LuttyError.message("The workflow contains an invalid style strength.")
             }
+            for layer in styles.upserts {
+                try SmartMaskEditing.validate(layer)
+            }
         }
         if let text {
             try text.validate(fields: Self.textFields)
@@ -834,6 +852,9 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
                 }
             }
             grade.styleLayers = layers.applying(to: grade.styleLayers, fields: Self.styleFields)
+            for index in grade.styleLayers.indices where grade.styleLayers[index].mask != .smart {
+                grade.styleLayers[index].smartMask = nil
+            }
         }
         if let crop, let aspect = FrameCrop(rawValue: crop.aspect) {
             grade.crop = aspect
@@ -909,6 +930,7 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
         [
             .init("name", \.name), .init("style", \.styleKey), .init("strength", \.strength),
             .init("enabled", \.enabled), .init("mask", \.mask), .init("strokes", \.strokes),
+            .init("smartMask", \.smartMask),
             .init("glow", \.automationGlow), .init("grain", \.automationGrain),
             .init("halation", \.automationHalation),
         ]

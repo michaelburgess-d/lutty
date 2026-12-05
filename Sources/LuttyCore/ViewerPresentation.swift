@@ -340,11 +340,13 @@ public struct ViewerRenderFrame: Sendable {
     /// Display backing scale (drawable pixels per point), used to size the export preview outline and
     /// transparency checkerboard consistently across 1× and Retina displays.
     public let backingScale: CGFloat
+    /// Preview-only mask overlay; never forwarded to export preview.
+    public let maskOverlay: StyleMaskOverlay?
 
     public init(source: CIImage?, grade: Grade, time: Double?, bounds: CGRect, zoom: Double, pan: CGSize,
                 usesLanczos: Bool, exportPlan: ProductionExport.Plan?, showFullCanvas: Bool = false,
                 sourceScale: CGFloat = 1, pictureAnchor: PictureAnchor = .bottom,
-                pictureOwner: UUID? = nil, backingScale: CGFloat = 1) {
+                pictureOwner: UUID? = nil, backingScale: CGFloat = 1, maskOverlay: StyleMaskOverlay? = nil) {
         self.source = source
         self.sourceScale = sourceScale
         self.grade = grade
@@ -358,6 +360,7 @@ public struct ViewerRenderFrame: Sendable {
         self.pictureAnchor = pictureAnchor
         self.pictureOwner = pictureOwner
         self.backingScale = Self.sanitizedBackingScale(backingScale)
+        self.maskOverlay = maskOverlay
     }
 
     private static func sanitizedBackingScale(_ backingScale: CGFloat) -> CGFloat {
@@ -383,7 +386,8 @@ public struct ViewerRenderFrame: Sendable {
         guard let source else { return CIImage(color: .black).cropped(to: bounds) }
         guard let exportPlan else {
             let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas,
-                                       sourceScale: sourceScale, pictureOwner: pictureOwner)
+                                       sourceScale: sourceScale, pictureOwner: pictureOwner,
+                                       maskOverlay: maskOverlay)
             guard usesLanczos,
                   let fit = PictureFit(extent: graded.extent, in: bounds.size, zoom: zoom, pan: pan,
                                        anchor: pictureAnchor),

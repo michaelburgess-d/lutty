@@ -140,6 +140,7 @@ extension Workspace {
         case .whole: "Whole Frame"
         case .brush: "Brush"
         case .inverseBrush: "Inverse Brush"
+        case .smart: "Smart Mask"
         }
         guard let target = updateStyleLayer(id, "Set Mask to " + title, { layer in
             if layer.mask != mask { layer.mask = mask }

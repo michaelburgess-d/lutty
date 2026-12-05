@@ -99,6 +99,36 @@ public struct EditHistoryChange: Sendable {
             }) {
                 return changed.1.enabled ? "Enable \(changed.1.name)" : "Disable \(changed.1.name)"
             }
+            let diffs = zip(before.styleLayers, after.styleLayers).filter { $0.0 != $0.1 }
+            if diffs.count == 1, let (old, new) = diffs.first, old.id == new.id {
+                var probe = new
+                probe.mask = old.mask
+                probe.smartMask = old.smartMask
+                if probe == old {
+                    if old.mask != new.mask || old.smartMask?.kind != new.smartMask?.kind {
+                        if new.mask == .smart, let kind = new.smartMask?.kind {
+                            return "Mask \(kind.title)"
+                        }
+                        if old.mask.usesBrush && new.mask.usesBrush {
+                            return "Invert Mask"
+                        }
+                    } else if old.mask == .smart, let oldConfig = old.smartMask, let newConfig = new.smartMask {
+                        if oldConfig.refinement.invert != newConfig.refinement.invert &&
+                            oldConfig.refinement.feather == newConfig.refinement.feather &&
+                            oldConfig.refinement.expand == newConfig.refinement.expand &&
+                            oldConfig.instances == newConfig.instances &&
+                            oldConfig.sourceTime == newConfig.sourceTime {
+                            return "Invert Mask"
+                        }
+                        if oldConfig.refinement != newConfig.refinement {
+                            return "Refine Mask"
+                        }
+                        if oldConfig.instances != newConfig.instances {
+                            return "Mask \(newConfig.kind.title)"
+                        }
+                    }
+                }
+            }
             return "Adjust Style"
         }
     }

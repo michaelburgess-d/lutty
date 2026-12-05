@@ -208,6 +208,7 @@ public extension GradeEngine {
         } else if prepared.autoAdjustment?.mode != prepared.autoMode {
             prepared.autoAdjustment = try await analyze(source: source, with: prepared)
         }
+        prepared = try await (SmartMaskResolver.override ?? .live).resolve(prepared, source: source)
         return prepared
     }
 

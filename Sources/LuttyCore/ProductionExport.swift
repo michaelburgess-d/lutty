@@ -461,7 +461,15 @@ public enum ProductionExport {
         let encodeDestination = tools == nil ? staging : folder.url.appending(path: "encode.mp4")
         let engine = GradeEngine()
         let grade = resolvingLoudness(try await engine.preparedGrade(for: source, with: grade), preset: preset)
-        var warnings: [String] = []
+        let smartMaskWarnings: [String] = grade.styleLayers.enumerated().compactMap { index, layer in
+            guard layer.enabled, layer.mask == .smart, layer.styleKey != nil,
+                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
+                  let config = layer.smartMask else { return nil }
+            let matte = grade.smartMattes.matte(for: config)
+            guard !config.kind.isSupported || matte == nil || matte?.isEmpty == true else { return nil }
+            return "Layer \(index + 1) \(config.kind.title) mask found no \(config.kind.rawValue); the layer is not applied."
+        }
+        var warnings: [String] = smartMaskWarnings
         if configuration.isVideo {
             let retimed = grade.timeline.hasRetimeEdits
             let video = try await ExportVideoSource(source, timeline: grade.timeline, useNativeRetiming: retimed)
@@ -492,7 +500,7 @@ public enum ProductionExport {
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
                     grade: grade, engine: engine, loudness: loudness, includeLocation: includeLocation,
                     audioCalibration: &audioCalibration, progress: progress)
-                warnings = write.warnings
+                warnings = smartMaskWarnings + write.warnings
                 if let tools {
                     await progress?(.remuxing)
                     _ = try folder.verifiedFile(encodeDestination)

@@ -294,28 +294,28 @@ extension GradeEngine {
                     referenceBounds: CGRect, resolve: (String) -> Cube?) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return nil }
-        let layers = grade.styleLayers.filter { layer in
-            layer.enabled && layer.texture?.blooms == true && PictureAdjustments.clamp(layer.strength, to: 0...1) > 0 &&
-                layer.styleKey.flatMap(resolve) != nil && !(layer.mask == .brush && layer.strokes.isEmpty)
+        let activeLayers: [(layer: StyleLayerDecision, coverage: StyleLayerCoverage)] = grade.styleLayers.compactMap { layer in
+            guard layer.enabled, layer.texture?.blooms == true,
+                  PictureAdjustments.clamp(layer.strength, to: 0...1) > 0,
+                  layer.styleKey.flatMap(resolve) != nil else { return nil }
+            let coverage = Self.coverage(of: layer, extent: extent, mattes: grade.smartMattes)
+            if case .none = coverage { return nil }
+            return (layer, coverage)
         }
-        guard !layers.isEmpty else { return nil }
+        guard !activeLayers.isEmpty else { return nil }
         let light = sceneLight(image, with: grade, auto: auto)
         let reference = StyleTexture.valid(referenceBounds) ?? extent
         guard let blurs = StyleTexture.highlightBlurs(of: light, threshold: StyleTexture.sceneThreshold,
                                                       bounds: extent, reference: reference) else { return nil }
         var total: CIImage?
-        for layer in layers {
+        for (layer, coverage) in activeLayers {
             guard let texture = layer.texture else { continue }
             let strength = PictureAdjustments.clamp(layer.strength, to: 0...1)
             guard var contribution = StyleTexture.bloomLight(
                 blurs, glow: StyleTexture.sceneIntensity.glow * StyleTexture.unit(texture.glow) * strength,
                 halation: StyleTexture.sceneIntensity.halation * StyleTexture.unit(texture.halation) * strength,
                 bounds: extent) else { continue }
-            // Same mask decision as the display path (`applyStyleLayers`): an empty inverse brush leaves the
-            // whole frame styled, so it blooms like a whole-frame layer until the first stroke.
-            if layer.mask.usesBrush && !layer.strokes.isEmpty {
-                guard let raster = StyleMaskCache.shared.mask(for: layer, extent: extent) else { continue }
-                let mask = layer.mask == .inverseBrush ? raster.applyingFilter("CIColorInvert") : raster
+            if case .mask(let mask) = coverage {
                 contribution = StyleTexture.scaled(contribution, by: mask)
             }
             total = total.map { StyleTexture.sum($0, contribution) } ?? contribution
