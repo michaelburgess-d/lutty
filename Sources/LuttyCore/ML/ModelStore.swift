@@ -15,6 +15,7 @@ package enum ModelStoreError: Error, LocalizedError, Sendable, Equatable {
     case untrustedHost(String)
     case insufficientDiskSpace(required: Int64, available: Int64)
     case missingModel(String)
+    case modelInUse(String)
     case unsafePath(String)
     case compilationFailed(modelID: String, component: String, reason: String)
     case downloadFailed(modelID: String, reason: String)
@@ -31,6 +32,7 @@ package enum ModelStoreError: Error, LocalizedError, Sendable, Equatable {
         case .untrustedHost: "E_MODEL_UNTRUSTED_HOST"
         case .insufficientDiskSpace: "E_DISK_SPACE"
         case .missingModel: "E_MODEL_MISSING"
+        case .modelInUse: "E_MODEL_IN_USE"
         case .compilationFailed, .downloadFailed, .ioFailed: "E_OPERATION"
         }
     }
@@ -57,6 +59,8 @@ package enum ModelStoreError: Error, LocalizedError, Sendable, Equatable {
             "Insufficient disk space: require \(required) bytes, only \(available) bytes available."
         case .missingModel(let message):
             message
+        case .modelInUse(let id):
+            "Model '\(id)' is currently in use and cannot be removed."
         case .unsafePath(let message):
             "Unsafe model file path: \(message)"
         case .compilationFailed(let modelID, let component, let reason):
@@ -198,8 +202,21 @@ package struct ActiveModelPointer: Codable, Sendable, Equatable {
     }
 }
 
+package struct ActiveModelInstallation: Sendable, Equatable {
+    package let modelID: String
+    package let version: String
+    package let directoryName: String
+    package let installDirectory: URL
+    package let compiledComponents: [String: URL]
+    package let assetsDirectory: URL
+    package let receipt: ModelReceipt
+    package let weightClass: ModelWeightClass
+    package let defaultComputeUnits: ModelComputePreference?
+    package let componentComputeUnits: [String: ModelComputePreference]
+}
+
 package actor ModelStore {
-    package static let shared = ModelStore()
+    package static let shared = ModelStore(analysisCache: AnalysisCache.shared)
     package static let diskHeadroomBytes: Int64 = 256 * 1024 * 1024
     package static let stagingRetentionSeconds: TimeInterval = 3600
     private static let hashChunkSize = 1024 * 1024
@@ -212,6 +229,8 @@ package actor ModelStore {
     private let isOffline: @Sendable () -> Bool
     private let currentMacOSVersion: @Sendable () -> OperatingSystemVersion
     private let isAppleSilicon: @Sendable () -> Bool
+    private let activeLeaseChecker: @Sendable (String, String?, String?) -> Bool
+    private let analysisCache: AnalysisCache?
     #if DEBUG
     private var beforeStageHook: (@Sendable (String, URL) async throws -> Void)?
 
@@ -285,7 +304,9 @@ package actor ModelStore {
         freeDiskSpace: @escaping @Sendable (URL) throws -> Int64 = ModelStore.defaultAvailableDiskSpace,
         isOffline: @escaping @Sendable () -> Bool = ModelStore.defaultIsOffline,
         currentMacOSVersion: @escaping @Sendable () -> OperatingSystemVersion = { ProcessInfo.processInfo.operatingSystemVersion },
-        isAppleSilicon: @escaping @Sendable () -> Bool = ModelStore.defaultIsAppleSilicon
+        isAppleSilicon: @escaping @Sendable () -> Bool = ModelStore.defaultIsAppleSilicon,
+        activeLeaseChecker: @escaping @Sendable (String, String?, String?) -> Bool = ModelLeaseRegistry.defaultHasActiveLease,
+        analysisCache: AnalysisCache? = nil
     ) {
         self.rootDirectory = (rootDirectory ?? Self.defaultRootDirectory()).standardizedFileURL
         self.manifest = manifest
@@ -295,6 +316,8 @@ package actor ModelStore {
         self.isOffline = isOffline
         self.currentMacOSVersion = currentMacOSVersion
         self.isAppleSilicon = isAppleSilicon
+        self.activeLeaseChecker = activeLeaseChecker
+        self.analysisCache = analysisCache
     }
 
     package func availableDiskSpace() async throws -> Int64 {
@@ -456,6 +479,104 @@ package actor ModelStore {
             throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(component).mlmodelc'.")
         }
         throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(component).mlmodelc'.")
+    }
+
+    package func activeInstallation(id: String) throws -> ActiveModelInstallation {
+        guard let model = descriptor(for: id) else {
+            throw ModelStoreError.modelNotFound(id)
+        }
+        guard case .download(let package) = model.delivery else {
+            throw ModelStoreError.missingModel("Model '\(id)' is not a downloadable Core ML model.")
+        }
+        guard FileManager.default.fileExists(atPath: activePointerURL(id: id).path) else {
+            throw ModelStoreError.missingModel("Model '\(id)' is not installed. Run: lutty-cli models fetch \(id)")
+        }
+
+        let activeURL = activePointerURL(id: id)
+        for attempt in 0..<3 {
+            let pointer: ActiveModelPointer
+            let installDir: URL
+            do {
+                pointer = try readActivePointer(id: id)
+                installDir = try resolvedInstallDirectory(id: id, pointer: pointer)
+            } catch let error as ModelStoreError {
+                throw error
+            } catch {
+                if attempt < 2, FileManager.default.fileExists(atPath: activeURL.path) {
+                    continue
+                }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Corrupt active.json: \(error.localizedDescription)")
+            }
+
+            func pointerChanged() -> Bool {
+                attempt < 2 && ((try? readActivePointer(id: id)).map { $0 != pointer } ?? false)
+            }
+
+            let receiptURL = installDir.appending(path: "receipt.json")
+            let receipt: ModelReceipt
+            do {
+                receipt = try readReceipt(at: receiptURL)
+            } catch {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing or unreadable receipt.json.")
+            }
+
+            guard receipt.modelID == id, receipt.version == pointer.version else {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(
+                    modelID: id,
+                    reason: "Receipt identifies '\(receipt.modelID)' version '\(receipt.version)', expected '\(id)' version '\(pointer.version)'."
+                )
+            }
+
+            let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
+            var compiledComponents: [String: URL] = [:]
+            var componentComputeUnits: [String: ModelComputePreference] = [:]
+            var missingComponent: String?
+
+            for component in package.components {
+                try Self.validateSinglePathComponent(component.name, label: "component")
+                let componentURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+                var info = stat()
+                let st = componentURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                    guard let path else { errno = EINVAL; return -1 }
+                    return lstat(path, &info)
+                }
+                if st == 0, (info.st_mode & S_IFMT) == S_IFDIR {
+                    compiledComponents[component.name] = componentURL
+                    if let preference = component.defaultComputeUnits {
+                        componentComputeUnits[component.name] = preference
+                    }
+                } else {
+                    missingComponent = component.name
+                    break
+                }
+            }
+
+            if let missingComponent {
+                if pointerChanged() { continue }
+                throw ModelStoreError.verificationFailed(
+                    modelID: id,
+                    reason: "Missing compiled component '\(missingComponent).mlmodelc'."
+                )
+            }
+
+            let assetsDir = installDir.appending(path: "assets", directoryHint: .isDirectory)
+            return ActiveModelInstallation(
+                modelID: id,
+                version: pointer.version,
+                directoryName: pointer.directoryName,
+                installDirectory: installDir,
+                compiledComponents: compiledComponents,
+                assetsDirectory: assetsDir,
+                receipt: receipt,
+                weightClass: package.weightClass,
+                defaultComputeUnits: package.defaultComputeUnits,
+                componentComputeUnits: componentComputeUnits
+            )
+        }
+
+        throw ModelStoreError.verificationFailed(modelID: id, reason: "Model changed repeatedly while resolving active installation.")
     }
 
     package func diskUsage() async -> ModelDiskUsage {
@@ -876,7 +997,8 @@ package actor ModelStore {
                     try Task.checkCancellation()
                     try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
 
-                    let previousDirName = (try? readActivePointer(id: id))?.directoryName
+                    let previousPointer = try? readActivePointer(id: id)
+                    let previousDirName = previousPointer?.directoryName
                     var movedToFinal = false
                     do {
                         try Self.renameAtomically(from: stagingDir, to: finalInstallDir)
@@ -898,9 +1020,11 @@ package actor ModelStore {
                     for entry in verifiedPartials {
                         try? FileManager.default.removeItem(at: entry.partialURL)
                     }
-                    // Atomically move previous generation directory out after commit for off-actor deletion.
+                    // Atomically move previous generation directory out after commit for off-actor deletion,
+                    // unless an active runtime lease still pins that generation on disk.
                     if let previousDirName, previousDirName != installDirName,
-                       (try? Self.validateSinglePathComponent(previousDirName, label: "directory")) != nil {
+                       (try? Self.validateSinglePathComponent(previousDirName, label: "directory")) != nil,
+                       !activeLeaseChecker(id, previousPointer?.version, previousDirName) {
                         let oldDir = modelDir.appending(path: previousDirName, directoryHint: .isDirectory)
                         if FileManager.default.fileExists(atPath: oldDir.path) {
                             let replacedDir = stagingDirectory.appending(path: "replaced-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -922,6 +1046,13 @@ package actor ModelStore {
                     .upgraded
                 } else {
                     .installed
+                }
+
+                if action == .upgraded, let cache = analysisCache {
+                    let upgradedVersion = package.version
+                    await Self.runOffActor {
+                        _ = try? cache.invalidate(modelID: id, exceptVersion: upgradedVersion)
+                    }
                 }
 
                 return ModelInstallResult(
@@ -961,6 +1092,9 @@ package actor ModelStore {
 
         return try await withModelLock(id) {
             try Task.checkCancellation()
+            if activeLeaseChecker(id, nil, nil) {
+                throw ModelStoreError.modelInUse(id)
+            }
             try await runGarbageCollection()
 
             var removedStagingDir: URL?
@@ -969,6 +1103,9 @@ package actor ModelStore {
             var removedAnyPartial = false
 
             try await withStoreLock {
+                if activeLeaseChecker(id, nil, nil) {
+                    throw ModelStoreError.modelInUse(id)
+                }
                 let modelDir = modelDirectory(id: id)
                 version = (try? readActivePointer(id: id))?.version
 
@@ -1310,6 +1447,10 @@ package actor ModelStore {
                     guard st == 0, (info.st_mode & S_IFMT) == S_IFDIR else { continue }
                     let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000.0
                     guard mtime < cutoff else { continue }
+                    let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
+                    if activeLeaseChecker(modelID, dirVersion, name) {
+                        continue
+                    }
 
                     if canUseStaging {
                         let sweepTarget = stagingDir.appending(path: ".gc-\(UUID().uuidString)")
@@ -1327,6 +1468,60 @@ package actor ModelStore {
         }
 
         for url in staleStagingURLs {
+            await Self.removeItemOffActor(at: url)
+        }
+    }
+
+    /// Removes unleased superseded generation directories for `id` once active runtime leases drop.
+    package func pruneSupersededGenerations(id: String) async {
+        guard (try? Self.validateSinglePathComponent(id, label: "model ID")) != nil else {
+            return
+        }
+        let stagingDir = stagingDirectory
+        let toDelete: [URL]
+        do {
+            toDelete = try await withStoreLock {
+                guard let pointer = try? readActivePointer(id: id),
+                      (try? Self.validateSinglePathComponent(pointer.directoryName, label: "directory")) != nil else {
+                    return []
+                }
+                let modelDir = modelDirectory(id: id)
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: modelDir.path) else {
+                    return []
+                }
+                let canUseStaging = (try? Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDir, label: ".staging directory")) != nil
+                    && (try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)) != nil
+
+                var candidates: [URL] = []
+                for name in names where !name.hasPrefix(".") && name != pointer.directoryName {
+                    let child = modelDir.appending(path: name)
+                    var info = stat()
+                    let st = child.withUnsafeFileSystemRepresentation { path -> Int32 in
+                        guard let path else { errno = EINVAL; return -1 }
+                        return lstat(path, &info)
+                    }
+                    guard st == 0, (info.st_mode & S_IFMT) == S_IFDIR else { continue }
+                    let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
+                    if activeLeaseChecker(id, dirVersion, name) {
+                        continue
+                    }
+                    if canUseStaging {
+                        let sweepTarget = stagingDir.appending(path: ".gc-\(UUID().uuidString)")
+                        if (try? Self.renameAtomically(from: child, to: sweepTarget)) != nil {
+                            Self.touchModificationDate(at: sweepTarget)
+                            candidates.append(sweepTarget)
+                            continue
+                        }
+                    }
+                    candidates.append(child)
+                }
+                return candidates
+            }
+        } catch {
+            return
+        }
+
+        for url in toDelete {
             await Self.removeItemOffActor(at: url)
         }
     }

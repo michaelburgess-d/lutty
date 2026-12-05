@@ -1,13 +1,49 @@
+import Foundation
+
+public enum ModelWeightClass: String, Codable, Hashable, CaseIterable, Sendable {
+    case light
+    case medium
+    case heavy
+}
+
+public enum ModelComputePreference: String, CaseIterable, Codable, Hashable, Sendable {
+    case automatic
+    case cpuAndNeuralEngine
+    case cpuAndGPU
+    case cpuOnly
+
+    package static func parseEnvironmentValue(_ raw: String) -> ModelComputePreference? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "auto", "automatic":
+            return .automatic
+        case "ane", "cpuandneuralengine":
+            return .cpuAndNeuralEngine
+        case "gpu", "cpuandgpu":
+            return .cpuAndGPU
+        case "cpu", "cpuonly":
+            return .cpuOnly
+        default:
+            return nil
+        }
+    }
+
+    package static func environmentOverride(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ModelComputePreference? {
+        guard let raw = environment["LUTTY_ML_COMPUTE_UNITS"], !raw.isEmpty else {
+            return nil
+        }
+        return parseEnvironmentValue(raw)
+    }
+}
+
 package struct ModelDescriptor: Sendable {
     package enum SystemEngine: Sendable {
         case vision
         case soundIsolation
     }
 
-    package enum WeightClass: String, Codable, Sendable {
-        case light
-        case heavy
-    }
+    package typealias WeightClass = ModelWeightClass
 
     package enum Delivery: Sendable {
         case bundled(BundledResource)
@@ -50,15 +86,22 @@ package struct ModelDescriptor: Sendable {
             package let name: String
             package let packageName: String
             package let files: [File]
+            package let defaultComputeUnits: ModelComputePreference?
 
             package var downloadBytes: Int64 {
                 files.reduce(0) { $0 + $1.byteCount }
             }
 
-            package init(name: String, packageName: String, files: [File]) {
+            package init(
+                name: String,
+                packageName: String,
+                files: [File],
+                defaultComputeUnits: ModelComputePreference? = nil
+            ) {
                 self.name = name
                 self.packageName = packageName
                 self.files = files
+                self.defaultComputeUnits = defaultComputeUnits
             }
         }
 
@@ -68,6 +111,7 @@ package struct ModelDescriptor: Sendable {
         package let minMacOS: String
         package let requiresAppleSilicon: Bool
         package let weightClass: WeightClass
+        package let defaultComputeUnits: ModelComputePreference?
 
         package var downloadBytes: Int64 {
             components.reduce(0) { $0 + $1.downloadBytes }
@@ -79,7 +123,8 @@ package struct ModelDescriptor: Sendable {
             license: License,
             minMacOS: String = "14.0",
             requiresAppleSilicon: Bool = true,
-            weightClass: WeightClass
+            weightClass: WeightClass,
+            defaultComputeUnits: ModelComputePreference? = nil
         ) {
             self.version = version
             self.components = components
@@ -87,6 +132,7 @@ package struct ModelDescriptor: Sendable {
             self.minMacOS = minMacOS
             self.requiresAppleSilicon = requiresAppleSilicon
             self.weightClass = weightClass
+            self.defaultComputeUnits = defaultComputeUnits
         }
     }
 
