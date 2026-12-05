@@ -621,7 +621,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let time = workspace.overlayTime
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
         let shotPictureDelta = workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
-        let effectiveShotMatch = workspace.grade.effectiveShotMatch(for: pictureOwner)
+        let effectiveShotMatch = workspace.compareMode != nil ? nil : workspace.grade.effectiveShotMatch(for: pictureOwner)
         let backingScale = Self.backingScale(for: view)
         let panScaleX = view.bounds.width > 0 ? bounds.width / view.bounds.width : backingScale
         let panScaleY = view.bounds.height > 0 ? bounds.height / view.bounds.height : backingScale
@@ -652,6 +652,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         if workspace.compareMode != nil {
             grade.look = nil
             grade.styleLayers = []
+            grade.shotMatch = nil
+            for sectionID in grade.shotGrades.sectionIDs {
+                grade.shotGrades.setShotMatch(nil, for: sectionID)
+            }
         }
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
         let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil

@@ -32,8 +32,9 @@ struct MatchReferenceSession: Equatable {
     var referenceGradeHash: String?
     var displayName: String
     var compareMode: MatchReferenceCompareMode = .sideBySide
-    /// Reference frame rendered through `GradeEngine.renderForShotMatchReference`, rasterized off-main and capped to viewer backing size.
-    var previewImage: CIImage?
+    /// Reference frame rendered through `GradeEngine.renderForShotMatchReference`, rasterized off-main to a
+    /// half-float `CGImage` capped to viewer backing size.
+    var previewImage: CGImage?
     /// True when the reference frame itself has an HDR highlight shoulder (HLG/PQ video with non-log input).
     var referenceIsHDR = false
     /// Compact thumbnail for the Styles inspector Match Layer card.
@@ -441,6 +442,11 @@ extension Workspace {
                 var resultsByIndex = [Result<ShotMatchLayer, Error>?](repeating: nil, count: snapshots.count)
                 var completed = 0
                 return await Result {
+                    let preparedReference = try await matcher.prepareReference(
+                        referenceInput,
+                        referenceMode: referenceMode,
+                        useCache: true
+                    )
                     try await withThrowingTaskGroup(of: (Int, Result<ShotMatchLayer, Error>).self) { group in
                         var nextIndex = 0
                         func enqueueNext() {
@@ -454,11 +460,11 @@ extension Workspace {
                                 do {
                                     let layer = try await matcher.match(
                                         target: input,
-                                        reference: referenceInput,
-                                        referenceMode: referenceMode,
+                                        preparedReference: preparedReference,
                                         options: options,
-                                        skinAwareMode: skinAwareMode
-                                    )
+                                        skinAwareMode: skinAwareMode,
+                                        useCache: true
+                                    ).layer
                                     return (index, .success(layer))
                                 } catch is CancellationError {
                                     throw CancellationError()
@@ -806,7 +812,7 @@ extension Workspace {
                     )
                 }
             }
-            let outcome: Result<(preview: CIImage, thumbnail: CGImage?, isHDR: Bool), Error> =
+            let outcome: Result<(preview: CGImage, thumbnail: CGImage?, isHDR: Bool), Error> =
                 await withTaskCancellationHandler(
                     operation: { await request.value },
                     onCancel: { request.cancel() }
@@ -1141,7 +1147,7 @@ extension Workspace {
         shotSectionID: UUID?,
         mode: ShotMatchReference.Mode,
         maxLongEdge: Int
-    ) async throws -> (preview: CIImage, thumbnail: CGImage?, isHDR: Bool) {
+    ) async throws -> (preview: CGImage, thumbnail: CGImage?, isHDR: Bool) {
         try Task.checkCancellation()
         let engine = GradeEngine()
         let isVideo = GradeEngine.isVideo(url)
@@ -1230,21 +1236,19 @@ extension Workspace {
         }
         try Task.checkCancellation()
 
-        // Rasterize once off-main to a half-float CGImage so viewer redraws sample a flat texture
+        // Rasterize once off-main to a half-float CGImage so viewer redraws sample a flat Sendable texture
         // instead of re-evaluating RAW development / video decode / grade graphs every frame.
         let scaled = PreviewMedia.scaled(rendered, longEdge: maxLongEdge)
-        let preview: CIImage
-        if let cgPreview = engine.context.createCGImage(
+        guard let preview = engine.context.createCGImage(
             scaled,
             from: scaled.extent,
             format: .RGBAh,
             colorSpace: GradeEngine.rec709
-        ) {
-            preview = CIImage(cgImage: cgPreview, options: [.colorSpace: GradeEngine.rec709])
-        } else {
-            preview = scaled
+        ) else {
+            throw LuttyError.message("Could not rasterize reference preview.")
         }
-        let thumbImage = PreviewMedia.scaled(preview, longEdge: 160)
+        let previewCI = CIImage(cgImage: preview, options: [CIImageOption.colorSpace: GradeEngine.rec709])
+        let thumbImage = PreviewMedia.scaled(previewCI, longEdge: 160)
         let thumbnail = engine.context.createCGImage(
             thumbImage,
             from: thumbImage.extent,

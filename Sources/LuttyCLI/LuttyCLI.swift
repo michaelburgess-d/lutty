@@ -270,6 +270,11 @@ struct LuttyCLI {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             try await CullCommands.warmCache(command, state: snapshot)
         }
+        var shotMatchWarm: ShotMatchCacheWarmResult?
+        if id == "grade match apply", command["dry-run"] == nil, command["no-cache"] == nil {
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
+            shotMatchWarm = try await WorkspaceOperation(command: command, state: snapshot).warmShotMatchCache()
+        }
         let result: Any
         do {
             let lock = try await WorkspaceLock.acquire(path)
@@ -279,7 +284,12 @@ struct LuttyCLI {
                 return ["workspace": lock.url.path]
             }
             let state = try lock.load()
-            let operation = WorkspaceOperation(command: command, state: state, manifestFiles: manifest)
+            let operation = WorkspaceOperation(
+                command: command,
+                state: state,
+                manifestFiles: manifest,
+                shotMatchWarm: shotMatchWarm
+            )
             let (output, update) = try await operation.run()
             if var update {
                 if !id.hasPrefix("history ") {

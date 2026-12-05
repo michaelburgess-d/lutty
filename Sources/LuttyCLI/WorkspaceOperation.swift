@@ -5,6 +5,7 @@ struct WorkspaceOperation {
     let command: Invocation
     var state: WorkspaceState
     var manifestFiles: [String]?
+    var shotMatchWarm: ShotMatchCacheWarmResult? = nil
 
     var id: String { command.command.id }
     var args: [String] { command.arguments }

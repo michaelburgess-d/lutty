@@ -89,15 +89,26 @@ struct ShotMatchFrameStats: Codable, Equatable, Sendable {
     }
 }
 
+/// Pre-extracted reference statistics and metadata reusable across a batch of `ShotMatcher` targets.
+public struct PreparedShotMatchReference: Sendable {
+    public let input: ShotMatchInput
+    public let referenceMode: ShotMatchReference.Mode
+    public let facesDetected: Int
+    public let cacheHit: Bool
+    let stats: ShotMatchFrameStats
+    let gradeHash: String
+}
+
 /// Off-main solver computing an editable `ShotMatchLayer` from proxy frames in linear Rec.709 and Oklab.
-public actor ShotMatcher {
+public struct ShotMatcher: Sendable {
     public static let cacheFeatureID = "shots.match-stats"
     public static let cacheModelID = "oklab-mkl-vision"
     public static let cacheModelVersion = "1"
     public static let cacheSchemaVersion = 2
-    public static let statsRevision = 2
+    public static let statsRevision = 3
     public static let maxProxyLongEdge: CGFloat = 384
     static let maxStoredSamples = 4_096
+    static let minVideoPerFrameSamples = 2_048
 
     private let engine: GradeEngine
     private let cache: AnalysisCache?
@@ -114,69 +125,110 @@ public actor ShotMatcher {
 
     // MARK: - Public API (URL-based)
 
-    /// Matches a target photo/video/shot to a reference photo/video frame, using `AnalysisCache` when configured.
-    public func match(
-        target: ShotMatchInput,
-        reference: ShotMatchInput,
+    /// Extracts and caches reference statistics once so batch matches across many targets avoid redundant
+    /// reference decoding, Vision face detection, and `AnalysisCache` lookups.
+    public func prepareReference(
+        _ reference: ShotMatchInput,
         referenceMode: ShotMatchReference.Mode = .graded,
-        options: ShotMatchOptions = ShotMatchOptions(),
-        skinAwareMode: ShotMatchSkinAwareMode = .auto
-    ) async throws -> ShotMatchLayer {
-        try await matchWithResult(
-            target: target,
-            reference: reference,
+        useCache: Bool = true
+    ) async throws -> PreparedShotMatchReference {
+        let extracted = try await extractStats(
+            for: reference,
+            role: .reference,
             referenceMode: referenceMode,
-            options: options,
-            skinAwareMode: skinAwareMode
-        ).layer
+            useCache: useCache
+        )
+        return PreparedShotMatchReference(
+            input: reference,
+            referenceMode: referenceMode,
+            facesDetected: extracted.stats.facesDetected,
+            cacheHit: extracted.cacheHit,
+            stats: extracted.stats,
+            gradeHash: extracted.gradeHash
+        )
     }
 
-    /// Matches a target photo/video/shot to a reference photo/video frame and returns diagnostics alongside the layer.
-    public func matchWithResult(
+    /// Pre-warms `AnalysisCache` for a target input without mutating workspace state.
+    /// Returns `true` if the target stats were already present in cache.
+    public func warmTargetCache(
+        for target: ShotMatchInput,
+        useCache: Bool = true
+    ) async throws -> Bool {
+        try await extractStats(
+            for: target,
+            role: .target,
+            referenceMode: nil,
+            useCache: useCache
+        ).cacheHit
+    }
+
+    /// Matches a target photo/video/shot to a pre-extracted `PreparedShotMatchReference` and returns diagnostics.
+    public func match(
         target: ShotMatchInput,
-        reference: ShotMatchInput,
-        referenceMode: ShotMatchReference.Mode = .graded,
+        preparedReference: PreparedShotMatchReference,
         options: ShotMatchOptions = ShotMatchOptions(),
-        skinAwareMode: ShotMatchSkinAwareMode = .auto
+        skinAwareMode: ShotMatchSkinAwareMode = .auto,
+        useCache: Bool = true
     ) async throws -> ShotMatchResult {
         let started = ContinuousClock.now
         try Task.checkCancellation()
 
+        let reference = preparedReference.input
+        let referenceMode = preparedReference.referenceMode
+
         // When matching a clip (or shot) to a frame of the same file in `.graded` mode, strip the target's own
         // Shot Match layer so self-matching neither compounds on recompute nor marks itself stale immediately.
-        let effectiveReference: ShotMatchInput
-        if reference.url.standardizedFileURL == target.url.standardizedFileURL {
+        let needsSameClipStrip: Bool = {
+            guard reference.url.standardizedFileURL == target.url.standardizedFileURL,
+                  referenceMode == .graded else {
+                return false
+            }
+            if let targetShotID = target.shotSectionID {
+                return reference.grade.shotGrades.shotMatch(for: targetShotID) != nil
+            }
+            return reference.grade.shotMatch != nil
+        }()
+
+        let refStats: ShotMatchFrameStats
+        let refCacheHit: Bool
+        let refGradeHash: String
+        if needsSameClipStrip {
             var strippedGrade = reference.grade
             if let targetShotID = target.shotSectionID {
                 strippedGrade.shotGrades.setShotMatch(nil, for: targetShotID)
             } else {
                 strippedGrade.shotMatch = nil
             }
-            effectiveReference = ShotMatchInput(
+            let strippedReference = ShotMatchInput(
                 url: reference.url,
                 grade: strippedGrade,
                 frameTime: reference.frameTime,
                 shotSectionID: reference.shotSectionID
             )
+            let refExtracted = try await extractStats(
+                for: strippedReference,
+                role: .reference,
+                referenceMode: referenceMode,
+                useCache: useCache
+            )
+            refStats = refExtracted.stats
+            refCacheHit = refExtracted.cacheHit
+            refGradeHash = refExtracted.gradeHash
         } else {
-            effectiveReference = reference
+            refStats = preparedReference.stats
+            refCacheHit = preparedReference.cacheHit
+            refGradeHash = preparedReference.gradeHash
         }
-
-        let refExtracted = try await extractStats(
-            for: effectiveReference,
-            role: .reference,
-            referenceMode: referenceMode
-        )
         try Task.checkCancellation()
 
         let tgtExtracted = try await extractStats(
             for: target,
             role: .target,
-            referenceMode: nil
+            referenceMode: nil,
+            useCache: useCache
         )
         try Task.checkCancellation()
 
-        let refStats = refExtracted.stats
         let tgtStats = tgtExtracted.stats
         var resolvedOptions = options
         resolvedOptions.skinAware = Self.resolveSkinAware(
@@ -210,7 +262,8 @@ public actor ShotMatcher {
             referenceMode: referenceMode,
             sourceSummary: reference.url.lastPathComponent,
             facesDetected: refStats.facesDetected,
-            referenceGradeHash: referenceMode == .graded ? refExtracted.gradeHash : nil,
+            targetFacesDetected: tgtStats.facesDetected,
+            referenceGradeHash: referenceMode == .graded ? refGradeHash : nil,
             shotSectionID: reference.shotSectionID
         )
         let layer = ShotMatchLayer(reference: refMetadata, parameters: parameters, options: resolvedOptions)
@@ -222,8 +275,69 @@ public actor ShotMatcher {
             targetFacesDetected: tgtStats.facesDetected,
             referenceFacesDetected: refStats.facesDetected,
             targetCacheHit: tgtExtracted.cacheHit,
-            referenceCacheHit: refExtracted.cacheHit,
+            referenceCacheHit: refCacheHit,
             elapsedMilliseconds: elapsedMs
+        )
+    }
+
+    /// Matches a target photo/video/shot to a reference photo/video frame, using `AnalysisCache` when configured.
+    public func match(
+        target: ShotMatchInput,
+        reference: ShotMatchInput,
+        referenceMode: ShotMatchReference.Mode = .graded,
+        options: ShotMatchOptions = ShotMatchOptions(),
+        skinAwareMode: ShotMatchSkinAwareMode = .auto
+    ) async throws -> ShotMatchLayer {
+        try await matchWithResult(
+            target: target,
+            reference: reference,
+            referenceMode: referenceMode,
+            options: options,
+            skinAwareMode: skinAwareMode
+        ).layer
+    }
+
+    /// Matches a target photo/video/shot to a reference photo/video frame and returns diagnostics alongside the layer.
+    public func matchWithResult(
+        target: ShotMatchInput,
+        reference: ShotMatchInput,
+        referenceMode: ShotMatchReference.Mode = .graded,
+        options: ShotMatchOptions = ShotMatchOptions(),
+        skinAwareMode: ShotMatchSkinAwareMode = .auto
+    ) async throws -> ShotMatchResult {
+        try Task.checkCancellation()
+
+        // Strip the target's own Shot Match layer ahead of `prepareReference` on same-clip `.graded` matches
+        // so we never extract the unstripped reference before discarding it.
+        let effectiveReference: ShotMatchInput
+        if reference.url.standardizedFileURL == target.url.standardizedFileURL && referenceMode == .graded {
+            var strippedGrade = reference.grade
+            if let targetShotID = target.shotSectionID {
+                strippedGrade.shotGrades.setShotMatch(nil, for: targetShotID)
+            } else {
+                strippedGrade.shotMatch = nil
+            }
+            effectiveReference = ShotMatchInput(
+                url: reference.url,
+                grade: strippedGrade,
+                frameTime: reference.frameTime,
+                shotSectionID: reference.shotSectionID
+            )
+        } else {
+            effectiveReference = reference
+        }
+
+        let preparedReference = try await prepareReference(
+            effectiveReference,
+            referenceMode: referenceMode,
+            useCache: true
+        )
+        return try await match(
+            target: target,
+            preparedReference: preparedReference,
+            options: options,
+            skinAwareMode: skinAwareMode,
+            useCache: true
         )
     }
 
@@ -254,6 +368,7 @@ public actor ShotMatcher {
 
         let parameters: ShotMatchParameters
         let resolvedOptions: ShotMatchOptions
+        let targetFacesDetected: Int
         if targetGrade.rendersScene {
             let scenePair = engine.renderForShotMatchTargetSceneLight(
                 targetImage,
@@ -302,13 +417,14 @@ public actor ShotMatcher {
                 from: [renderedPostScene],
                 allowVision: allowVision && sceneStats.facesDetected > 0
             )
+            targetFacesDetected = max(sceneStats.facesDetected, postSceneStats.facesDetected)
             parameters = Self.solveStage2CurveAndMKL(
                 exposureEV: stage1.exposureEV,
                 warmth: stage1.warmth,
                 tint: stage1.tint,
                 targetPostSamples: postSceneStats.samples,
                 referenceSamples: refStats.samples,
-                targetFacesDetected: max(sceneStats.facesDetected, postSceneStats.facesDetected),
+                targetFacesDetected: targetFacesDetected,
                 referenceFacesDetected: refStats.facesDetected,
                 options: resolvedOptions
             )
@@ -320,6 +436,7 @@ public actor ShotMatcher {
             )
             try Task.checkCancellation()
             let tgtStats = try extractProxyStats(from: [renderedTarget], allowVision: allowVision)
+            targetFacesDetected = tgtStats.facesDetected
             var opts = options
             opts.skinAware = Self.resolveSkinAware(
                 requested: options,
@@ -339,6 +456,7 @@ public actor ShotMatcher {
 
         var resolvedReference = reference
         resolvedReference.facesDetected = refStats.facesDetected
+        resolvedReference.targetFacesDetected = targetFacesDetected
         if resolvedReference.shotSectionID == nil {
             resolvedReference.shotSectionID = referencePictureOwner
         }
@@ -402,8 +520,10 @@ public actor ShotMatcher {
     private func extractStats(
         for input: ShotMatchInput,
         role: ShotMatchSampleRole,
-        referenceMode: ShotMatchReference.Mode?
+        referenceMode: ShotMatchReference.Mode?,
+        useCache: Bool = true
     ) async throws -> ExtractedStats {
+        let activeCache = useCache ? cache : nil
         guard input.url.isFileURL else {
             throw LuttyError.message("Shot Match source URL must be a local file URL.")
         }
@@ -492,9 +612,9 @@ public actor ShotMatcher {
         }
 
         var snapshot: AnalysisCache.Snapshot?
-        if let cache, let key = cacheKey, !needsGPUPostScene {
+        if let activeCache, let key = cacheKey, !needsGPUPostScene {
             try Task.checkCancellation()
-            snapshot = try? cache.get([key])
+            snapshot = try? activeCache.get([key])
             if let data = snapshot?.hits[key],
                SourceFingerprint(standardized) == sourceFingerprint,
                let cached = try? JSONDecoder().decode(ShotMatchFrameStats.self, from: data),
@@ -609,10 +729,10 @@ public actor ShotMatcher {
             visionGuides: useSceneLightSampling ? visionGuides : nil,
             allowVision: true
         )
-        if let cache, let key = cacheKey, !needsGPUPostScene,
+        if let activeCache, let key = cacheKey, !needsGPUPostScene,
            SourceFingerprint(standardized) == sourceFingerprint,
            let encoded = try? JSONEncoder().encode(stats) {
-            try? cache.put(encoded, for: key, generation: snapshot?.generation)
+            try? activeCache.put(encoded, for: key, generation: snapshot?.generation)
         }
         return ExtractedStats(
             stats: stats,
@@ -785,9 +905,11 @@ public actor ShotMatcher {
         guard !images.isEmpty else {
             return ShotMatchFrameStats(frameCount: 0, facesDetected: 0, usedVisionFaces: false, samples: [])
         }
-        let perFrameBudget = max(1, Self.maxStoredSamples / images.count)
+        let perFrameBudget = images.count > 1
+            ? max(Self.minVideoPerFrameSamples, Self.maxStoredSamples / images.count)
+            : Self.maxStoredSamples
         var pooled: [ShotMatchSample] = []
-        pooled.reserveCapacity(min(Self.maxStoredSamples, perFrameBudget * images.count))
+        pooled.reserveCapacity(perFrameBudget * images.count)
         var maxFaces = 0
         var usedVision = false
 
@@ -861,23 +983,16 @@ public actor ShotMatcher {
             maxFaces = max(maxFaces, skinMask.facesDetected)
             usedVision = usedVision || skinMask.usedVisionFaces
 
-            // Deterministically stride-subsample valid pixels to fit the frame budget.
-            var validIndices: [Int] = []
-            validIndices.reserveCapacity(pixelCount)
-            for i in 0..<pixelCount where validMask[i] { validIndices.append(i) }
-            guard !validIndices.isEmpty else { continue }
-
-            if validIndices.count <= perFrameBudget {
-                for idx in validIndices {
-                    pooled.append(ShotMatchSample(rgb: linearPixels[idx], skinWeight: skinMask.weights[idx]))
-                }
-            } else {
-                let step = Double(validIndices.count) / Double(perFrameBudget)
-                for k in 0..<perFrameBudget {
-                    let pos = min(validIndices.count - 1, Int((Double(k) + 0.5) * step))
-                    let idx = validIndices[pos]
-                    pooled.append(ShotMatchSample(rgb: linearPixels[idx], skinWeight: skinMask.weights[idx]))
-                }
+            // Deterministically 2D stratified-grid subsample valid pixels to fit the frame budget,
+            // eliminating 1D linear stride column aliasing on 256x256 and video frames.
+            let sampledIndices = Self.stratifiedSampleIndices(
+                width: width,
+                height: height,
+                validMask: validMask,
+                budget: perFrameBudget
+            )
+            for idx in sampledIndices {
+                pooled.append(ShotMatchSample(rgb: linearPixels[idx], skinWeight: skinMask.weights[idx]))
             }
         }
 
@@ -887,6 +1002,77 @@ public actor ShotMatcher {
             usedVisionFaces: usedVision,
             samples: pooled
         )
+    }
+
+    /// Deterministic 2D stratified grid sampler over `(width, height)` with Kronecker/R2 intra-cell jitter.
+    static func stratifiedSampleIndices(
+        width: Int,
+        height: Int,
+        validMask: [Bool],
+        budget: Int
+    ) -> [Int] {
+        let pixelCount = width * height
+        guard width > 0, height > 0, validMask.count == pixelCount, budget > 0 else { return [] }
+        var validCount = 0
+        for isValid in validMask where isValid { validCount += 1 }
+        guard validCount > 0 else { return [] }
+
+        if validCount <= budget {
+            var all: [Int] = []
+            all.reserveCapacity(validCount)
+            for i in 0..<pixelCount where validMask[i] { all.append(i) }
+            return all
+        }
+
+        let aspect = Double(width) / Double(height)
+        var cols = max(1, min(width, Int((Double(budget) * aspect).squareRoot().rounded())))
+        var rows = max(1, min(height, Int((Double(budget) / Double(cols)).rounded())))
+        while cols * rows < budget && (cols < width || rows < height) {
+            if cols < width && (rows >= height || Double(cols) / Double(rows) <= aspect) {
+                cols += 1
+            } else if rows < height {
+                rows += 1
+            } else {
+                break
+            }
+        }
+
+        var indices: [Int] = []
+        indices.reserveCapacity(cols * rows)
+        for cy in 0..<rows {
+            let y0 = (cy * height) / rows
+            let y1 = max(y0 + 1, ((cy + 1) * height) / rows)
+            let cellH = y1 - y0
+            for cx in 0..<cols {
+                let x0 = (cx * width) / cols
+                let x1 = max(x0 + 1, ((cx + 1) * width) / cols)
+                let cellW = x1 - x0
+                let u = (Double(cy) * 0.7548776662466927 + Double(cx) * 0.5698402909980532 + 0.5)
+                    .truncatingRemainder(dividingBy: 1.0)
+                let v = (Double(cx) * 0.7548776662466927 + Double(cy) * 0.3819660112501051 + 0.5)
+                    .truncatingRemainder(dividingBy: 1.0)
+                let px = min(x1 - 1, x0 + Int(u * Double(cellW)))
+                let py = min(y1 - 1, y0 + Int(v * Double(cellH)))
+                let candidate = py * width + px
+                if validMask[candidate] {
+                    indices.append(candidate)
+                } else {
+                    var found: Int?
+                    outer: for yy in y0..<y1 {
+                        let rowStart = yy * width
+                        for xx in x0..<x1 {
+                            let idx = rowStart + xx
+                            if validMask[idx] {
+                                found = idx
+                                break outer
+                            }
+                        }
+                    }
+                    if let found { indices.append(found) }
+                }
+            }
+        }
+        return indices
     }
 
     // MARK: - Pure-Math Core Solver (internal, testable without images)
@@ -919,18 +1105,15 @@ public actor ShotMatcher {
             postEVTarget.append(ShotMatchSample(rgb: s.rgb * evGain, skinWeight: s.skinWeight))
         }
 
-        // Step B: White balance (neutral-weighted + Vision-face-anchored Bradford LMS projected onto Lutty warmth/tint).
-        // Only anchor WB on skin when Vision actually detected faces in both frames (never on hue-prior orange objects).
-        let tgtChromaSummary = chromaticitySummary(postEVTarget)
-        let refChromaSummary = chromaticitySummary(referenceSamples)
-        let tgtHasVisionSkin = targetFacesDetected > 0 && tgtChromaSummary.skinFraction >= 0.005
-        let refHasVisionSkin = referenceFacesDetected > 0 && refChromaSummary.skinFraction >= 0.005
-        let bothHaveVisionSkin = options.skinAware && tgtHasVisionSkin && refHasVisionSkin
+        // Step B: White balance from neutral/achromatic and global scene illuminant cues
+        // (post-WB `skinProtection` preserves skin hues along the natural melanin vector without
+        // letting cross-subject skin complexion ratios cast neutral backgrounds).
+        let tgtChromaSummary = chromaticitySummary(postEVTarget, excludeVisionSkin: targetFacesDetected > 0)
+        let refChromaSummary = chromaticitySummary(referenceSamples, excludeVisionSkin: referenceFacesDetected > 0)
 
         let (warmth, tint) = solveStepBWhiteBalance(
             target: tgtChromaSummary,
-            reference: refChromaSummary,
-            anchorOnSkin: bothHaveVisionSkin
+            reference: refChromaSummary
         )
         let wbGains = ShotMatchParameters.whiteBalanceGains(warmth: warmth, tint: tint)
 
@@ -953,9 +1136,10 @@ public actor ShotMatcher {
         )
     }
 
-    /// Stage 1 of the `rendersScene` split: measures pre-curve scene light (after gamut compression, Auto, and
-    /// Auto veiling black, ahead of `sceneLookGain`/bloom/Picture controls) and solves scene-referred EV & WB
-    /// by inverting the neutral scene rendering curve onto the reference's display luminance.
+    /// Stage 1 of the `rendersScene` split: measures pre-curve scene light aligned with any pre-existing
+    /// `grade.picture` (`exposure`/`warmth`/`tint`/`contrast`/`highlights`/`shadows`), `autoBias`,
+    /// `shotGrades.pictureDelta`, and `sceneLookGain`, and solves scene-referred EV & WB by inverting the
+    /// matching `SceneDevelopment` curve onto the reference's display luminance.
     static func solveSceneStage1EVAndWB(
         targetSceneSamples: [ShotMatchSample],
         referenceSamples: [ShotMatchSample],
@@ -969,106 +1153,126 @@ public actor ShotMatcher {
             return (0, 0, 0)
         }
         let effective = gradeForSceneDevelopment(targetGrade, pictureOwner: targetPictureOwner)
-        let black = effective.auto?.sceneTerms?.black ?? 0
+        let baseDev = SceneDevelopment(grade: effective.grade, auto: effective.auto, shotMatch: nil, rendersDisplay: true)
+        let black = baseDev.black
+        let existingSceneGains = baseDev.pictureGains
 
-        // Remove Auto veiling black so Stage 1 samples sit at the exact insertion point of `matchSceneGains`.
+        // Apply Auto veiling black and pre-existing scene gains (Picture exposure/warmth/tint, autoBias,
+        // shotGrades.pictureDelta, and sceneLookGain) so Stage 1 samples sit at the exact insertion point
+        // of `matchGains` inside `developScene` (which multiplies `matchGains * existingSceneGains`).
         var preMatchScene: [ShotMatchSample] = []
         preMatchScene.reserveCapacity(targetSceneSamples.count)
-        if black > 0 {
-            for s in targetSceneSamples {
-                let shadow = simd_max(.zero, SIMD3<Float>(repeating: 1) - s.rgb / 0.18)
-                let cleaned = simd_max(.zero, s.rgb - black * shadow * shadow)
-                preMatchScene.append(ShotMatchSample(rgb: cleaned, skinWeight: s.skinWeight))
+        for s in targetSceneSamples {
+            var rgb = s.rgb
+            if black > 0 {
+                let shadow = simd_max(.zero, SIMD3<Float>(repeating: 1) - rgb / 0.18)
+                rgb = simd_max(.zero, rgb - black * shadow * shadow)
             }
-        } else {
-            preMatchScene = targetSceneSamples
+            rgb *= existingSceneGains
+            preMatchScene.append(ShotMatchSample(rgb: rgb, skinWeight: s.skinWeight))
         }
 
-        // Invert the neutral scene rendering curve (no Picture/look overrides so Picture controls remain downstream)
-        // per reference sample, using matching [inverse(0.005), inverse(0.92)] scene bounds so self-match has zero
-        // Jensen bias or highlight-cutoff mismatch.
-        var baseCurveGrade = Grade()
-        baseCurveGrade.input = targetGrade.input
-        baseCurveGrade.rendering = targetGrade.rendering
-        baseCurveGrade.autoMode = .off
-        let baseDev = SceneDevelopment(grade: baseCurveGrade, auto: nil, shotMatch: nil, rendersDisplay: true)
-
-        let lutCount = 256
-        let lutMax: Float = 0.95
-        var invLUT = [Double](repeating: 0, count: lutCount + 1)
-        for i in 0...lutCount {
-            let yDisp = lutMax * Float(i) / Float(lutCount)
-            invLUT[i] = Double(baseDev.inverseSceneLuminance(for: yDisp))
-        }
-        func inverseScene(_ yDisp: Double) -> Double {
-            let clamped = min(Double(lutMax), max(0.0, yDisp))
-            let pos = (clamped / Double(lutMax)) * Double(lutCount)
-            let idx = min(lutCount - 1, max(0, Int(floor(pos))))
-            let frac = pos - Double(idx)
-            return invLUT[idx] + (invLUT[idx + 1] - invLUT[idx]) * frac
-        }
-
-        let minSceneLuma = max(1e-4, inverseScene(0.005))
-        let maxSceneLuma = max(minSceneLuma * 2.0, inverseScene(0.92))
-        let logYTgtScene = trimmedLog2Luminance(preMatchScene, minLuminance: minSceneLuma, maxLuminance: maxSceneLuma)
-
-        var refSceneLogs: [Double] = []
-        refSceneLogs.reserveCapacity(referenceSamples.count)
-        for s in referenceSamples {
-            let y = 0.2126 * Double(s.rgb.x) + 0.7152 * Double(s.rgb.y) + 0.0722 * Double(s.rgb.z)
-            if y >= 0.005 && y <= 0.92 {
-                let yScene = inverseScene(y)
-                if yScene > 1e-6 && yScene.isFinite {
-                    refSceneLogs.append(log2(yScene))
-                }
+        func solveExposureEV(using dev: SceneDevelopment) -> Double {
+            let lutCount = 256
+            let lutMax: Float = 0.95
+            var invLUT = [Double](repeating: 0, count: lutCount + 1)
+            for i in 0...lutCount {
+                let yDisp = lutMax * Float(i) / Float(lutCount)
+                invLUT[i] = Double(dev.inverseSceneLuminance(for: yDisp))
             }
-        }
-        if refSceneLogs.count < 16 {
-            refSceneLogs.removeAll(keepingCapacity: true)
+            func inverseScene(_ yDisp: Double) -> Double {
+                let clamped = min(Double(lutMax), max(0.0, yDisp))
+                let pos = (clamped / Double(lutMax)) * Double(lutCount)
+                let idx = min(lutCount - 1, max(0, Int(floor(pos))))
+                let frac = pos - Double(idx)
+                return invLUT[idx] + (invLUT[idx + 1] - invLUT[idx]) * frac
+            }
+
+            let minSceneLuma = max(1e-4, inverseScene(0.005))
+            let maxSceneLuma = max(minSceneLuma * 2.0, inverseScene(0.92))
+            let logYTgtScene = trimmedLog2Luminance(preMatchScene, minLuminance: minSceneLuma, maxLuminance: maxSceneLuma)
+
+            var refSceneLogs: [Double] = []
+            refSceneLogs.reserveCapacity(referenceSamples.count)
             for s in referenceSamples {
                 let y = 0.2126 * Double(s.rgb.x) + 0.7152 * Double(s.rgb.y) + 0.0722 * Double(s.rgb.z)
-                if y > 1e-4 && y.isFinite {
-                    let yScene = inverseScene(min(Double(lutMax), y))
+                if y >= 0.005 && y <= 0.92 {
+                    let yScene = inverseScene(y)
                     if yScene > 1e-6 && yScene.isFinite {
                         refSceneLogs.append(log2(yScene))
                     }
                 }
             }
-        }
-        let logYRefScene: Double
-        if refSceneLogs.isEmpty {
-            logYRefScene = 0
-        } else {
-            refSceneLogs.sort()
-            let lo = Int((Double(refSceneLogs.count - 1) * 0.05).rounded(.down))
-            let hi = max(lo, Int((Double(refSceneLogs.count - 1) * 0.95).rounded(.up)))
-            var sum = 0.0
-            for i in lo...hi { sum += refSceneLogs[i] }
-            logYRefScene = sum / Double(hi - lo + 1)
+            if refSceneLogs.count < 16 {
+                refSceneLogs.removeAll(keepingCapacity: true)
+                for s in referenceSamples {
+                    let y = 0.2126 * Double(s.rgb.x) + 0.7152 * Double(s.rgb.y) + 0.0722 * Double(s.rgb.z)
+                    if y > 1e-4 && y.isFinite {
+                        let yScene = inverseScene(min(Double(lutMax), y))
+                        if yScene > 1e-6 && yScene.isFinite {
+                            refSceneLogs.append(log2(yScene))
+                        }
+                    }
+                }
+            }
+            let logYRefScene: Double
+            if refSceneLogs.isEmpty {
+                logYRefScene = 0
+            } else {
+                refSceneLogs.sort()
+                let lo = Int((Double(refSceneLogs.count - 1) * 0.05).rounded(.down))
+                let hi = max(lo, Int((Double(refSceneLogs.count - 1) * 0.95).rounded(.up)))
+                var sum = 0.0
+                for i in lo...hi { sum += refSceneLogs[i] }
+                logYRefScene = sum / Double(hi - lo + 1)
+            }
+
+            let rawEV = (logYRefScene.isFinite && logYTgtScene.isFinite) ? (logYRefScene - logYTgtScene) : 0
+            return min(ShotMatchParameters.exposureRange.upperBound,
+                       max(ShotMatchParameters.exposureRange.lowerBound, rawEV))
         }
 
-        let rawEV = (logYRefScene.isFinite && logYTgtScene.isFinite) ? (logYRefScene - logYTgtScene) : 0
-        let exposureEV = min(ShotMatchParameters.exposureRange.upperBound,
-                             max(ShotMatchParameters.exposureRange.lowerBound, rawEV))
-        let evGain = Float(exp2(exposureEV))
-
-        var postEVScene: [ShotMatchSample] = []
-        postEVScene.reserveCapacity(preMatchScene.count)
-        for s in preMatchScene {
-            postEVScene.append(ShotMatchSample(rgb: s.rgb * evGain, skinWeight: s.skinWeight))
+        // Invert `baseDev` (which already includes effective `grade.picture` contrast/highlights/shadows,
+        // `autoBias`, `shotGrades.pictureDelta`, and `sceneLookGain`), then refine once if the solved EV
+        // shifts `SceneDevelopment.shape.white` (via `lowestGain < 1`).
+        var exposureEV = solveExposureEV(using: baseDev)
+        let provisionalLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: exposureEV),
+            options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
+        )
+        let refinedDev = SceneDevelopment(
+            grade: effective.grade,
+            auto: effective.auto,
+            shotMatch: provisionalLayer,
+            rendersDisplay: true
+        )
+        if abs(refinedDev.shape.white - baseDev.shape.white) > 1e-3 {
+            exposureEV = solveExposureEV(using: refinedDev)
         }
-
-        let sceneWhite = Double(targetGrade.sceneWhite)
-        let tgtChromaSummary = chromaticitySummary(postEVScene, maxLuminance: sceneWhite * 0.95, maxChannel: sceneWhite * 1.05)
-        let refChromaSummary = chromaticitySummary(referenceSamples)
-        let tgtHasVisionSkin = targetFacesDetected > 0 && tgtChromaSummary.skinFraction >= 0.005
-        let refHasVisionSkin = referenceFacesDetected > 0 && refChromaSummary.skinFraction >= 0.005
-        let bothHaveVisionSkin = options.skinAware && tgtHasVisionSkin && refHasVisionSkin
+        // Render post-EV target scene samples through `activeDev` into the same display-linear Rec.709
+        // domain as `referenceSamples` so Stage 1 WB accounts for `SceneRendering` shoulder compression,
+        // `grade.picture` contrast/highlights/shadows/warmth/tint, and `sceneLookGain` without mismatch.
+        let activeDev = SceneDevelopment(
+            grade: effective.grade,
+            auto: effective.auto,
+            shotMatch: ShotMatchLayer(
+                parameters: ShotMatchParameters(exposureEV: exposureEV),
+                options: ShotMatchOptions(strength: 1, toneStrength: 1, colorStrength: 1, skinAware: false)
+            ),
+            rendersDisplay: true
+        )
+        var postEVDisplay: [ShotMatchSample] = []
+        postEVDisplay.reserveCapacity(targetSceneSamples.count)
+        for s in targetSceneSamples {
+            let encoded = activeDev.renderDisplayFromGamutSceneLight(s.rgb)
+            postEVDisplay.append(ShotMatchSample(rgb: ColourReference.linear(encoded), skinWeight: s.skinWeight))
+        }
+        let tgtChromaSummary = chromaticitySummary(postEVDisplay, excludeVisionSkin: targetFacesDetected > 0)
+        let refChromaSummary = chromaticitySummary(referenceSamples, excludeVisionSkin: referenceFacesDetected > 0)
 
         let (warmth, tint) = solveStepBWhiteBalance(
             target: tgtChromaSummary,
-            reference: refChromaSummary,
-            anchorOnSkin: bothHaveVisionSkin
+            reference: refChromaSummary
         )
         return (exposureEV, warmth, tint)
     }
@@ -1115,9 +1319,10 @@ public actor ShotMatcher {
             refSkinSum += w
         }
 
-        // Step C: 7-knot monotonic PCHIP tone curve on diffuse Oklab L quantiles.
-        let tgtLQuantiles = diffuseLightnessQuantiles(tgtOklab)
-        let refLQuantiles = diffuseLightnessQuantiles(refOklab)
+        // Step C: 7-knot monotonic PCHIP tone curve on diffuse Oklab L quantiles
+        // (excluding crushed blacks, clipped channels, and HDR speculars).
+        let tgtLQuantiles = diffuseLightnessQuantiles(tgtOklab, samples: targetPostSamples)
+        let refLQuantiles = diffuseLightnessQuantiles(refOklab, samples: referenceSamples)
         let toneCurveL = ShotMatchPCHIP.fitUniformToneCurve(
             targetQuantiles: tgtLQuantiles,
             referenceQuantiles: refLQuantiles,
@@ -1160,12 +1365,11 @@ public actor ShotMatcher {
             refWeights = [Double](repeating: 1.0, count: refOklab.count)
         }
 
-        let (meanSrc, covSrc) = weightedChromaMoments(tgtOklab, weights: tgtWeights)
-        let (meanRef, covRef) = weightedChromaMoments(refOklab, weights: refWeights)
+        let (meanSrc, covSrc) = weightedChromaMoments(tgtOklab, weights: tgtWeights, samples: targetPostSamples)
+        let (meanRef, covRef) = weightedChromaMoments(refOklab, weights: refWeights, samples: referenceSamples)
         let mkl = ShotMatchMKL.solve(
             sourceCovariance: covSrc,
             referenceCovariance: covRef,
-            regularization: ShotMatchParameters.mklRegularization,
             eigenvalueRange: ShotMatchParameters.mklEigenvalueRange
         )
 
@@ -1248,7 +1452,8 @@ public actor ShotMatcher {
     private static func chromaticitySummary(
         _ samples: [ShotMatchSample],
         maxLuminance: Double = 0.95,
-        maxChannel: Double = 1.25
+        maxChannel: Double = 1.25,
+        excludeVisionSkin: Bool = false
     ) -> ChromaticitySummary {
         var neutralSum = SIMD3<Double>.zero
         var neutralWeight = 0.0
@@ -1265,17 +1470,21 @@ public actor ShotMatcher {
             validCount += 1
             let lab = ShotMatchOklab.linearToOklab(rgb)
             let chroma = hypot(lab.y, lab.z)
-            let wNeutral = 1.0 - smoothstep(0.025, 0.065, chroma)
+            let relativeChroma = chroma / max(lab.x, 0.05)
+            let wSkin = Double(s.skinWeight)
+            var wNeutral = 1.0 - smoothstep(0.030, 0.080, relativeChroma)
+            if excludeVisionSkin {
+                wNeutral *= max(0.0, 1.0 - wSkin)
+            }
             if wNeutral > 0 {
                 neutralSum += rgb * wNeutral
                 neutralWeight += wNeutral
             }
-            let wSkin = Double(s.skinWeight)
             if wSkin > 0 {
                 skinSum += rgb * wSkin
                 skinWeight += wSkin
             }
-            let wFallback = 1.0 / (1.0 + 10.0 * chroma)
+            let wFallback = 1.0 / (1.0 + 10.0 * relativeChroma)
             fallbackSum += rgb * wFallback
             fallbackWeight += wFallback
         }
@@ -1293,27 +1502,9 @@ public actor ShotMatcher {
 
     private static func solveStepBWhiteBalance(
         target: ChromaticitySummary,
-        reference: ChromaticitySummary,
-        anchorOnSkin: Bool
+        reference: ChromaticitySummary
     ) -> (warmth: Double, tint: Double) {
         let hasNeutral = target.neutralFraction >= 0.01 && reference.neutralFraction >= 0.01
-        if anchorOnSkin {
-            let skinWB = ShotMatchOklab.solveWhiteBalance(
-                sourceRGB: target.skinMeanRGB,
-                referenceRGB: reference.skinMeanRGB
-            )
-            if hasNeutral {
-                let neutralWB = ShotMatchOklab.solveWhiteBalance(
-                    sourceRGB: target.neutralMeanRGB,
-                    referenceRGB: reference.neutralMeanRGB
-                )
-                return (
-                    warmth: 0.70 * skinWB.warmth + 0.30 * neutralWB.warmth,
-                    tint: 0.70 * skinWB.tint + 0.30 * neutralWB.tint
-                )
-            }
-            return skinWB
-        }
         if hasNeutral {
             return ShotMatchOklab.solveWhiteBalance(
                 sourceRGB: target.neutralMeanRGB,
@@ -1329,11 +1520,31 @@ public actor ShotMatcher {
         return (0, 0)
     }
 
-    private static func diffuseLightnessQuantiles(_ labs: [SIMD3<Double>]) -> [Double] {
+    /// Excludes crushed blacks (`Y <= 0.005`), clipped channels (`max(R, G, B) >= 0.995`), and HDR speculars (`L > 1.0`).
+    static func isValidStatsPixel(rgb: SIMD3<Float>, lab: SIMD3<Double>) -> Bool {
+        guard rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite,
+              lab.x.isFinite, lab.y.isFinite, lab.z.isFinite else {
+            return false
+        }
+        let y = 0.2126 * Double(rgb.x) + 0.7152 * Double(rgb.y) + 0.0722 * Double(rgb.z)
+        let maxChannel = Double(rgb.max())
+        return y > 0.005 && maxChannel < 0.995 && lab.x >= 0.0 && lab.x <= 1.0
+    }
+
+    static func diffuseLightnessQuantiles(
+        _ labs: [SIMD3<Double>],
+        samples: [ShotMatchSample]? = nil
+    ) -> [Double] {
         var diffuse: [Double] = []
         diffuse.reserveCapacity(labs.count)
-        for lab in labs where lab.x.isFinite && lab.x >= 0 && lab.x <= 1.0 {
-            diffuse.append(lab.x)
+        if let samples, samples.count == labs.count {
+            for i in labs.indices where isValidStatsPixel(rgb: samples[i].rgb, lab: labs[i]) {
+                diffuse.append(labs[i].x)
+            }
+        } else {
+            for lab in labs where lab.x.isFinite && lab.x > 0 && lab.x <= 1.0 {
+                diffuse.append(lab.x)
+            }
         }
         if diffuse.count < 16 {
             diffuse = labs.compactMap { lab in
@@ -1370,12 +1581,42 @@ public actor ShotMatcher {
 
     static func weightedChromaMoments(
         _ labs: [SIMD3<Double>],
-        weights: [Double]
+        weights: [Double],
+        samples: [ShotMatchSample]? = nil
     ) -> (mean: SIMD2<Double>, covariance: ShotMatchMatrix2x2) {
+        let count = min(labs.count, weights.count)
+        var activeIndices: [Int] = []
+        activeIndices.reserveCapacity(count)
+        if let samples, samples.count >= count {
+            for i in 0..<count {
+                if weights[i] > 0 && isValidStatsPixel(rgb: samples[i].rgb, lab: labs[i]) {
+                    activeIndices.append(i)
+                }
+            }
+        } else {
+            for i in 0..<count {
+                let lab = labs[i]
+                if weights[i] > 0 && lab.x.isFinite && lab.x >= 0 && lab.x <= 1.0 && lab.y.isFinite && lab.z.isFinite {
+                    activeIndices.append(i)
+                }
+            }
+        }
+        if activeIndices.count < 16 {
+            activeIndices.removeAll(keepingCapacity: true)
+            for i in 0..<count {
+                let lab = labs[i]
+                if weights[i] > 0 && lab.x.isFinite && lab.y.isFinite && lab.z.isFinite {
+                    activeIndices.append(i)
+                }
+            }
+        }
+
         var sumA = 0.0
         var sumB = 0.0
         var totalW = 0.0
-        for (lab, w) in zip(labs, weights) where w > 0 && lab.y.isFinite && lab.z.isFinite {
+        for i in activeIndices {
+            let lab = labs[i]
+            let w = weights[i]
             sumA += lab.y * w
             sumB += lab.z * w
             totalW += w
@@ -1388,7 +1629,9 @@ public actor ShotMatcher {
         var c00 = 0.0
         var c01 = 0.0
         var c11 = 0.0
-        for (lab, w) in zip(labs, weights) where w > 0 && lab.y.isFinite && lab.z.isFinite {
+        for i in activeIndices {
+            let lab = labs[i]
+            let w = weights[i]
             let da = lab.y - muA
             let db = lab.z - muB
             c00 += w * da * da

@@ -1,3 +1,4 @@
+import CoreGraphics
 import CoreImage
 import LuttyCore
 import SwiftUI
@@ -8,14 +9,14 @@ import SwiftUI
 
 /// What the Renderer composites for the reference comparison. Equality uses the image's identity, so a new preview
 /// (or a released one) re-renders while an unchanged one does not.
-struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
+struct ViewerReferenceCompare: Equatable, Sendable {
     enum Layout: Equatable, Sendable {
         case sideBySide
         /// The reference fills the viewer left of this normalized `0...1` width; the live picture the rest.
         case wipe(Double)
     }
 
-    let image: CIImage
+    let image: CGImage
     let layout: Layout
     let referenceIsHDR: Bool
 
@@ -50,6 +51,7 @@ struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
     ) -> CIImage {
         let bounds = frame.bounds
         let divider = CIColor(red: 0.85, green: 0.86, blue: 0.88)
+        let referenceCI = CIImage(cgImage: compare.image, options: [CIImageOption.colorSpace: GradeEngine.rec709])
         func convert(_ image: CIImage, isHDR: Bool) -> CIImage {
             liveIsHDR != nil ? HDRTransform.extendedLinear(image, sourceIsHDR: isHDR) : image
         }
@@ -66,7 +68,7 @@ struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
             let live = convert(liveFrame.image(using: engine), isHDR: liveIsHDR ?? false)
                 .transformed(by: CGAffineTransform(translationX: half, y: 0))
             let reference = convert(
-                engine.viewport(compare.image, size: CGSize(width: half, height: bounds.height),
+                engine.viewport(referenceCI, size: CGSize(width: half, height: bounds.height),
                                 zoom: frame.zoom, pan: frame.pan, anchor: .center),
                 isHDR: compare.referenceIsHDR
             )
@@ -79,7 +81,7 @@ struct ViewerReferenceCompare: Equatable, @unchecked Sendable {
             let live = convert(frame.image(using: engine), isHDR: liveIsHDR ?? false)
             let x = (bounds.width * min(1, max(0, position))).rounded()
             let reference = convert(
-                engine.viewport(compare.image, size: bounds.size, zoom: frame.zoom, pan: frame.pan,
+                engine.viewport(referenceCI, size: bounds.size, zoom: frame.zoom, pan: frame.pan,
                                 anchor: frame.pictureAnchor)
                     .cropped(to: CGRect(x: 0, y: 0, width: x, height: bounds.height)),
                 isHDR: compare.referenceIsHDR

@@ -19,17 +19,19 @@ struct ShotMatchTests {
     }
 
     @Test func mklMapsCovarianceWithinUnclampedRange() {
-        let eps = 0.002
         let src = ShotMatchMatrix2x2(symmetric: 0.0030, b: 0.0008, c: 0.0020)
         let ref = ShotMatchMatrix2x2(symmetric: 0.0065, b: -0.0015, c: 0.0052)
+        let rel = ShotMatchParameters.mklRelativeRegularization
+        let floorEps = ShotMatchParameters.mklRegularizationFloor
+        let epsU = rel * (src.m00 + src.m11) + floorEps
+        let epsV = rel * (ref.m00 + ref.m11) + floorEps
         let t = ShotMatchMKL.solve(
             sourceCovariance: src,
             referenceCovariance: ref,
-            regularization: eps,
-            eigenvalueRange: 0.45...2.2
+            eigenvalueRange: 0.0...2.2
         )
-        let a = ShotMatchMatrix2x2(symmetric: src.m00 + eps, b: src.m01, c: src.m11 + eps)
-        let b = ShotMatchMatrix2x2(symmetric: ref.m00 + eps, b: ref.m01, c: ref.m11 + eps)
+        let a = ShotMatchMatrix2x2(symmetric: src.m00 + epsU, b: src.m01, c: src.m11 + epsU)
+        let b = ShotMatchMatrix2x2(symmetric: ref.m00 + epsV, b: ref.m01, c: ref.m11 + epsV)
         let mapped = t * a * t
         #expect(abs(mapped.m00 - b.m00) < 1e-9)
         #expect(abs(mapped.m01 - b.m01) < 1e-9)
@@ -43,24 +45,66 @@ struct ShotMatchTests {
         let boosted = ShotMatchMKL.solve(
             sourceCovariance: tinySrc,
             referenceCovariance: hugeRef,
-            regularization: 0.002,
-            eigenvalueRange: 0.45...2.2
+            eigenvalueRange: 0.0...2.2
         )
         let (hi1, hi2, _, _) = boosted.symmetricEigen()
         #expect(hi1 <= 2.2 + 1e-9)
-        #expect(hi2 >= 0.45 - 1e-9)
+        #expect(hi2 >= 0.0 - 1e-9)
         #expect(hi1 >= 2.19)
 
         let shrunk = ShotMatchMKL.solve(
             sourceCovariance: hugeRef,
             referenceCovariance: tinySrc,
-            regularization: 0.002,
-            eigenvalueRange: 0.45...2.2
+            eigenvalueRange: 0.0...2.2
         )
         let (lo1, lo2, _, _) = shrunk.symmetricEigen()
         #expect(lo1 <= 2.2 + 1e-9)
-        #expect(lo2 >= 0.45 - 1e-9)
-        #expect(lo2 <= 0.46)
+        #expect(lo2 >= 0.0 - 1e-9)
+        #expect(lo2 < 0.05)
+    }
+
+    @Test func mklScaleAdaptiveBoostMonochromeAndNearGreyStability() {
+        // 1. Self-match exact identity across typical Oklab scales.
+        for sigma in [0.01, 0.02, 0.03, 0.06] {
+            let v = sigma * sigma
+            let cov = ShotMatchMatrix2x2(symmetric: v, b: 0.2 * v, c: 0.8 * v)
+            let id = ShotMatchMKL.solve(sourceCovariance: cov, referenceCovariance: cov)
+            #expect(id.frobeniusNormFromIdentity < 1e-12)
+        }
+
+        // 2. 2x chroma boost (sigma = 0.02 -> 0.04 and 0.03 -> 0.06) hits within < 5% of 2.0.
+        for sigma in [0.02, 0.03] {
+            let src = ShotMatchMatrix2x2(symmetric: sigma * sigma, b: 0, c: sigma * sigma)
+            let ref = ShotMatchMatrix2x2(symmetric: (2 * sigma) * (2 * sigma), b: 0, c: (2 * sigma) * (2 * sigma))
+            let t = ShotMatchMKL.solve(sourceCovariance: src, referenceCovariance: ref)
+            let (l1, l2, _, _) = t.symmetricEigen()
+            #expect(abs(l1 - 2.0) < 0.10, "Expected ~2.0 boost for sigma=\(sigma), got \(l1)")
+            #expect(abs(l2 - 2.0) < 0.10, "Expected ~2.0 boost for sigma=\(sigma), got \(l2)")
+        }
+
+        // 3. Colour-to-monochrome transfer reaches < 5% residual saturation and survives ShotMatchParameters sanitization.
+        let colorCov = ShotMatchMatrix2x2(symmetric: 0.0008, b: 0.0001, c: 0.0008) // traceU = 0.0016
+        let monoCov = ShotMatchMatrix2x2(symmetric: 0, b: 0, c: 0)
+        let toMono = ShotMatchMKL.solve(sourceCovariance: colorCov, referenceCovariance: monoCov)
+        let (m1, m2, _, _) = toMono.symmetricEigen()
+        #expect(m1 < 0.05 && m2 >= 0.0 && m2 < 0.05, "Expected < 5% residual saturation for mono, got (\(m1), \(m2))")
+        let params = ShotMatchParameters(mklMatrix: toMono.rowMajor)
+        let sanitized = ShotMatchMatrix2x2(m00: params.mklMatrix[0], m01: params.mklMatrix[1],
+                                           m10: params.mklMatrix[2], m11: params.mklMatrix[3])
+        let (sm1, sm2, _, _) = sanitized.symmetricEigen()
+        #expect(sm1 < 0.05 && sm2 >= 0.0, "sanitizeMKLMatrix must allow monochrome floor 0.0: (\(sm1), \(sm2))")
+
+        // 4. Near-grey source stability (traceU < 1e-5): grey-to-grey is identity, grey-to-colour shrinks smoothly to I.
+        let zeroCov = ShotMatchMatrix2x2(symmetric: 0, b: 0, c: 0)
+        let nearZero = ShotMatchMatrix2x2(symmetric: 1e-6, b: 0, c: 1e-6) // traceU = 2e-6
+        #expect(ShotMatchMKL.solve(sourceCovariance: zeroCov, referenceCovariance: zeroCov) == .identity)
+        #expect(ShotMatchMKL.solve(sourceCovariance: nearZero, referenceCovariance: nearZero) == .identity)
+        let fromPureGrey = ShotMatchMKL.solve(sourceCovariance: zeroCov, referenceCovariance: colorCov)
+        #expect(fromPureGrey.frobeniusNormFromIdentity < 1e-12)
+        let fromNearGrey = ShotMatchMKL.solve(sourceCovariance: nearZero, referenceCovariance: colorCov)
+        let (ng1, ng2, _, _) = fromNearGrey.symmetricEigen()
+        // At traceU = 2e-6, alpha = 0.8 so max eigenvalue <= 0.2 * 2.2 + 0.8 * 1.0 = 1.24.
+        #expect(ng1 <= 1.25 && ng2 >= 0.8, "Expected smooth shrink toward I for near-grey source, got (\(ng1), \(ng2))")
     }
 
     // MARK: - Pure Math: PCHIP Monotonicity & HDR Extrapolation
@@ -390,13 +434,19 @@ struct ShotMatchTests {
     @Test func skinProtectionPreservesSkinHueAgainstShiftedBackground() async throws {
         let engine = GradeEngine()
 
-        // Synthetic portrait: skin-hue central patch + strongly shifted cyan (target) vs magenta (reference) background.
+        // Synthetic portrait with neutral lighting anchor: skin-hue central patch + neutral grey border +
+        // strongly shifted cyan (target) vs magenta (reference) background.
         let skinLinear = SIMD3<Float>(0.48, 0.25, 0.16)
         let cyanLinear = SIMD3<Float>(0.06, 0.50, 0.58)
         let magentaLinear = SIMD3<Float>(0.58, 0.10, 0.46)
+        let neutralLinear = SIMD3<Float>(0.35, 0.35, 0.35)
 
-        let target = makePortraitPatchImage(width: 96, height: 64, skin: skinLinear, background: cyanLinear)
-        let reference = makePortraitPatchImage(width: 96, height: 64, skin: skinLinear, background: magentaLinear)
+        let target = makePortraitPatchImage(
+            width: 96, height: 64, skin: skinLinear, background: cyanLinear, neutralStrip: neutralLinear
+        )
+        let reference = makePortraitPatchImage(
+            width: 96, height: 64, skin: skinLinear, background: magentaLinear, neutralStrip: neutralLinear
+        )
         let refSkinHue = oklabHueDegrees(skinLinear)
 
         // Build proxy samples with simulated Vision face mask weights (facesDetected = 1 in both frames).
@@ -484,6 +534,110 @@ struct ShotMatchTests {
         let skinAfterWarmUnprot = ColourReference.linear(ShotMatchKernel.applyCPU(skinEncoded, layer: layerWarmUnprot))
         #expect(simd_distance(skinAfterWarmProt, skinAfterWarmUnprot) < 1e-4,
                 "Post-WB skin protection must not fight WB/Warmth fine-tune on skin.")
+    }
+
+    @Test func skinAwareColorCastCrossComplexionNeutralityAndDarkSkinAffinity() async throws {
+        let engine = GradeEngine()
+        let width = 96
+        let height = 64
+
+        // 1. Fitzpatrick V-VI dark-skin affinity (exposure-invariant chroma / L matches StyleKernels.skinKey).
+        let darkSkinV = SIMD3<Float>(0.11, 0.055, 0.032)     // Fitzpatrick V (~L 0.40)
+        let darkSkinVI = SIMD3<Float>(0.025, 0.012, 0.007)   // Fitzpatrick VI (~L 0.25)
+        let shadedDarkVI = SIMD3<Float>(0.010, 0.005, 0.003) // Shaded Fitzpatrick VI (~L 0.18)
+        for sample in [darkSkinV, darkSkinVI, shadedDarkVI] {
+            let prior = VisionSkinMasker.skinHuePrior(linearRGB: sample)
+            #expect(prior > 0.75, "Expected high skin prior for Fitzpatrick V-VI dark skin \(sample), got \(prior)")
+        }
+        // Verify dark skin is actually protected by GPU + CPU skinProtection under an MKL hue rotation.
+        let mklShift = ShotMatchLayer(
+            parameters: ShotMatchParameters(mklMatrix: [1.0, 0.4, -0.4, 1.0], meanSrcAB: [0, 0], meanRefAB: [-0.03, 0.03]),
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.9)
+        )
+        let mklNoProt = ShotMatchLayer(
+            parameters: mklShift.parameters,
+            options: ShotMatchOptions(strength: 1.0, skinAware: false, skinProtection: 0.0)
+        )
+        let darkImg = makeSolidRec709Image(encoded: ColourReference.display(darkSkinVI), width: 8, height: 8)
+        let darkHueOrig = oklabHueDegrees(darkSkinVI)
+        let darkGPUProt = ColourReference.linear(renderRec709Pixels(engine.applyShotMatch(darkImg, layer: mklShift), engine: engine)[0])
+        let darkGPUNoProt = ColourReference.linear(renderRec709Pixels(engine.applyShotMatch(darkImg, layer: mklNoProt), engine: engine)[0])
+        let darkCPUProt = ColourReference.linear(ShotMatchKernel.applyCPU(ColourReference.display(darkSkinVI), layer: mklShift))
+        #expect(angularDifferenceDegrees(oklabHueDegrees(darkGPUProt), darkHueOrig)
+                < angularDifferenceDegrees(oklabHueDegrees(darkGPUNoProt), darkHueOrig) * 0.4,
+                "GPU smSkinAffinity must protect Fitzpatrick VI dark skin.")
+        #expect(simd_distance(darkGPUProt, darkCPUProt) < 0.005)
+
+        // 2. (a) Colour-cast portrait still gets clean scene WB correction with skin hue protected from MKL.
+        let skinRef = SIMD3<Float>(0.48, 0.25, 0.16)
+        let neutralRef = SIMD3<Float>(0.36, 0.36, 0.36)
+        let bgRef = SIMD3<Float>(0.52, 0.14, 0.42)
+        let coolCast = SIMD3<Float>(0.78, 1.0, 1.24)
+        let castTarget = makePortraitPatchImage(
+            width: width, height: height,
+            skin: skinRef * coolCast,
+            background: SIMD3<Float>(0.10, 0.46, 0.52) * coolCast,
+            neutralStrip: neutralRef * coolCast
+        )
+        let cleanRef = makePortraitPatchImage(
+            width: width, height: height, skin: skinRef, background: bgRef, neutralStrip: neutralRef
+        )
+        let castLinear = renderRec709Pixels(castTarget, engine: engine).map { ColourReference.linear($0) }
+        let cleanLinear = renderRec709Pixels(cleanRef, engine: engine).map { ColourReference.linear($0) }
+        let castSamples = zip(castLinear, VisionSkinMasker.oklabSkinPriorMask(linearPixels: castLinear))
+            .map { ShotMatchSample(rgb: $0, skinWeight: $1) }
+        let cleanSamples = zip(cleanLinear, VisionSkinMasker.oklabSkinPriorMask(linearPixels: cleanLinear))
+            .map { ShotMatchSample(rgb: $0, skinWeight: $1) }
+        let castParams = ShotMatcher.solve(
+            targetSamples: castSamples,
+            referenceSamples: cleanSamples,
+            targetFacesDetected: 1,
+            referenceFacesDetected: 1,
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.85)
+        )
+        #expect(castParams.warmth > 0.35, "Cool-cast portrait must get warm scene WB correction: \(castParams.warmth)")
+        var gCast = Grade(); gCast.autoMode = .off
+        gCast.shotMatch = ShotMatchLayer(
+            parameters: castParams,
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.85)
+        )
+        let correctedSkin = centerPatchMeanLinear(engine.render(castTarget, with: gCast), width: width, height: height, engine: engine)
+        #expect(angularDifferenceDegrees(oklabHueDegrees(correctedSkin), oklabHueDegrees(skinRef)) < 6.0,
+                "WB-corrected portrait skin hue must stay aligned with reference skin hue.")
+
+        // 3. (b) Two different-complexion portraits under identical neutral lighting must NOT cast the neutral background.
+        let fairSkin = SIMD3<Float>(0.58, 0.38, 0.28)
+        let neutralBg = SIMD3<Float>(0.36, 0.36, 0.36)
+        let darkPortrait = makePortraitPatchImage(
+            width: width, height: height, skin: darkSkinV, background: neutralBg, neutralStrip: neutralBg
+        )
+        let fairPortrait = makePortraitPatchImage(
+            width: width, height: height, skin: fairSkin, background: neutralBg, neutralStrip: neutralBg
+        )
+        let darkLin = renderRec709Pixels(darkPortrait, engine: engine).map { ColourReference.linear($0) }
+        let fairLin = renderRec709Pixels(fairPortrait, engine: engine).map { ColourReference.linear($0) }
+        let darkSamples = zip(darkLin, VisionSkinMasker.oklabSkinPriorMask(linearPixels: darkLin))
+            .map { ShotMatchSample(rgb: $0, skinWeight: $1) }
+        let fairSamples = zip(fairLin, VisionSkinMasker.oklabSkinPriorMask(linearPixels: fairLin))
+            .map { ShotMatchSample(rgb: $0, skinWeight: $1) }
+        let crossParams = ShotMatcher.solve(
+            targetSamples: darkSamples,
+            referenceSamples: fairSamples,
+            targetFacesDetected: 1,
+            referenceFacesDetected: 1,
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.65)
+        )
+        #expect(abs(crossParams.warmth) < 0.05, "Cross-complexion match must not cast WB warmth: \(crossParams.warmth)")
+        #expect(abs(crossParams.tint) < 0.05, "Cross-complexion match must not cast WB tint: \(crossParams.tint)")
+        var gCross = Grade(); gCross.autoMode = .off
+        gCross.shotMatch = ShotMatchLayer(
+            parameters: crossParams,
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.65)
+        )
+        let crossPixels = renderRec709Pixels(engine.render(darkPortrait, with: gCross), engine: engine)
+        let cornerLab = ShotMatchOklab.linearToOklab(ColourReference.linear(crossPixels[2 * width + 2]))
+        let cornerChroma = hypot(cornerLab.y, cornerLab.z)
+        #expect(cornerChroma < 0.02, "Neutral background must stay uncast across complexions: chroma=\(cornerChroma)")
     }
 
     @Test func defaultOptionsOnFaceFreeWarmImageDoNotAnchorWBOrFreezeOrange() async throws {
@@ -1213,6 +1367,372 @@ struct ShotMatchTests {
         #expect(firstTime > 0.1 && firstTime < 0.45, "Expected interior preview timestamp, got \(firstTime)")
     }
 
+    // MARK: - Expert Review Fixes (Stage 1 Pre-Existing Picture, Highlight Taper, Batch/PreparedRef, Stats/Sampling/WB/Strength)
+
+    @Test func rendersSceneStage1AlignsWithPreExistingPictureControls() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        func encodeSLog3(_ linear: Float) -> Float {
+            if linear >= 0.01125 {
+                return Float((420.0 + log10((Double(linear) + 0.01) / 0.19) * 261.5) / 1023.0)
+            }
+            return Float((Double(linear) * (171.2102946929 - 95.0) / 0.01125 + 95.0) / 1023.0)
+        }
+
+        let width = 64
+        let height = 36
+        var floats = [Float](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            let fy = Float(y) / Float(height - 1)
+            for x in 0..<width {
+                let fx = Float(x) / Float(width - 1)
+                let base = 0.05 + 0.45 * fx + 0.15 * fy
+                let r = encodeSLog3(base * 1.08)
+                let g = encodeSLog3(base)
+                let b = encodeSLog3(base * 0.92)
+                let idx = (y * width + x) * 4
+                floats[idx] = r
+                floats[idx + 1] = g
+                floats[idx + 2] = b
+                floats[idx + 3] = 1.0
+            }
+        }
+        let slogImage = makeCIImageFromRec709Floats(floats, width: width, height: height)
+
+        // Pre-existing non-zero Picture exposure, contrast, warmth, highlights, shadows on an S-Log3 target.
+        var gradedTarget = Grade()
+        gradedTarget.input = .slog3Cine
+        gradedTarget.autoMode = .off
+        gradedTarget.picture.exposure = 1.15
+        gradedTarget.picture.contrast = 0.40
+        gradedTarget.picture.warmth = 0.25
+        gradedTarget.picture.highlights = -0.35
+        gradedTarget.picture.shadows = 0.25
+        #expect(gradedTarget.rendersScene)
+
+        // 1. Self-match with pre-existing Picture controls must solve near-zero EV & WB (no Stage 1/Stage 2 double-count).
+        let selfLayer = try await matcher.match(
+            targetImage: slogImage,
+            targetGrade: gradedTarget,
+            referenceImage: slogImage,
+            referenceGrade: gradedTarget,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(abs(selfLayer.parameters.exposureEV) < 0.12,
+                "Stage 1 must account for pre-existing Picture exposure/contrast: EV=\(selfLayer.parameters.exposureEV)")
+        #expect(abs(selfLayer.parameters.warmth) < 0.10,
+                "Stage 1 must account for pre-existing Picture warmth: warmth=\(selfLayer.parameters.warmth)")
+        #expect(abs(selfLayer.parameters.tint) < 0.10)
+
+        // 2. Cross-match S-Log3 target with pre-existing -1.2 EV + 0.35 contrast to a Rec.709 reference.
+        var shiftedTarget = Grade()
+        shiftedTarget.input = .slog3Cine
+        shiftedTarget.autoMode = .off
+        shiftedTarget.picture.exposure = -1.2
+        shiftedTarget.picture.contrast = 0.35
+        var neutralRefGrade = Grade()
+        neutralRefGrade.input = .slog3Cine
+        neutralRefGrade.autoMode = .off
+        let refDisplay = engine.render(slogImage, with: neutralRefGrade)
+        var displayGrade = Grade()
+        displayGrade.input = .display
+        displayGrade.autoMode = .off
+
+        let crossLayer = try await matcher.match(
+            targetImage: slogImage,
+            targetGrade: shiftedTarget,
+            referenceImage: refDisplay,
+            referenceGrade: displayGrade,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(crossLayer.parameters.exposureEV > 0.7 && crossLayer.parameters.exposureEV < 1.7,
+                "Expected Stage 1 EV to recover pre-existing -1.2 EV, got \(crossLayer.parameters.exposureEV)")
+        var matched = shiftedTarget
+        matched.shotMatch = crossLayer
+        let beforeDe = meanOklabDeltaE(renderRec709Pixels(engine.render(slogImage, with: shiftedTarget), engine: engine),
+                                       renderRec709Pixels(refDisplay, engine: engine))
+        let afterDe = meanOklabDeltaE(renderRec709Pixels(engine.render(slogImage, with: matched), engine: engine),
+                                      renderRec709Pixels(refDisplay, engine: engine))
+        #expect(afterDe < beforeDe * 0.25 && afterDe < 0.03,
+                "Expected accurate recovery without Stage 1/2 divergence: after=\(afterDe) before=\(beforeDe)")
+    }
+
+    @Test func highlightTaperResistsNearWhiteTintingCPUAndGPU() {
+        let engine = GradeEngine()
+        let bigOffsetLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(
+                mklMatrix: [1.3, 0.15, 0.15, 1.2],
+                meanSrcAB: [0.0, 0.0],
+                meanRefAB: [0.18, -0.15]
+            ),
+            options: ShotMatchOptions(strength: 1.0, skinAware: false)
+        )
+
+        // Near-white neutral (linear 0.97 -> Oklab L ~ 0.99) and pure white (1.0 -> L = 1.0) vs mid-grey (0.18 -> L ~ 0.56).
+        let nearWhiteLin = SIMD3<Float>(0.97, 0.97, 0.97)
+        let pureWhiteLin = SIMD3<Float>(1.0, 1.0, 1.0)
+        let midGreyLin = SIMD3<Float>(0.18, 0.18, 0.18)
+        let colors = [nearWhiteLin, pureWhiteLin, midGreyLin]
+
+        var floats = [Float](repeating: 0, count: colors.count * 4)
+        for (i, lin) in colors.enumerated() {
+            let enc = ColourReference.display(lin)
+            floats[i * 4] = enc.x
+            floats[i * 4 + 1] = enc.y
+            floats[i * 4 + 2] = enc.z
+            floats[i * 4 + 3] = 1.0
+        }
+        let strip = makeCIImageFromRec709Floats(floats, width: colors.count, height: 1)
+        let gpuPixels = renderRec709Pixels(engine.applyShotMatch(strip, layer: bigOffsetLayer), engine: engine)
+
+        for (i, lin) in colors.enumerated() {
+            let cpuEnc = ShotMatchKernel.applyCPU(ColourReference.display(lin), layer: bigOffsetLayer)
+            let gpuEnc = gpuPixels[i]
+            #expect(abs(cpuEnc.x - gpuEnc.x) < 0.005)
+            #expect(abs(cpuEnc.y - gpuEnc.y) < 0.005)
+            #expect(abs(cpuEnc.z - gpuEnc.z) < 0.005)
+        }
+
+        let nearWhiteLab = ShotMatchOklab.linearToOklab(ColourReference.linear(gpuPixels[0]))
+        let pureWhiteLab = ShotMatchOklab.linearToOklab(ColourReference.linear(gpuPixels[1]))
+        let midGreyLab = ShotMatchOklab.linearToOklab(ColourReference.linear(gpuPixels[2]))
+        let nearWhiteChroma = hypot(nearWhiteLab.y, nearWhiteLab.z)
+        let pureWhiteChroma = hypot(pureWhiteLab.y, pureWhiteLab.z)
+        let midGreyChroma = hypot(midGreyLab.y, midGreyLab.z)
+        #expect(nearWhiteChroma < 0.01, "Near-white neutral must resist MKL tinting: chroma=\(nearWhiteChroma)")
+        #expect(pureWhiteChroma < 1e-4, "Pure white must stay neutral: chroma=\(pureWhiteChroma)")
+        #expect(midGreyChroma > 0.10, "Midtones must retain full MKL transfer: chroma=\(midGreyChroma)")
+    }
+
+    @Test func targetFacesDetectedCodableAndStrictValidation() throws {
+        // Round-trip with explicit targetFacesDetected.
+        let refWithTarget = ShotMatchReference(
+            path: "/tmp/ref.png",
+            referenceMode: .graded,
+            sourceSummary: "ref.png",
+            facesDetected: 0,
+            targetFacesDetected: 2
+        )
+        let data = try JSONEncoder().encode(ShotMatchLayer(reference: refWithTarget))
+        let decoded = try ShotMatchAutomation.decodeValidatedLayer(from: data)
+        #expect(decoded.reference.facesDetected == 0)
+        #expect(decoded.reference.targetFacesDetected == 2)
+
+        // Legacy v11/v5 JSON omitting targetFacesDetected still decodes cleanly as nil.
+        let legacyJSON = Data("""
+        {
+          "reference": { "path": "/tmp/ref.png", "referenceMode": "graded", "facesDetected": 1 },
+          "parameters": { "exposureEV": 0.2 },
+          "options": { "strength": 1.0 }
+        }
+        """.utf8)
+        let legacyLayer = try ShotMatchAutomation.decodeValidatedLayer(from: legacyJSON)
+        #expect(legacyLayer.reference.facesDetected == 1)
+        #expect(legacyLayer.reference.targetFacesDetected == nil)
+
+        // Negative targetFacesDetected is rejected by strict validation.
+        let invalidJSON = Data("""
+        {
+          "reference": { "path": "/tmp/ref.png", "referenceMode": "graded", "targetFacesDetected": -1 }
+        }
+        """.utf8)
+        #expect(throws: Error.self) {
+            _ = try ShotMatchAutomation.decodeValidatedLayer(from: invalidJSON)
+        }
+    }
+
+    @Test func preparedReferenceParityAndConcurrentBatchExecution() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-batch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let engine = GradeEngine()
+        let refImage = makeRichColorImage(width: 64, height: 36)
+        let refURL = dir.appending(path: "hero.png")
+        try engine.context.writePNGRepresentation(of: refImage, to: refURL, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+
+        var targetURLs: [URL] = []
+        for idx in 0..<4 {
+            var p = PictureAdjustments()
+            p.exposure = -0.8 + Double(idx) * 0.45
+            p.warmth = -0.3 + Double(idx) * 0.2
+            let shifted = engine.adjustPicture(refImage, with: p, includeVignette: false)
+            let url = dir.appending(path: "tgt-\(idx).png")
+            try engine.context.writePNGRepresentation(of: shifted, to: url, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+            targetURLs.append(url)
+        }
+
+        let cache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
+        let matcher = ShotMatcher(engine: engine, cache: cache)
+        let baseGrade: Grade = {
+            var g = Grade()
+            g.autoMode = .off
+            return g
+        }()
+        let refInput = ShotMatchInput(url: refURL, grade: baseGrade)
+
+        let preparedRef = try await matcher.prepareReference(refInput, referenceMode: .graded, useCache: true)
+        #expect(preparedRef.cacheHit == false)
+
+        // Concurrent batch execution on Sendable struct ShotMatcher with shared PreparedShotMatchReference.
+        let batchResults: [(Int, ShotMatchResult)] = try await withThrowingTaskGroup(of: (Int, ShotMatchResult).self) { group in
+            for (idx, url) in targetURLs.enumerated() {
+                group.addTask {
+                    let res = try await matcher.match(
+                        target: ShotMatchInput(url: url, grade: baseGrade),
+                        preparedReference: preparedRef,
+                        options: ShotMatchOptions(skinAware: false),
+                        useCache: true
+                    )
+                    return (idx, res)
+                }
+            }
+            var out: [(Int, ShotMatchResult)] = []
+            for try await pair in group { out.append(pair) }
+            return out.sorted { $0.0 < $1.0 }
+        }
+        #expect(batchResults.count == 4)
+
+        // Parity with match(target:reference:) for every target.
+        for (idx, batchRes) in batchResults {
+            let direct = try await matcher.matchWithResult(
+                target: ShotMatchInput(url: targetURLs[idx], grade: baseGrade),
+                reference: refInput,
+                referenceMode: .graded,
+                options: ShotMatchOptions(skinAware: false)
+            )
+            #expect(batchRes.layer.parameters == direct.layer.parameters)
+            #expect(batchRes.layer.reference == direct.layer.reference)
+            #expect(batchRes.layer.reference.targetFacesDetected == 0)
+        }
+
+        // Same-clip `.graded` self-match via PreparedShotMatchReference still strips target's own shotMatch.
+        var selfGraded = baseGrade
+        selfGraded.shotMatch = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 1.4, warmth: -0.5),
+            options: ShotMatchOptions(skinAware: false)
+        )
+        let selfPrepared = try await matcher.prepareReference(
+            ShotMatchInput(url: refURL, grade: selfGraded),
+            referenceMode: .graded,
+            useCache: true
+        )
+        let selfViaPrepared = try await matcher.match(
+            target: ShotMatchInput(url: refURL, grade: selfGraded),
+            preparedReference: selfPrepared,
+            options: ShotMatchOptions(skinAware: false),
+            useCache: true
+        )
+        #expect(abs(selfViaPrepared.layer.parameters.exposureEV) < 0.05,
+                "Same-clip `.graded` match via PreparedShotMatchReference must strip own shotMatch.")
+    }
+
+    @Test func statsExclusionStratified2DSamplingWBLumaAndSafeStrengthExtrapolation() {
+        let engine = GradeEngine()
+
+        // 1. (13.1) Crushed blacks (Y <= 0.005), clipped channels (max >= 0.995), and HDR speculars (L > 1.0)
+        //    are excluded from weightedChromaMoments and diffuseLightnessQuantiles.
+        var samples: [ShotMatchSample] = []
+        var labs: [SIMD3<Double>] = []
+        let midRGB = SIMD3<Float>(0.30, 0.22, 0.16)
+        let midLab = ShotMatchOklab.linearToOklab(SIMD3<Double>(Double(midRGB.x), Double(midRGB.y), Double(midRGB.z)))
+        for _ in 0..<24 {
+            samples.append(ShotMatchSample(rgb: midRGB, skinWeight: 0))
+            labs.append(midLab)
+        }
+        // Pollute with crushed black, clipped red, and HDR cyan specular.
+        let outliers: [SIMD3<Float>] = [
+            SIMD3(0.0, 0.0, 0.0),
+            SIMD3(0.002, 0.002, 0.002),
+            SIMD3(1.0, 0.1, 0.1),
+            SIMD3(0.996, 0.996, 0.996),
+            SIMD3(0.2, 2.5, 3.0),
+        ]
+        for _ in 0..<10 {
+            for o in outliers {
+                samples.append(ShotMatchSample(rgb: o, skinWeight: 0))
+                labs.append(ShotMatchOklab.linearToOklab(SIMD3<Double>(Double(o.x), Double(o.y), Double(o.z))))
+            }
+        }
+        let weights = [Double](repeating: 1.0, count: samples.count)
+        let (meanAB, _) = ShotMatcher.weightedChromaMoments(labs, weights: weights, samples: samples)
+        #expect(abs(meanAB.x - midLab.y) < 1e-6 && abs(meanAB.y - midLab.z) < 1e-6,
+                "Outliers must be excluded from weightedChromaMoments: got \(meanAB), expected (\(midLab.y), \(midLab.z))")
+        let quantiles = ShotMatcher.diffuseLightnessQuantiles(labs, samples: samples)
+        for q in quantiles {
+            #expect(abs(q - midLab.x) < 1e-6, "Outliers must be excluded from diffuseLightnessQuantiles: \(q) vs \(midLab.x)")
+        }
+
+        // 2. (13.2) 2D stratified grid sampling eliminates 16-column aliasing on 256x256 and bumps statsRevision to 3.
+        #expect(ShotMatcher.statsRevision == 3)
+        let mask256 = [Bool](repeating: true, count: 256 * 256)
+        let indices = ShotMatcher.stratifiedSampleIndices(width: 256, height: 256, validMask: mask256, budget: 4096)
+        #expect(indices.count >= 4096)
+        let uniqueCols = Set(indices.map { $0 % 256 })
+        let uniqueRows = Set(indices.map { $0 / 256 })
+        #expect(uniqueCols.count >= 200, "2D stratified sampler must eliminate 16-column aliasing: \(uniqueCols.count) cols")
+        #expect(uniqueRows.count >= 200, "2D stratified sampler must cover rows evenly: \(uniqueRows.count) rows")
+
+        // 3. (13.5) WB luma normalization, geometric WB interpolation, toneStrength == 0, safe strength > 1.0.
+        for w in [-2.0, -0.8, 0.0, 0.8, 2.0] {
+            for m in [-2.0, -0.6, 0.0, 0.6, 2.0] {
+                let g = ShotMatchParameters.whiteBalanceGains(warmth: w, tint: m)
+                let y = 0.2126 * g.x + 0.7152 * g.y + 0.0722 * g.z
+                #expect(abs(y - 1.0) < 1e-4, "WB gains must be luma-normalized at w=\(w), m=\(m): y=\(y)")
+            }
+        }
+        let wbLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(warmth: 0.9, tint: -0.7),
+            options: ShotMatchOptions(strength: 1.0, toneStrength: 0.0, colorStrength: 0.5, skinAware: false)
+        )
+        let uniforms = ShotMatchKernel.Uniforms(layer: wbLayer)
+        let fullWB = wbLayer.parameters.effectiveWhiteBalanceGains
+        #expect(abs(uniforms.wbGains.x - pow(fullWB.x, 0.5)) < 1e-5)
+        #expect(abs(uniforms.wbGains.y - pow(fullWB.y, 0.5)) < 1e-5)
+        #expect(abs(uniforms.wbGains.z - pow(fullWB.z, 0.5)) < 1e-5)
+
+        // toneStrength == 0 preserves original Oklab L cleanly even under strong WB on a saturated colour.
+        let satBlue = SIMD3<Float>(0.08, 0.14, 0.55)
+        let satBlueEnc = ColourReference.display(satBlue)
+        let origL = ShotMatchOklab.linearToOklab(satBlue).x
+        let toneZeroCPU = ColourReference.linear(ShotMatchKernel.applyCPU(satBlueEnc, layer: wbLayer))
+        let toneZeroGPU = ColourReference.linear(renderRec709Pixels(
+            engine.applyShotMatch(makeSolidRec709Image(encoded: satBlueEnc, width: 4, height: 4), layer: wbLayer),
+            engine: engine
+        )[0])
+        #expect(abs(ShotMatchOklab.linearToOklab(toneZeroCPU).x - origL) < 0.01)
+        #expect(abs(ShotMatchOklab.linearToOklab(toneZeroGPU).x - origL) < 0.01)
+
+        // strength = 1.5 must not invert chroma sign on monochrome match (MKL = 0) or invert lightness.
+        let monoLayer15 = ShotMatchLayer(
+            parameters: ShotMatchParameters(
+                exposureEV: 0.5,
+                mklMatrix: [0, 0, 0, 0],
+                meanSrcAB: [0, 0],
+                meanRefAB: [0, 0]
+            ),
+            options: ShotMatchOptions(strength: 1.5, skinAware: false)
+        )
+        let vividRed = SIMD3<Float>(0.55, 0.10, 0.08)
+        let vividRedEnc = ColourReference.display(vividRed)
+        let origLab = ShotMatchOklab.linearToOklab(vividRed)
+        let cpu15 = ShotMatchOklab.linearToOklab(ColourReference.linear(ShotMatchKernel.applyCPU(vividRedEnc, layer: monoLayer15)))
+        let gpu15 = ShotMatchOklab.linearToOklab(ColourReference.linear(renderRec709Pixels(
+            engine.applyShotMatch(makeSolidRec709Image(encoded: vividRedEnc, width: 4, height: 4), layer: monoLayer15),
+            engine: engine
+        )[0]))
+        let dotCPU = origLab.y * cpu15.y + origLab.z * cpu15.z
+        let dotGPU = origLab.y * gpu15.y + origLab.z * gpu15.z
+        #expect(dotCPU >= -1e-4 && hypot(cpu15.y, cpu15.z) < 0.01, "strength=1.5 monochrome must not invert red to cyan (CPU): \(cpu15)")
+        #expect(dotGPU >= -1e-4 && hypot(gpu15.y, gpu15.z) < 0.01, "strength=1.5 monochrome must not invert red to cyan (GPU): \(gpu15)")
+        #expect(cpu15.x >= 0 && cpu15.x <= 1.001)
+        #expect(abs(cpu15.x - gpu15.x) < 0.01 && abs(cpu15.y - gpu15.y) < 0.01 && abs(cpu15.z - gpu15.z) < 0.01)
+    }
+
     // MARK: - Synthetic Image & Metric Helpers
 
     /// Generates a rich multi-patch + gradient synthetic test image with neutrals, midtones, shadows, highlights, and vivid colours.
@@ -1247,20 +1767,29 @@ struct ShotMatchTests {
         width: Int,
         height: Int,
         skin: SIMD3<Float>,
-        background: SIMD3<Float>
+        background: SIMD3<Float>,
+        neutralStrip: SIMD3<Float>? = nil
     ) -> CIImage {
         var floats = [Float](repeating: 0, count: width * height * 4)
         let cx = Float(width) * 0.5
         let cy = Float(height) * 0.5
         let rx = Float(width) * 0.18
         let ry = Float(height) * 0.28
+        let stripWidth = neutralStrip != nil ? max(4, width / 8) : 0
         for y in 0..<height {
             for x in 0..<width {
                 let dx = (Float(x) - cx) / rx
                 let dy = (Float(y) - cy) / ry
                 let isSkin = (dx * dx + dy * dy) <= 1.0
                 let shade: Float = 0.90 + 0.18 * (Float(x) / Float(max(1, width - 1)))
-                let lin = (isSkin ? skin : background) * shade
+                let base: SIMD3<Float> = if isSkin {
+                    skin
+                } else if x < stripWidth, let neutralStrip {
+                    neutralStrip
+                } else {
+                    background
+                }
+                let lin = base * shade
                 let enc = ColourReference.display(simd_clamp(lin, .zero, .one))
                 let idx = (y * width + x) * 4
                 floats[idx] = enc.x

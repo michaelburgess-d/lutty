@@ -117,6 +117,9 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         guard layer.reference.facesDetected >= 0 else {
             throw LuttyError.message("Shot Match reference face count cannot be negative.")
         }
+        if let targetFaces = layer.reference.targetFacesDetected, targetFaces < 0 {
+            throw LuttyError.message("Shot Match target face count cannot be negative.")
+        }
         guard ShotMatchOptions.strengthRange.contains(layer.options.strength),
               ShotMatchOptions.unitRange.contains(layer.options.toneStrength),
               ShotMatchOptions.unitRange.contains(layer.options.colorStrength),
@@ -240,7 +243,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
     }
 
     private enum RefKey: String, CodingKey {
-        case path, frameTime, referenceMode, sourceSummary, facesDetected, referenceGradeHash, shotSectionID
+        case path, frameTime, referenceMode, sourceSummary, facesDetected, targetFacesDetected, referenceGradeHash, shotSectionID
     }
 
     private enum OptKey: String, CodingKey {
@@ -280,6 +283,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
             let mode = try r.decodeIfPresent(ShotMatchReference.Mode.self, forKey: .referenceMode) ?? .graded
             let summary = try r.decodeIfPresent(String.self, forKey: .sourceSummary)
             let faces = try r.decodeIfPresent(Int.self, forKey: .facesDetected) ?? 0
+            let targetFaces = try r.decodeIfPresent(Int.self, forKey: .targetFacesDetected)
             let gradeHash = try r.decodeIfPresent(String.self, forKey: .referenceGradeHash)
             let shotSectionID = try r.decodeIfPresent(UUID.self, forKey: .shotSectionID)
             if let frameTime, !frameTime.isFinite || frameTime < 0 {
@@ -288,12 +292,16 @@ struct StrictShotMatchLayer: Decodable, Sendable {
             if faces < 0 {
                 errors.append("Shot Match reference facesDetected must be >= 0.")
             }
+            if let targetFaces, targetFaces < 0 {
+                errors.append("Shot Match reference targetFacesDetected must be >= 0.")
+            }
             reference = ShotMatchReference(
                 path: path,
                 frameTime: frameTime,
                 referenceMode: mode,
                 sourceSummary: summary,
                 facesDetected: faces,
+                targetFacesDetected: targetFaces,
                 referenceGradeHash: gradeHash,
                 shotSectionID: shotSectionID
             )

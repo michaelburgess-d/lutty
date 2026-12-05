@@ -29,7 +29,11 @@ enum ShotMatchKernel {
             } else {
                 self.evGain = Float(exp2(params.effectiveExposureEV * Double(tone)))
                 let fullWB = params.effectiveWhiteBalanceGains
-                self.wbGains = SIMD3<Float>.one + (fullWB - SIMD3<Float>.one) * color
+                self.wbGains = SIMD3(
+                    pow(max(fullWB.x, 0.05), color),
+                    pow(max(fullWB.y, 0.05), color),
+                    pow(max(fullWB.z, 0.05), color)
+                )
             }
             self.strength = Float(opts.strength)
             self.toneStrength = tone
@@ -139,11 +143,12 @@ enum ShotMatchKernel {
 
         float smSkinAffinity(vec3 lab) {
             float chroma = length(lab.yz);
-            if (lab.x <= 0.15 || chroma <= 0.015) { return 0.0; }
+            if (lab.x <= 0.08 || chroma <= 0.0005) { return 0.0; }
             float hue = atan(lab.z, lab.y) * 57.2957795;
             float hueWeight = smoothstep(18.0, 28.0, hue) * (1.0 - smoothstep(62.0, 74.0, hue));
-            float chromaWeight = smoothstep(0.018, 0.035, chroma) * (1.0 - smoothstep(0.145, 0.195, chroma));
-            float lightWeight = smoothstep(0.18, 0.28, lab.x) * (1.0 - smoothstep(0.82, 0.92, lab.x));
+            float relativeChroma = chroma / max(lab.x, 0.05);
+            float chromaWeight = smoothstep(0.015, 0.040, relativeChroma) * (1.0 - smoothstep(0.125, 0.165, relativeChroma));
+            float lightWeight = smoothstep(0.08, 0.18, lab.x) * (1.0 - smoothstep(0.82, 0.92, lab.x));
             return hueWeight * chromaWeight * lightWeight;
         }
 
@@ -190,7 +195,8 @@ enum ShotMatchKernel {
             vec3 labWB = smLinearToOklab(lightWB);
 
             float Lcurved = smEvalToneCurve(labWB.x, curveY0, curveY1, curveM0, curveM1);
-            float Ltoned = mix(labWB.x, Lcurved, strengths.y);
+            float Lbase = mix(labOrig.x, labWB.x, smoothstep(0.0, 0.05, strengths.y));
+            float Ltoned = mix(Lbase, Lcurved, strengths.y);
             if (abs(strengths.w - 1.0) > 0.0001) {
                 Ltoned = mix(Ltoned, smPivotContrastL(Ltoned, strengths.w), strengths.y);
             }
@@ -200,7 +206,8 @@ enum ShotMatchKernel {
             vec2 mapped = vec2(mkl.x * centered.x + mkl.y * centered.y,
                                mkl.z * centered.x + mkl.w * centered.y) + means.zw;
             float shadowFade = smoothstep(0.0, 0.15, Ltoned);
-            vec2 abColored = mix(abSrc, mapped, strengths.z * shadowFade);
+            float highlightFade = 1.0 - smoothstep(0.85, 1.0, Ltoned);
+            vec2 abColored = mix(abSrc, mapped, strengths.z * shadowFade * highlightFade);
 
             if (skinProtection > 0.0) {
                 float wSkin = smSkinAffinity(labWB);
@@ -229,8 +236,24 @@ enum ShotMatchKernel {
             }
 
             vec3 labFinal = vec3(Ltoned, abColored.x, abColored.y);
-            vec3 labOut = mix(labOrig, labFinal, strengths.x);
-            if (labOrig.x >= 0.0 && labOut.x < 0.0) { labOut.x = 0.0; }
+            float lOut = mix(labOrig.x, labFinal.x, strengths.x);
+            float maxL = max(1.0, max(labOrig.x, labFinal.x));
+            if (labOrig.x >= 0.0) {
+                lOut = clamp(lOut, 0.0, maxL);
+            } else {
+                lOut = min(lOut, maxL);
+            }
+            vec2 abOut = mix(labOrig.yz, labFinal.yz, strengths.x);
+            if (strengths.x > 1.0) {
+                if (dot(labOrig.yz, labFinal.yz) < 0.0) {
+                    abOut = labFinal.yz;
+                } else if (dot(abOut, labOrig.yz) < 0.0) {
+                    float denom = dot(labOrig.yz, labOrig.yz - labFinal.yz);
+                    float safeStrength = denom > 1e-8 ? clamp(dot(labOrig.yz, labOrig.yz) / denom, 1.0, strengths.x) : 1.0;
+                    abOut = mix(labOrig.yz, labFinal.yz, safeStrength);
+                }
+            }
+            vec3 labOut = vec3(lOut, abOut.x, abOut.y);
 
             float neutral = labOut.x * labOut.x * labOut.x;
             float origPeak = max(lightOrig.r, max(lightOrig.g, lightOrig.b));
@@ -259,7 +282,8 @@ enum ShotMatchKernel {
         let labWB = ShotMatchOklab.linearToOklab(lightWB)
 
         let lCurved = evalToneCurveCPU(labWB.x, y: u.curveY, m: u.curveM)
-        var lToned = labWB.x + (lCurved - labWB.x) * u.toneStrength
+        let lBase = labOrig.x + (labWB.x - labOrig.x) * smoothstepCPU(0, 0.05, u.toneStrength)
+        var lToned = lBase + (lCurved - lBase) * u.toneStrength
         if abs(u.contrastSlope - 1.0) > 0.0001 {
             let contrasted = pivotContrastLCPU(lToned, slope: u.contrastSlope)
             lToned = lToned + (contrasted - lToned) * u.toneStrength
@@ -272,7 +296,8 @@ enum ShotMatchKernel {
             u.mkl.z * centered.x + u.mkl.w * centered.y
         ) + u.meanRefAB
         let shadowFade = smoothstepCPU(0, 0.15, lToned)
-        var abColored = abSrc + (mapped - abSrc) * (u.colorStrength * shadowFade)
+        let highlightFade = 1.0 - smoothstepCPU(0.85, 1.0, lToned)
+        var abColored = abSrc + (mapped - abSrc) * (u.colorStrength * shadowFade * highlightFade)
 
         if u.skinProtection > 0 {
             let wSkin = VisionSkinMasker.skinHuePrior(oklab: labWB)
@@ -300,8 +325,28 @@ enum ShotMatchKernel {
         }
 
         let labFinal = SIMD3<Float>(lToned, abColored.x, abColored.y)
-        var labOut = labOrig + (labFinal - labOrig) * u.strength
-        if labOrig.x >= 0 && labOut.x < 0 { labOut.x = 0 }
+        var lOut = labOrig.x + (labFinal.x - labOrig.x) * u.strength
+        let maxL = max(Float(1.0), max(labOrig.x, labFinal.x))
+        if labOrig.x >= 0 {
+            lOut = min(maxL, max(0, lOut))
+        } else {
+            lOut = min(maxL, lOut)
+        }
+        let abOrig = SIMD2<Float>(labOrig.y, labOrig.z)
+        let abFin = SIMD2<Float>(labFinal.y, labFinal.z)
+        var abOut = abOrig + (abFin - abOrig) * u.strength
+        if u.strength > 1.0 {
+            if simd_dot(abOrig, abFin) < 0 {
+                abOut = abFin
+            } else if simd_dot(abOut, abOrig) < 0 {
+                let denom = simd_dot(abOrig, abOrig - abFin)
+                let safeStrength = denom > 1e-8
+                    ? min(u.strength, max(Float(1.0), simd_dot(abOrig, abOrig) / denom))
+                    : Float(1.0)
+                abOut = abOrig + (abFin - abOrig) * safeStrength
+            }
+        }
+        let labOut = SIMD3<Float>(lOut, abOut.x, abOut.y)
 
         let neutral = labOut.x * labOut.x * labOut.x
         let upperBound = max(Float(1.0), max(neutral, max(lightOrig.max(), max(lightEV.max(), lightWB.max()))))

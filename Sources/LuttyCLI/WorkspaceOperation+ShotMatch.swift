@@ -1,6 +1,12 @@
 import Foundation
 import LuttyCore
 
+/// Cache hit status recorded during an unlocked `AnalysisCache` warm pass ahead of `WorkspaceLock`.
+struct ShotMatchCacheWarmResult: Sendable {
+    let referenceCacheHit: Bool
+    let targetCacheHits: [String: Bool]
+}
+
 extension WorkspaceOperation {
     func shotMatch() async throws -> (Any, WorkspaceState?) {
         guard command["file"] == nil || command["scope"] == nil else {
@@ -20,9 +26,87 @@ extension WorkspaceOperation {
         }
     }
 
+    /// Pre-warms `AnalysisCache` for `grade match apply` on an unlocked workspace snapshot before acquiring
+    /// `WorkspaceLock`: prepares the reference once and extracts target stats with bounded concurrency.
+    func warmShotMatchCache() async throws -> ShotMatchCacheWarmResult {
+        guard command["file"] == nil || command["scope"] == nil else {
+            throw CLIError.usage("Choose either --file or --scope.")
+        }
+        let spec = try await prepareApplySpec()
+        let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
+
+        let preparedRef: PreparedShotMatchReference
+        do {
+            preparedRef = try await matcher.prepareReference(
+                spec.referenceInput,
+                referenceMode: spec.referenceMode,
+                useCache: true
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw CLIError.failed("E_SHOT_MATCH", "\(spec.refURL.lastPathComponent): \(error.localizedDescription)")
+        }
+
+        let targetEntries: [(key: String, target: ShotMatchTarget, input: ShotMatchInput)] = try spec.targets.map { target in
+            let decision = state.decision(target.file)
+            let targetGrade = try decision.grade(library: state.styleURLs)
+            let input = ShotMatchInput(
+                url: target.url,
+                grade: targetGrade,
+                frameTime: nil,
+                shotSectionID: target.shotID
+            )
+            return (Self.warmTargetKey(target), target, input)
+        }
+
+        let concurrency = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount))
+        let targetHits: [String: Bool] = try await withThrowingTaskGroup(of: (String, Bool).self) { group in
+            var nextIndex = 0
+            func enqueueNext() {
+                guard !Task.isCancelled, nextIndex < targetEntries.count else { return }
+                let entry = targetEntries[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    do {
+                        let hit = try await matcher.warmTargetCache(for: entry.input, useCache: true)
+                        return (entry.key, hit)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        throw CLIError.failed("E_SHOT_MATCH", "\(entry.target.url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+            }
+            for _ in 0..<min(concurrency, targetEntries.count) { enqueueNext() }
+            var hits: [String: Bool] = [:]
+            hits.reserveCapacity(targetEntries.count)
+            for try await (key, hit) in group {
+                hits[key] = hit
+                enqueueNext()
+            }
+            return hits
+        }
+
+        return ShotMatchCacheWarmResult(referenceCacheHit: preparedRef.cacheHit, targetCacheHits: targetHits)
+    }
+
     // MARK: - grade match apply
 
-    private func applyShotMatch() async throws -> (Any, WorkspaceState?) {
+    private struct ShotMatchApplySpec {
+        let refURL: URL
+        let referenceTime: Double?
+        let referenceMode: ShotMatchReference.Mode
+        let options: ShotMatchOptions
+        let skinAwareMode: ShotMatchSkinAwareMode
+        let dryRun: Bool
+        let useCache: Bool
+        let targets: [ShotMatchTarget]
+        let referenceInput: ShotMatchInput
+    }
+
+    private func prepareApplySpec() async throws -> ShotMatchApplySpec {
         guard let rawReference = command["reference"] else {
             throw CLIError.usage("Provide --reference PATH.")
         }
@@ -110,16 +194,43 @@ extension WorkspaceOperation {
             frameTime: referenceTime,
             shotSectionID: nil
         )
+        return ShotMatchApplySpec(
+            refURL: refURL,
+            referenceTime: referenceTime,
+            referenceMode: referenceMode,
+            options: options,
+            skinAwareMode: skinAwareMode,
+            dryRun: dryRun,
+            useCache: useCache,
+            targets: targets,
+            referenceInput: referenceInput
+        )
+    }
 
-        let matcher = ShotMatcher(engine: GradeEngine(), useCache: useCache)
+    private func applyShotMatch() async throws -> (Any, WorkspaceState?) {
+        let spec = try await prepareApplySpec()
+        let matcher = ShotMatcher(engine: GradeEngine(), useCache: spec.useCache)
+        let preparedReference: PreparedShotMatchReference
+        do {
+            preparedReference = try await matcher.prepareReference(
+                spec.referenceInput,
+                referenceMode: spec.referenceMode,
+                useCache: spec.useCache
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw CLIError.failed("E_SHOT_MATCH", "\(spec.refURL.lastPathComponent): \(error.localizedDescription)")
+        }
+
         var next = state
         var changed = false
         var rows: [[String: Any]] = []
-        rows.reserveCapacity(targets.count)
-        var referenceFacesDetected = 0
-        var referenceCacheHit = false
+        rows.reserveCapacity(spec.targets.count)
+        var referenceFacesDetected = preparedReference.facesDetected
+        var referenceCacheHit = preparedReference.cacheHit && (shotMatchWarm?.referenceCacheHit ?? true)
 
-        for target in targets {
+        for target in spec.targets {
             try Task.checkCancellation()
             var decision = next.decision(target.file)
             let targetGrade = try decision.grade(library: state.styleURLs)
@@ -131,12 +242,12 @@ extension WorkspaceOperation {
             )
             let result: ShotMatchResult
             do {
-                result = try await matcher.matchWithResult(
+                result = try await matcher.match(
                     target: targetInput,
-                    reference: referenceInput,
-                    referenceMode: referenceMode,
-                    options: options,
-                    skinAwareMode: skinAwareMode
+                    preparedReference: preparedReference,
+                    options: spec.options,
+                    skinAwareMode: spec.skinAwareMode,
+                    useCache: spec.useCache
                 )
             } catch is CancellationError {
                 throw CancellationError()
@@ -145,7 +256,8 @@ extension WorkspaceOperation {
             }
 
             referenceFacesDetected = result.referenceFacesDetected
-            referenceCacheHit = result.referenceCacheHit
+            referenceCacheHit = result.referenceCacheHit && (shotMatchWarm?.referenceCacheHit ?? true)
+            let reportedTargetCacheHit = result.targetCacheHit && (shotMatchWarm?.targetCacheHits[Self.warmTargetKey(target)] ?? true)
 
             if let shotID = target.shotID {
                 var shotGrades = decision.shotGrades ?? ShotGrades()
@@ -163,21 +275,21 @@ extension WorkspaceOperation {
                 }
             }
 
-            rows.append(try Self.applyResultRow(target: target, result: result))
+            rows.append(try Self.applyResultRow(target: target, result: result, reportedCacheHit: reportedTargetCacheHit))
         }
 
         let payload: [String: Any] = [
-            "dryRun": dryRun,
+            "dryRun": spec.dryRun,
             "reference": [
-                "path": refURL.path,
-                "frameTime": referenceTime.map { $0 as Any } ?? NSNull(),
-                "mode": referenceMode.rawValue,
+                "path": spec.refURL.path,
+                "frameTime": spec.referenceTime.map { $0 as Any } ?? NSNull(),
+                "mode": spec.referenceMode.rawValue,
                 "facesDetected": referenceFacesDetected,
                 "cacheHit": referenceCacheHit,
             ] as [String: Any],
             "results": rows,
         ]
-        return (payload, changed && !dryRun ? next : nil)
+        return (payload, changed && !spec.dryRun ? next : nil)
     }
 
     // MARK: - grade match show
@@ -365,10 +477,14 @@ extension WorkspaceOperation {
 
     // MARK: - Target Resolution & Formatting Helpers
 
-    private struct ShotMatchTarget {
+    private struct ShotMatchTarget: Sendable {
         let file: String
         let url: URL
         let shotID: UUID?
+    }
+
+    private static func warmTargetKey(_ target: ShotMatchTarget) -> String {
+        "\(target.file)#\(target.shotID?.uuidString ?? "")"
     }
 
     private func resolveShotMatchTargets() async throws -> [ShotMatchTarget] {
@@ -408,14 +524,18 @@ extension WorkspaceOperation {
         ]
     }
 
-    private static func applyResultRow(target: ShotMatchTarget, result: ShotMatchResult) throws -> [String: Any] {
+    private static func applyResultRow(
+        target: ShotMatchTarget,
+        result: ShotMatchResult,
+        reportedCacheHit: Bool
+    ) throws -> [String: Any] {
         let layer = result.layer
         let params = layer.parameters
         return [
             "target": target.file,
             "shotID": target.shotID?.uuidString ?? NSNull(),
             "facesDetected": result.targetFacesDetected,
-            "cacheHit": result.targetCacheHit,
+            "cacheHit": reportedCacheHit,
             "computed": [
                 "exposureEV": params.exposureEV,
                 "warmth": params.warmth,

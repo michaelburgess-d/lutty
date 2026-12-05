@@ -62,15 +62,17 @@ enum VisionSkinMasker {
         skinHuePrior(oklab: ShotMatchOklab.linearToOklab(rgb))
     }
 
-    /// Smooth Oklab skin-hue prior weight in `0...1` from Oklab `(L, a, b)`.
+    /// Smooth Oklab skin-hue prior weight in `0...1` from Oklab `(L, a, b)` using exposure-invariant
+    /// `chroma / max(L, 0.05)` matching `StyleKernels.skinKey` so Fitzpatrick V–VI dark skin keys cleanly.
     static func skinHuePrior(oklab lab: SIMD3<Float>) -> Float {
         let l = lab.x
         let chroma = hypot(lab.y, lab.z)
-        guard l.isFinite, chroma.isFinite, l > 0.15, chroma > 0.015 else { return 0 }
+        guard l.isFinite, chroma.isFinite, l > 0.08, chroma > 0.0005 else { return 0 }
         let hueDeg = atan2(lab.z, lab.y) * (180.0 / .pi)
         let hueWeight = smoothstep(18.0, 28.0, hueDeg) * (1.0 - smoothstep(62.0, 74.0, hueDeg))
-        let chromaWeight = smoothstep(0.018, 0.035, chroma) * (1.0 - smoothstep(0.145, 0.195, chroma))
-        let lightWeight = smoothstep(0.18, 0.28, l) * (1.0 - smoothstep(0.82, 0.92, l))
+        let relativeChroma = chroma / max(l, 0.05)
+        let chromaWeight = smoothstep(0.015, 0.040, relativeChroma) * (1.0 - smoothstep(0.125, 0.165, relativeChroma))
+        let lightWeight = smoothstep(0.08, 0.18, l) * (1.0 - smoothstep(0.82, 0.92, l))
         return hueWeight * chromaWeight * lightWeight
     }
 

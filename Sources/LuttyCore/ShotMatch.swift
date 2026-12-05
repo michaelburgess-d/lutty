@@ -23,6 +23,12 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
             if facesDetected < 0 { facesDetected = 0 }
         }
     }
+    /// Optional count of Vision faces detected in the target when computed (`nil` for older saved layers).
+    public var targetFacesDetected: Int? {
+        didSet {
+            if let value = targetFacesDetected, value < 0 { targetFacesDetected = 0 }
+        }
+    }
     /// Optional canonical hash of the reference grade when computed in `.graded` mode (used for stale detection).
     public var referenceGradeHash: String?
     /// Optional timeline `Section.id` when the reference targets a specific shot in a multi-shot clip.
@@ -34,6 +40,7 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         referenceMode: Mode = .graded,
         sourceSummary: String? = nil,
         facesDetected: Int = 0,
+        targetFacesDetected: Int? = nil,
         referenceGradeHash: String? = nil,
         shotSectionID: UUID? = nil
     ) {
@@ -46,12 +53,13 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         self.referenceMode = referenceMode
         self.sourceSummary = sourceSummary
         self.facesDetected = max(0, facesDetected)
+        self.targetFacesDetected = targetFacesDetected.map { max(0, $0) }
         self.referenceGradeHash = referenceGradeHash
         self.shotSectionID = shotSectionID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case path, frameTime, referenceMode, sourceSummary, facesDetected, referenceGradeHash, shotSectionID
+        case path, frameTime, referenceMode, sourceSummary, facesDetected, targetFacesDetected, referenceGradeHash, shotSectionID
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,6 +69,7 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         let mode = try container.decodeIfPresent(Mode.self, forKey: .referenceMode) ?? .graded
         let summary = try container.decodeIfPresent(String.self, forKey: .sourceSummary)
         let faces = try container.decodeIfPresent(Int.self, forKey: .facesDetected) ?? 0
+        let targetFaces = try container.decodeIfPresent(Int.self, forKey: .targetFacesDetected)
         let gradeHash = try container.decodeIfPresent(String.self, forKey: .referenceGradeHash)
         let shotSectionID = try container.decodeIfPresent(UUID.self, forKey: .shotSectionID)
         self.init(
@@ -69,6 +78,7 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
             referenceMode: mode,
             sourceSummary: summary,
             facesDetected: faces,
+            targetFacesDetected: targetFaces,
             referenceGradeHash: gradeHash,
             shotSectionID: shotSectionID
         )
@@ -83,6 +93,7 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         if facesDetected > 0 {
             try container.encode(facesDetected, forKey: .facesDetected)
         }
+        try container.encodeIfPresent(targetFacesDetected, forKey: .targetFacesDetected)
         try container.encodeIfPresent(referenceGradeHash, forKey: .referenceGradeHash)
         try container.encodeIfPresent(shotSectionID, forKey: .shotSectionID)
     }
@@ -185,8 +196,10 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
     public static let identityMKLMatrix: [Double] = [1, 0, 0, 1]
     public static let defaultSkinCenterLab: [Double] = [0.65, 0.065, 0.055]
     public static let toneCurveSlopeRange: ClosedRange<Double> = 0.35...2.8
-    public static let mklEigenvalueRange: ClosedRange<Double> = 0.45...2.2
-    public static let mklRegularization: Double = 0.002
+    public static let mklEigenvalueRange: ClosedRange<Double> = 0.0...2.2
+    public static let mklRelativeRegularization: Double = 0.02
+    public static let mklRegularizationFloor: Double = 1e-7
+    public static let mklDegenerateTraceThreshold: Double = 1e-5
 
     // Computed baseline parameters
     public var exposureEV: Double {
@@ -354,12 +367,15 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         !hasToneEffect() && !hasColorEffect()
     }
 
-    /// Linear RGB white-balance gains in the exact `PictureAdjustments.whiteBalanceGains` basis.
+    /// Luma-normalized linear RGB white-balance gains in the exact `PictureAdjustments.whiteBalanceGains` basis.
     public static func whiteBalanceGains(warmth: Double, tint: Double) -> SIMD3<Float> {
         let w = Float(Self.clamp(warmth, to: Self.effectiveWhiteBalanceRange))
         let m = Float(Self.clamp(tint, to: Self.effectiveWhiteBalanceRange))
-        return SIMD3(1 + 0.20 * w, 1, 1 - 0.22 * w)
+        let raw = SIMD3(1 + 0.20 * w, 1, 1 - 0.22 * w)
             * SIMD3(1 + 0.20 * m, 1 - 0.08 * m, 1 + 0.20 * m)
+        let luma = 0.2126 * raw.x + 0.7152 * raw.y + 0.0722 * raw.z
+        guard luma.isFinite, luma > 1e-5 else { return .one }
+        return raw / luma
     }
 
     public var effectiveWhiteBalanceGains: SIMD3<Float> {
@@ -810,27 +826,49 @@ struct ShotMatchMatrix2x2: Equatable, Sendable {
     }
 }
 
-/// Closed-form regularized 2x2 Monge-Kantorovich Linear (MKL) colour transport solver.
+/// Closed-form scale-adaptive regularized 2x2 Monge-Kantorovich Linear (MKL) colour transport solver.
 enum ShotMatchMKL {
-    /// Solves `T = A^(-1/2) (A^(1/2) B A^(1/2))^(1/2) A^(-1/2)` with `A = Sigma_u + eps*I`, `B = Sigma_v + eps*I`,
-    /// clamping the eigenvalues of `T` to `eigenvalueRange`.
+    /// Solves `T = A^(-1/2) (A^(1/2) B A^(1/2))^(1/2) A^(-1/2)` with trace-scaled regularization
+    /// `A = Sigma_u + epsU*I`, `B = Sigma_v + epsV*I` (`eps = relative * trace + floor`), clamping the
+    /// eigenvalues of `T` to `eigenvalueRange` and smoothly shrinking degenerate near-achromatic sources
+    /// (`traceU < 1e-5`) toward identity so pure-grey sources never amplify noise.
     static func solve(
         sourceCovariance: ShotMatchMatrix2x2,
         referenceCovariance: ShotMatchMatrix2x2,
-        regularization: Double = ShotMatchParameters.mklRegularization,
+        relativeRegularization: Double = ShotMatchParameters.mklRelativeRegularization,
+        regularizationFloor: Double = ShotMatchParameters.mklRegularizationFloor,
         eigenvalueRange: ClosedRange<Double> = ShotMatchParameters.mklEigenvalueRange
     ) -> ShotMatchMatrix2x2 {
-        let eps = max(1e-9, regularization)
         let srcSym = sourceCovariance.symmetrized()
         let refSym = referenceCovariance.symmetrized()
-        let a = ShotMatchMatrix2x2(symmetric: max(0, srcSym.m00) + eps, b: srcSym.m01, c: max(0, srcSym.m11) + eps)
-        let b = ShotMatchMatrix2x2(symmetric: max(0, refSym.m00) + eps, b: refSym.m01, c: max(0, refSym.m11) + eps)
+        let traceU = max(0, srcSym.m00) + max(0, srcSym.m11)
+        let traceV = max(0, refSym.m00) + max(0, refSym.m11)
+        let degenerateThreshold = ShotMatchParameters.mklDegenerateTraceThreshold
+        if traceU < degenerateThreshold && traceV < degenerateThreshold {
+            return .identity
+        }
+        let rel = max(0, relativeRegularization)
+        let floorEps = max(1e-12, regularizationFloor)
+        let epsU = rel * traceU + floorEps
+        let epsV = rel * traceV + floorEps
+        let a = ShotMatchMatrix2x2(symmetric: max(0, srcSym.m00) + epsU, b: srcSym.m01, c: max(0, srcSym.m11) + epsU)
+        let b = ShotMatchMatrix2x2(symmetric: max(0, refSym.m00) + epsV, b: refSym.m01, c: max(0, refSym.m11) + epsV)
         let aHalf = a.symmetricSquareRoot(floor: 1e-12)
         let aInvHalf = a.symmetricInverseSquareRoot(floor: 1e-12)
         let inner = (aHalf * b * aHalf).symmetrized()
         let innerHalf = inner.symmetricSquareRoot(floor: 1e-12)
         let raw = (aInvHalf * innerHalf * aInvHalf).symmetrized()
-        return raw.clampingEigenvalues(to: eigenvalueRange)
+        var clamped = raw.clampingEigenvalues(to: eigenvalueRange)
+        if traceU < degenerateThreshold {
+            let alpha = max(0, min(1, 1.0 - traceU / degenerateThreshold))
+            let keep = 1.0 - alpha
+            clamped = ShotMatchMatrix2x2(
+                symmetric: keep * clamped.m00 + alpha,
+                b: keep * clamped.m01,
+                c: keep * clamped.m11 + alpha
+            )
+        }
+        return clamped
     }
 }
 

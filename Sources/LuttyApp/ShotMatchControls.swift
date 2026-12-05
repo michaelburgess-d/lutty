@@ -576,7 +576,7 @@ struct MatchLayerCard: View {
     }
 
     @ViewBuilder private func skinRows(_ layer: ShotMatchLayer, shotID: UUID?) -> some View {
-        let noFace = layer.reference.facesDetected == 0
+        let noFace = layer.reference.facesDetected == 0 && (layer.reference.targetFacesDetected ?? 0) == 0
         Toggle(isOn: Binding(get: { layer.options.skinAware },
                              set: { workspace.setShotMatchSkinAware($0, shotSectionID: shotID) })) {
             Text(noFace ? "Skin-Aware (hue prior · no face detected)" : "Skin-Aware")
@@ -586,7 +586,7 @@ struct MatchLayerCard: View {
         .accessibilityLabel("Skin-Aware Match")
         .accessibilityValue(noFace ? "Hue prior, no face detected" : "")
         .optionTooltip("Skin-Aware", detail: noFace
-            ? "No face was found in the reference, so skin is protected with an Oklab skin-hue prior."
+            ? "No face was found in the target or reference, so skin is protected with an Oklab skin-hue prior."
             : "Use detected face regions to align or protect skin tones.")
         if layer.options.skinAware {
             LuttySlider(title: "Skin Protection", value: binding(layer.options.skinProtection) {
