@@ -4,10 +4,15 @@ import LuttyCore
 
 @MainActor
 extension Workspace {
-    var hasMomentLane: Bool {
-        guard isVideo, let file = selection, sourceDurationTime.isNumeric, sourceDurationTime > .zero else { return false }
-        return clipMoments(for: file).moments.contains { $0.state != .dismissed }
+    var isSourceDurationReady: Bool {
+        sourceDurationTime.isNumeric && sourceDurationTime > .zero
     }
+
+    var hasStoredVisibleMoments: Bool {
+        selection.map { clipMoments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
+    }
+
+    var hasMomentLane: Bool { columnRegions.momentsReady }
 
     var hasSelectedMoment: Bool {
         guard isVideo, let file = selection, let id = selectedMomentID else { return false }

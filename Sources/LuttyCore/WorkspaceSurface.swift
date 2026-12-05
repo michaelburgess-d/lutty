@@ -56,6 +56,16 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         case .stage, .page: video ? .clip : .none
         }
     }
+
+    /// The Media tab is the only tab whose primary content includes the still photo style shelf above the tray.
+    public static func hasPhotoStyleShelf(page: String) -> Bool {
+        page == "media"
+    }
+
+    /// Resolves a canonical page name's surface, falling back to `.page` for any unknown name.
+    public static func resolved(page: String) -> WorkspaceSurface {
+        WorkspaceSurface(page: page) ?? .page
+    }
 }
 
 /// The history that Undo and Redo act on.

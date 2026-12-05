@@ -43,7 +43,7 @@ struct WorkspaceTray: View {
                 if layout.showsLanes {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: 0) {
-                            if layout.momentsLaneHeight > 0 {
+                            if layout.showsMomentsLane {
                                 MomentsLane(entries: workspace.momentLaneEntries, selectedID: workspace.selectedMomentID,
                                             duration: workspace.duration, playhead: workspace.playhead,
                                             actions: .init(select: workspace.selectMoment,
@@ -61,7 +61,7 @@ struct WorkspaceTray: View {
                                 .devLabel("AudioTimeline")
                         }
                     }
-                    .frame(height: layout.videoControlsHeight - LuttyCore.PreviewLayout.transportHeight, alignment: .top)
+                    .frame(height: layout.lanesHeight, alignment: .top)
                     .clipped()
                     .background(LuttyTheme.rail)
                     .accessibilityIdentifier("lutty.tray.timeline")
@@ -75,10 +75,9 @@ struct WorkspaceTray: View {
             }
             // The strip, rows and grid take the height `PreviewLayout` gives them; a hidden selector takes none. The
             // grid's drag handle measures against the whole column, and the canvas above keeps its minimum.
-            if layout.filmstripHeight > 0 {
-                MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.trayTop + layout.trayHeight,
-                              maximumGridHeight: layout.filmstripHeight + layout.canvasHeight
-                                  - LuttyCore.PreviewLayout.minimumCanvasHeightWithGrid)
+            if layout.showsSelector {
+                MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.columnHeight,
+                              maximumGridHeight: layout.maximumGridHeight)
                     .frame(height: layout.filmstripHeight)
                     .clipped()
                     .background(LuttyTheme.rail)
@@ -99,7 +98,7 @@ struct WorkspaceTray: View {
             TransportView(workspace: workspace, compact: compactTransport)
                 .devLabel("TransportView", row: 1)
             VideoFrameActions(workspace: workspace)
-            if layout.showsPreviewControls {
+            if layout.controlsPlacement == .clipTransport {
                 PreviewControls(workspace: workspace, compact: compactControls)
                     .devLabel("PreviewControls", row: 1)
             }

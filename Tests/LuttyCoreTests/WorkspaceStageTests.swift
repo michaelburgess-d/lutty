@@ -167,6 +167,137 @@ struct WorkspaceStageTests {
             }
         }
     }
+
+    @Test func everyPageResolvesRegionsAndControlsConsistently() {
+        let pages = WorkspaceSurface.allPages + ["unknown", "workflows", "styles"]
+        for page in pages {
+            let expectedSurface = WorkspaceSurface(page: page) ?? .page
+            #expect(WorkspaceSurface.resolved(page: page) == expectedSurface, "\(page)")
+            #expect(WorkspaceSurface.hasPhotoStyleShelf(page: page) == (page == "media"), "\(page)")
+            for media in PreviewMediaKind.allCases {
+                for hasLibraryMedia in [false, true] {
+                    for mode in [PreviewMode.editor, .fullscreen] {
+                        let regions = PreviewLayout.resolve(PreviewLayout.Inputs(
+                            page: page, mode: mode, media: media, hasLibraryMedia: hasLibraryMedia
+                        ))
+                        let label = "\(page) \(media) lib:\(hasLibraryMedia) \(mode)"
+                        #expect(regions.surface == expectedSurface, "\(label)")
+                        #expect(regions.selectorRole == (page == "unify" ? .storyboardMembership : .choose), "\(label)")
+                        #expect(regions.transport == expectedSurface.transport(video: media == .video), "\(label)")
+                        let expectedPlacement: PreviewControlsPlacement = if expectedSurface.showsStage {
+                            media == .video ? .clipTransport : .standaloneRow
+                        } else {
+                            .none
+                        }
+                        #expect(regions.controlsPlacement == expectedPlacement, "\(label)")
+                        #expect(regions.showsPreviewControls == expectedSurface.showsStage, "\(label)")
+                        #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow
+                                                              ? PreviewLayout.transportHeight : 0), "\(label)")
+                        #expect(regions.showsStyleCarousel == (mode.showsEditorChrome && page == "media"
+                                                               && media == .still), "\(label)")
+                        #expect(regions.showsLanes == (regions.transport == .clip), "\(label)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func filteredToEmptyLibraryKeepsSelectorAndTrayAnchored() {
+        let size = CGSize(width: 840, height: 700)
+        for selector in SelectorSize.allCases {
+            var filteredSelectorTops: Set<CGFloat> = []
+            for page in WorkspaceSurface.allPages {
+                let filtered = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                    page: page, preferences: LayoutPreferences(selector: selector),
+                    media: .none, hasLibraryMedia: true
+                ))
+                let empty = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                    page: page, preferences: LayoutPreferences(selector: selector),
+                    media: .none, hasLibraryMedia: false
+                ))
+                let label = "\(page) \(selector)"
+                // Empty library has no selector and is never marked collapsed.
+                #expect(!empty.showsSelector && empty.filmstripHeight == 0 && !empty.selectorCollapsed, "\(label)")
+                #expect(empty.pictureAnchor == .center, "\(label)")
+                // Filtered-to-empty library keeps the selector anchored and reports collapse only when hidden.
+                #expect(filtered.selectorCollapsed == (selector == .hidden), "\(label)")
+                #expect(filtered.showsSelector == (selector != .hidden), "\(label)")
+                #expect(filtered.pictureAnchor == (selector == .hidden ? .center : .bottom), "\(label)")
+                if selector != .hidden {
+                    filteredSelectorTops.insert(filtered.mediaSelectorTop)
+                    #expect(filtered.mediaSelectorTop + filtered.filmstripHeight == size.height, "\(label)")
+                }
+            }
+            if selector != .hidden {
+                #expect(filteredSelectorTops.count == 1, "\(selector)")
+            }
+        }
+    }
+
+    @Test func resolvedLayoutMatchesLegacyInitializerAcrossAllPages() {
+        let size = CGSize(width: 840, height: 700)
+        for page in WorkspaceSurface.allPages {
+            let surface = WorkspaceSurface.resolved(page: page)
+            for media in PreviewMediaKind.allCases {
+                for mode in [PreviewMode.editor, .fullscreen] {
+                    for selector in SelectorSize.allCases {
+                        for lanes in [true, false] {
+                            for hasMoments in [false, true] {
+                                let preferences = LayoutPreferences(selector: selector, lanes: lanes)
+                                let resolved = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+                                    page: page, preferences: preferences, mode: mode, media: media,
+                                    hasLibraryMedia: true, hasStoredMoments: hasMoments, durationReady: true
+                                ))
+                                let legacy = PreviewLayout(
+                                    in: size, preferences: preferences,
+                                    transport: surface.transport(video: media == .video),
+                                    mode: mode, hasFilmstrip: true,
+                                    hasPhotoStyles: page == "media" && media == .still,
+                                    hasMoments: media == .video && hasMoments,
+                                    previewControls: surface.showsStage
+                                )
+                                let label = "\(page) \(media) \(mode) \(selector) lanes:\(lanes) moments:\(hasMoments)"
+                                // On Unify with video+moments, `resolved.momentsReady` reflects clip readiness
+                                // independent of surface while `legacy` only receives `transport: .storyboard`.
+                                // Every measured and visible field still matches across all pages.
+                                if !(page == "unify" && media == .video && hasMoments) {
+                                    #expect(resolved == legacy, "\(label)")
+                                } else {
+                                    #expect(resolved.momentsReady && !legacy.momentsReady, "\(label)")
+                                    #expect(resolved.surface == legacy.surface && resolved.mode == legacy.mode
+                                            && resolved.preferences == legacy.preferences
+                                            && resolved.selectorRole == legacy.selectorRole
+                                            && resolved.transport == legacy.transport
+                                            && resolved.controlsPlacement == legacy.controlsPlacement
+                                            && resolved.showsRail == legacy.showsRail
+                                            && resolved.showsInspector == legacy.showsInspector
+                                            && resolved.canvasHeight == legacy.canvasHeight
+                                            && resolved.filmstripHeight == legacy.filmstripHeight
+                                            && resolved.styleCarouselHeight == legacy.styleCarouselHeight
+                                            && resolved.videoControlsHeight == legacy.videoControlsHeight
+                                            && resolved.momentsLaneHeight == legacy.momentsLaneHeight
+                                            && resolved.showsMomentsLane == legacy.showsMomentsLane
+                                            && resolved.lanesHeight == legacy.lanesHeight
+                                            && resolved.showsLanes == legacy.showsLanes
+                                            && resolved.selectorCollapsed == legacy.selectorCollapsed
+                                            && resolved.showsPreviewControls == legacy.showsPreviewControls
+                                            && resolved.controlsRowHeight == legacy.controlsRowHeight
+                                            && resolved.pictureAnchor == legacy.pictureAnchor
+                                            && resolved.trayTop == legacy.trayTop
+                                            && resolved.trayHeight == legacy.trayHeight
+                                            && resolved.mediaSelectorTop == legacy.mediaSelectorTop
+                                            && resolved.previewControlsTop == legacy.previewControlsTop
+                                            && resolved.momentsLaneTop == legacy.momentsLaneTop
+                                            && resolved.timelineTop == legacy.timelineTop
+                                            && resolved.audioLaneTop == legacy.audioLaneTop, "\(label)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Suite(.fastTest, .timeLimit(.minutes(1)))

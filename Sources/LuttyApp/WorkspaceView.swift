@@ -36,11 +36,12 @@ struct WorkspaceView: View {
     private var chromeBleed: Edge.Set { workspace.nativeFullscreen ? .top : [] }
 
     var body: some View {
+        let regions = workspace.columnRegions
         VStack(spacing: 0) {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     workspaceContent(inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
-                    if !workspace.previewFullscreen {
+                    if regions.showsRail {
                         Rectangle().fill(LuttyTheme.divider).frame(width: 1)
                             .ignoresSafeArea(.container, edges: chromeBleed)
                         // The rail is narrower than its label, which reaches over the inspector's top corner; the
@@ -56,7 +57,7 @@ struct WorkspaceView: View {
                     }
                 }
             }
-            if !workspace.previewFullscreen {
+            if regions.showsRail {
                 AutomationRecordingBadge(automation: workspace.automation)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -65,7 +66,7 @@ struct WorkspaceView: View {
             // The status line always shows outside full screen: its left end is where the layout resets and the
             // tray's regions hide and show, so that place never moves. The status text is left out when it only
             // repeats the file name.
-            if !workspace.previewFullscreen {
+            if regions.showsRail {
                 Divider()
                 StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
                            recovery: recovery, exporting: workspace.exporting, toggles: workspace.statusToggles,
@@ -83,7 +84,7 @@ struct WorkspaceView: View {
                 TutorialCoach(workspace: workspace, anchors: targets)
                 PaletteHighlight(jump: workspace.paletteJump, anchors: targets, page: workspace.page,
                                  selection: workspace.selection,
-                                 inspectorShown: !workspace.previewFullscreen && workspace.layout.inspector)
+                                 inspectorShown: regions.showsInspector)
             }
         }
         .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
@@ -119,13 +120,13 @@ struct WorkspaceView: View {
     /// rail stays.
     private func workspaceContent(inspectorWidth: CGFloat) -> some View {
         GeometryReader { geometry in
-            let showsInspector = !workspace.previewFullscreen && workspace.layout.inspector
-            let columnWidth = max(1, geometry.size.width - (showsInspector ? inspectorWidth + 1 : 0))
-            let layout = workspace.previewLayout(in: CGSize(width: columnWidth, height: geometry.size.height))
+            let regions = workspace.columnRegions
+            let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
+            let layout = regions.measured(in: CGSize(width: columnWidth, height: geometry.size.height))
             ZStack(alignment: .bottomLeading) {
-                tabContent(inspectorWidth: inspectorWidth, showsInspector: showsInspector)
+                tabContent(inspectorWidth: inspectorWidth, showsInspector: layout.showsInspector)
                     .environment(\.workspaceTrayInset, layout.trayHeight)
-                    .environment(\.workspaceShowsInspector, showsInspector)
+                    .environment(\.workspaceShowsInspector, layout.showsInspector)
                     .environment(\.workspaceStyleShelfHeight, layout.styleCarouselHeight)
                     .environment(\.workspacePreviewControlsHeight, layout.controlsRowHeight)
                     .frame(width: geometry.size.width, height: geometry.size.height)
@@ -341,9 +342,10 @@ extension Workspace {
     /// never moves: Timeline, then Media, then Inspector on the tabs that have no preview controls (elsewhere
     /// Expand Preview, beside Full Screen, does that). A hidden region takes no room of its own.
     var statusToggles: [StatusToggle] {
-        guard !previewFullscreen else { return [] }
-        let lanes = layout.lanes
-        let clip = trayTransport == .clip
+        let regions = columnRegions
+        guard regions.showsRail else { return [] }
+        let lanes = regions.preferences.lanes
+        let clip = regions.transport == .clip
         var toggles = [
             StatusToggle(id: "timeline", title: "Timeline", shown: lanes, enabled: clip,
                          detail: clip ? (lanes ? "Hide the clip's moments, video and audio lanes, so the preview grows."
@@ -351,12 +353,13 @@ extension Workspace {
                              : "The moments, video and audio lanes show for a video clip.",
                          shortcut: .toggleTimelineLanes) { [weak self] in self?.toggleLayoutRegion(.lanes) },
         ]
-        let selectorShown = layout.selector != .hidden
+        let selectorShown = regions.selector != .hidden
         let count = trayMedia.count
         let files = count == 1 ? "1 file" : "\(count.formatted()) files"
         toggles.append(StatusToggle(
-            id: "media", title: "Media", note: showsTraySelector ? files + (libraryFiltersActive ? ", filtered" : "") : "",
-            shown: selectorShown && showsTraySelector, enabled: showsTraySelector,
+            id: "media", title: "Media",
+            note: regions.selectorEligible ? files + (libraryFiltersActive ? ", filtered" : "") : "",
+            shown: regions.showsSelector, enabled: regions.selectorEligible,
             detail: selectorShown ? "Hide the media selector on every tab, so the preview grows."
                 : "Show the media selector again, as one row of thumbnails. Its icon column also offers two rows "
                     + "or a grid.",
@@ -364,8 +367,8 @@ extension Workspace {
                 // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
                 self?.toggleLayoutRegion(.selector)
             })
-        if !page.surface.showsStage {
-            let inspector = layout.inspector
+        if !regions.surface.showsStage {
+            let inspector = regions.preferences.inspector
             toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
                                         detail: inspector ? "Hide this tab's controls, so its content takes the width."
                                             : "Show this tab's controls beside its content again.",

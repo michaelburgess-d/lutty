@@ -159,30 +159,45 @@ final class Workspace: ObservableObject {
         }
     }
 
-    var hasPhotoStyles: Bool { page == .media && selection != nil && !isVideo && !previewFullscreen }
+    /// Explicit workspace facts fed to the shared Core column-layout resolver (`LuttyCore.PreviewLayout`).
+    var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
+        LuttyCore.PreviewLayout.Inputs(
+            page: page.automationName,
+            preferences: layout,
+            mode: previewMode,
+            media: PreviewMediaKind(url: selection),
+            hasLibraryMedia: showsTraySelector,
+            hasStoredMoments: hasStoredVisibleMoments,
+            durationReady: isSourceDurationReady
+        )
+    }
+
+    /// Bounds-independent region eligibility, control placement and picture anchor for the current workspace state.
+    var columnRegions: LuttyCore.PreviewLayout.Regions {
+        LuttyCore.PreviewLayout.resolve(columnLayoutInputs)
+    }
+
+    var hasPhotoStyles: Bool { columnRegions.showsStyleCarousel }
 
     /// The layout of the left-hand column shared by every tab: primary content above one tray. The tray depends
     /// on the media, gallery and what its transport drives (the clip, or the Unify storyboard), never on the tab's
     /// own content, so the media selector and transport stay put when switching tabs.
     func previewLayout(in size: CGSize) -> LuttyCore.PreviewLayout {
-        LuttyCore.PreviewLayout(in: size, preferences: layout, transport: trayTransport, mode: previewMode,
-                                hasFilmstrip: showsTraySelector, hasPhotoStyles: hasPhotoStyles,
-                                hasMoments: hasMomentLane, previewControls: page.surface.showsStage)
+        columnRegions.measured(in: size)
     }
 
     /// Where the fitted picture sits on the canvas (plan 57): on its bottom edge while the tray shows the clip's
     /// lanes or the media selector, and centred when it shows neither, with no media and in full-screen preview.
     /// The same rule as `previewLayout(in:).pictureAnchor`, from the same facts, without measuring the column. The
     /// viewer, the crop, brush, text and Retouch overlays and the Export frame all read it.
-    var pictureAnchor: PictureAnchor {
-        LuttyCore.PreviewLayout.pictureAnchor(preferences: layout, transport: trayTransport, mode: previewMode,
-                                              hasFilmstrip: showsTraySelector)
-    }
+    var pictureAnchor: PictureAnchor { columnRegions.pictureAnchor }
 
     /// What the shared tray's transport controls on the current tab.
-    var trayTransport: TrayTransport { page.surface.transport(video: isVideo) }
+    var trayTransport: TrayTransport { columnRegions.transport }
 
-    /// What a click in the shared media selector does on the current tab.
+    /// What a click in the shared media selector does on the current tab. Resolved directly from Core's
+    /// `TraySelectorRole(page:)` (the same rule `columnRegions.selectorRole` uses) because `showsTraySelector`
+    /// reads `trayMedia` when `media` is empty and must not re-enter `columnRegions`.
     var traySelectorRole: TraySelectorRole { TraySelectorRole(page: page.automationName) }
 
     /// The selector strip is shown whenever the library has media, whatever the current tab's filters, so it

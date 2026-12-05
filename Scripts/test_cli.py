@@ -521,11 +521,30 @@ def preview_and_tutorial(cli, root):
 
 def media_preview_layout(cli, root):
     cli.call("workspace", "init")
+    # Empty library: no selector, no collapse state, and only stage tabs reserve the preview controls row.
+    for page in ("media", "unify", "generation"):
+        cli.call("view", "page", page)
+        empty = cli.call("view", "layout", "--width", 840, "--height", 700)
+        stage = empty["surface"] == "stage"
+        assert not empty["showsFilmstrip"] and not empty["selectorCollapsed"] and not empty["lanesCollapsed"], page
+        assert empty["showsPreviewControls"] == stage, page
+        assert empty["previewControlsHeight"] == (34 if stage else 0), page
+        assert empty["trayHeight"] == (34 if page == "unify" else 0), page
+        assert empty["pictureAnchor"] == "center", page
+        for key in ("mediaSelectorTop", "timelineTop", "audioLaneTop", "momentsLaneTop"):
+            assert key not in empty, (page, key)
+    cli.call("view", "page", "media")
     photo = SAMPLES / "Extra/Sony-RX100V-Flower.ARW"
     clip = SAMPLES / "Extra/Pacific-Arena-Cove-Stereo.mp4"
     cli.call("media", "add", photo, clip)
     cli.call("media", "select", clip)
     video = cli.call("view", "layout", "--width", 840, "--height", 700)
+    # Filtering the library down to zero items keeps the selector and tray anchored.
+    cli.call("media", "filter", "--search", "nonexistent-xyz")
+    filtered = cli.call("view", "layout", "--width", 840, "--height", 700)
+    for key in ("showsFilmstrip", "filmstripHeight", "mediaSelectorTop", "canvasHeight"):
+        assert filtered[key] == video[key], key
+    cli.call("media", "filter", "--search", "")
     assert video["filmstripHeight"] >= 88 and not video["showsStyleCarousel"]
     assert video["timelineTop"] - video["transportTop"] == 34
     # The preview's controls sit below the canvas, at the end of a clip's transport row.
@@ -610,6 +629,10 @@ def media_preview_layout(cli, root):
         # Only the tabs that show the preview have its controls; the transport row is the same either way.
         assert tab["showsPreviewControls"] == (tab["surface"] == "stage"), page
         assert tab.get("previewControlsTop") == (tab["transportTop"] if tab["surface"] == "stage" else None), page
+        if page in ("generation", "automation"):
+            assert tab["audioLaneTop"] == tab["timelineTop"] + 40, page
+            assert tab["audioLaneTop"] + 58 == tab["mediaSelectorTop"], page
+            assert not tab["showsPreviewControls"] and "previewControlsTop" not in tab, page
         for key in tray_keys:
             assert tab[key] == video_grid[key], (page, key)
     assert cli.call("view", "page", "unify")["page"] == "unify"
@@ -649,6 +672,19 @@ def media_preview_layout(cli, root):
     assert not focused["showsStyleCarousel"] and not focused["showsFilmstrip"]
     # Full screen centres the picture.
     assert focused["pictureAnchor"] == "center"
+    # Full screen on a clip keeps the transport, lanes, and inline preview controls while hiding chrome and selector.
+    cli.call("view", "fullscreen", "off")
+    cli.call("media", "select", clip)
+    cli.call("view", "fullscreen", "on")
+    focused_clip = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert focused_clip["showsTransport"] and focused_clip["timelineTop"] == focused_clip["transportTop"] + 34
+    assert focused_clip["audioLaneTop"] == focused_clip["timelineTop"] + 40
+    assert focused_clip["showsPreviewControls"] and focused_clip["previewControlsTop"] == focused_clip["transportTop"]
+    assert focused_clip["previewControlsHeight"] == 0
+    assert not focused_clip["showsInspector"] and not focused_clip["showsRail"]
+    assert not focused_clip["showsFilmstrip"] and not focused_clip["selectorCollapsed"]
+    assert focused_clip["pictureAnchor"] == "center"
+    cli.call("view", "fullscreen", "off")
 
 
 def custom_layout(cli, root):
@@ -675,6 +711,10 @@ def custom_layout(cli, root):
     assert cli.call("view", "preview", "multi")["layout"]["arrangement"] == "multi"
     empty = layout()
     assert empty["previewArrangement"] == "multi" and "multiColumns" not in empty and not empty["showsFilmstrip"]
+    cli.call("view", "selector", "hidden")
+    empty_hidden = layout()
+    assert not empty_hidden["showsFilmstrip"] and not empty_hidden["selectorCollapsed"]
+    assert empty_hidden["pictureAnchor"] == "center"
     cli.call("view", "layout-reset")
 
     photo = SAMPLES / "Extra/Sony-RX100V-Flower.ARW"
@@ -753,6 +793,35 @@ def custom_layout(cli, root):
     restored_lanes = layout()
     assert restored_lanes["timelineTop"] == default["timelineTop"] and not restored_lanes["lanesCollapsed"]
     cli.call("view", "lanes", "maybe", expected=("E_USAGE", 2))
+
+    # Moments lane stacks above the video and audio lanes when lanes are on, hides when lanes are off or on Unify,
+    # and disappears when every moment is dismissed.
+    moment_id = cli.call("media", "moments", "add", "0.75", "--start", "0.25", "--end", "1.25")["moment"]["id"]
+    with_moments = layout()
+    assert with_moments["momentsLaneHeight"] == 24
+    assert with_moments["momentsLaneTop"] == with_moments["transportTop"] + 34
+    assert with_moments["timelineTop"] == with_moments["momentsLaneTop"] + 24
+    assert with_moments["audioLaneTop"] == with_moments["timelineTop"] + 40
+    assert with_moments["audioLaneTop"] + 58 == with_moments["mediaSelectorTop"]
+    assert with_moments["trayHeight"] == 156 + 112
+    cli.call("view", "lanes", "off")
+    moments_lanes_off = layout()
+    for key in ("momentsLaneTop", "momentsLaneHeight", "timelineTop", "audioLaneTop"):
+        assert key not in moments_lanes_off, key
+    assert moments_lanes_off["trayHeight"] == 34 + 112 and moments_lanes_off["lanesCollapsed"]
+    cli.call("view", "lanes", "on")
+    cli.call("view", "page", "unify")
+    moments_unify = layout()
+    for key in ("momentsLaneTop", "momentsLaneHeight", "timelineTop", "audioLaneTop"):
+        assert key not in moments_unify, key
+    assert moments_unify["trayHeight"] == 34 + 112
+    cli.call("view", "page", "media")
+    cli.call("media", "moments", "set", moment_id, "--state", "dismissed")
+    moments_dismissed = layout()
+    assert "momentsLaneTop" not in moments_dismissed and "momentsLaneHeight" not in moments_dismissed
+    assert moments_dismissed["timelineTop"] == moments_dismissed["transportTop"] + 34
+    assert moments_dismissed["trayHeight"] == 132 + 112
+    cli.call("media", "moments", "remove", moment_id)
 
     # Plan 57: the picture sits on the tray while it shows the lanes or the selector, and is centred when both are
     # hidden and in full screen. `view render` places it by the same decision; the square canvas letterboxes the clip.
@@ -883,6 +952,10 @@ def custom_layout(cli, root):
     rows = layout()
     assert rows["selector"] == "rows" and rows["previewGallery"] == "grid"
     assert rows["galleryRows"] == 2 and rows["galleryThumbnailScale"] == 0.5
+    cli.call("view", "selector", "hidden")
+    alias_hidden = layout()
+    assert alias_hidden["previewGallery"] == "grid" and alias_hidden["selector"] == "hidden"
+    assert "galleryRows" not in alias_hidden and "galleryThumbnailScale" not in alias_hidden
     assert cli.call("view", "selector", "strip")["previewGallery"] == "filmstrip"
     assert layout()["previewGallery"] == "filmstrip"
 

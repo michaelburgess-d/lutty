@@ -37,7 +37,7 @@ extension WorkspaceOperation {
             // layout (`pictureAnchor` in `view layout`).
             image = render.engine.viewport(image, size: CGSize(width: w, height: h), zoom: zoom,
                                            pan: CGSize(width: state.view.pan[0], height: state.view.pan[1]),
-                                           anchor: columnFacts.pictureAnchor)
+                                           anchor: PreviewLayout.resolve(columnLayoutInputs).pictureAnchor)
         } else if let value = command["long-edge"] {
             let edge = try command.integer(value, in: 1...4096, label: "long edge")
             let scale = min(1, Double(edge) / max(image.extent.width, image.extent.height))
@@ -131,57 +131,40 @@ extension WorkspaceOperation {
         return (try json(state.view), state)
     }
 
-    /// What the app's left-hand column is laid out from, read from the workspace state. `view layout` measures the
-    /// column from these, and `view render` places the picture by the same rule (`PreviewLayout.pictureAnchor`).
-    private struct ColumnFacts {
-        let mode: PreviewMode
-        let surface: WorkspaceSurface
-        let source: URL?
-        let transport: TrayTransport
-        let preferences: LayoutPreferences
-        /// The selector depends on the library, not the tab's filters, so it keeps its place on every tab.
-        let hasFilmstrip: Bool
-
-        var pictureAnchor: PictureAnchor {
-            PreviewLayout.pictureAnchor(preferences: preferences, transport: transport, mode: mode,
-                                        hasFilmstrip: hasFilmstrip)
-        }
-    }
-
-    private var columnFacts: ColumnFacts {
-        let surface = WorkspaceSurface(page: state.view.page) ?? .page
+    /// Explicit workspace facts fed to the shared Core column-layout resolver (`PreviewLayout`). `view layout`
+    /// measures the column from these, and `view render` places the picture by the same resolved `pictureAnchor`.
+    /// The CLI does not open AVAssets to probe clip duration, so `durationReady` stays `true`.
+    private var columnLayoutInputs: PreviewLayout.Inputs {
         let source = state.current.map { URL(fileURLWithPath: $0) }
-        return ColumnFacts(mode: state.view.previewMode ?? .editor, surface: surface, source: source,
-                           transport: surface.transport(video: source.map(GradeEngine.isVideo) ?? false),
-                           preferences: state.view.layoutPreferences, hasFilmstrip: !state.files.isEmpty)
+        let hasMoments = state.current.map {
+            state.moments(for: $0).moments.contains { $0.state != .dismissed }
+        } ?? false
+        return PreviewLayout.Inputs(
+            page: state.view.page,
+            preferences: state.view.layoutPreferences,
+            mode: state.view.previewMode ?? .editor,
+            media: PreviewMediaKind(url: source),
+            hasLibraryMedia: !state.files.isEmpty,
+            hasStoredMoments: hasMoments,
+            durationReady: true
+        )
     }
 
     func previewLayout() async throws -> [String: Any] {
         let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
         let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
-        let facts = columnFacts
-        let mode = facts.mode
-        let surface = facts.surface
-        let source = facts.source
-        let transport = facts.transport
-        let photoStyles = state.view.page == "media" && (source.map(GradeEngine.isStill) ?? false)
-        // Every tab shares one left-hand column: its content above one tray. The selector depends on the library,
-        // not the tab's filters, so it keeps its place on every tab. Only the Media tab adds the still style shelf.
-        let filmstrip = facts.hasFilmstrip
-        let preferences = facts.preferences
+        // Every tab shares one left-hand column: its content above one tray. `--width` and `--height` are the
+        // column dimensions directly (never reduced by inspector width).
+        let preview = PreviewLayout(in: CGSize(width: width, height: height), inputs: columnLayoutInputs)
+        let preferences = preview.preferences
         let gallery = state.view.gallery
-        let hasMoments = state.current.map { state.moments(for: $0).moments.contains { $0.state != .dismissed } } ?? false
-        let preview = PreviewLayout(in: CGSize(width: width, height: height), preferences: preferences,
-                                    transport: transport, mode: mode, hasFilmstrip: filmstrip,
-                                    hasPhotoStyles: photoStyles, hasMoments: hasMoments,
-                                    previewControls: surface.showsStage)
         var layout: [String: Any] = [
-            "page": state.view.page, "surface": surface.rawValue, "previewMode": mode.rawValue,
-            "showsInspector": mode.showsEditorChrome && preferences.inspector,
-            "showsRail": mode.showsEditorChrome, "showsFilmstrip": preview.showsSelector,
-            "showsTransport": transport != .none, "trayTransport": transport.rawValue,
-            "traySelector": TraySelectorRole(page: state.view.page).rawValue,
-            "showsStyleCarousel": preview.styleCarouselHeight > 0,
+            "page": state.view.page, "surface": preview.surface.rawValue, "previewMode": preview.mode.rawValue,
+            "showsInspector": preview.showsInspector,
+            "showsRail": preview.showsRail, "showsFilmstrip": preview.showsSelector,
+            "showsTransport": preview.showsTransport, "trayTransport": preview.transport.rawValue,
+            "traySelector": preview.selectorRole.rawValue,
+            "showsStyleCarousel": preview.showsStyleCarousel,
             "previewGallery": gallery.rawValue,
             // `canvasHeight` is the primary content above the tray: the preview canvas on editing tabs, Batch (its
             // filter bar sits inside it), Settings and Help, the Unify preview and storyboard, or the tab's page
@@ -198,8 +181,8 @@ extension WorkspaceOperation {
             "pictureAnchor": preview.pictureAnchor.rawValue,
         ]
         if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
-        layout["selector"] = preferences.selector.rawValue
-        if preferences.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
+        layout["selector"] = preview.selector.rawValue
+        if preview.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
         layout["lanes"] = preferences.lanes
         layout["previewArrangement"] = preferences.arrangement.rawValue
         layout["multiPerPage"] = preferences.multiPerPage
@@ -207,16 +190,16 @@ extension WorkspaceOperation {
             let placement = preferences.placement(for: overlay)
             return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
         })
-        if preview.filmstripHeight > 0 { layout["mediaSelectorTop"] = preview.mediaSelectorTop }
+        if preview.showsSelector { layout["mediaSelectorTop"] = preview.mediaSelectorTop }
         // Hidden regions take no room and come back from the status line (Show Media, Show Timeline), which stays
         // on screen while either is hidden.
         layout["selectorCollapsed"] = preview.selectorCollapsed
         layout["lanesCollapsed"] = preview.lanesCollapsed
         if preview.showsSelector {
-            if let rows = preferences.selector.rowCount {
+            if let rows = preview.selector.rowCount {
                 layout["galleryRows"] = rows
             }
-            layout["galleryThumbnailScale"] = preferences.selector.thumbnailScale
+            layout["galleryThumbnailScale"] = preview.selector.thumbnailScale
         }
         if let shown = state.multiPreview(in: CGSize(width: width, height: preview.canvasHeight)) {
             let (multi, files) = shown
@@ -227,16 +210,14 @@ extension WorkspaceOperation {
             layout["multiPages"] = multi.pageCount
             layout["multiFiles"] = files
         }
-        if preview.styleCarouselHeight > 0 { layout["styleCarouselTop"] = preview.styleCarouselTop }
-        if transport != .none { layout["transportTop"] = preview.transportTop }
-        if transport == .clip, let lanesTop = preview.lanesTop {
-            if preview.momentsLaneHeight > 0 {
-                layout["momentsLaneTop"] = lanesTop
-                layout["momentsLaneHeight"] = preview.momentsLaneHeight
-            }
-            layout["timelineTop"] = lanesTop + preview.momentsLaneHeight
-            layout["audioLaneTop"] = lanesTop + preview.momentsLaneHeight + PreviewLayout.videoLaneHeight
+        if preview.showsStyleCarousel { layout["styleCarouselTop"] = preview.styleCarouselTop }
+        if preview.showsTransport { layout["transportTop"] = preview.transportTop }
+        if let momentsLaneTop = preview.momentsLaneTop {
+            layout["momentsLaneTop"] = momentsLaneTop
+            layout["momentsLaneHeight"] = preview.momentsLaneHeight
         }
+        if let timelineTop = preview.timelineTop { layout["timelineTop"] = timelineTop }
+        if let audioLaneTop = preview.audioLaneTop { layout["audioLaneTop"] = audioLaneTop }
         return layout
     }
 

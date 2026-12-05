@@ -611,4 +611,211 @@ struct LayoutPreferencesTests {
         let once = decoded.normalized()
         #expect(once.normalized() == once)
     }
+
+    @Test func resolvedLayoutTableCoversMediaMomentsAndPreferences() {
+        let size = CGSize(width: 840, height: 700)
+        let pages = ["media", "looks", "record", "batch", "settings", "help", "unify", "generation", "automation"]
+        for page in pages {
+            for media in PreviewMediaKind.allCases {
+                for hasLibraryMedia in [false, true] {
+                    for (hasStoredMoments, durationReady) in [(false, false), (true, false), (true, true)] {
+                        for selector in SelectorSize.allCases {
+                            for lanes in [true, false] {
+                                for inspector in [true, false] {
+                                    for mode in [PreviewMode.editor, .fullscreen] {
+                                        let inputs = PreviewLayout.Inputs(
+                                            page: page,
+                                            preferences: LayoutPreferences(selector: selector, lanes: lanes,
+                                                                           inspector: inspector),
+                                            mode: mode,
+                                            media: media,
+                                            hasLibraryMedia: hasLibraryMedia,
+                                            hasStoredMoments: hasStoredMoments,
+                                            durationReady: durationReady
+                                        )
+                                        let regions = PreviewLayout.resolve(inputs)
+                                        let layout = regions.measured(in: size)
+                                        #expect(layout == PreviewLayout(in: size, inputs: inputs))
+                                        let label = "\(page) \(media) lib:\(hasLibraryMedia) m:\(hasStoredMoments)/\(durationReady) \(selector) lanes:\(lanes) insp:\(inspector) \(mode)"
+
+                                        // Regions and measured layout agree on every shared field at normal height.
+                                        #expect(layout.surface == regions.surface, "\(label)")
+                                        #expect(layout.mode == regions.mode, "\(label)")
+                                        #expect(layout.preferences == regions.preferences, "\(label)")
+                                        #expect(layout.selectorRole == regions.selectorRole, "\(label)")
+                                        #expect(layout.transport == regions.transport, "\(label)")
+                                        #expect(layout.controlsPlacement == regions.controlsPlacement, "\(label)")
+                                        #expect(layout.showsRail == regions.showsRail, "\(label)")
+                                        #expect(layout.showsInspector == regions.showsInspector, "\(label)")
+                                        #expect(layout.showsTransport == regions.showsTransport, "\(label)")
+                                        #expect(layout.showsLanes == regions.showsLanes, "\(label)")
+                                        #expect(layout.lanesCollapsed == regions.lanesCollapsed, "\(label)")
+                                        #expect(layout.momentsReady == regions.momentsReady, "\(label)")
+                                        #expect(layout.showsMomentsLane == regions.showsMomentsLane, "\(label)")
+                                        #expect(layout.momentsLaneHeight == regions.momentsLaneHeight, "\(label)")
+                                        #expect(layout.lanesHeight == regions.lanesHeight, "\(label)")
+                                        #expect(layout.videoControlsHeight == regions.videoControlsHeight, "\(label)")
+                                        #expect(layout.showsPreviewControls == regions.showsPreviewControls, "\(label)")
+                                        #expect(layout.controlsRowHeight == regions.controlsRowHeight, "\(label)")
+                                        #expect(layout.selector == regions.selector, "\(label)")
+                                        #expect(layout.selectorCollapsed == regions.selectorCollapsed, "\(label)")
+                                        #expect(layout.showsSelector == regions.showsSelector, "\(label)")
+                                        #expect(layout.showsStyleCarousel == regions.showsStyleCarousel, "\(label)")
+                                        #expect(layout.pictureAnchor == regions.pictureAnchor, "\(label)")
+
+                                        // Height conservation and derived metrics.
+                                        #expect(abs(layout.canvasHeight + layout.controlsRowHeight
+                                                    + layout.styleCarouselHeight + layout.trayHeight - size.height) < 0.001,
+                                                "\(label)")
+                                        #expect(abs(layout.columnHeight - size.height) < 0.001, "\(label)")
+                                        #expect(layout.maximumGridHeight == layout.filmstripHeight + layout.canvasHeight
+                                                - PreviewLayout.minimumCanvasHeightWithGrid, "\(label)")
+
+                                        // Controls placement rule.
+                                        let expectedPlacement: PreviewControlsPlacement = if regions.surface.showsStage {
+                                            media == .video ? .clipTransport : .standaloneRow
+                                        } else {
+                                            .none
+                                        }
+                                        #expect(layout.controlsPlacement == expectedPlacement, "\(label)")
+
+                                        // Lanes heights and vertical offsets.
+                                        if layout.showsLanes {
+                                            let lanesTop = layout.lanesTop
+                                            #expect(lanesTop == layout.transportTop + PreviewLayout.transportHeight, "\(label)")
+                                            #expect(layout.momentsLaneTop == (layout.showsMomentsLane ? lanesTop : nil), "\(label)")
+                                            #expect(layout.timelineTop == lanesTop.map { $0 + layout.momentsLaneHeight }, "\(label)")
+                                            #expect(layout.audioLaneTop == layout.timelineTop.map { $0 + PreviewLayout.videoLaneHeight }, "\(label)")
+                                            #expect(layout.audioLaneTop.map { $0 + PreviewLayout.audioLaneHeight } == layout.mediaSelectorTop, "\(label)")
+                                        } else {
+                                            #expect(layout.lanesHeight == 0 && layout.momentsLaneHeight == 0, "\(label)")
+                                            #expect(layout.lanesTop == nil && layout.momentsLaneTop == nil
+                                                    && layout.timelineTop == nil && layout.audioLaneTop == nil, "\(label)")
+                                            let expectedSlot: CGFloat = layout.transport == .none ? 0 : PreviewLayout.transportHeight
+                                            #expect(layout.videoControlsHeight == expectedSlot, "\(label)")
+                                        }
+
+                                        // Empty library and fullscreen suppression.
+                                        if !hasLibraryMedia {
+                                            #expect(!regions.selectorEligible && !layout.selectorCollapsed
+                                                    && !layout.showsSelector && layout.filmstripHeight == 0, "\(label)")
+                                        }
+                                        if mode == .fullscreen {
+                                            #expect(!layout.showsRail && !layout.showsInspector && !layout.showsSelector
+                                                    && !layout.showsStyleCarousel && layout.filmstripHeight == 0
+                                                    && layout.styleCarouselHeight == 0 && layout.pictureAnchor == .center,
+                                                    "\(label)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func momentReadinessGatesMomentsLaneOnDurationAndLanes() {
+        let size = CGSize(width: 840, height: 700)
+        let loadingClip = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", media: .video, hasLibraryMedia: true, hasStoredMoments: true, durationReady: false
+        ))
+        let readyClip = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", media: .video, hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(!loadingClip.momentsReady && !loadingClip.showsMomentsLane && loadingClip.momentsLaneHeight == 0)
+        #expect(loadingClip.momentsLaneTop == nil)
+        #expect(loadingClip.timelineTop == loadingClip.lanesTop)
+        #expect(loadingClip.audioLaneTop == loadingClip.lanesTop.map { $0 + PreviewLayout.videoLaneHeight })
+        #expect(loadingClip.lanesHeight == PreviewLayout.videoLaneHeight + PreviewLayout.audioLaneHeight)
+        #expect(loadingClip.videoControlsHeight == PreviewLayout.videoShelfHeight)
+
+        #expect(readyClip.momentsReady && readyClip.showsMomentsLane
+                && readyClip.momentsLaneHeight == PreviewLayout.momentLaneHeight)
+        #expect(readyClip.momentsLaneTop == readyClip.lanesTop)
+        #expect(readyClip.timelineTop == readyClip.lanesTop.map { $0 + PreviewLayout.momentLaneHeight })
+        #expect(readyClip.audioLaneTop == readyClip.lanesTop.map {
+            $0 + PreviewLayout.momentLaneHeight + PreviewLayout.videoLaneHeight
+        })
+        #expect(readyClip.lanesHeight == PreviewLayout.momentLaneHeight + PreviewLayout.videoLaneHeight
+                + PreviewLayout.audioLaneHeight)
+        #expect(readyClip.videoControlsHeight == PreviewLayout.videoShelfHeight + PreviewLayout.momentLaneHeight)
+        #expect(readyClip.mediaSelectorTop == loadingClip.mediaSelectorTop)
+
+        // Hidden lanes suppress the moments lane height and tops even while moments are ready.
+        let lanesOff = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", preferences: LayoutPreferences(lanes: false), media: .video,
+            hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(lanesOff.momentsReady && !lanesOff.showsMomentsLane && lanesOff.momentsLaneHeight == 0)
+        #expect(lanesOff.momentsLaneTop == nil && lanesOff.timelineTop == nil && lanesOff.audioLaneTop == nil)
+        #expect(lanesOff.lanesHeight == 0 && lanesOff.videoControlsHeight == PreviewLayout.transportHeight)
+        #expect(lanesOff.mediaSelectorTop == readyClip.mediaSelectorTop)
+
+        // Stills never have moments ready or lanes.
+        let still = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "media", media: .still, hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(!still.momentsReady && !still.showsMomentsLane && still.momentsLaneHeight == 0)
+        #expect(still.momentsLaneTop == nil && still.timelineTop == nil && still.audioLaneTop == nil)
+
+        // Unify storyboard hides clip lanes even while the clip's moments are ready.
+        let unify = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "unify", media: .video, hasLibraryMedia: true, hasStoredMoments: true, durationReady: true
+        ))
+        #expect(unify.momentsReady && !unify.showsMomentsLane && unify.momentsLaneHeight == 0)
+        #expect(unify.momentsLaneTop == nil && unify.timelineTop == nil && unify.audioLaneTop == nil)
+        #expect(unify.lanesHeight == 0 && unify.videoControlsHeight == PreviewLayout.transportHeight)
+        #expect(unify.mediaSelectorTop == readyClip.mediaSelectorTop)
+    }
+
+    @Test func columnWidthSubtractsInspectorOnlyWhenShown() {
+        for mode in [PreviewMode.editor, .fullscreen] {
+            for inspector in [true, false] {
+                let regions = PreviewLayout.resolve(PreviewLayout.Inputs(
+                    page: "media", preferences: LayoutPreferences(inspector: inspector), mode: mode
+                ))
+                let expected: CGFloat = (mode == .editor && inspector) ? 1000 - 340 - 1 : 1000
+                #expect(regions.columnWidth(in: 1000, inspectorWidth: 340) == expected, "\(mode) \(inspector)")
+                #expect(regions.columnWidth(in: 200, inspectorWidth: 340) == ((mode == .editor && inspector) ? 1 : 200))
+                let customDivider: CGFloat = (mode == .editor && inspector) ? 1000 - 340 - 2 : 1000
+                #expect(regions.columnWidth(in: 1000, inspectorWidth: 340, dividerWidth: 2) == customDivider)
+            }
+        }
+    }
+
+    @Test func previewMediaKindClassifiesURLs() {
+        #expect(PreviewMediaKind(url: nil) == .none)
+        for ext in ["mp4", "mov", "MOV", "mkv", "m4v"] {
+            #expect(PreviewMediaKind(url: URL(fileURLWithPath: "/tmp/clip.\(ext)")) == .video, "\(ext)")
+        }
+        for ext in ["jpg", "jpeg", "png", "arw", "ARW", "heic", "heif", "tif", "tiff"] {
+            #expect(PreviewMediaKind(url: URL(fileURLWithPath: "/tmp/photo.\(ext)")) == .still, "\(ext)")
+        }
+        for ext in ["txt", "cube", "json", ""] {
+            let path = ext.isEmpty ? "/tmp/file" : "/tmp/file.\(ext)"
+            #expect(PreviewMediaKind(url: URL(fileURLWithPath: path)) == .none, "\(ext)")
+        }
+    }
+
+    @Test func tinyColumnKeepsInvariantsWhenSelectorOrStyleShelfCollapses() {
+        for height in [1.0, 20, 40, 100, 150] {
+            let size = CGSize(width: 300, height: height)
+            for media in PreviewMediaKind.allCases {
+                for selector in SelectorSize.allCases {
+                    let inputs = PreviewLayout.Inputs(
+                        page: "media", preferences: LayoutPreferences(selector: selector),
+                        media: media, hasLibraryMedia: true, hasStoredMoments: media == .video, durationReady: true
+                    )
+                    let regions = PreviewLayout.resolve(inputs)
+                    let layout = PreviewLayout(in: size, inputs: inputs)
+                    #expect(layout.canvasHeight >= 1, "\(height) \(media) \(selector)")
+                    #expect(layout.showsSelector == (layout.filmstripHeight > 0), "\(height) \(media) \(selector)")
+                    #expect(layout.showsStyleCarousel == (layout.styleCarouselHeight > 0), "\(height) \(media) \(selector)")
+                    #expect(layout.pictureAnchor == regions.pictureAnchor, "\(height) \(media) \(selector)")
+                }
+            }
+        }
+    }
 }
