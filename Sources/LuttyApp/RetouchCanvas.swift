@@ -9,10 +9,9 @@ struct RetouchViewMapping {
     let framing: PictureFraming
     /// The delivered crop in canvas pixels of a source of `sourceSize`.
     let crop: CGRect
-    /// Crop-local canvas pixels to view points with a lower-left origin.
-    let viewport: CGAffineTransform
+    /// The shared fit from crop-local canvas pixels to view points (lower-left origin).
+    let fit: PictureFit
     let inverse: CGAffineTransform
-    let viewHeight: CGFloat
     let sourceSize: CGSize
 
     @MainActor
@@ -28,26 +27,22 @@ struct RetouchViewMapping {
         // in points needs the pan in points. The anchor is the viewer's own.
         let scale = max(1, backingScale)
         let pan = CGSize(width: workspace.pan.width / scale, height: workspace.pan.height / scale)
-        guard let viewport = GradeEngine.viewportTransform(for: CGRect(origin: .zero, size: crop.size), in: size,
-                                                           zoom: workspace.zoom, pan: pan,
-                                                           anchor: workspace.pictureAnchor) else { return nil }
-        self.viewport = viewport
-        inverse = viewport.inverted()
-        viewHeight = size.height
+        guard let fit = PictureFit(extent: CGRect(origin: .zero, size: crop.size), in: size,
+                                   zoom: workspace.zoom, pan: pan, anchor: workspace.pictureAnchor) else { return nil }
+        self.fit = fit
+        inverse = fit.transform.inverted()
         sourceSize = source
     }
 
     var longEdge: CGFloat { max(sourceSize.width, sourceSize.height) }
 
     /// The visible picture on screen, in view points.
-    var pictureRect: CGRect {
-        PictureFit.flipped(CGRect(origin: .zero, size: crop.size).applying(viewport), height: viewHeight)
-    }
+    var pictureRect: CGRect { fit.flippedFrame }
 
     func viewPoint(sourcePixel point: CGPoint) -> CGPoint {
         let canvas = framing.point(point)
-        let drawn = CGPoint(x: canvas.x - crop.minX, y: canvas.y - crop.minY).applying(viewport)
-        return CGPoint(x: drawn.x, y: viewHeight - drawn.y)
+        let drawn = CGPoint(x: canvas.x - crop.minX, y: canvas.y - crop.minY).applying(fit.transform)
+        return PictureFit.flipped(drawn, height: fit.viewSize.height)
     }
 
     func viewPoint(fraction: CGPoint) -> CGPoint {
@@ -57,7 +52,7 @@ struct RetouchViewMapping {
     /// The source position under a view point, or nil off the picture. With `insideCrop`, only the delivered
     /// crop counts, which is all the viewer shows.
     func fraction(at view: CGPoint, insideCrop: Bool) -> CGPoint? {
-        let local = CGPoint(x: view.x, y: viewHeight - view.y).applying(inverse)
+        let local = PictureFit.flipped(view, height: fit.viewSize.height).applying(inverse)
         guard local.x.isFinite, local.y.isFinite else { return nil }
         if insideCrop, !CGRect(origin: .zero, size: crop.size).contains(local) { return nil }
         let canvas = framing.canvas

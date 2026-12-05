@@ -357,31 +357,89 @@ private func taggedBuffer(rgb: SIMD3<UInt8>, transfer: CFString?, primaries: CFS
         #expect(fit.flippedFrame == CGRect(x: 0, y: anchor == .bottom ? 220 : 110, width: 320, height: 180), "\(anchor)")
         #expect(PictureFit.flipped(fit.flippedFrame, height: view.height) == fit.frame, "\(anchor)")
     }
-    // Portrait, pillarboxed: centred across, and no vertical slack, so the anchors agree.
-    let portrait = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 90, height: 160),
+    // Portrait, pillarboxed, including a translated negative-origin extent: centred across, and no vertical slack, so
+    // both anchors agree and the displayed rect equals the transformed extent.
+    let translatedPortrait = CGRect(x: -12, y: 15, width: 90, height: 160)
+    let portrait = try #require(PictureFit(extent: translatedPortrait,
                                            in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero, anchor: .bottom))
     #expect(portrait.frame == CGRect(x: 110, y: 0, width: 180, height: 320))
-    #expect(portrait == PictureFit(extent: CGRect(x: 0, y: 0, width: 90, height: 160),
+    #expect(portrait.frame == translatedPortrait.applying(portrait.transform))
+    #expect(portrait.flippedFrame == CGRect(x: 110, y: 0, width: 180, height: 320))
+    #expect(portrait == PictureFit(extent: translatedPortrait,
                                    in: CGSize(width: 400, height: 320), zoom: 1, pan: .zero, anchor: .center))
-    // Pan is clamped so a zoomed picture still covers the view, whatever the anchor.
+    // Non-integer scale with a translated extent: `frame` is derived directly from `extent.applying(transform)`.
+    let oddExtent = CGRect(x: 7, y: 13, width: 64, height: 36)
+    let oddView = CGSize(width: 100, height: 100)
+    for anchor in PictureAnchor.allCases {
+        let odd = try #require(PictureFit(extent: oddExtent, in: oddView, zoom: 1, pan: .zero, anchor: anchor))
+        #expect(odd.frame == oddExtent.applying(odd.transform), "\(anchor)")
+        #expect(odd.transform == GradeEngine.viewportTransform(for: oddExtent, in: oddView, zoom: 1, pan: .zero,
+                                                             anchor: anchor), "\(anchor)")
+        #expect(PictureFit.flipped(odd.flippedFrame, height: oddView.height) == odd.frame, "\(anchor)")
+    }
+    // Pan is clamped so a zoomed picture still covers the view, at both signs and unclamped in between, whatever the
+    // anchor. When zoomed horizontally past the view while still shorter than it, X pans and Y keeps its anchor.
     for anchor in PictureAnchor.allCases {
         let zoomed = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90),
                                              in: CGSize(width: 160, height: 90), zoom: 2,
                                              pan: CGSize(width: 500, height: -500), anchor: anchor))
         #expect(zoomed.frame == CGRect(x: 0, y: -90, width: 320, height: 180), "\(anchor)")
+        let opposite = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90),
+                                               in: CGSize(width: 160, height: 90), zoom: 2,
+                                               pan: CGSize(width: -500, height: 500), anchor: anchor))
+        #expect(opposite.frame == CGRect(x: -160, y: 0, width: 320, height: 180), "\(anchor)")
+        let gentle = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90),
+                                             in: CGSize(width: 160, height: 90), zoom: 2,
+                                             pan: CGSize(width: 25, height: -15), anchor: anchor))
+        #expect(gentle.frame == CGRect(x: -55, y: -60, width: 320, height: 180), "\(anchor)")
+        // Zoomed to 1.5x in a tall view: 480x270 in 320x400 -> X clamps to [-80, 80], Y stays anchored and unpanned.
+        let partial = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90), in: view, zoom: 1.5,
+                                              pan: CGSize(width: 500, height: 500), anchor: anchor))
+        #expect(partial.frame == CGRect(x: 0, y: anchor == .bottom ? 0 : 65, width: 480, height: 270), "\(anchor)")
         // At a fit there is nothing to pan.
         let fitted = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90), in: view, zoom: 1,
                                              pan: CGSize(width: 40, height: 40), anchor: anchor))
         #expect(fitted.frame.minX == 0 && fitted.frame.minY == (anchor == .bottom ? 0 : 110), "\(anchor)")
+        // NaN pan settles to zero rather than propagating NaN.
+        let nanPan = try #require(PictureFit(extent: CGRect(x: 0, y: 0, width: 160, height: 90),
+                                             in: CGSize(width: 160, height: 90), zoom: 2,
+                                             pan: CGSize(width: CGFloat.nan, height: CGFloat.nan), anchor: anchor))
+        #expect(nanPan.frame == CGRect(x: -80, y: -45, width: 320, height: 180), "\(anchor)")
     }
-    // Empty bounds, an empty extent or an unusable zoom have no fit.
+    // Point flipping is its own inverse and agrees with rect flipping.
+    let samplePoint = CGPoint(x: 12, y: 70)
+    #expect(PictureFit.flipped(samplePoint, height: view.height) == CGPoint(x: 12, y: 330))
+    #expect(PictureFit.flipped(PictureFit.flipped(samplePoint, height: view.height), height: view.height) == samplePoint)
+    // Delivery frames delegate to `PictureFit` at unit zoom and zero pan for distinct aspects and both anchors.
+    for (w, h) in [(64, 24), (24, 32), (32, 32)] {
+        for anchor in PictureAnchor.allCases {
+            let delivery = PictureFit.deliveryFrame(width: w, height: h, in: view, anchor: anchor)
+            let direct = PictureFit(extent: CGRect(x: 0, y: 0, width: w, height: h), in: view, zoom: 1, pan: .zero,
+                                    anchor: anchor)?.frame
+            #expect(delivery == direct && delivery != nil, "\(w)x\(h) \(anchor)")
+        }
+    }
+    // Empty, null, infinite or non-finite bounds/extents, or unusable zooms, have no fit.
     let extent = CGRect(x: 0, y: 0, width: 16, height: 9)
     #expect(PictureFit(extent: extent, in: .zero, zoom: 1, pan: .zero, anchor: .center) == nil)
     #expect(PictureFit(extent: extent, in: CGSize(width: 10, height: 0), zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: extent, in: CGSize(width: -10, height: 10), zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: extent, in: CGSize(width: CGFloat.infinity, height: 10), zoom: 1, pan: .zero,
+                       anchor: .center) == nil)
     #expect(PictureFit(extent: .zero, in: view, zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: .null, in: view, zoom: 1, pan: .zero, anchor: .center) == nil)
+    #expect(PictureFit(extent: .infinite, in: view, zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: CGRect(x: CGFloat.nan, y: 0, width: 16, height: 9), in: view, zoom: 1, pan: .zero,
+                       anchor: .center) == nil)
     #expect(PictureFit(extent: extent, in: view, zoom: 0, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit(extent: extent, in: view, zoom: -1, pan: .zero, anchor: .bottom) == nil)
     #expect(PictureFit(extent: extent, in: view, zoom: .nan, pan: .zero, anchor: .center) == nil)
+    #expect(PictureFit(extent: extent, in: view, zoom: .infinity, pan: .zero, anchor: .center) == nil)
     #expect(GradeEngine.viewportTransform(for: extent, in: .zero, zoom: 1, pan: .zero, anchor: .center) == nil)
+    #expect(GradeEngine.viewportTransform(for: .infinite, in: view, zoom: 1, pan: .zero, anchor: .bottom) == nil)
+    #expect(PictureFit.deliveryFrame(width: -1, height: 18, in: view, anchor: .center) == nil)
+    #expect(PictureFit.deliveryFrame(width: 16, height: 9, in: CGSize(width: CGFloat.nan, height: 10),
+                                     anchor: .bottom) == nil)
 }
 
 /// The overlay frame lines up with the rendered picture: inside the fit's frame is the picture, outside it the

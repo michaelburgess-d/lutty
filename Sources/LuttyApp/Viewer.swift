@@ -643,12 +643,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let canvasView {
             if workspace.page == .text, let source, let asset = workspace.selection {
                 let canvas = CGRect(origin: .zero, size: grade.cropBounds(in: source.extent).size)
-                if let viewport = GradeEngine.viewportTransform(for: canvas, in: bounds.size, zoom: zoom, pan: pan,
-                                                                anchor: anchor) {
+                if let fit = PictureFit(extent: canvas, in: bounds.size, zoom: zoom, pan: pan, anchor: anchor) {
                     let points = CGAffineTransform(scaleX: canvasView.bounds.width / bounds.width,
                                                    y: canvasView.bounds.height / bounds.height)
                     canvasView.textInteraction.update(asset: asset, overlays: overlays, canvas: canvas,
-                                                      transform: viewport.concatenating(points),
+                                                      transform: fit.transform.concatenating(points),
                                                       selected: workspace.selectedTextOverlay)
                 } else { canvasView.textInteraction.clear() }
             } else { canvasView.textInteraction.clear() }

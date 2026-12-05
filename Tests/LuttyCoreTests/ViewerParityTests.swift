@@ -148,6 +148,102 @@ struct ViewerParityTests {
         #expect(PictureFit.deliveryFrame(width: 32, height: 18, in: .zero, anchor: .bottom) == nil)
     }
 
+    /// An explicit Export plan whose delivery aspect differs from the 16:9 source sizes the frame to the delivery
+    /// aspect at unit zoom and zero pan, places interior, outline and backing pixels around it, and matches the helper's
+    /// flipped app-coordinate rect.
+    @Test(.fastTest) func letterboxedExportFrameWithDistinctDeliveryAspectMatchesPixelsAndFlippedExtent() throws {
+        let engine = GradeEngine()
+        // 64x36 (16:9) source.
+        let source = Self.chart()
+        func colour(_ red: Double, _ blue: Double) -> SIMD4<Float> {
+            Self.pixels(CIImage(color: CIColor(red: red, green: red, blue: blue)),
+                        in: CGRect(x: 0, y: 0, width: 1, height: 1), engine: engine)[0]
+        }
+        let fill = colour(0.11, 0.12), outline = colour(0.46, 0.48)
+        func matches(_ value: SIMD4<Float>, _ expected: SIMD4<Float>) -> Bool {
+            simd_reduce_max(simd_abs(SIMD3(value.x, value.y, value.z) - SIMD3(expected.x, expected.y, expected.z))) < 0.01
+        }
+
+        // 1) Wider delivery aspect (64x24 = 8:3, distinct from 16:9 source) in a 64x64 letterboxed canvas.
+        let widePlan = Self.plan(width: 64, height: 24, normalizedCrop: CropGeometry.full)
+        let wideBounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        for (anchor, expectedMinY, expectedFlippedMinY) in [(PictureAnchor.bottom, CGFloat(0), CGFloat(40)),
+                                                            (.center, 20, 20)] {
+            // Non-unit zoom and non-zero pan on the frame must not move the Export delivery box.
+            let frame = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: wideBounds, zoom: 2,
+                                          pan: CGSize(width: 15, height: -10), usesLanczos: true, exportPlan: widePlan,
+                                          pictureAnchor: anchor)
+            let exportFrame = try #require(frame.exportFrame)
+            #expect(exportFrame == CGRect(x: 0, y: expectedMinY, width: 64, height: 24), "\(anchor)")
+            let flipped = PictureFit.flipped(exportFrame, height: wideBounds.height)
+            #expect(flipped == CGRect(x: 0, y: expectedFlippedMinY, width: 64, height: 24), "\(anchor)")
+            let viewer = frame.image(using: engine)
+            let preview = ProductionExport.renderPreview(source, plan: widePlan, grade: Grade(), engine: engine,
+                                                         size: exportFrame.size)
+                .transformed(by: CGAffineTransform(translationX: exportFrame.minX, y: exportFrame.minY))
+            #expect(Self.maximumDifference(viewer, preview, in: exportFrame, engine: engine) <= 0.002, "\(anchor)")
+            // Probe interior, outline and backing directly via the flipped app-coordinate rect.
+            func sampleYUp(_ y: CGFloat) -> SIMD4<Float> {
+                Self.pixels(viewer, in: CGRect(x: 32, y: y, width: 1, height: 1), engine: engine)[0]
+            }
+            let topInteriorY = wideBounds.height - 1 - flipped.minY
+            let bottomInteriorY = wideBounds.height - flipped.maxY
+            #expect(!matches(sampleYUp(topInteriorY), outline) && !matches(sampleYUp(topInteriorY), fill), "\(anchor)")
+            #expect(!matches(sampleYUp(bottomInteriorY), outline) && !matches(sampleYUp(bottomInteriorY), fill), "\(anchor)")
+            #expect(matches(sampleYUp(wideBounds.height - flipped.minY + 1), outline), "\(anchor): top outline")
+            #expect(matches(sampleYUp(wideBounds.height - flipped.minY + 4), fill), "\(anchor): top fill")
+            if anchor == .center {
+                #expect(matches(sampleYUp(wideBounds.height - flipped.maxY - 1), outline), "bottom outline")
+                #expect(matches(sampleYUp(wideBounds.height - flipped.maxY - 4), fill), "bottom fill")
+            }
+        }
+
+        // 2) Portrait delivery aspect (24x32 = 3:4, distinct from 16:9 source) in a 64x48 pillarboxed canvas.
+        let portraitPlan = Self.plan(width: 24, height: 32, normalizedCrop: CropGeometry.full)
+        let portraitBounds = CGRect(x: 0, y: 0, width: 64, height: 48)
+        for anchor in PictureAnchor.allCases {
+            let frame = ViewerRenderFrame(source: source, grade: Grade(), time: nil, bounds: portraitBounds, zoom: 1,
+                                          pan: .zero, usesLanczos: true, exportPlan: portraitPlan,
+                                          pictureAnchor: anchor)
+            let exportFrame = try #require(frame.exportFrame)
+            #expect(exportFrame == CGRect(x: 14, y: 0, width: 36, height: 48), "\(anchor)")
+            #expect(PictureFit.flipped(exportFrame, height: portraitBounds.height) == exportFrame, "\(anchor)")
+            let viewer = frame.image(using: engine)
+            let preview = ProductionExport.renderPreview(source, plan: portraitPlan, grade: Grade(), engine: engine,
+                                                         size: exportFrame.size)
+                .transformed(by: CGAffineTransform(translationX: exportFrame.minX, y: exportFrame.minY))
+            #expect(Self.maximumDifference(viewer, preview, in: exportFrame, engine: engine) <= 0.002, "\(anchor)")
+            func sampleX(_ x: CGFloat) -> SIMD4<Float> {
+                Self.pixels(viewer, in: CGRect(x: x, y: 24, width: 1, height: 1), engine: engine)[0]
+            }
+            #expect(matches(sampleX(exportFrame.minX - 1), outline), "\(anchor): left outline")
+            #expect(matches(sampleX(exportFrame.minX - 4), fill), "\(anchor): left fill")
+            #expect(matches(sampleX(exportFrame.maxX + 1), outline), "\(anchor): right outline")
+            #expect(matches(sampleX(exportFrame.maxX + 4), fill), "\(anchor): right fill")
+        }
+    }
+
+    /// Lanczos downscaling in `ViewerRenderFrame` places a translated source extent identically to its zero-origin copy
+    /// at both anchors.
+    @Test(.fastTest) func lanczosDownscaledViewerPlacesTranslatedExtentLikeZeroOriginCopy() throws {
+        let engine = GradeEngine()
+        let zero = Self.chart()
+        let translated = zero.transformed(by: CGAffineTransform(translationX: 12, y: 18))
+        let bounds = CGRect(x: 0, y: 0, width: 32, height: 36)
+        for anchor in PictureAnchor.allCases {
+            let fit = try #require(PictureFit(extent: translated.extent, in: bounds.size, zoom: 1, pan: .zero,
+                                              anchor: anchor))
+            #expect(fit.frame == CGRect(x: 0, y: anchor == .bottom ? 0 : 9, width: 32, height: 18), "\(anchor)")
+            #expect(fit.flippedFrame == CGRect(x: 0, y: anchor == .bottom ? 18 : 9, width: 32, height: 18), "\(anchor)")
+            let a = ViewerRenderFrame(source: translated, grade: Grade(), time: nil, bounds: bounds, zoom: 1,
+                                      pan: .zero, usesLanczos: true, exportPlan: nil, pictureAnchor: anchor)
+                .image(using: engine)
+            let b = ViewerRenderFrame(source: zero, grade: Grade(), time: nil, bounds: bounds, zoom: 1, pan: .zero,
+                                      usesLanczos: true, exportPlan: nil, pictureAnchor: anchor).image(using: engine)
+            #expect(Self.maximumDifference(a, b, in: bounds, engine: engine) <= 0.002, "\(anchor)")
+        }
+    }
+
     // MARK: Video geometry
 
     @Test(.fastTest) func viewerPlacesCleanApertureAndNaturalSizeLikeExport() {

@@ -329,13 +329,15 @@ public struct ViewerRenderFrame: Sendable {
             let graded = engine.render(source, with: grade, at: time, showFullCanvas: showFullCanvas,
                                        sourceScale: sourceScale, pictureOwner: pictureOwner)
             guard usesLanczos,
-                  let transform = GradeEngine.viewportTransform(for: graded.extent, in: bounds.size,
-                                                                zoom: zoom, pan: pan, anchor: pictureAnchor),
-                  transform.a < 1 else {
+                  let fit = PictureFit(extent: graded.extent, in: bounds.size, zoom: zoom, pan: pan,
+                                       anchor: pictureAnchor),
+                  fit.scale < 1 else {
                 return engine.viewport(graded, size: bounds.size, zoom: zoom, pan: pan, anchor: pictureAnchor)
             }
-            let scaled = PreviewMedia.downscale(graded, scaleX: transform.a, scaleY: transform.d)
-            let positioned = scaled.transformed(by: CGAffineTransform(translationX: transform.tx, y: transform.ty))
+            let scaled = PreviewMedia.downscale(graded, scaleX: fit.scale, scaleY: fit.scale,
+                                                targetSize: fit.frame.size)
+            let positioned = scaled.transformed(by: CGAffineTransform(translationX: fit.frame.minX,
+                                                                      y: fit.frame.minY))
             return positioned.composited(over: CIImage(color: .black).cropped(to: bounds)).cropped(to: bounds)
         }
         guard let frame = exportFrame else { return CIImage(color: .black).cropped(to: bounds) }

@@ -208,35 +208,41 @@ public struct PictureFit: Equatable, Sendable {
     public let viewSize: CGSize
     /// View units per picture unit, zoom included.
     public let scale: CGFloat
-    /// Where the extent lands in the view, y up. Part of it is outside the view when zoomed past it.
+    /// Picture units to view units, y up: the scaled extent's corner lands on `frame`'s, wherever the extent's
+    /// origin is.
+    public let transform: CGAffineTransform
+    /// Where the extent lands in the view, y up (`extent.applying(transform)`). Part of it is outside the view when
+    /// zoomed past it.
     public let frame: CGRect
 
     /// - Parameters:
     ///   - zoom: 1 fits the whole extent; larger values magnify about the centre.
     ///   - pan: Offset in view units, clamped so a zoomed picture still covers the view. No effect at a fit.
     ///   - anchor: Vertical placement of a picture shorter than the view.
-    /// - Returns: nil for an empty extent or view, or an unusable zoom.
+    /// - Returns: nil for an empty, null, infinite or non-finite extent or view, or an unusable zoom.
     public init?(extent: CGRect, in size: CGSize, zoom: Double, pan: CGSize, anchor: PictureAnchor) {
-        guard extent.width > 0, extent.height > 0, size.width > 0, size.height > 0,
+        guard !extent.isNull, !extent.isInfinite,
+              extent.minX.isFinite, extent.minY.isFinite,
+              extent.width.isFinite, extent.height.isFinite,
+              extent.width > 0, extent.height > 0,
+              size.width.isFinite, size.height.isFinite,
+              size.width > 0, size.height > 0,
               zoom.isFinite, zoom > 0 else { return nil }
         let fit = min(size.width / extent.width, size.height / extent.height) * zoom
         let fitted = CGSize(width: extent.width * fit, height: extent.height * fit)
         let maximumX = max(0, (fitted.width - size.width) / 2)
         let maximumY = max(0, (fitted.height - size.height) / 2)
-        let panX = min(maximumX, max(-maximumX, pan.width))
-        let panY = min(maximumY, max(-maximumY, pan.height))
+        let panX = min(maximumX, max(-maximumX, pan.width.isNaN ? 0 : pan.width))
+        let panY = min(maximumY, max(-maximumY, pan.height.isNaN ? 0 : pan.height))
         let origin = Self.origin(of: fitted, in: size, anchor: anchor)
+        let transform = CGAffineTransform(a: fit, b: 0, c: 0, d: fit,
+                                          tx: origin.x + panX - extent.minX * fit,
+                                          ty: origin.y + panY - extent.minY * fit)
         self.extent = extent
         viewSize = size
         scale = fit
-        frame = CGRect(x: origin.x + panX, y: origin.y + panY, width: fitted.width, height: fitted.height)
-    }
-
-    /// Picture units to view units, y up: the scaled extent's corner lands on `frame`'s, wherever the extent's
-    /// origin is.
-    public var transform: CGAffineTransform {
-        CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-                          tx: frame.minX - extent.minX * scale, ty: frame.minY - extent.minY * scale)
+        self.transform = transform
+        frame = extent.applying(transform)
     }
 
     /// `frame` with a top-left origin.
@@ -256,15 +262,18 @@ public struct PictureFit: Equatable, Sendable {
     /// The Export frame: the delivery's `width` × `height` aspect at its largest in `size` (zoom 1, no pan), placed
     /// by `anchor`, y up. Nil for an empty delivery or view.
     public static func deliveryFrame(width: Int, height: Int, in size: CGSize, anchor: PictureAnchor) -> CGRect? {
-        guard width > 0, height > 0, size.width > 0, size.height > 0 else { return nil }
-        let ratio = Double(width) / Double(height)
-        let fittedWidth = min(size.width, size.height * ratio)
-        let fitted = CGSize(width: fittedWidth, height: fittedWidth / ratio)
-        return CGRect(origin: origin(of: fitted, in: size, anchor: anchor), size: fitted)
+        guard width > 0, height > 0 else { return nil }
+        return PictureFit(extent: CGRect(x: 0, y: 0, width: width, height: height), in: size, zoom: 1, pan: .zero,
+                          anchor: anchor)?.frame
     }
 
     /// Converts a rect between lower-left and top-left origins in a view `height` tall. It is its own inverse.
     public static func flipped(_ rect: CGRect, height: CGFloat) -> CGRect {
         CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
+    }
+
+    /// Converts a point between lower-left and top-left origins in a view `height` tall. It is its own inverse.
+    public static func flipped(_ point: CGPoint, height: CGFloat) -> CGPoint {
+        CGPoint(x: point.x, y: height - point.y)
     }
 }
