@@ -69,6 +69,10 @@ final class Workspace: ObservableObject {
     lazy var generation = GenerationWorkspace(jobMonitor: jobs)
     /// On-device model downloads and status for Settings › Models and the inline prompts (WorkspaceModels.swift).
     lazy var models = makeModelStoreController()
+    /// Set once `models` exists, so quitting can cancel active downloads without creating the controller.
+    private(set) var modelsLoaded = false
+
+    func markModelsLoaded() { modelsLoaded = true }
     let automation = AutomationWorkspace()
     let photos = PhotosWorkspace()
     private(set) lazy var unify: UnifyWorkspace = {
@@ -1020,6 +1024,8 @@ final class Workspace: ObservableObject {
     @Published var showRetouchSpots = true
     /// Pointer, drag and source-search state for Retouch, published separately from the workspace.
     let retouchSession = RetouchSession()
+    /// Transient analysis status and preview overlay state for Smart Masks, published separately from the workspace.
+    let smartMaskSession = SmartMaskSession()
     @Published var cropPreset = FrameCrop.original
     @Published var cropGuide = CropGuideOverlay(rawValue: UserDefaults.standard.string(forKey: "LuttyCropGuide") ?? "") ?? .thirds {
         didSet { UserDefaults.standard.set(cropGuide.rawValue, forKey: "LuttyCropGuide") }
@@ -1307,6 +1313,7 @@ final class Workspace: ObservableObject {
             return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Log Rendering", .styles)
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
+        if isSmartMaskRefinementEdit(from: original) { return ("Refine Mask", .styles) }
         return ("Edit Style Layers", .styles)
     }
 
@@ -1367,6 +1374,7 @@ final class Workspace: ObservableObject {
                                (oldTexture.halation != texture.halation, "halation.")].filter(\.0)
                 if changed.count == 1 { return changed[0].1 + next.id.uuidString }
             }
+            if let key = SmartMaskEditing.refinementEditKey(from: old, to: next) { return key }
         }
         if original.textOverlays != grade.textOverlays,
            original.textOverlays.map(\.id) == grade.textOverlays.map(\.id) {
@@ -1481,6 +1489,7 @@ final class Workspace: ObservableObject {
         let trace = profile?.begin("auto.start", page: page.automationName)
         defer { profile?.record("auto.end", trace: trace, since: trace, outcome: Task.isCancelled ? "cancelled" : nil) }
         var settings = grade
+        settings.styleLayers = []
         settings.autoAdjustment = nil
         if grade.autoAdjustment != nil { grade.autoAdjustment = nil }
         let engine = previewEngine

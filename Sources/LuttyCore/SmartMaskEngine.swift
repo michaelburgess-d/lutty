@@ -1,0 +1,251 @@
+import Accelerate
+import CoreGraphics
+import CoreVideo
+import Foundation
+import Vision
+
+package struct SmartMatteResult: Sendable {
+    /// 8-bit grayscale, oriented, matching the input image size.
+    package let image: CGImage
+    package let instanceCount: Int
+    package let coverage: Double
+    package let isEmpty: Bool
+
+    package init(image: CGImage, instanceCount: Int, coverage: Double, isEmpty: Bool) {
+        self.image = image
+        self.instanceCount = instanceCount
+        self.coverage = coverage
+        self.isEmpty = isEmpty
+    }
+
+    package static func measure(gray8 pixels: [UInt8]) -> (coverage: Double, isEmpty: Bool) {
+        guard !pixels.isEmpty else { return (0, true) }
+        var sum: UInt64 = 0
+        var maxVal: UInt8 = 0
+        for value in pixels {
+            sum += UInt64(value)
+            if value > maxVal { maxVal = value }
+        }
+        let coverage = Double(sum) / (Double(pixels.count) * 255.0)
+        return (coverage, maxVal == 0)
+    }
+
+    package static func makeGray8Image(pixels: [UInt8], width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, pixels.count == width * height else { return nil }
+        let data = Data(pixels)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
+    package static func empty(width: Int, height: Int, instanceCount: Int = 0) throws -> SmartMatteResult {
+        let pixels = [UInt8](repeating: 0, count: max(1, width) * max(1, height))
+        guard let image = makeGray8Image(pixels: pixels, width: max(1, width), height: max(1, height)) else {
+            throw LuttyError.message("Could not allocate empty smart matte.")
+        }
+        return SmartMatteResult(image: image, instanceCount: instanceCount, coverage: 0, isEmpty: true)
+    }
+}
+
+package protocol SmartMatteProvider: Sendable {
+    func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult
+    func modelID(kind: SmartMaskKind, instances: [Int]?) -> String
+    func modelVersion(kind: SmartMaskKind, instances: [Int]?) -> String
+}
+
+extension SmartMatteProvider {
+    package func modelVersion(kind: SmartMaskKind) -> String {
+        modelVersion(kind: kind, instances: nil)
+    }
+}
+
+package struct VisionMatteProvider: SmartMatteProvider {
+    package init() {}
+
+    package func modelID(kind: SmartMaskKind, instances: [Int]?) -> String {
+        switch kind {
+        case .subject:
+            return "apple.vision.foreground-instance-mask"
+        case .person:
+            if let instances, !instances.isEmpty {
+                return "apple.vision.person-instance-mask"
+            }
+            return "apple.vision.person-segmentation"
+        default:
+            return "apple.vision.unsupported"
+        }
+    }
+
+    package func modelVersion(kind: SmartMaskKind, instances: [Int]? = nil) -> String {
+        let revision: Int
+        switch kind {
+        case .subject:
+            revision = VNGenerateForegroundInstanceMaskRequest.currentRevision
+        case .person:
+            if let instances, !instances.isEmpty {
+                revision = VNGeneratePersonInstanceMaskRequest.currentRevision
+            } else {
+                revision = VNGeneratePersonSegmentationRequest.currentRevision
+            }
+        default:
+            revision = 0
+        }
+        return "r\(revision)-\(Self.osVersion)"
+    }
+
+    package func matte(kind: SmartMaskKind, instances: [Int]?, image: CGImage) throws -> SmartMatteResult {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else {
+            throw LuttyError.message("Smart mask input image has zero dimensions.")
+        }
+        try Task.checkCancellation()
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+
+        switch kind {
+        case .subject:
+            let request = VNGenerateForegroundInstanceMaskRequest()
+            try handler.perform([request])
+            try Task.checkCancellation()
+            guard let observation = request.results?.first else {
+                return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
+            }
+            let all = observation.allInstances
+            let chosen: IndexSet
+            if let instances, !instances.isEmpty {
+                chosen = IndexSet(instances.filter { all.contains($0) })
+            } else {
+                chosen = all
+            }
+            guard !chosen.isEmpty else {
+                return try SmartMatteResult.empty(width: width, height: height, instanceCount: all.count)
+            }
+            let buffer = try observation.generateScaledMaskForImage(forInstances: chosen, from: handler)
+            return try Self.result(from: buffer, targetWidth: width, targetHeight: height, instanceCount: all.count)
+
+        case .person:
+            if let instances, !instances.isEmpty {
+                let instanceRequest = VNGeneratePersonInstanceMaskRequest()
+                try handler.perform([instanceRequest])
+                try Task.checkCancellation()
+                guard let observation = instanceRequest.results?.first else {
+                    return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
+                }
+                let all = observation.allInstances
+                let chosen = IndexSet(instances.filter { all.contains($0) })
+                guard !chosen.isEmpty else {
+                    return try SmartMatteResult.empty(width: width, height: height, instanceCount: all.count)
+                }
+                let buffer = try observation.generateScaledMaskForImage(forInstances: chosen, from: handler)
+                return try Self.result(from: buffer, targetWidth: width, targetHeight: height, instanceCount: all.count)
+            } else {
+                let segmentationRequest = VNGeneratePersonSegmentationRequest()
+                segmentationRequest.qualityLevel = .accurate
+                segmentationRequest.outputPixelFormat = kCVPixelFormatType_OneComponent8
+                let instanceRequest = VNGeneratePersonInstanceMaskRequest()
+                try handler.perform([segmentationRequest, instanceRequest])
+                try Task.checkCancellation()
+                let instanceCount = instanceRequest.results?.first?.allInstances.count ?? 0
+                guard let observation = segmentationRequest.results?.first else {
+                    return try SmartMatteResult.empty(width: width, height: height, instanceCount: instanceCount)
+                }
+                return try Self.result(from: observation.pixelBuffer, targetWidth: width, targetHeight: height,
+                                       instanceCount: instanceCount)
+            }
+
+        default:
+            return try SmartMatteResult.empty(width: width, height: height, instanceCount: 0)
+        }
+    }
+
+    private static let osVersion: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "macOS-\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
+
+    /// Converts a single-channel Vision `CVPixelBuffer` (`OneComponent8` or `OneComponent32Float`)
+    /// into an exact 8-bit grayscale `CGImage` at `(targetWidth, targetHeight)` on CPU.
+    private static func result(from pixelBuffer: CVPixelBuffer, targetWidth: Int, targetHeight: Int,
+                               instanceCount: Int) throws -> SmartMatteResult {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0, let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            return try SmartMatteResult.empty(width: targetWidth, height: targetHeight, instanceCount: instanceCount)
+        }
+
+        var sourceGray = [UInt8](repeating: 0, count: srcWidth * srcHeight)
+        switch format {
+        case kCVPixelFormatType_OneComponent8:
+            let src = baseAddress.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<srcHeight {
+                let row = src.advanced(by: y * bytesPerRow)
+                sourceGray.withUnsafeMutableBufferPointer { dst in
+                    dst.baseAddress!.advanced(by: y * srcWidth).update(from: row, count: srcWidth)
+                }
+            }
+        case kCVPixelFormatType_OneComponent32Float:
+            for y in 0..<srcHeight {
+                let row = baseAddress.advanced(by: y * bytesPerRow).assumingMemoryBound(to: Float.self)
+                let dstOffset = y * srcWidth
+                for x in 0..<srcWidth {
+                    let v = row[x]
+                    let clamped = v.isFinite ? min(1, max(0, v)) : 0
+                    sourceGray[dstOffset + x] = UInt8((clamped * 255).rounded())
+                }
+            }
+        default:
+            throw LuttyError.message("Unsupported Vision mask pixel format \(format).")
+        }
+
+        let finalPixels: [UInt8]
+        if srcWidth == targetWidth && srcHeight == targetHeight {
+            finalPixels = sourceGray
+        } else {
+            var scaled = [UInt8](repeating: 0, count: targetWidth * targetHeight)
+            let err = sourceGray.withUnsafeMutableBytes { srcBytes in
+                scaled.withUnsafeMutableBytes { dstBytes -> vImage_Error in
+                    var srcBuf = vImage_Buffer(
+                        data: srcBytes.baseAddress!,
+                        height: vImagePixelCount(srcHeight),
+                        width: vImagePixelCount(srcWidth),
+                        rowBytes: srcWidth
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstBytes.baseAddress!,
+                        height: vImagePixelCount(targetHeight),
+                        width: vImagePixelCount(targetWidth),
+                        rowBytes: targetWidth
+                    )
+                    return vImageScale_Planar8(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling))
+                }
+            }
+            guard err == kvImageNoError else {
+                throw LuttyError.message("Failed to scale Vision matte (vImage error \(err)).")
+            }
+            finalPixels = scaled
+        }
+
+        let stats = SmartMatteResult.measure(gray8: finalPixels)
+        guard let cgImage = SmartMatteResult.makeGray8Image(pixels: finalPixels, width: targetWidth, height: targetHeight) else {
+            throw LuttyError.message("Could not build smart matte image.")
+        }
+        return SmartMatteResult(image: cgImage, instanceCount: instanceCount,
+                                coverage: stats.coverage, isEmpty: stats.isEmpty)
+    }
+}

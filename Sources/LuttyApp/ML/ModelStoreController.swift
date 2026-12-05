@@ -5,7 +5,7 @@ import SwiftUI
 
 // Plan 00 stage 5: the app's view of `ModelStore`. One controller per workspace (`Workspace.models`) keeps a row per
 // manifest model, runs downloads as Swift tasks mirrored in the Jobs tray, and tells the inline download controls
-// and Settings › Models what to draw. Progress reaches the main actor at most ten times a second, and only views
+// and Settings › Models what to draw. Progress reaches the main actor at most four times a second, and only views
 // that observe this controller redraw for it; the editor canvas never does.
 
 /// A download that is queued or running.
@@ -220,10 +220,16 @@ final class ModelStoreController: ObservableObject {
     /// Bumped on every row change, per model, so a snapshot taken before a change never overwrites it.
     private var rowEpochs: [String: Int] = [:]
     private var builtInChecked = false
-    private var pathMonitor: NWPathMonitor?
+    private final class PathMonitorHandle: @unchecked Sendable {
+        let monitor: NWPathMonitor
+        init(_ monitor: NWPathMonitor) { self.monitor = monitor }
+        deinit { monitor.cancel() }
+    }
+
+    private var pathMonitor: PathMonitorHandle?
 
     private struct ActiveDownload {
-        let jobID: UUID
+        var jobID: UUID? = nil
         let token = UUID()
         var task: Task<Void, Never>?
         var completions: [(token: UUID, run: @MainActor () -> Void)] = []
@@ -381,7 +387,7 @@ final class ModelStoreController: ObservableObject {
         snapshot.installedBytes = usage.totalInstalledBytes
         snapshot.partialBytes = usage.totalPartialBytes
         snapshot.stagingBytes = usage.totalStagingBytes
-        snapshot.freeBytes = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory)
+        snapshot.freeBytes = try? await store.availableDiskSpace()
         return snapshot
     }
 
@@ -392,6 +398,7 @@ final class ModelStoreController: ObservableObject {
         let status = await store.status(for: id)
         let bytes = await store.installedBytes(for: id)
         let usage = await store.diskUsage()
+        let freeBytes = try? await store.availableDiskSpace()
         if rowEpochs[id, default: 0] == epoch {
             update(id) {
                 $0.status = status
@@ -402,7 +409,7 @@ final class ModelStoreController: ObservableObject {
         totalInstalledBytes = usage.totalInstalledBytes
         totalPartialBytes = usage.totalPartialBytes
         totalStagingBytes = usage.totalStagingBytes
-        availableVolumeBytes = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory)
+        availableVolumeBytes = freeBytes
     }
 
     private func startMonitoringPath() {
@@ -421,7 +428,7 @@ final class ModelStoreController: ObservableObject {
             }
         }
         monitor.start(queue: DispatchQueue(label: "Lutty.ModelStoreController.path", qos: .utility))
-        pathMonitor = monitor
+        pathMonitor = PathMonitorHandle(monitor)
     }
 
     // MARK: Downloads
@@ -465,10 +472,7 @@ final class ModelStoreController: ObservableObject {
             }
             return nil
         }
-        let jobID = jobs.start(model.displayName, kind: .modelDownload, detail: "Preparing download…") { [weak self] in
-            self?.jobCancelled(id)
-        }
-        active[id] = ActiveDownload(jobID: jobID, completions: completion.map { [(token, $0)] } ?? [])
+        active[id] = ActiveDownload(completions: completion.map { [(token, $0)] } ?? [])
         begin(id)
         return completion == nil ? nil : token
     }
@@ -485,11 +489,6 @@ final class ModelStoreController: ObservableObject {
     private func preflightFailure(_ id: String, package: ModelDescriptor.DownloadPackage) -> ModelDownloadFailure? {
         if let reason = rows[id]?.unsupportedReason { return .unsupported(reason) }
         if isOffline { return .offline }
-        if let free = try? ModelStore.defaultAvailableDiskSpace(at: store.rootDirectory) {
-            availableVolumeBytes = free
-            let required = ModelStore.requiredDiskSpace(for: package.downloadBytes)
-            if free < required { return .lowDisk(required: required, available: free) }
-        }
         return nil
     }
 
@@ -549,7 +548,9 @@ final class ModelStoreController: ObservableObject {
     /// Cancels a download, or takes a queued one off Download All's queue. Partial bytes stay on disk.
     func cancel(_ id: String) {
         guard let download = active[id] else { return }
-        jobs.markCancelRequested(download.jobID)
+        if let jobID = download.jobID {
+            jobs.markCancelRequested(jobID)
+        }
         stop(id)
     }
 
@@ -558,6 +559,49 @@ final class ModelStoreController: ObservableObject {
         let ids = Array(active.keys)
         bulkQueue.removeAll()
         for id in ids { cancel(id) }
+    }
+
+    /// Cancels every active download and awaits task cleanup up to `timeout` before app termination.
+    func cancelAllAndWait(timeout: Duration = .seconds(2)) async {
+        let tasks = active.values.compactMap(\.task) + (bulkWorker.map { [$0] } ?? [])
+        cancelAll()
+        guard !tasks.isEmpty else { return }
+
+        @MainActor
+        final class CompletionLatch {
+            private var continuation: CheckedContinuation<Void, Never>?
+            var onFinish: (() -> Void)?
+
+            init(_ continuation: CheckedContinuation<Void, Never>) {
+                self.continuation = continuation
+            }
+
+            func finish() {
+                guard let continuation else { return }
+                self.continuation = nil
+                onFinish?()
+                onFinish = nil
+                continuation.resume()
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            let latch = CompletionLatch(continuation)
+            let waiterTask = Task { @MainActor in
+                for task in tasks {
+                    await task.value
+                }
+                latch.finish()
+            }
+            let timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                latch.finish()
+            }
+            latch.onFinish = {
+                waiterTask.cancel()
+                timeoutTask.cancel()
+            }
+        }
     }
 
     /// The Jobs tray's Cancel, which has already marked the row as cancelling.
@@ -573,15 +617,19 @@ final class ModelStoreController: ObservableObject {
         } else {
             bulkQueue.removeAll { $0 == id }
             active[id] = nil
-            jobs.finish(download.jobID, state: .cancelled, detail: "Removed from the queue")
+            if let jobID = download.jobID {
+                jobs.finish(jobID, state: .cancelled, detail: "Removed from the queue")
+            }
             update(id) { $0.activity = nil }
         }
     }
 
     private func begin(_ id: String) {
         guard var download = active[id], download.task == nil, let model = descriptor(id) else { return }
-        jobs.run(download.jobID, detail: "Preparing download…")
-        jobs.setCancellation(download.jobID) { [weak self] in self?.jobCancelled(id) }
+        if let jobID = download.jobID {
+            jobs.run(jobID, detail: "Preparing download…")
+            jobs.setCancellation(jobID) { [weak self] in self?.jobCancelled(id) }
+        }
         update(id) {
             $0.failure = nil
             $0.activity = ModelDownloadActivity(phase: .preparing, totalBytes: model.sizeBytes ?? 0)
@@ -592,18 +640,46 @@ final class ModelStoreController: ObservableObject {
     }
 
     private func install(_ id: String, token: UUID) async {
-        guard let model = descriptor(id) else { return }
+        guard let model = descriptor(id), let package = model.downloadPackage else { return }
         if isOffline {
             finish(id, token: token, failure: .offline)
             return
         }
+        let free = try? await store.availableDiskSpace()
+        if Task.isCancelled {
+            finishCancelled(id, token: token)
+            return
+        }
+        if let free {
+            availableVolumeBytes = free
+            let partialBytes = await store.partialBytes(for: id)
+            if Task.isCancelled {
+                finishCancelled(id, token: token)
+                return
+            }
+            let required = ModelStore.requiredDiskSpace(
+                for: package.downloadBytes,
+                alreadyDownloadedBytes: partialBytes
+            )
+            if free < required {
+                finish(id, token: token, failure: .lowDisk(required: required, available: free))
+                return
+            }
+        }
+        if var download = active[id], download.token == token, download.jobID == nil {
+            let jobID = jobs.start(model.displayName, kind: .modelDownload, detail: "Preparing download…") { [weak self] in
+                self?.jobCancelled(id)
+            }
+            download.jobID = jobID
+            active[id] = download
+        }
         let (stream, continuation) = AsyncStream.makeStream(of: ModelInstallProgress.self,
                                                             bufferingPolicy: .bufferingNewest(1))
-        // Applies the newest progress, then waits 100 ms: at most ten updates a second.
+        // Applies the newest progress, then waits 250 ms: at most four updates a second.
         let pump = Task { [weak self] in
             for await progress in stream {
                 self?.apply(progress, id: id, token: token)
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
         do {
@@ -639,7 +715,7 @@ final class ModelStoreController: ObservableObject {
                 let elapsed = now.timeIntervalSince(start.date)
                 let done = progress.bytesDownloaded - start.bytes
                 if elapsed >= 3, done > 0 {
-                    secondsLeft = Double(progress.totalBytes - progress.bytesDownloaded) / (Double(done) / elapsed)
+                    secondsLeft = (Double(progress.totalBytes - progress.bytesDownloaded) / (Double(done) / elapsed)).rounded()
                 }
             } else {
                 // Starts at the bytes already on disk, so a resumed download's rate counts only new bytes.
@@ -654,15 +730,19 @@ final class ModelStoreController: ObservableObject {
             if $0.activity?.phase != .cancelling { $0.activity = activity }
         }
         guard rows[id]?.activity?.phase != .cancelling else { return }
-        jobs.updateFraction(download.jobID, fraction: phase == .downloading ? activity.fraction : nil,
-                            detail: activity.caption)
+        if let jobID = download.jobID {
+            jobs.updateFraction(jobID, fraction: phase == .downloading ? activity.fraction : nil,
+                                detail: activity.caption)
+        }
     }
 
     private func finishInstalled(_ id: String, token: UUID, bytes: Int64, runCompletions: Bool) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
-        jobs.finish(download.jobID, detail: "Installed · \(ModelFormat.bytes(bytes))"
-                    + (runCompletions ? "" : " · Finished before the cancel arrived"))
+        if let jobID = download.jobID {
+            jobs.finish(jobID, detail: "Installed · \(ModelFormat.bytes(bytes))"
+                        + (runCompletions ? "" : " · Finished before the cancel arrived"))
+        }
         update(id) {
             $0.activity = nil
             $0.failure = nil
@@ -680,7 +760,9 @@ final class ModelStoreController: ObservableObject {
     private func finishCancelled(_ id: String, token: UUID) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
-        jobs.finish(download.jobID, state: .cancelled, detail: "Download resumes where it stopped")
+        if let jobID = download.jobID {
+            jobs.finish(jobID, state: .cancelled, detail: "Download resumes where it stopped")
+        }
         update(id) { $0.activity = nil }
         Task { await refresh(id) }
     }
@@ -688,7 +770,9 @@ final class ModelStoreController: ObservableObject {
     private func finish(_ id: String, token: UUID, failure: ModelDownloadFailure) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
-        jobs.finish(download.jobID, state: .failed, detail: Self.message(for: failure, model: descriptor(id)))
+        if let jobID = download.jobID {
+            jobs.finish(jobID, state: .failed, detail: Self.message(for: failure, model: descriptor(id)))
+        }
         update(id) {
             $0.activity = nil
             $0.failure = failure

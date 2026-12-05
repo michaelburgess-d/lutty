@@ -65,9 +65,17 @@ struct LuttyCLI {
             }
             throw CLIError.usage("Unknown command. Run lutty-cli help.")
         } catch {
-            let details = (error as? CLIError ?? .failed("E_OPERATION", error.localizedDescription)).details
+            let cliError = error as? CLIError ?? .failed("E_OPERATION", error.localizedDescription)
+            let details = cliError.details
             if human {
                 FileHandle.standardError.write(Data("lutty-cli: \(details.1)\n".utf8))
+            } else if case .partialFailure(let code, let message, let resultData) = cliError,
+                      let resultObject = try? JSONSerialization.jsonObject(with: resultData) {
+                try? emit([
+                    "ok": false,
+                    "error": ["code": code, "message": message],
+                    "result": resultObject,
+                ])
             } else {
                 try? emit(["ok": false, "error": ["code": details.0, "message": details.1]])
             }
@@ -242,7 +250,7 @@ struct LuttyCLI {
         let path = WorkspaceState.path(workspace)
         if id == "media versions" || (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
             id == "media moments list" || id == "picture retouch list" ||
-            id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "history list" ||
+            id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "mask status" || id == "mask export" || id == "history list" ||
             id == "audio profile" ||
             id == "media cull analyze" || id == "media cull list" || id == "media cull groups" ||
             (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick",

@@ -105,6 +105,12 @@ struct Command {
         .init("style layers set ID JSON [--file PATH]", 2...2, values: ["file"], nameWords: 3),
         .init("style layers move ID INDEX [--file PATH]", 2...2, values: ["file"], nameWords: 3),
         .init("style layers remove ID [--file PATH]", 1...1, values: ["file"], nameWords: 3),
+        .init("mask set --layer LAYER --kind whole|subject|person|click|brush [--person LIST] [--invert] [--feather N] [--expand N] [--time SECONDS] [--file PATH]",
+              values: ["layer", "kind", "person", "feather", "expand", "time", "file"], flags: ["invert"]),
+        .init("mask clear --layer LAYER [--file PATH]", values: ["layer", "file"]),
+        .init("mask status --layer LAYER [--file PATH]", values: ["layer", "file"]),
+        .init("mask export --layer LAYER OUTPUT [--file PATH] [--raw]", 1...1,
+              values: ["layer", "file"], flags: ["raw"]),
         .init("edit recipe [JSON] [--recipe-file PATH] [--scope current|selection|filtered|picked|all] [--groups LIST]", 0...1,
               values: ["scope", "recipe-file", "groups"]),
         .init("edit copy-from PATH [--groups LIST] [--scope SCOPE] [--dry-run]", 1...1,
@@ -327,12 +333,14 @@ enum CLIError: Error {
     case usage(String)
     case pending(String)
     case failed(String, String)
+    case partialFailure(String, String, Data)
 
     var details: (String, String, Int32) {
         switch self {
         case .usage(let message): ("E_USAGE", message, 2)
         case .pending(let feature): ("E_NOT_IMPLEMENTED", feature, 3)
         case .failed(let code, let message): (code, message, 1)
+        case .partialFailure(let code, let message, _): (code, message, 1)
         }
     }
 }

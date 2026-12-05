@@ -2,6 +2,8 @@
 
 Select subjects, people or clicked objects, including sky with a prompt as a mask on a Style Layer, refine the result with the existing brush and edge controls, and track the mask cleanly across video cuts. All segmentation and tracking run on-device using Apple Vision and Core ML (never uploading media, distinct from cloud AI Generation), sharing the `ModelStore`, analysis cache, Jobs tray, and Settings › Models defined in `Plans/00-ml-foundation-NEXT.md`. Preview and export render the same masks pixel-for-pixel.
 
+**Status (5 December 2026):** Stage 1 is complete and verified on `main` (`6285380`). `SmartMask`, `SmartMaskEngine` (Apple Vision `Subject` and `Person` + up to 4 instances), `SmartMaskResolver` (shared `AnalysisCache` persistence + `preparedGrade` parity), CPU vImage `SmartMatteRefinement` (`Feather`, `Expand`, `Invert`), held-frame video support, `EditHistory` + coalesced refinement drags, Automation v11, Portable Recipe v5, CLI `mask set|clear|status|export` + `ui action`, and SwiftUI `StyleLayerMaskRow` / `WorkspaceSmartMasks` / `Viewer` overlays (`Ruby`, `Outline`, `Alpha`) are landed. `Click` (SAM 2.1, Stage 2 via `ModelRuntime`) is visible but disabled, and video tracking (Stage 3 via `AnalysisArtifactStore`) and Plan 94 camera mattes remain upcoming. See [OPEN_ISSUES](../OPEN_ISSUES.md#smart-masks-plan-10-stage-1).
+
 ## Experience
 
 When opening a legacy inverse brush, present Brush with Invert selected. Preserve legacy .inverseBrush decoding. Keep automated source selection independent of brush refinement.

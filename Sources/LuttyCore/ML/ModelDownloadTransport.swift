@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 package enum ModelHostPolicy {
     package static func isAllowedInitialURL(_ url: URL) -> Bool {
@@ -133,10 +134,10 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
         }
         if result != 0 {
             if errno == ENOENT { return 0 }
-            throw ModelStoreError.ioFailed("Could not inspect partial file at \(url.path): errno \(errno).")
+            throw ModelStoreError.ioFailed("Could not inspect partial file at \(ModelStore.redactedPath(url)): errno \(errno).")
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else {
-            throw ModelStoreError.unsafePath("Partial download path is not a regular file: \(url.path).")
+            throw ModelStoreError.unsafePath("Partial download path is not a regular file: \(ModelStore.redactedPath(url)).")
         }
         return Int64(info.st_size)
     }
@@ -150,6 +151,7 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
     ) async throws -> AttemptOutcome {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if offset > 0 {
             request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
         }
@@ -175,20 +177,22 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
     }
 
     private final class TaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        private let lock = NSLock()
+        private struct State: @unchecked Sendable {
+            weak var task: URLSessionDataTask?
+            var continuation: CheckedContinuation<AttemptOutcome, Error>?
+            var fileDescriptor: Int32 = -1
+            var bytesReceived: Int64 = 0
+            var cancelledByCaller = false
+            var shouldRestartFromZero = false
+            var failure: Error?
+            var finished = false
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
         private let partialURL: URL
         private let requestedOffset: Int64
         private let expectedBytes: Int64
         private let onProgress: @Sendable (ModelDownloadProgress) -> Void
-
-        private weak var task: URLSessionDataTask?
-        private var continuation: CheckedContinuation<AttemptOutcome, Error>?
-        private var fileDescriptor: Int32 = -1
-        private var bytesReceived: Int64 = 0
-        private var cancelledByCaller = false
-        private var shouldRestartFromZero = false
-        private var failure: Error?
-        private var finished = false
 
         init(
             partialURL: URL,
@@ -206,24 +210,26 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             task: URLSessionDataTask,
             continuation: CheckedContinuation<AttemptOutcome, Error>
         ) -> Bool {
-            lock.lock()
-            if cancelledByCaller {
-                finished = true
-                lock.unlock()
-                continuation.resume(throwing: CancellationError())
-                return false
+            let shouldResume: Bool = state.withLock { state in
+                if state.cancelledByCaller {
+                    state.finished = true
+                    return false
+                }
+                state.task = task
+                state.continuation = continuation
+                return true
             }
-            self.task = task
-            self.continuation = continuation
-            lock.unlock()
-            return true
+            if !shouldResume {
+                continuation.resume(throwing: CancellationError())
+            }
+            return shouldResume
         }
 
         func cancel() {
-            lock.lock()
-            cancelledByCaller = true
-            let currentTask = task
-            lock.unlock()
+            let currentTask: URLSessionDataTask? = state.withLock { state in
+                state.cancelledByCaller = true
+                return state.task
+            }
             currentTask?.cancel()
         }
 
@@ -247,6 +253,7 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 return
             }
             var forwarded = request
+            forwarded.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             if requestedOffset > 0, forwarded.value(forHTTPHeaderField: "Range") == nil {
                 forwarded.setValue("bytes=\(requestedOffset)-", forHTTPHeaderField: "Range")
             }
@@ -266,20 +273,17 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             }
 
             if http.statusCode == 416 {
-                lock.lock()
-                shouldRestartFromZero = true
-                lock.unlock()
+                state.withLock { $0.shouldRestartFromZero = true }
                 completionHandler(.cancel)
                 return
             }
 
             if http.statusCode == 206 {
-                guard let rangeHeader = http.value(forHTTPHeaderField: "Content-Range"),
+                guard !Self.hasNonIdentityContentEncoding(http),
+                      let rangeHeader = http.value(forHTTPHeaderField: "Content-Range"),
                       let parsedRange = Self.parseContentRange(rangeHeader),
                       parsedRange.start == requestedOffset else {
-                    lock.lock()
-                    shouldRestartFromZero = true
-                    lock.unlock()
+                    state.withLock { $0.shouldRestartFromZero = true }
                     completionHandler(.cancel)
                     return
                 }
@@ -316,10 +320,10 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 }
                 do {
                     let fd = try openForResume(offset: requestedOffset)
-                    lock.lock()
-                    fileDescriptor = fd
-                    bytesReceived = requestedOffset
-                    lock.unlock()
+                    state.withLock { state in
+                        state.fileDescriptor = fd
+                        state.bytesReceived = requestedOffset
+                    }
                     onProgress(ModelDownloadProgress(bytesReceived: requestedOffset, totalBytesExpected: expectedBytes))
                     completionHandler(.allow)
                 } catch {
@@ -343,10 +347,10 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
                 }
                 do {
                     let fd = try openForFreshWrite()
-                    lock.lock()
-                    fileDescriptor = fd
-                    bytesReceived = 0
-                    lock.unlock()
+                    state.withLock { state in
+                        state.fileDescriptor = fd
+                        state.bytesReceived = 0
+                    }
                     onProgress(ModelDownloadProgress(bytesReceived: 0, totalBytesExpected: expectedBytes))
                     completionHandler(.allow)
                 } catch {
@@ -365,20 +369,22 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             guard !data.isEmpty else { return }
-            lock.lock()
-            let fd = fileDescriptor
-            let alreadyFailed = failure != nil || shouldRestartFromZero || cancelledByCaller
-            let projectedTotal = bytesReceived + Int64(data.count)
-            lock.unlock()
-            guard fd >= 0, !alreadyFailed else { return }
+            let snapshot: (fd: Int32, alreadyFailed: Bool, projectedTotal: Int64) = state.withLock { state in
+                (
+                    state.fileDescriptor,
+                    state.failure != nil || state.shouldRestartFromZero || state.cancelledByCaller,
+                    state.bytesReceived + Int64(data.count)
+                )
+            }
+            guard snapshot.fd >= 0, !snapshot.alreadyFailed else { return }
 
-            if projectedTotal > expectedBytes {
+            if snapshot.projectedTotal > expectedBytes {
                 recordFailureAndCancel(
                     ModelStoreError.sizeMismatch(
                         modelID: "",
                         file: partialURL.lastPathComponent,
                         expected: expectedBytes,
-                        actual: projectedTotal
+                        actual: snapshot.projectedTotal
                     ),
                     task: dataTask
                 )
@@ -386,48 +392,53 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             }
 
             do {
-                try writeAll(data, to: fd)
+                try writeAll(data, to: snapshot.fd)
             } catch {
                 recordFailureAndCancel(error, task: dataTask)
                 return
             }
 
-            lock.lock()
-            bytesReceived += Int64(data.count)
-            let totalSoFar = bytesReceived
-            lock.unlock()
+            let totalSoFar: Int64 = state.withLock { state in
+                state.bytesReceived += Int64(data.count)
+                return state.bytesReceived
+            }
 
             onProgress(ModelDownloadProgress(bytesReceived: totalSoFar, totalBytesExpected: expectedBytes))
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            lock.lock()
-            if fileDescriptor >= 0 {
-                close(fileDescriptor)
-                fileDescriptor = -1
+            let completion: (
+                fdToClose: Int32,
+                continuation: CheckedContinuation<AttemptOutcome, Error>?,
+                restart: Bool,
+                recordedFailure: Error?,
+                wasCancelled: Bool
+            ) = state.withLock { state in
+                let fd = state.fileDescriptor
+                state.fileDescriptor = -1
+                guard !state.finished, let continuation = state.continuation else {
+                    return (fd, nil, false, nil, false)
+                }
+                state.finished = true
+                state.continuation = nil
+                return (fd, continuation, state.shouldRestartFromZero, state.failure, state.cancelledByCaller)
             }
-            guard !finished, let continuation = self.continuation else {
-                lock.unlock()
-                return
+            if completion.fdToClose >= 0 {
+                close(completion.fdToClose)
             }
-            finished = true
-            self.continuation = nil
-            let restart = shouldRestartFromZero
-            let recordedFailure = failure
-            let wasCancelled = cancelledByCaller
-            lock.unlock()
+            guard let continuation = completion.continuation else { return }
 
-            if restart {
+            if completion.restart {
                 continuation.resume(returning: .restartFromZero)
                 return
             }
-            if let recordedFailure {
+            if let recordedFailure = completion.recordedFailure {
                 continuation.resume(throwing: recordedFailure)
                 return
             }
             if let error {
                 let nsError = error as NSError
-                if wasCancelled || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) {
+                if completion.wasCancelled || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -456,9 +467,9 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
         }
 
         private func recordFailure(_ error: Error) {
-            lock.lock()
-            if failure == nil { failure = error }
-            lock.unlock()
+            state.withLock { state in
+                if state.failure == nil { state.failure = error }
+            }
         }
 
         private func recordFailureAndCancel(_ error: Error, task: URLSessionTask) {
@@ -474,18 +485,18 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             guard fd >= 0 else {
                 let code = errno
                 if code == ELOOP {
-                    throw ModelStoreError.unsafePath("Partial file is a symlink: \(partialURL.path).")
+                    throw ModelStoreError.unsafePath("Partial file is a symlink: \(ModelStore.redactedPath(partialURL)).")
                 }
                 if code == ENOSPC || code == EDQUOT {
                     let available = (try? ModelStore.defaultAvailableDiskSpace(at: partialURL.deletingLastPathComponent())) ?? 0
                     throw ModelStoreError.insufficientDiskSpace(required: expectedBytes, available: available)
                 }
-                throw ModelStoreError.ioFailed("Could not open partial file for write at \(partialURL.path): errno \(code).")
+                throw ModelStoreError.ioFailed("Could not open partial file for write at \(ModelStore.redactedPath(partialURL)): errno \(code).")
             }
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                 close(fd)
-                throw ModelStoreError.unsafePath("Partial file is not a regular file: \(partialURL.path).")
+                throw ModelStoreError.unsafePath("Partial file is not a regular file: \(ModelStore.redactedPath(partialURL)).")
             }
             return fd
         }
@@ -498,18 +509,18 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             guard fd >= 0 else {
                 let code = errno
                 if code == ELOOP {
-                    throw ModelStoreError.unsafePath("Partial file is a symlink: \(partialURL.path).")
+                    throw ModelStoreError.unsafePath("Partial file is a symlink: \(ModelStore.redactedPath(partialURL)).")
                 }
                 if code == ENOSPC || code == EDQUOT {
                     let available = (try? ModelStore.defaultAvailableDiskSpace(at: partialURL.deletingLastPathComponent())) ?? 0
                     throw ModelStoreError.insufficientDiskSpace(required: expectedBytes, available: available)
                 }
-                throw ModelStoreError.ioFailed("Could not open partial file for resume at \(partialURL.path): errno \(code).")
+                throw ModelStoreError.ioFailed("Could not open partial file for resume at \(ModelStore.redactedPath(partialURL)): errno \(code).")
             }
             var info = stat()
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                 close(fd)
-                throw ModelStoreError.unsafePath("Partial file is not a regular file: \(partialURL.path).")
+                throw ModelStoreError.unsafePath("Partial file is not a regular file: \(ModelStore.redactedPath(partialURL)).")
             }
             guard ftruncate(fd, off_t(offset)) == 0, lseek(fd, off_t(offset), SEEK_SET) == off_t(offset) else {
                 let code = errno
@@ -541,7 +552,19 @@ package final class URLSessionModelTransport: ModelDownloadTransport {
             }
         }
 
+        private static func hasNonIdentityContentEncoding(_ response: HTTPURLResponse) -> Bool {
+            guard let raw = response.value(forHTTPHeaderField: "Content-Encoding")?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else {
+                return false
+            }
+            return raw.lowercased() != "identity"
+        }
+
         private static func knownContentLength(for response: HTTPURLResponse) -> Int64? {
+            if hasNonIdentityContentEncoding(response) {
+                return nil
+            }
             if response.expectedContentLength >= 0 {
                 return response.expectedContentLength
             }

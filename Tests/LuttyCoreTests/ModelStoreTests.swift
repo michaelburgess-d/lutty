@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 @testable import LuttyCore
@@ -121,6 +122,7 @@ struct ModelStoreTests {
             id: String = "tiny-model",
             version: String = "1.0-test",
             minMacOS: String = "14.0",
+            requiresAppleSilicon: Bool = false,
             relativePathOverride: String? = nil,
             urlOverride: String? = nil
         ) throws -> TestFixture {
@@ -169,7 +171,7 @@ struct ModelStoreTests {
                     noticeID: "depth-anything-v2-small"
                 ),
                 minMacOS: minMacOS,
-                requiresAppleSilicon: false,
+                requiresAppleSilicon: requiresAppleSilicon,
                 weightClass: .light
             )
 
@@ -207,6 +209,7 @@ struct ModelStoreTests {
         transport: StubTransport,
         freeSpace: Int64 = 4 * 1024 * 1024 * 1024,
         offline: Bool = false,
+        isAppleSilicon: Bool = true,
         extraModels: [ModelDescriptor] = []
     ) -> ModelStore {
         ModelStore(
@@ -215,7 +218,8 @@ struct ModelStoreTests {
             transport: transport,
             compiler: TestFixture.stubCompiler,
             freeDiskSpace: { _ in freeSpace },
-            isOffline: { offline }
+            isOffline: { offline },
+            isAppleSilicon: { isAppleSilicon }
         )
     }
 
@@ -240,8 +244,10 @@ struct ModelStoreTests {
         let activeURL = fixture.root.appending(path: "tiny-model/active.json")
         let active = try JSONDecoder().decode(ActiveModelPointer.self, from: Data(contentsOf: activeURL))
         #expect(active.version == "1.0-test")
+        #expect(active.directory == result.path.lastPathComponent)
+        #expect(active.directoryName.hasPrefix("1.0-test-"))
 
-        let receiptURL = fixture.root.appending(path: "tiny-model/1.0-test/receipt.json")
+        let receiptURL = result.path.appending(path: "receipt.json")
         let receipt = try JSONDecoder().decode(ModelReceipt.self, from: Data(contentsOf: receiptURL))
         #expect(receipt.modelID == "tiny-model")
         #expect(receipt.version == "1.0-test")
@@ -249,7 +255,7 @@ struct ModelStoreTests {
         #expect(receipt.fileDigests.count == 2)
         #expect(receipt.treeDigest.count == 64)
 
-        let noticeURL = fixture.root.appending(path: "tiny-model/1.0-test/NOTICE.txt")
+        let noticeURL = result.path.appending(path: "NOTICE.txt")
         let noticeText = try String(contentsOf: noticeURL, encoding: .utf8)
         #expect(noticeText.contains("Apache License"))
         #expect(noticeText.contains("Depth Anything"))
@@ -1199,5 +1205,421 @@ struct ModelStoreTests {
         let store = makeStore(fixture: fixture, transport: transport, freeSpace: requiredWithPartial)
         let result = try await store.install("tiny-model")
         #expect(result.action == .installed)
+    }
+
+    @Test func concurrentForceReinstallNeverExposesCorruptToReader() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let transport = StubTransport(payloads: fixture.payloads)
+        let writerStore = makeStore(fixture: fixture, transport: transport)
+        let readerStore = makeStore(fixture: fixture, transport: StubTransport(payloads: fixture.payloads))
+
+        let initial = try await writerStore.install("tiny-model")
+        #expect(initial.action == .installed)
+
+        let readerTask = Task {
+            var observedReads = 0
+            while !Task.isCancelled {
+                let status = await readerStore.status(for: "tiny-model")
+                #expect(status == .installed(version: "1.0-test"))
+                let compiled = try await readerStore.compiledModelURL(id: "tiny-model", component: "TinyNet")
+                #expect(compiled.lastPathComponent == "TinyNet.mlmodelc")
+                do {
+                    let verified = try await readerStore.verify("tiny-model")
+                    #expect(verified.valid)
+                } catch is CancellationError {
+                    break
+                }
+                observedReads += 1
+                await Task.yield()
+            }
+            return observedReads
+        }
+
+        var previousPath = initial.path
+        for _ in 0..<5 {
+            let reinstalled = try await writerStore.install("tiny-model", force: true)
+            #expect(reinstalled.action == .installed)
+            #expect(reinstalled.path != previousPath)
+            previousPath = reinstalled.path
+        }
+
+        readerTask.cancel()
+        let reads = try await readerTask.value
+        #expect(reads > 0)
+        #expect(try await readerStore.verify("tiny-model").valid)
+    }
+
+    @Test func legacyActivePointerWithoutDirectoryWorksAndUpgradesCleanly() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let transport = StubTransport(payloads: fixture.payloads)
+        let store = makeStore(fixture: fixture, transport: transport)
+
+        let first = try await store.install("tiny-model")
+        let modelDir = fixture.root.appending(path: "tiny-model", directoryHint: .isDirectory)
+        let legacyDir = modelDir.appending(path: "1.0-test", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: first.path, to: legacyDir)
+
+        // Write a legacy active.json without the "directory" field.
+        let legacyPointerData = Data(#"{"version":"1.0-test"}"#.utf8)
+        try legacyPointerData.write(to: modelDir.appending(path: "active.json"), options: .atomic)
+
+        #expect(await store.status(for: "tiny-model") == .installed(version: "1.0-test"))
+        let compiled = try await store.compiledModelURL(id: "tiny-model", component: "TinyNet")
+        #expect(compiled.path.hasPrefix(legacyDir.path))
+        let notice = await store.noticeURL(for: "tiny-model")
+        #expect(notice == legacyDir.appending(path: "NOTICE.txt"))
+        #expect(try await store.verify("tiny-model").valid)
+
+        // Force reinstall transitions cleanly to a generation-suffixed directory and removes legacyDir.
+        let upgraded = try await store.install("tiny-model", force: true)
+        #expect(upgraded.path != legacyDir)
+        #expect(upgraded.path.lastPathComponent.hasPrefix("1.0-test-"))
+        #expect(!FileManager.default.fileExists(atPath: legacyDir.path))
+        #expect(try await store.verify("tiny-model").valid)
+    }
+
+    @Test func garbageCollectionSweepsStaleOrphanedGenerationAndPreservesActive() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let transport = StubTransport(payloads: fixture.payloads)
+        let store = makeStore(fixture: fixture, transport: transport)
+
+        let installed = try await store.install("tiny-model")
+        let modelDir = fixture.root.appending(path: "tiny-model", directoryHint: .isDirectory)
+        let staleOrphan = modelDir.appending(path: "1.0-test-deadbeef", directoryHint: .isDirectory)
+        let freshOrphan = modelDir.appending(path: "1.0-test-cafebabe", directoryHint: .isDirectory)
+        for dir in [staleOrphan, freshOrphan] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(repeating: 0x77, count: 64).write(to: dir.appending(path: "junk.bin"))
+        }
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        try FileManager.default.setAttributes([.modificationDate: twoHoursAgo], ofItemAtPath: staleOrphan.path)
+
+        // Trigger GC via install (which short-circuits as alreadyInstalled after GC).
+        let second = try await store.install("tiny-model")
+        #expect(second.action == .alreadyInstalled)
+        #expect(!FileManager.default.fileExists(atPath: staleOrphan.path))
+        #expect(FileManager.default.fileExists(atPath: freshOrphan.path))
+        #expect(FileManager.default.fileExists(atPath: installed.path.path))
+        #expect(try await store.verify("tiny-model").valid)
+    }
+
+    @Test func cancellingModelLockWaiterThrowsPromptlyWithoutDisturbingHolder() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+
+        let gate = Gate()
+        let store1 = ModelStore(
+            rootDirectory: fixture.root,
+            manifest: [fixture.descriptor],
+            transport: StubTransport(payloads: fixture.payloads),
+            compiler: { packageURL in
+                await gate.markEntered()
+                await gate.waitUntilReleased()
+                return try await TestFixture.stubCompiler(packageURL)
+            },
+            freeDiskSpace: { _ in 4 * 1024 * 1024 * 1024 },
+            isOffline: { false }
+        )
+        let store2 = makeStore(fixture: fixture, transport: StubTransport(payloads: fixture.payloads))
+        let store3 = makeStore(fixture: fixture, transport: StubTransport(payloads: fixture.payloads))
+
+        let holderTask = Task { try await store1.install("tiny-model") }
+        await gate.waitUntilEntered()
+
+        let cancelledWaiter = Task { try await store2.install("tiny-model") }
+        try await Task.sleep(for: .milliseconds(30))
+
+        let cancelStart = ContinuousClock.now
+        cancelledWaiter.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelledWaiter.value
+        }
+        let cancelElapsed = cancelStart.duration(to: .now)
+        #expect(cancelElapsed < .seconds(1))
+
+        let subsequentWaiter = Task { try await store3.install("tiny-model") }
+        try await Task.sleep(for: .milliseconds(30))
+        await gate.release()
+
+        let holderResult = try await holderTask.value
+        let subsequentResult = try await subsequentWaiter.value
+        #expect(holderResult.action == .installed)
+        #expect(subsequentResult.action == .alreadyInstalled)
+    }
+
+    @Test func syncFileDescriptorThrowsOnInvalidFDAndSucceedsOnRealFileAndDirectory() throws {
+        let err = #expect(throws: ModelStoreError.self) {
+            try ModelStore.syncFileDescriptor(-1, label: "test")
+        }
+        guard case .ioFailed(let message) = err else {
+            Issue.record("Expected ioFailed for invalid fd, got \(String(describing: err))")
+            return
+        }
+        #expect(message.contains("\(EBADF)"))
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-sync-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appending(path: "sample.bin")
+        try Data("hello".utf8).write(to: file)
+
+        let fileFD = file.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_CLOEXEC)
+        }
+        #expect(fileFD >= 0)
+        defer { if fileFD >= 0 { close(fileFD) } }
+        try ModelStore.syncFileDescriptor(fileFD, label: "sample.bin")
+
+        let dirFD = dir.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        }
+        #expect(dirFD >= 0)
+        defer { if dirFD >= 0 { close(dirFD) } }
+        try ModelStore.syncFileDescriptor(dirFD, label: "sample-dir")
+    }
+
+    @Test func urlSessionTransportSendsIdentityAcceptEncodingAcrossInitialResumedAndRedirectedRequests() async throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-transport-identity-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let transport = StubURLProtocol.makeTransport()
+        let payload = Data((0..<128).map { UInt8($0) })
+        let token = UUID().uuidString
+        let initialPrefix = "https://huggingface.co/apple/identity-\(token)/"
+        let cdnPrefix = "https://cdn-lfs.hf.co/identity-\(token)/"
+        let initialURL = try #require(URL(string: "\(initialPrefix)weights.bin"))
+        let cdnURL = try #require(URL(string: "\(cdnPrefix)weights.bin"))
+
+        final class HeaderRecorder: @unchecked Sendable {
+            let lock = NSLock()
+            var seen: [(url: String, acceptEncoding: String?, range: String?)] = []
+        }
+        let recorder = HeaderRecorder()
+
+        StubURLProtocol.register(prefix: initialPrefix) { request in
+            recorder.lock.withLock {
+                recorder.seen.append((
+                    request.url?.absoluteString ?? "",
+                    request.value(forHTTPHeaderField: "Accept-Encoding"),
+                    request.value(forHTTPHeaderField: "Range")
+                ))
+            }
+            return .redirect(to: cdnURL, statusCode: 302)
+        }
+        StubURLProtocol.register(prefix: cdnPrefix) { request in
+            let range = request.value(forHTTPHeaderField: "Range")
+            recorder.lock.withLock {
+                recorder.seen.append((
+                    request.url?.absoluteString ?? "",
+                    request.value(forHTTPHeaderField: "Accept-Encoding"),
+                    range
+                ))
+            }
+            if range == "bytes=32-" {
+                return .respond(
+                    statusCode: 206,
+                    headers: [
+                        "Content-Range": "bytes 32-127/128",
+                        "Content-Length": "\(128 - 32)",
+                    ],
+                    chunks: [Data(payload.dropFirst(32))]
+                )
+            }
+            return .respond(
+                statusCode: 200,
+                headers: ["Content-Length": "\(payload.count)"],
+                chunks: [payload]
+            )
+        }
+        defer {
+            StubURLProtocol.unregister(prefix: initialPrefix)
+            StubURLProtocol.unregister(prefix: cdnPrefix)
+        }
+
+        // 1. Fresh request -> redirects to CDN
+        let freshPartial = scratch.appending(path: "fresh.partial")
+        try await transport.download(url: initialURL, to: freshPartial, expectedBytes: Int64(payload.count)) { _ in }
+        #expect(try Data(contentsOf: freshPartial) == payload)
+
+        // 2. Resumed request (Range: bytes=32-) -> redirects to CDN
+        let resumedPartial = scratch.appending(path: "resumed.partial")
+        try Data(payload.prefix(32)).write(to: resumedPartial)
+        try await transport.download(url: initialURL, to: resumedPartial, expectedBytes: Int64(payload.count)) { _ in }
+        #expect(try Data(contentsOf: resumedPartial) == payload)
+
+        let entries = recorder.lock.withLock { recorder.seen }
+        #expect(entries.count == 4)
+        for entry in entries {
+            #expect(entry.acceptEncoding == "identity")
+        }
+        #expect(entries[0].range == nil)
+        #expect(entries[1].range == nil)
+        #expect(entries[2].range == "bytes=32-")
+        #expect(entries[3].range == "bytes=32-")
+    }
+
+    @Test func urlSessionTransportHandlesNonIdentityContentEncodingOn200And206() async throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-transport-encoding-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let transport = StubURLProtocol.makeTransport()
+        let payload = Data((0..<128).map { UInt8($0) })
+
+        // 1. 200 with Content-Encoding: gzip and shorter compressed Content-Length succeeds when delivered bytes match expectedBytes.
+        let p200 = "https://huggingface.co/apple/gzip200-\(UUID().uuidString)/"
+        StubURLProtocol.register(prefix: p200) { _ in
+            .respond(
+                statusCode: 200,
+                headers: ["Content-Encoding": "gzip", "Content-Length": "40"],
+                chunks: [payload]
+            )
+        }
+        defer { StubURLProtocol.unregister(prefix: p200) }
+        let partial200 = scratch.appending(path: "gzip200.partial")
+        try await transport.download(
+            url: try #require(URL(string: "\(p200)f.bin")),
+            to: partial200,
+            expectedBytes: Int64(payload.count)
+        ) { _ in }
+        #expect(try Data(contentsOf: partial200) == payload)
+
+        // 2. 206 with Content-Encoding: gzip restarts from byte 0.
+        let p206 = "https://huggingface.co/apple/gzip206-\(UUID().uuidString)/"
+        let partial206 = scratch.appending(path: "gzip206.partial")
+        try Data(repeating: 0xAA, count: 32).write(to: partial206)
+
+        final class RangeRecorder: @unchecked Sendable {
+            let lock = NSLock()
+            var ranges: [String?] = []
+        }
+        let rangeRecorder = RangeRecorder()
+
+        StubURLProtocol.register(prefix: p206) { request in
+            let range = request.value(forHTTPHeaderField: "Range")
+            rangeRecorder.lock.withLock { rangeRecorder.ranges.append(range) }
+            if range != nil {
+                return .respond(
+                    statusCode: 206,
+                    headers: ["Content-Range": "bytes 32-127/128", "Content-Encoding": "gzip"],
+                    chunks: [Data(payload.dropFirst(32))]
+                )
+            }
+            return .respond(
+                statusCode: 200,
+                headers: ["Content-Length": "\(payload.count)"],
+                chunks: [payload]
+            )
+        }
+        defer { StubURLProtocol.unregister(prefix: p206) }
+        try await transport.download(
+            url: try #require(URL(string: "\(p206)f.bin")),
+            to: partial206,
+            expectedBytes: Int64(payload.count)
+        ) { _ in }
+        #expect(try Data(contentsOf: partial206) == payload)
+        #expect(rangeRecorder.lock.withLock { rangeRecorder.ranges } == ["bytes=32-", nil])
+    }
+
+    @Test func availableDiskSpaceUsesInjectedClosure() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+        let transport = StubTransport(payloads: fixture.payloads)
+        let store = makeStore(fixture: fixture, transport: transport, freeSpace: 123_456_789)
+        let available = try await store.availableDiskSpace()
+        #expect(available == 123_456_789)
+    }
+
+    @Test func appleSiliconRequirementRejectedOnNonAppleSilicon() async throws {
+        let fixture = try TestFixture.make(requiresAppleSilicon: true)
+        defer { fixture.cleanup() }
+        let transport = StubTransport(payloads: fixture.payloads)
+        let store = makeStore(fixture: fixture, transport: transport, isAppleSilicon: false)
+
+        let error = await #expect(throws: ModelStoreError.self) {
+            _ = try await store.install("tiny-model")
+        }
+        guard case .unsupportedPlatform = error else {
+            Issue.record("Expected unsupportedPlatform on non-Apple Silicon, got \(String(describing: error))")
+            return
+        }
+        #expect(error?.cliErrorCode == "E_MODEL_UNSUPPORTED")
+        #expect(transport.callCount == 0)
+    }
+
+    @Test func errorDescriptionsRedactRawUserAndRootPaths() async throws {
+        let fixture = try TestFixture.make()
+        defer { fixture.cleanup() }
+
+        let decoy = fixture.root.appending(path: "decoy.bin")
+        try Data("decoy".utf8).write(to: decoy)
+
+        let downloadsDir = fixture.root.appending(path: ".downloads", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        let symlinkPartial = downloadsDir.appending(path: "tiny-model-1.0-test-TinyNet-0.partial")
+        try FileManager.default.createSymbolicLink(at: symlinkPartial, withDestinationURL: decoy)
+
+        let store = makeStore(fixture: fixture, transport: StubTransport(payloads: fixture.payloads))
+        let partialErr = await #expect(throws: ModelStoreError.self) {
+            _ = try await store.install("tiny-model")
+        }
+        let partialDesc = try #require(partialErr?.localizedDescription)
+        #expect(!partialDesc.contains(fixture.root.path))
+        #expect(!partialDesc.contains(FileManager.default.temporaryDirectory.path))
+        #expect(!partialDesc.contains(FileManager.default.homeDirectoryForCurrentUser.path))
+        #expect(!partialDesc.contains("/Users/"))
+        #expect(partialDesc.contains(LuttyLog.redactedPath(symlinkPartial)))
+        #expect(partialDesc.contains("tiny-model-1.0-test-TinyNet-0.partial#"))
+
+        let homeFileURL = URL(fileURLWithPath: "/Users/alice/Library/Application Support/Lutty/Models/.downloads/x.partial")
+        let redactedHome = ModelStore.redactedPath(homeFileURL)
+        #expect(redactedHome == LuttyLog.redactedPath(homeFileURL))
+        #expect(!redactedHome.contains("/Users/alice"))
+        #expect(!redactedHome.contains("alice"))
+        #expect(redactedHome.hasPrefix("~/…/x.partial#"))
+
+        let directHomeChildURL = URL(fileURLWithPath: "/Users/alice/Models")
+        let redactedDirectHomeChild = ModelStore.redactedPath(directHomeChildURL)
+        #expect(redactedDirectHomeChild == LuttyLog.redactedPath(directHomeChildURL))
+        #expect(!redactedDirectHomeChild.contains("/Users/alice"))
+        #expect(!redactedDirectHomeChild.contains("alice"))
+        #expect(redactedDirectHomeChild.hasPrefix("~/…/Models#"))
+
+        let externalURL = URL(fileURLWithPath: "/Volumes/ExternalDrive/Models/x.partial")
+        let redactedExternal = ModelStore.redactedPath(externalURL)
+        #expect(redactedExternal == LuttyLog.redactedPath(externalURL))
+        #expect(!redactedExternal.contains("ExternalDrive"))
+        #expect(redactedExternal.hasPrefix("x.partial#"))
+    }
+
+    @Test func defaultAvailableDiskSpaceRejectsUnmountedVolumePath() throws {
+        let missingVolume = "LuttyUnmountedVolume-\(UUID().uuidString)"
+        let unmounted = URL(fileURLWithPath: "/Volumes/\(missingVolume)/Models", isDirectory: true)
+
+        let error = #expect(throws: ModelStoreError.self) {
+            _ = try ModelStore.defaultAvailableDiskSpace(at: unmounted)
+        }
+        guard case .ioFailed(let message) = error else {
+            Issue.record("Expected ioFailed for unmounted volume path, got \(String(describing: error))")
+            return
+        }
+        let description = try #require(error?.localizedDescription)
+        #expect(description == message)
+        #expect(!description.contains("/Users/"))
+        #expect(!description.contains(FileManager.default.homeDirectoryForCurrentUser.path))
+        #expect(!description.contains("/Volumes/"))
+        #expect(!description.contains(missingVolume))
+        #expect(description.contains(LuttyLog.redactedPath(unmounted)))
+        #expect(description.contains("Models#"))
     }
 }

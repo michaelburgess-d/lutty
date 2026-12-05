@@ -214,6 +214,7 @@ public extension GradeEngine {
             try Task.checkCancellation()
             prepared.textTokenContext = TextTokenContext(source: source, metadata: metadata)
         }
+        prepared = try await (SmartMaskResolver.override ?? .live).resolve(prepared, source: source)
         return prepared
     }
 

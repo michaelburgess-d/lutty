@@ -4983,6 +4983,26 @@
       "inCLIdoc": true
     },
     {
+      "id": "mask set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask clear",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask status",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "mask export",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "edit recipe",
       "inCapabilities": true,
       "inCLIdoc": true

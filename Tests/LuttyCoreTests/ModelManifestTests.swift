@@ -45,12 +45,14 @@ struct ModelManifestTests {
         let sam = try downloadPackage(id: "sam2.1-small")
         #expect(sam.downloadBytes == 93_893_011)
         #expect(sam.components.map(\.name) == ["ImageEncoder", "PromptEncoder", "MaskDecoder"])
+        #expect(sam.requiresAppleSilicon == true)
         #expect(sam.weightClass == .heavy)
 
         let depth = try downloadPackage(id: "depth-anything-v2-small")
         #expect(depth.downloadBytes == 49_819_122)
         #expect(depth.components.map(\.name) == ["DepthAnythingV2SmallF16"])
-        #expect(depth.weightClass == .light)
+        #expect(depth.requiresAppleSilicon == true)
+        #expect(depth.weightClass == .heavy)
 
         for (id, package) in [("sam2.1-small", sam), ("depth-anything-v2-small", depth)] {
             #expect(permissiveSPDX.contains(package.license.spdx))

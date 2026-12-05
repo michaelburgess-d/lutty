@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from uuid import uuid4
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "Samples"
@@ -4267,12 +4268,184 @@ def text_tokens(cli, root):
     assert retry_diff <= 2, f"retried export differs from original frozen render by {retry_diff}/255"
 
 
+def smart_masks(cli, root):
+    portrait = SAMPLES / "Fixtures/Portrait-PD-Gardner-1863.jpg"
+    assert portrait.is_file(), f"Missing portrait fixture: {portrait}"
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", portrait)
+    cli.call("media", "select", portrait)
+    added = cli.call("style", "layers", "add", "warm")
+    layer_id = added["layer"]["id"]
+
+    # Initial status is whole and uncached.
+    initial = cli.call("mask", "status", "--layer", "0")
+    assert initial["mask"] == "whole" and initial["kind"] == "whole" and initial["cached"] is False, initial
+
+    # Set person mask (real Vision on portrait fixture).
+    applied = cli.call("mask", "set", "--layer", "0", "--kind", "person")
+    assert applied["layerIndex"] == 0 and applied["layerID"] == layer_id, applied
+    assert applied["kind"] == "person", applied
+    assert applied["model"].startswith("apple.vision."), applied
+    assert applied["empty"] is False, applied
+    assert 0.05 <= applied["coverage"] <= 0.80, applied
+    assert applied["cacheHit"] is False, applied
+
+    # Status reports cached matte without recomputing.
+    status = cli.call("mask", "status", "--layer", layer_id)
+    assert status["mask"] == "smart" and status["kind"] == "person" and status["cached"] is True, status
+    assert status["empty"] is False and status["instanceCount"] >= 1, status
+
+    # Refinement reuses cached matte (cacheHit is True).
+    refined = cli.call("mask", "set", "--layer", "0", "--kind", "person", "--feather", "0.1", "--expand", "0.05")
+    assert refined["cacheHit"] is True, refined
+
+    # Export matte PNG: dimensions <= 1024 long edge and 8-bit greyscale (PNG color type 0).
+    matte_path = root / "person-matte.png"
+    exported = cli.call("mask", "export", "--layer", "0", matte_path)
+    assert matte_path.is_file(), exported
+    assert exported["raw"] is False, exported
+    assert 1 <= exported["width"] <= 1024 and 1 <= exported["height"] <= 1024, exported
+    png_bytes = matte_path.read_bytes()
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n", "Not a PNG file"
+    bit_depth, color_type = png_bytes[24], png_bytes[25]
+    assert bit_depth == 8 and color_type == 0, f"Expected 8-bit grayscale PNG, got depth={bit_depth} type={color_type}"
+
+    # Export raw (unrefined) matte PNG with --raw; must differ from the refined (--feather/--expand) export.
+    raw_matte_path = root / "person-matte-raw.png"
+    exported_raw = cli.call("mask", "export", "--layer", "0", "--raw", raw_matte_path)
+    assert raw_matte_path.is_file(), exported_raw
+    assert exported_raw["raw"] is True, exported_raw
+    assert exported_raw["width"] == exported["width"] and exported_raw["height"] == exported["height"], exported_raw
+    assert digest(raw_matte_path) != digest(matte_path), "Raw matte export should differ from refined export"
+
+    # Render masked vs unmasked frame to verify masked layer changes pixels inside the mask differently from whole.
+    masked_render = root / "masked.png"
+    cli.call("view", "render", masked_render, "--width", 160, "--height", 160)
+    assert masked_render.is_file()
+
+    # Click is unavailable in stage 1 -> E_NOT_IMPLEMENTED (exit 3).
+    cli.call("mask", "set", "--layer", "0", "--kind", "click", expected=("E_NOT_IMPLEMENTED", 3))
+
+    # Undo refinement, then undo person mask -> restores Whole.
+    cli.call("history", "undo")
+    cli.call("history", "undo")
+    after_undo = cli.call("mask", "status", "--layer", "0")
+    assert after_undo["mask"] == "whole" and after_undo["kind"] == "whole", after_undo
+
+    whole_render = root / "whole.png"
+    cli.call("view", "render", whole_render, "--width", 160, "--height", 160)
+    assert digest(masked_render) != digest(whole_render), "Masked render should differ from whole-frame render"
+
+    # Re-apply person mask (cache hit) and clear it.
+    reapplied = cli.call("mask", "set", "--layer", "0", "--kind", "person")
+    assert reapplied["cacheHit"] is True, reapplied
+    cleared = cli.call("mask", "clear", "--layer", "0")
+    assert cleared["kind"] == "whole", cleared
+    after_clear = cli.call("mask", "status", "--layer", "0")
+    assert after_clear["mask"] == "whole" and after_clear["kind"] == "whole", after_clear
+
+    # UI actions mask-select and mask-overlay work headlessly, preserving smart refinement/invert across switches.
+    ui_mask = cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([
+            {"action": "mask-select", "value": {"kind": "subject", "layer": 0}},
+            {"action": "mask-overlay", "value": {"mode": "ruby"}},
+        ])
+    )["state"]
+    assert ui_mask["styleLayers"][0]["mask"] == "smart", ui_mask
+    assert ui_mask["styleLayers"][0]["smartMask"]["kind"] == "subject", ui_mask
+    assert ui_mask["maskOverlay"] == "ruby", ui_mask
+
+    # Empty inverted smart mask exports an all-black PNG (never inverted to all-white).
+    def write_solid_gray_png(path, width, height, value=128):
+        def chunk(tag, payload):
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes([value, value, value]) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def decode_gray8_png_pixels(png_data):
+        assert png_data[:8] == b"\x89PNG\r\n\x1a\n"
+        pos, width, height, idat = 8, 0, 0, bytearray()
+        while pos < len(png_data):
+            length = struct.unpack(">I", png_data[pos:pos + 4])[0]
+            tag = png_data[pos + 4:pos + 8]
+            payload = png_data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if tag == b"IHDR":
+                width, height, depth, ctype = struct.unpack(">IIBB", payload[:10])
+                assert depth == 8 and ctype == 0
+            elif tag == b"IDAT":
+                idat.extend(payload)
+            elif tag == b"IEND":
+                break
+        decompressed = zlib.decompress(bytes(idat))
+        stride = width + 1
+        assert len(decompressed) == stride * height
+        prev = bytearray(width)
+        pixels = bytearray()
+        for row in range(height):
+            ftype = decompressed[row * stride]
+            scan = decompressed[row * stride + 1:(row + 1) * stride]
+            cur = bytearray(width)
+            for i in range(width):
+                a = cur[i - 1] if i > 0 else 0
+                b = prev[i]
+                c = prev[i - 1] if i > 0 else 0
+                if ftype == 0:
+                    val = scan[i]
+                elif ftype == 1:
+                    val = (scan[i] + a) & 0xFF
+                elif ftype == 2:
+                    val = (scan[i] + b) & 0xFF
+                elif ftype == 3:
+                    val = (scan[i] + ((a + b) // 2)) & 0xFF
+                elif ftype == 4:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    val = (scan[i] + pr) & 0xFF
+                else:
+                    raise AssertionError(f"Unexpected PNG filter {ftype}")
+                cur[i] = val
+            pixels.extend(cur)
+            prev = cur
+        return bytes(pixels)
+
+    blank_path = root / "blank.png"
+    write_solid_gray_png(blank_path, 64, 64)
+    cli.call("media", "add", blank_path)
+    cli.call("media", "select", blank_path)
+    cli.call("style", "layers", "add", "warm")
+    empty_inv = cli.call("mask", "set", "--layer", "0", "--kind", "person", "--invert")
+    assert empty_inv["empty"] is True, empty_inv
+    empty_inv_path = root / "empty-inverted.png"
+    empty_exported = cli.call("mask", "export", "--layer", "0", empty_inv_path)
+    assert empty_exported["empty"] is True and empty_exported["raw"] is False, empty_exported
+    empty_pixels = decode_gray8_png_pixels(empty_inv_path.read_bytes())
+    assert len(empty_pixels) > 0 and max(empty_pixels) == 0, "Empty inverted matte export must be all-black"
+
+    # Video clip: mask set --time captures requested sourceTime.
+    video_fixture = SAMPLES / "Fixtures/SLog3-Cine-MovingChart-TV.mp4"
+    assert video_fixture.is_file(), f"Missing video fixture: {video_fixture}"
+    cli.call("media", "add", video_fixture)
+    cli.call("media", "select", video_fixture)
+    cli.call("style", "layers", "add", "warm")
+    video_mask = cli.call("mask", "set", "--layer", "0", "--kind", "subject", "--time", "0.25")
+    assert video_mask["kind"] == "subject", video_mask
+    assert video_mask["sourceTime"] is not None and 0.1 <= video_mask["sourceTime"] <= 0.4, video_mask
+    video_status = cli.call("mask", "status", "--layer", "0")
+    assert video_status["mask"] == "smart" and video_status["cached"] is True, video_status
+    assert video_status["sourceTime"] is not None and 0.1 <= video_status["sourceTime"] <= 0.4, video_status
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, cli_parity, export_quick,
-             cull, record_cli, models_store, text_tokens]
+             cull, record_cli, models_store, text_tokens, smart_masks]
 
 
 def main():

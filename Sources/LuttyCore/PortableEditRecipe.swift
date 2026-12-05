@@ -24,9 +24,10 @@ public enum MediaMark: String, CaseIterable, Codable, Sendable {
 
 public struct PortableEditRecipe: Codable, Identifiable, Sendable {
     /// Version 2 adds the creative slot and preset LUT dependencies. Version 3 adds text and the copy-and-paste
-    /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset.
+    /// behavior for Crop and Auto. Version 4 adds a saved Personal Auto offset. Version 5 adds smart masks on
+    /// style layers.
     /// New recipes use the oldest format that can represent their edits.
-    public static let currentVersion = 4
+    public static let currentVersion = 5
     package static let defaultCopyGroups: Set<RecipeGroup> = [.styles, .picture, .auto]
 
     public let id: UUID
@@ -71,14 +72,26 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         references = try fields.decodeIfPresent([String: String].self, forKey: .references)
         look = try fields.decodeIfPresent(CreativeSlot.self, forKey: .look)
         lutDependencies = try fields.decodeIfPresent([String: [String: String]].self, forKey: .lutDependencies)
-        // A version 4 envelope without an offset can still be written in a legacy format.
-        if version == 4 && autoBias == nil {
+        // A version 4 or 5 envelope without newer features can still be written in a legacy format.
+        if version == 5 && !usesSmartMasks {
+            if autoBias != nil {
+                version = 4
+            } else if text != nil || copiedEdits != nil {
+                version = 3
+            } else {
+                version = look == nil && lutDependencies == nil ? 1 : 2
+            }
+        } else if version == 4 && autoBias == nil {
             if text != nil || copiedEdits != nil {
                 version = 3
             } else {
                 version = look == nil && lutDependencies == nil ? 1 : 2
             }
         }
+    }
+
+    private var usesSmartMasks: Bool {
+        styleLayers?.contains(where: { $0.mask == .smart || $0.smartMask != nil }) == true
     }
 
     private struct CreativeSlot: Codable, Sendable {
@@ -189,9 +202,16 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         }
         var layers = grade.styleLayers
         for index in layers.indices {
-            if copyingEdits {
+            try SmartMaskEditing.validate(layers[index])
+            if layers[index].mask == .smart {
+                layers[index] = SmartMaskEditing.portable(layers[index])
+                if copyingEdits {
+                    layers[index].strokes = []
+                }
+            } else if copyingEdits {
                 layers[index].mask = .whole
                 layers[index].strokes = []
+                layers[index].smartMask = nil
             }
             if let key = layers[index].styleKey { layers[index].styleKey = try portable(key) }
         }
@@ -201,6 +221,7 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         if !titles.isEmpty { references = titles }
         if !dependencies.isEmpty { lutDependencies = dependencies }
         if version == 1 && (look != nil || lutDependencies != nil) { version = 2 }
+        if layers.contains(where: { $0.mask == .smart }) { version = 5 }
     }
 
     public func prepared(groups requestedGroups: Set<RecipeGroup>, availableStyles: [String: Cube]) throws -> Prepared {
@@ -226,6 +247,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
                 throw LuttyError.message("A Personal Auto offset needs the recipe's Auto group.")
             }
         }
+        guard version >= 5 || !usesSmartMasks else {
+            throw LuttyError.message("Smart masks need a version 5 recipe.")
+        }
         let groups = groups.intersection(requestedGroups)
         guard !groups.isEmpty else { throw LuttyError.message("This recipe has none of the selected edit groups.") }
         var layers: [StyleLayerDecision]?
@@ -233,6 +257,9 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         var resolvedStyles: [String: Cube] = [:]
         if groups.contains(.styles) {
             let recorded = styleLayers ?? []
+            for layer in recorded {
+                try SmartMaskEditing.validate(layer)
+            }
             if let look {
                 guard look.strength.isFinite, (0...1).contains(look.strength) else {
                     throw LuttyError.message("The recipe's style strength is out of range.")

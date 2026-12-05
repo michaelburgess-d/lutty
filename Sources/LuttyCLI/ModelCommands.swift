@@ -1,5 +1,6 @@
 import Foundation
 import LuttyCore
+import os
 
 enum ModelCommands {
     static func list(_ command: Invocation) async throws -> [String: Any] {
@@ -192,7 +193,7 @@ enum ModelCommands {
                 let firstMessage = failures[0]["message"] ?? "Model fetch failed."
                 primaryMessage = "\(failures.count) of \(targets.count) model(s) failed to fetch: \(firstID): \(firstMessage)"
             }
-            emitPartialFailure(code: primaryCode, message: primaryMessage, result: payload)
+            throw try partialFailureError(code: primaryCode, message: primaryMessage, result: payload)
         }
 
         return payload
@@ -362,19 +363,15 @@ enum ModelCommands {
             } else {
                 primaryMessage = "One or more models failed verification."
             }
-            emitPartialFailure(code: primaryCode, message: primaryMessage, result: payload)
+            throw try partialFailureError(code: primaryCode, message: primaryMessage, result: payload)
         }
 
         return payload
     }
 
-    private static func emitPartialFailure(code: String, message: String, result: [String: Any]) -> Never {
-        try? LuttyCLI.emit([
-            "ok": false,
-            "error": ["code": code, "message": message],
-            "result": result,
-        ])
-        exit(1)
+    private static func partialFailureError(code: String, message: String, result: [String: Any]) throws -> CLIError {
+        let data = try JSONSerialization.data(withJSONObject: result)
+        return .partialFailure(code, message, data)
     }
 
     private static func resolveUniqueModels(_ ids: [String]) throws -> [ModelDescriptor] {
@@ -391,34 +388,38 @@ enum ModelCommands {
         return result
     }
 
-    private final class StderrProgressReporter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var lastStage: ModelInstallProgress.Stage?
-        private var lastComponent: String?
-        private var lastPercent: Int = -1
-        private var lastEmitTime: ContinuousClock.Instant?
+    private final class StderrProgressReporter: Sendable {
+        private struct State: Sendable {
+            var lastStage: ModelInstallProgress.Stage?
+            var lastComponent: String?
+            var lastPercent: Int = -1
+            var lastEmitTime: ContinuousClock.Instant?
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
 
         func report(_ progress: ModelInstallProgress) {
             let percent = Int((progress.fraction * 100).rounded(.down))
             let now = ContinuousClock.now
 
-            lock.lock()
-            let stageChanged = progress.stage != lastStage || progress.componentName != lastComponent
-            let enoughTime: Bool
-            if let lastEmitTime {
-                enoughTime = lastEmitTime.duration(to: now) >= .milliseconds(250)
-            } else {
-                enoughTime = true
+            let shouldEmit: Bool = state.withLock { state in
+                let stageChanged = progress.stage != state.lastStage || progress.componentName != state.lastComponent
+                let enoughTime: Bool
+                if let lastEmitTime = state.lastEmitTime {
+                    enoughTime = lastEmitTime.duration(to: now) >= .milliseconds(250)
+                } else {
+                    enoughTime = true
+                }
+                let percentJumped = abs(percent - state.lastPercent) >= 5 || percent == 100
+                let emit = stageChanged || (progress.stage == .downloading && enoughTime && percentJumped)
+                if emit {
+                    state.lastStage = progress.stage
+                    state.lastComponent = progress.componentName
+                    state.lastPercent = percent
+                    state.lastEmitTime = now
+                }
+                return emit
             }
-            let percentJumped = abs(percent - lastPercent) >= 5 || percent == 100
-            let shouldEmit = stageChanged || (progress.stage == .downloading && enoughTime && percentJumped)
-            if shouldEmit {
-                lastStage = progress.stage
-                lastComponent = progress.componentName
-                lastPercent = percent
-                lastEmitTime = now
-            }
-            lock.unlock()
 
             guard shouldEmit else { return }
             let detail: String
