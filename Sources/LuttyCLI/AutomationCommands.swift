@@ -22,6 +22,17 @@ enum AutomationCommands {
                 ["id": $0.id.uuidString, "title": $0.title, "namesFiles": $0.namesFiles] as [String: Any]
             }
         }
+        if workflow.hasAudioMatchSteps {
+            summary["audioMatchSteps"] = workflow.audioMatch.map {
+                [
+                    "id": $0.id.uuidString,
+                    "title": $0.title,
+                    "mode": $0.mode.rawValue,
+                    "missingTargetPolicy": $0.missingTargetPolicy.rawValue,
+                    "entryCount": $0.entries.count,
+                ] as [String: Any]
+            }
+        }
         return summary
     }
 
@@ -88,7 +99,7 @@ enum AutomationCommands {
         /// Grade steps only. Without `allowingUnifyOnly`, a workflow with no grade steps is refused, since its Unify
         /// steps replay only through `unify plan|frame|run|recipe --workflow`.
         init(workflow: AutomationWorkflow, library: [URL], allowingUnifyOnly: Bool = false) throws {
-            guard allowingUnifyOnly || !workflow.steps.isEmpty else {
+            guard allowingUnifyOnly || !workflow.steps.isEmpty || workflow.hasAudioMatchSteps else {
                 throw CLIError.failed("E_AUTOMATION", "“\(workflow.name)” has only Unify steps. " +
                     "Replay it with lutty-cli unify plan|frame|run|recipe --workflow.")
             }
@@ -119,6 +130,9 @@ enum AutomationCommands {
             }
             let video = GradeEngine.isVideo(source)
             guard video || !workflow.requiresVideo else { throw LuttyError.message("This workflow requires video.") }
+            if workflow.steps.isEmpty {
+                return Result(decision: original, gradeChanged: false, moments: moments, skippedMomentOperations: 0)
+            }
             let originalGrade = try original.grade(library: library)
             if workflow.hasMomentSteps {
                 let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoDuration(source) : nil
@@ -147,6 +161,7 @@ enum AutomationCommands {
         let files = try selectedFiles ?? state.scope(command["scope"] ?? "current")
         let registered = Set(state.files)
         var rows: [[String: Any]] = []
+        var compatibleTargets: [(rowIndex: Int, file: String, url: URL, decision: Decision)] = []
         var next = state
         var changed = false
         var sourceRevisions: [String: UnifyFileFingerprint] = [:]
@@ -170,7 +185,14 @@ enum AutomationCommands {
                     row["moments"] = try json(result.moments.moments)
                     row["skippedMomentOperations"] = result.skippedMomentOperations
                 }
+                let rowIndex = rows.count
                 rows.append(row)
+                compatibleTargets.append((
+                    rowIndex: rowIndex,
+                    file: file,
+                    url: URL(fileURLWithPath: file).standardizedFileURL,
+                    decision: result.decision
+                ))
                 if !preview {
                     if result.gradeChanged {
                         next.decisions[file] = result.decision
@@ -190,6 +212,48 @@ enum AutomationCommands {
                 rows.append(["file": file, "compatible": false, "error": error.localizedDescription])
             }
         }
+        var audioMatchSummary: [String: Any]?
+        var audioMatchError: String?
+        if workflow.hasAudioMatchSteps, !compatibleTargets.isEmpty || files.isEmpty {
+            let targetURLs = compatibleTargets.map(\.url)
+            var audioMap: [URL: AudioEdits] = [:]
+            audioMap.reserveCapacity(compatibleTargets.count)
+            for item in compatibleTargets {
+                audioMap[item.url] = item.decision.audio ?? AudioEdits()
+            }
+            do {
+                let outcome = try workflow.applyingAudioMatch(to: audioMap, orderedTargets: targetURLs)
+                for item in compatibleTargets {
+                    let beforeAudio = item.decision.audio ?? AudioEdits()
+                    guard let updatedAudio = outcome.updatedAudioEdits[item.url], updatedAudio != beforeAudio else {
+                        continue
+                    }
+                    var updatedDecision = item.decision
+                    updatedDecision.audio = updatedAudio
+                    rows[item.rowIndex]["decision"] = try json(updatedDecision)
+                    if !preview {
+                        next.decisions[item.file] = updatedDecision
+                        changed = true
+                    }
+                }
+                audioMatchSummary = [
+                    "matchedTargets": outcome.matchedTargets.map(\.path),
+                    "changedTargets": outcome.changedTargets.map(\.path),
+                    "skippedMissingEntries": outcome.skippedMissingEntries.map(\.target.relativePath),
+                    "unmatchedTargets": outcome.unmatchedTargets.map(\.path),
+                ]
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if !preview {
+                    throw CLIError.failed("E_AUTOMATION", error.localizedDescription)
+                }
+                audioMatchError = error.localizedDescription
+                for item in compatibleTargets {
+                    rows[item.rowIndex] = ["file": item.file, "compatible": false, "error": error.localizedDescription]
+                }
+            }
+        }
         if changed {
             for file in files {
                 guard let earlier = sourceRevisions[file] else { continue }
@@ -199,7 +263,10 @@ enum AutomationCommands {
                 }
             }
         }
-        return (["workflow": describe(replay.workflow), "items": rows], changed ? next : nil)
+        var response: [String: Any] = ["workflow": describe(replay.workflow), "items": rows]
+        if let audioMatchSummary { response["audioMatch"] = audioMatchSummary }
+        if let audioMatchError { response["audioMatchError"] = audioMatchError }
+        return (response, changed ? next : nil)
     }
 }
 

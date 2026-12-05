@@ -115,6 +115,7 @@ enum LuttySectionRegistry {
         .section("audio.equalizer", .page(.audio)),
         .section("audio.level", .page(.audio)),
         .section("audio.cleanup", .page(.audio)),
+        .section("audio.match", .page(.audio)),
         .section("audio.waveform", .page(.audio)),
     ]
 
@@ -145,6 +146,7 @@ enum LuttySectionRegistry {
     private static let batch: [LuttySectionEntry] = [
         .section("batch.selection", .page(.batch)),
         .section("batch.apply", .page(.batch)),
+        .section("batch.audio", .page(.batch)),
         .section("batch.export", .page(.batch)),
     ]
 

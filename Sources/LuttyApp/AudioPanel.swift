@@ -4,6 +4,7 @@ import SwiftUI
 struct AudioPanel: View {
     @ObservedObject var workspace: Workspace
     @StateObject private var controls = Controls()
+    @StateObject private var matchTo = AudioMatchToController()
 
     private final class Controls: ObservableObject {
         @Published var channel = AudioEdits.EQChannel.both
@@ -21,6 +22,7 @@ struct AudioPanel: View {
                 // A palette jump to Audio Gain or Normalize Loudness opens Level in `PaletteJumpModel.begin`.
                 levels
                 cleanup
+                matchSection
                 LuttyDisclosure("Waveform", id: "audio.waveform") {
                     AudioVisualizer(workspace: workspace)
                 }
@@ -247,6 +249,7 @@ struct AudioPanel: View {
                               case .reduce: "person.fill.xmark"
                               }
                           })
+            if let highPassHz = workspace.grade.audio.highPassHz { rumbleFilter(highPassHz) }
             if let engines {
                 Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
                     .font(.system(size: 11))
@@ -263,6 +266,61 @@ struct AudioPanel: View {
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    /// The rumble filter Match Audio sets, with Clear. It has no slider: Match Audio chooses the cutoff.
+    private func rumbleFilter(_ highPassHz: Double) -> some View {
+        let hz = Int(highPassHz.rounded())
+        return LuttyFormRow("Rumble Filter") {
+            HStack(spacing: 8) {
+                // The form row hides its title from VoiceOver, so the readout carries the name.
+                Text("\(hz) Hz")
+                    .monospacedDigit()
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityLabel("Rumble Filter")
+                    .accessibilityValue("\(hz) hertz")
+                LuttyIconButton(title: "Clear Rumble Filter", systemImage: "xmark.circle",
+                                detail: "Turn off the rumble filter. Undo turns it back on.") {
+                    var next = workspace.grade
+                    next.audio.highPassHz = nil
+                    workspace.edit("Clear Rumble Filter", scope: .audio, grade: next)
+                }
+                .accessibilityIdentifier("lutty.audio.clearHighPass")
+            }
+        }
+        .font(LuttyTheme.secondaryFont)
+    }
+
+    /// Match to…: sets this clip's level and tone against another clip in the library, which is not changed.
+    private var matchSection: some View {
+        LuttyDisclosure("Match", id: "audio.match") { matchControls }
+            .sheet(isPresented: $matchTo.isPresented) {
+                AudioMatchToSheet(workspace: workspace, controller: matchTo)
+            }
+    }
+
+    @ViewBuilder private var matchControls: some View {
+        let current = workspace.selection
+        let hasOtherVideo = workspace.media.contains { $0 != current && GradeEngine.isVideo($0) }
+        let reason: String? = current.map(GradeEngine.isVideo) != true ? "Show a video in the preview first."
+            : !hasOtherVideo ? "Add another video to the library to use as the reference." : nil
+        Text("Match this clip’s level and tone to another clip in the library. The reference clip is not changed.")
+            .font(.system(size: 11))
+            .foregroundStyle(LuttyTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        LuttyIconButton(title: "Match to…", systemImage: "waveform",
+                        detail: reason ?? "Choose a reference clip and preview the change before applying it.",
+                        showsTitle: true) {
+            matchTo.open(workspace: workspace)
+        }
+        .disabled(reason != nil)
+        .accessibilityIdentifier("lutty.audio.matchTo")
+        if let reason {
+            Text(reason)
+                .font(.system(size: 11))
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

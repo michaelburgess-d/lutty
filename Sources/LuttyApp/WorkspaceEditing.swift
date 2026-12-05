@@ -185,10 +185,14 @@ extension Workspace {
         if !timelineSegments.contains(where: { $0.id == selectedTimelineSegment }) { selectedTimelineSegment = nil }
     }
 
+    /// Records `changes` as one undo step and writes `grades`. With `recordAutomation` false, a workflow recording
+    /// does not capture the change as a per-file step, because the caller records its own step.
     func applyGradeChanges(_ changes: [EditHistoryChange], grades: [URL: Grade], label: String, scope: EditScope,
-                           moments: [URL: ClipMoments] = [:], enhance: EnhanceRecording? = nil) {
+                           moments: [URL: ClipMoments] = [:], enhance: EnhanceRecording? = nil,
+                           recordAutomation: Bool = true) {
         guard editHistory.record(changes, label: label, scope: scope) else { return }
-        if let target = automation.recordingAsset, let change = changes.first(where: { $0.media == target }) {
+        if recordAutomation, let target = automation.recordingAsset,
+           let change = changes.first(where: { $0.media == target }) {
             let momentsChange = change.beforeMoments != change.afterMoments ? (change.beforeMoments, change.afterMoments) : nil
             automation.capture(asset: target, before: change.before, after: change.after, title: label, mergeKey: nil,
                                moments: momentsChange, enhance: enhance)
@@ -313,6 +317,9 @@ extension Workspace {
                         sourceRevisions[url] = revision
                     }
                     let video = GradeEngine.isVideo(url)
+                    guard video || !workflow.requiresVideo else {
+                        throw LuttyError.message("This workflow requires video.")
+                    }
                     if usesMoments {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
@@ -336,6 +343,9 @@ extension Workspace {
                     await monitor.update(job, completed: done, total: originals.count)
                 }
             }
+            // Set-level Match Audio steps replay their recorded audio settings across the files; nothing is measured.
+            try Workspace.applyAudioMatchSteps(workflow, to: &grades, orderedURLs: urls, assessments: &assessments,
+                                               purpose: purpose)
             return (items: assessments, grades: grades, moments: moments,
                     skippedMoments: skippedMoments, sourceRevisions: sourceRevisions)
         }

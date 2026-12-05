@@ -16,12 +16,13 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     /// of LUTs that darktable and RawTherapee presets reference. Version 4 adds moment operations.
     /// Version 5 adds saved Personal Auto offset changes. Version 6 adds per-source Enhance requests.
     /// Version 7 adds changes to still-image retouch spots. Version 8 adds timeline speed and hold changes.
-    /// Version 9 adds optional exact per-shot Picture deltas.
-    public static let currentVersion = 9
+    /// Version 9 adds optional exact per-shot Picture deltas. Version 10 adds set-level Match Audio steps.
+    public static let currentVersion = 10
 
     public let id: UUID
     /// The oldest format that holds this workflow.
     public var version: Int {
+        if !audioMatch.isEmpty { return 10 }
         if steps.contains(where: \.changesShotGrades) { return 9 }
         if steps.contains(where: \.usesExactTimelineTimes) { return 8 }
         if steps.contains(where: \.changesRetouch) { return 7 }
@@ -42,13 +43,17 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     private let mislabelledRetouchChanges: Bool
     private let mislabelledRetimeChanges: Bool
     private let mislabelledShotGradeChanges: Bool
+    private let mislabelledAudioMatchSteps: Bool
     public var name: String
     /// Edits and analysis requests replayed on each file.
     public var steps: [AutomationStep]
     /// Changes replayed on a Unify reel, after the grade steps (see AutomationUnify.swift).
     public var unify: [AutomationUnifyStep]
+    /// Set-level Match Audio steps replayed across clips (see AutomationAudioMatch.swift).
+    public var audioMatch: [AutomationAudioMatchStep]
 
-    public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = [], unify: [AutomationUnifyStep] = []) {
+    public init(id: UUID = UUID(), name: String, steps: [AutomationStep] = [],
+                unify: [AutomationUnifyStep] = [], audioMatch: [AutomationAudioMatchStep] = []) {
         self.id = id
         self.declaredVersion = Self.currentVersion
         self.mislabelledLUTRecords = false
@@ -58,13 +63,15 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         self.mislabelledRetouchChanges = false
         self.mislabelledRetimeChanges = false
         self.mislabelledShotGradeChanges = false
+        self.mislabelledAudioMatchSteps = false
         self.name = name
         self.steps = steps
         self.unify = unify
+        self.audioMatch = audioMatch
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, version, name, steps, unify
+        case id, version, name, steps, unify, audioMatch
     }
 
     public init(from decoder: Decoder) throws {
@@ -76,6 +83,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         guard (1...Self.currentVersion).contains(declaredVersion) else {
             steps = []
             unify = []
+            audioMatch = []
             mislabelledLUTRecords = false
             mislabelledMomentSteps = false
             mislabelledAutoBiasChanges = false
@@ -83,6 +91,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             mislabelledRetouchChanges = false
             mislabelledRetimeChanges = false
             mislabelledShotGradeChanges = false
+            mislabelledAudioMatchSteps = false
             return
         }
         if declaredVersion >= 6 {
@@ -104,6 +113,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         steps = try container.decode([AutomationStep].self, forKey: .steps)
         unify = try container.decodeIfPresent([AutomationUnifyStep].self, forKey: .unify) ?? []
+        audioMatch = try container.decodeIfPresent([AutomationAudioMatchStep].self, forKey: .audioMatch) ?? []
         mislabelledLUTRecords = declaredVersion < 3 && steps.contains(where: \.recordsLUTs)
         mislabelledMomentSteps = declaredVersion < 4 && steps.contains(where: \.hasMomentOperations)
         mislabelledAutoBiasChanges = declaredVersion < 5 && steps.contains(where: \.changesAutoBias)
@@ -111,6 +121,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         mislabelledRetouchChanges = declaredVersion < 7 && steps.contains(where: \.changesRetouch)
         mislabelledRetimeChanges = declaredVersion < 8 && steps.contains(where: \.usesExactTimelineTimes)
         mislabelledShotGradeChanges = declaredVersion < 9 && steps.contains(where: \.changesShotGrades)
+        mislabelledAudioMatchSteps = declaredVersion < 10 && !audioMatch.isEmpty
     }
 
     /// Version 1 workflows encode exactly as before: `id`, `version`, `name` and `steps`.
@@ -121,9 +132,10 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         try container.encode(name, forKey: .name)
         try container.encode(steps, forKey: .steps)
         if !unify.isEmpty { try container.encode(unify, forKey: .unify) }
+        if !audioMatch.isEmpty { try container.encode(audioMatch, forKey: .audioMatch) }
     }
 
-    public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) }
+    public var requiresVideo: Bool { steps.contains(where: \.requiresVideo) || !audioMatch.isEmpty }
     public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
     /// True when a moment add or range edit may need the full source duration as a CMTime.
     public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
@@ -160,11 +172,15 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         guard !mislabelledShotGradeChanges else {
             throw LuttyError.message("Per-shot Picture changes need a version 9 workflow.")
         }
+        guard !mislabelledAudioMatchSteps else {
+            throw LuttyError.message("Match Audio steps need a version 10 workflow.")
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 512 else {
             throw LuttyError.message("Give the workflow a name of up to 512 bytes.")
         }
-        let count = steps.count + unify.count
-        guard (1...Self.stepLimit).contains(count), Set(steps.map(\.id) + unify.map(\.id)).count == count else {
+        let count = steps.count + unify.count + audioMatch.count
+        guard (1...Self.stepLimit).contains(count),
+              Set(steps.map(\.id) + unify.map(\.id) + audioMatch.map(\.id)).count == count else {
             throw LuttyError.message("A workflow needs one to \(Self.stepLimit) steps with distinct identifiers.")
         }
         for step in steps {
@@ -173,6 +189,10 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         _ = try recordedLUTs()
         for step in unify {
+            try Task.checkCancellation()
+            try step.validate()
+        }
+        for step in audioMatch {
             try Task.checkCancellation()
             try step.validate()
         }

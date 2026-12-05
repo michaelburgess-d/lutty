@@ -313,7 +313,32 @@ final class AutomationWorkspace: ObservableObject {
         }
     }
 
-    /// Move a grade or Unify step within its own list.
+    /// Records an applied Batch Match Audio as one set-level step. Replaying it writes the recorded audio settings
+    /// to the matching clips without measuring or solving again.
+    func captureAudioMatch(transaction: BatchAudioMatch.Transaction, title: String = BatchAudioMatch.historyLabel) {
+        guard recordingAsset != nil else { return }
+        guard draft.stepCount < AutomationWorkflow.stepLimit else {
+            message = "This workflow has reached its step limit."
+            return
+        }
+        do {
+            let step = try AutomationAudioMatchStep.capture(from: transaction, title: title)
+            draft.audioMatch.append(step)
+            unsaved = true
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    /// What a Match Audio step does when a recorded clip or a run's clip has no partner.
+    func setAudioMatchPolicy(_ id: UUID, policy: AutomationAudioMatchStep.MissingTargetPolicy) {
+        guard canEdit, let index = draft.audioMatch.firstIndex(where: { $0.id == id }),
+              draft.audioMatch[index].missingTargetPolicy != policy else { return }
+        draft.audioMatch[index].missingTargetPolicy = policy
+        unsaved = true
+    }
+
+    /// Move a grade, Unify or Match Audio step within its own list.
     func move(_ id: UUID, by offset: Int) {
         guard canEdit else { return }
         if let index = draft.steps.firstIndex(where: { $0.id == id }) {
@@ -322,6 +347,9 @@ final class AutomationWorkspace: ObservableObject {
         } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
             guard draft.unify.indices.contains(index + offset) else { return }
             draft.unify.swapAt(index, index + offset)
+        } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
+            guard draft.audioMatch.indices.contains(index + offset) else { return }
+            draft.audioMatch.swapAt(index, index + offset)
         } else {
             return
         }
@@ -334,6 +362,8 @@ final class AutomationWorkspace: ObservableObject {
             draft.steps.remove(at: index)
         } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
             draft.unify.remove(at: index)
+        } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
+            draft.audioMatch.remove(at: index)
         } else {
             return
         }
@@ -379,7 +409,8 @@ final class AutomationWorkspace: ObservableObject {
         guard canEdit, !unsaved else { return }
         do {
             let imported = try AutomationWorkflow.load(from: url)
-            draft = AutomationWorkflow(name: imported.name, steps: imported.steps, unify: imported.unify)
+            draft = AutomationWorkflow(name: imported.name, steps: imported.steps, unify: imported.unify,
+                                       audioMatch: imported.audioMatch)
             unsaved = true
             save()
         } catch { message = error.localizedDescription }

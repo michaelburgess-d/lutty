@@ -20,6 +20,9 @@ public enum BatchAudioMatch {
     public enum Disposition: String, Codable, Equatable, Sendable {
         /// Audible clip solved in `.levels` or `.tone` mode (including an all-zero delta match).
         case matched
+        /// Audible reference clip intentionally left unchanged (`options.keepReferenceUnchanged == true`)
+        /// while still anchoring the solved baseline for the remaining clips.
+        case referenceUnchanged
         /// Silent or unmeasurable clip left untouched.
         case skippedSilent
         /// Clip left untouched because `options.mode == .off`.
@@ -50,6 +53,9 @@ public enum BatchAudioMatch {
         public var rumbleRatioThreshold: Double
         public var highPassHz: Double
         public var maxEQDeltaDB: Double
+        /// When `true` and an audible reference clip is active, the reference clip anchors the solver
+        /// baseline while keeping its own `AudioEdits` strictly unchanged (`.referenceUnchanged`).
+        public var keepReferenceUnchanged: Bool
 
         public init(
             mode: AudioMatch.Mode = .tone,
@@ -60,7 +66,8 @@ public enum BatchAudioMatch {
             floorToleranceDB: Double = AudioMatch.defaultFloorToleranceDB,
             rumbleRatioThreshold: Double = AudioMatch.defaultRumbleRatioThreshold,
             highPassHz: Double = AudioMatch.defaultHighPassHz,
-            maxEQDeltaDB: Double = AudioMatch.defaultMaxEQDeltaDB
+            maxEQDeltaDB: Double = AudioMatch.defaultMaxEQDeltaDB,
+            keepReferenceUnchanged: Bool = false
         ) {
             self.mode = mode
             self.reference = reference
@@ -71,6 +78,43 @@ public enum BatchAudioMatch {
             self.rumbleRatioThreshold = rumbleRatioThreshold
             self.highPassHz = highPassHz
             self.maxEQDeltaDB = maxEQDeltaDB
+            self.keepReferenceUnchanged = keepReferenceUnchanged
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case mode, reference, speechTargetLUFS, ambienceOffsetDB, maxBoostDB
+            case floorToleranceDB, rumbleRatioThreshold, highPassHz, maxEQDeltaDB
+            case keepReferenceUnchanged
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            mode = try container.decode(AudioMatch.Mode.self, forKey: .mode)
+            reference = try container.decode(Reference.self, forKey: .reference)
+            speechTargetLUFS = try container.decode(Double.self, forKey: .speechTargetLUFS)
+            ambienceOffsetDB = try container.decode(Double.self, forKey: .ambienceOffsetDB)
+            maxBoostDB = try container.decode(Double.self, forKey: .maxBoostDB)
+            floorToleranceDB = try container.decode(Double.self, forKey: .floorToleranceDB)
+            rumbleRatioThreshold = try container.decode(Double.self, forKey: .rumbleRatioThreshold)
+            highPassHz = try container.decode(Double.self, forKey: .highPassHz)
+            maxEQDeltaDB = try container.decode(Double.self, forKey: .maxEQDeltaDB)
+            keepReferenceUnchanged = try container.decodeIfPresent(Bool.self, forKey: .keepReferenceUnchanged) ?? false
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(mode, forKey: .mode)
+            try container.encode(reference, forKey: .reference)
+            try container.encode(speechTargetLUFS, forKey: .speechTargetLUFS)
+            try container.encode(ambienceOffsetDB, forKey: .ambienceOffsetDB)
+            try container.encode(maxBoostDB, forKey: .maxBoostDB)
+            try container.encode(floorToleranceDB, forKey: .floorToleranceDB)
+            try container.encode(rumbleRatioThreshold, forKey: .rumbleRatioThreshold)
+            try container.encode(highPassHz, forKey: .highPassHz)
+            try container.encode(maxEQDeltaDB, forKey: .maxEQDeltaDB)
+            if keepReferenceUnchanged {
+                try container.encode(true, forKey: .keepReferenceUnchanged)
+            }
         }
 
         /// Converts these batch options into `AudioMatch.Options` using a resolved index in the ordered scope.
@@ -317,6 +361,7 @@ public enum BatchAudioMatch {
 
         public var stage: Stage { .previewReady }
         public var matchedCount: Int { rows.count(where: { $0.disposition == .matched }) }
+        public var referenceUnchangedCount: Int { rows.count(where: { $0.disposition == .referenceUnchanged }) }
         public var changedCount: Int { rows.count(where: \.hasAudioEditsChange) }
         public var skippedSilentCount: Int { rows.count(where: { $0.disposition == .skippedSilent }) }
         public var skippedOffCount: Int { rows.count(where: { $0.disposition == .skippedOff }) }
@@ -382,7 +427,7 @@ public enum BatchAudioMatch {
 
             /// Replays the exact saved `after` decision onto `edits` without re-solving or re-adding EQ deltas.
             ///
-            /// - `.skippedOff` and `.skippedSilent` return `edits` unchanged.
+            /// - `.referenceUnchanged`, `.skippedOff`, and `.skippedSilent` return `edits` unchanged.
             /// - `.matched` applies the saved field values from `AudioEdits.Change(before:after:)` and
             ///   enforces the resolved `gainDB` (including `0`) and `normalizeLoudness = false`, while
             ///   preserving unrelated edits on `edits`.
@@ -407,6 +452,7 @@ public enum BatchAudioMatch {
 
         public var stage: Stage { .transactionReady }
         public var matchedCount: Int { entries.count(where: { $0.disposition == .matched }) }
+        public var referenceUnchangedCount: Int { entries.count(where: { $0.disposition == .referenceUnchanged }) }
         public var changedCount: Int { entries.count(where: \.hasAudioEditsChange) }
         public var skippedSilentCount: Int { entries.count(where: { $0.disposition == .skippedSilent }) }
         public var skippedOffCount: Int { entries.count(where: { $0.disposition == .skippedOff }) }
@@ -868,21 +914,34 @@ public enum BatchAudioMatch {
         for index in validated.orderedScope.indices {
             let clip = validated.orderedScope[index]
             let profile = validated.profiles[index]
-            let adjustment = adjustments[index]
+            let solvedAdjustment = adjustments[index]
             let before = validated.audioEdits[index]
-            let disposition: Disposition = if validated.options.mode == .off {
-                .skippedOff
-            } else if profile.isSilent || adjustment.clipClass == .silent {
-                .skippedSilent
+            let isReference = validated.resolvedReferenceIndex == index
+            let disposition: Disposition
+            let adjustment: AudioMatchAdjustment
+            let after: AudioEdits
+            if validated.options.mode == .off {
+                disposition = .skippedOff
+                adjustment = solvedAdjustment
+                after = before
+            } else if profile.isSilent || solvedAdjustment.clipClass == .silent {
+                disposition = .skippedSilent
+                adjustment = solvedAdjustment
+                after = before
+            } else if isReference && validated.options.keepReferenceUnchanged {
+                disposition = .referenceUnchanged
+                adjustment = .neutral(clipClass: profile.clipClass)
+                after = before
             } else {
-                .matched
+                disposition = .matched
+                adjustment = solvedAdjustment
+                after = applyResolved(solvedAdjustment, mode: validated.options.mode, to: before)
             }
-            let after = applyResolved(adjustment, mode: validated.options.mode, to: before)
             rows.append(PreviewRow(
                 clip: clip,
                 clipClass: adjustment.clipClass,
                 disposition: disposition,
-                isReference: validated.resolvedReferenceIndex == index,
+                isReference: isReference,
                 identity: validated.identities[index],
                 adjustment: adjustment,
                 before: before,
@@ -1038,6 +1097,12 @@ public enum BatchAudioMatch {
                       item.adjustment.isNeutral,
                       item.after == item.before,
                       !item.isReference else {
+                    return failure
+                }
+            } else if item.isReference && options.keepReferenceUnchanged {
+                guard item.disposition == .referenceUnchanged,
+                      item.adjustment.isNeutral,
+                      item.after == item.before else {
                     return failure
                 }
             } else {

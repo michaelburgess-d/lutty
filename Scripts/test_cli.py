@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -152,6 +153,12 @@ def contract(cli, root):
     assert commands["auto bias remove"]["usage"] == (
         "auto bias remove [--camera-make MAKE] [--camera-model MODEL] [--profile PROFILE] [--kind still|video]"
     ), commands["auto bias remove"]
+    assert commands["audio profile"]["usage"] == (
+        "audio profile [--file PATH | --scope SCOPE] [--track SPEC] [--no-cache]"
+    ), commands["audio profile"]
+    assert commands["audio match"]["usage"] == (
+        "audio match [--file PATH | --scope SCOPE] [--mode off|levels|tone] [--reference PATH] [--keep-reference] [--speech-target LUFS] [--ambience-offset DB] [--max-boost DB] [--track SPEC] [--dry-run] [--no-cache]"
+    ), commands["audio match"]
     for entry in inventory["commands"]:
         result = subprocess.run([cli.binary, *entry["command"].split(), "--help"], capture_output=True, text=True)
         assert result.returncode == 0 and result.stdout.strip() == entry["usage"], entry
@@ -392,24 +399,30 @@ def audio_editing(cli, root):
     assert len(waveform["left"]) == len(waveform["right"]) == 64
     assert max(waveform["left"]) > 0.05 and waveform["left"] != waveform["right"]
     assert cli.call("audio", "waveform", "--file", CHART) == {"channelCount": 0, "left": [], "right": []}
-    cli.call("audio", "set", '{"voiceMode":"reduce","normalizeLoudness":true,"leftMuted":true,"bassDB":3}')
+    cli.call("audio", "set", '{"voiceMode":"reduce","normalizeLoudness":true,"leftMuted":true,"bassDB":3,"highPassHz":80}')
     cli.call("audio", "set", '{"lowMidDB":2,"leftEQ":{"bassDB":6,"highMidDB":-2},"rightEQ":{"bassDB":-4,"trebleDB":3}}')
     cli.call("audio", "set", '{"leftEQ":{"midDB":1},"rightEQ":{"lowMidDB":4}}')
     previous = cli.call("audio", "show")
     assert previous["voiceMode"] == "reduce" and previous["normalizeLoudness"] and previous["leftMuted"]
-    assert previous["bassDB"] == 3 and previous["lowMidDB"] == 2
+    assert previous["bassDB"] == 3 and previous["lowMidDB"] == 2 and previous["highPassHz"] == 80
     assert previous["leftEQ"] == {"bassDB": 6, "highMidDB": -2, "midDB": 1}
     assert previous["rightEQ"] == {"bassDB": -4, "trebleDB": 3, "lowMidDB": 4}
     cli.call("audio", "set", '{"gainDB":30}', expected=("E_USAGE", 2))
     cli.call("audio", "set", '{"leftEQ":{"bassDB":13}}', expected=("E_USAGE", 2))
     cli.call("audio", "set", '{"rightEQ":{"midDB":true}}', expected=("E_USAGE", 2))
+    cli.call("audio", "set", '{"highPassHz":10}', expected=("E_USAGE", 2))
+    cli.call("audio", "set", '{"highPassHz":250}', expected=("E_USAGE", 2))
+    cli.call("audio", "set", '{"highPassHz":true}', expected=("E_USAGE", 2))
     assert cli.call("audio", "show") == previous
     recipe = root / "audio-recipe.json"
     cli.call("recipe", "save", "Audio settings", recipe, "--groups", "audio")
     cli.call("audio", "set", "null")
     assert cli.call("audio", "show")["voiceMode"] == "off"
+    assert "highPassHz" not in cli.call("audio", "show")
     cli.call("edit", "recipe", "--recipe-file", recipe)
     assert cli.call("audio", "show") == previous
+    cli.call("audio", "set", '{"highPassHz":null}')
+    assert "highPassHz" not in cli.call("audio", "show")
     cli.call("audio", "set", '{"bassDB":-2,"highMidDB":-1,"rightEQ":{"lowMidDB":null}}')
     linked = cli.call("audio", "show")
     assert linked["bassDB"] == -2 and linked["highMidDB"] == -1
@@ -1966,8 +1979,355 @@ def media_places(cli, root):
     assert len([line for line in request_log_path.read_text().splitlines() if line.strip()]) == 2
 
 
+def audio_match(cli, root):
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny audio_match fixtures."
+
+    def make_clip(path, freq, volume_db):
+        subprocess.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=0x304050:s=64x36:r=24:d=1.5",
+                "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=48000:duration=1.5",
+                "-filter_complex", f"[1:a]volume={volume_db}dB,aformat=channel_layouts=stereo[a]",
+                "-map", "0:v", "-map", "[a]",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                "-shortest", str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+
+    def make_dual_stereo_clip(path):
+        subprocess.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=0x403050:s=64x36:r=24:d=1.5",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.5",
+                "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1.5",
+                "-filter_complex",
+                "[1:a]volume=-10dB,aformat=channel_layouts=stereo[a0];"
+                "[2:a]volume=-26dB,aformat=channel_layouts=stereo[a1]",
+                "-map", "0:v", "-map", "[a0]", "-map", "[a1]",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                "-shortest", str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+
+    clip_loud = root / "clip-loud.mov"
+    clip_quiet = root / "clip-quiet.mov"
+    clip_ref = root / "clip-external-ref.mov"
+    clip_dual = root / "clip-dual-stereo.mov"
+    make_clip(clip_loud, 440, -10)
+    make_clip(clip_quiet, 500, -24)
+    make_clip(clip_ref, 660, -15)
+    make_dual_stereo_clip(clip_dual)
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", clip_loud, clip_quiet)
+    cli.call("media", "select", clip_loud, clip_quiet)
+    lock_path = Path(str(cli.workspace) + ".lock")
+
+    # 1. Lock-free audio profile + AnalysisCache hit / --no-cache
+    lock_path.unlink(missing_ok=True)
+    baseline = digest(cli.workspace)
+    first_profile = cli.call("audio", "profile", "--scope", "selection")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == baseline
+    assert len(first_profile["items"]) == 2, first_profile
+    for item in first_profile["items"]:
+        assert item["cacheHit"] is False, item
+        assert item["track"] is not None and item["track"]["channelCount"] == 2, item
+        assert len(item["availableTracks"]) == 1, item
+        assert item["snapshotToken"].startswith("track:"), item
+        assert item["profile"]["integratedLUFS"] is not None, item
+
+    cache_status = cli.call("analysis", "status", "--feature", "audio.profile", without_workspace=True)
+    assert cache_status["enabled"] is True and cache_status["stats"]["entries"] == 2, cache_status
+
+    second_profile = cli.call("audio", "profile", "--scope", "selection")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == baseline
+    assert all(item["cacheHit"] is True for item in second_profile["items"]), second_profile
+
+    uncached_profile = cli.call("audio", "profile", "--scope", "selection", "--no-cache")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == baseline
+    assert all(item["cacheHit"] is False for item in uncached_profile["items"]), uncached_profile
+
+    # 2. Lock-free audio match --dry-run + usage checks
+    cli.call("audio", "profile", "--file", clip_loud, "--scope", "selection", expected=("E_USAGE", 2))
+    cli.call("audio", "match", "--file", clip_loud, "--scope", "selection", "--dry-run", expected=("E_USAGE", 2))
+    cli.call("audio", "match", "--keep-reference", "--dry-run", expected=("E_USAGE", 2))
+    cli.call("audio", "match", "--mode", "bogus", "--dry-run", expected=("E_USAGE", 2))
+    cli.call("audio", "match", "--speech-target", "-30", "--dry-run", expected=("E_USAGE", 2))
+    cli.call("audio", "match", "--ambience-offset", "25", "--dry-run", expected=("E_USAGE", 2))
+    cli.call("audio", "match", "--max-boost", "20", "--dry-run", expected=("E_USAGE", 2))
+
+    lock_path.unlink(missing_ok=True)
+    dry = cli.call("audio", "match", "--scope", "selection", "--mode", "tone", "--dry-run")
+    assert not lock_path.exists()
+    assert digest(cli.workspace) == baseline
+    assert dry["dryRun"] is True and dry["matchedCount"] == 2 and dry["changedCount"] == 2, dry
+    assert cli.call("history", "list") == {"undo": [], "redo": []}
+
+    # 3. Atomic audio match --scope selection --mode tone + one-step history undo/redo
+    cli.call("audio", "set", '{"normalizeLoudness":true}', "--scope", "selection")
+    before_match = {
+        clip_loud: cli.call("audio", "show", "--file", clip_loud),
+        clip_quiet: cli.call("audio", "show", "--file", clip_quiet),
+    }
+    assert before_match[clip_loud]["normalizeLoudness"] is True
+    assert before_match[clip_quiet]["normalizeLoudness"] is True
+
+    matched = cli.call("audio", "match", "--scope", "selection", "--mode", "tone")
+    assert matched["dryRun"] is False and matched["matchedCount"] == 2 and matched["changedCount"] == 2, matched
+    matched_by_file = {item["file"]: item for item in matched["items"]}
+    after_match = {
+        clip_loud: cli.call("audio", "show", "--file", clip_loud),
+        clip_quiet: cli.call("audio", "show", "--file", clip_quiet),
+    }
+    for clip in (clip_loud, clip_quiet):
+        assert after_match[clip]["normalizeLoudness"] is False
+        assert abs(after_match[clip]["gainDB"] - matched_by_file[str(clip)]["after"]["gainDB"]) < 1e-6
+    assert after_match[clip_quiet]["gainDB"] > after_match[clip_loud]["gainDB"]
+
+    hist = cli.call("history", "list")
+    assert hist["undo"][0]["command"] == "audio match" and hist["undo"][0]["scope"] == "audio", hist
+    assert set(hist["undo"][0]["files"]) == {str(clip_loud), str(clip_quiet)}, hist
+
+    cli.call("history", "undo", "--scope", "audio")
+    assert cli.call("audio", "show", "--file", clip_loud) == before_match[clip_loud]
+    assert cli.call("audio", "show", "--file", clip_quiet) == before_match[clip_quiet]
+
+    cli.call("history", "redo")
+    assert cli.call("audio", "show", "--file", clip_loud) == after_match[clip_loud]
+    assert cli.call("audio", "show", "--file", clip_quiet) == after_match[clip_quiet]
+
+    # 4. --reference PATH (external reference untouched, in-scope --keep-reference untouched)
+    ext_match = cli.call("audio", "match", "--scope", "selection", "--mode", "levels", "--reference", clip_ref)
+    assert ext_match["reference"] == str(clip_ref) and ext_match["keepReferenceUnchanged"] is True, ext_match
+    assert ext_match["referenceUnchangedCount"] == 1, ext_match
+    ext_items = {item["file"]: item for item in ext_match["items"]}
+    assert ext_items[str(clip_ref)]["isReference"] is True
+    assert ext_items[str(clip_ref)]["disposition"] == "referenceUnchanged"
+    assert ext_items[str(clip_ref)]["changed"] is False
+    status_after_ext = cli.call("workspace", "status")
+    assert str(clip_ref) not in status_after_ext["files"]
+    assert str(clip_ref) not in status_after_ext["decisions"]
+
+    cli.call("media", "select", clip_loud)
+    cli.call("audio", "set", '{"gainDB":1.5}')
+    cli.call("media", "select", clip_loud, clip_quiet)
+    keep_ref = cli.call("audio", "match", "--scope", "selection", "--mode", "levels",
+                        "--reference", clip_loud, "--keep-reference")
+    assert keep_ref["reference"] == str(clip_loud) and keep_ref["keepReferenceUnchanged"] is True, keep_ref
+    assert keep_ref["referenceUnchangedCount"] == 1, keep_ref
+    keep_items = {item["file"]: item for item in keep_ref["items"]}
+    assert keep_items[str(clip_loud)]["disposition"] == "referenceUnchanged"
+    assert keep_items[str(clip_loud)]["changed"] is False
+    assert cli.call("audio", "show", "--file", clip_loud)["gainDB"] == 1.5
+
+    # 5. Ambiguous dual-stereo MOV: fail closed without --track, succeed with --track scalar and JSON map
+    cli.call("media", "add", clip_dual)
+    ambiguous_msg = cli.call("audio", "profile", "--file", clip_dual, expected=("E_AMBIGUOUS_AUDIO_TRACK", 1))
+    assert clip_dual.name in ambiguous_msg and "2ch" in ambiguous_msg and "enabled" in ambiguous_msg, ambiguous_msg
+    track_ids = [int(tid) for tid in re.findall(r"track (\d+)", ambiguous_msg)]
+    assert len(track_ids) == 2 and len(set(track_ids)) == 2, ambiguous_msg
+    cli.call("audio", "match", "--file", clip_dual, "--dry-run", expected=("E_AMBIGUOUS_AUDIO_TRACK", 1))
+
+    t1, t2 = track_ids[0], track_ids[1]
+    p_t1 = cli.call("audio", "profile", "--file", clip_dual, "--track", str(t1))["items"][0]
+    p_t2 = cli.call("audio", "profile", "--file", clip_dual, "--track", str(t2))["items"][0]
+    assert p_t1["track"]["trackID"] == t1 and p_t2["track"]["trackID"] == t2
+    assert p_t1["profile"]["integratedLUFS"] > p_t2["profile"]["integratedLUFS"] + 8.0, (p_t1, p_t2)
+
+    p_map = cli.call("audio", "profile", "--file", clip_dual, "--track", json.dumps({clip_dual.name: t2}))["items"][0]
+    assert p_map["track"]["trackID"] == t2 and p_map["cacheHit"] is True, p_map
+    m_map = cli.call("audio", "match", "--file", clip_dual, "--track", json.dumps({clip_dual.name: t2}), "--dry-run")
+    assert m_map["matchedCount"] == 1 and m_map["items"][0]["track"]["trackID"] == t2, m_map
+
+    cli.call("audio", "profile", "--file", clip_dual, "--track", "0", expected=("E_USAGE", 2))
+    cli.call("audio", "profile", "--file", clip_dual, "--track", "99", expected=("E_USAGE", 2))
+    cli.call("audio", "profile", "--file", clip_dual, "--track", json.dumps({clip_dual.name: True}), expected=("E_USAGE", 2))
+    cli.call("audio", "profile", "--file", clip_dual, "--track", json.dumps({clip_dual.name: 2.5}), expected=("E_USAGE", 2))
+    cli.call("audio", "profile", "--file", clip_dual,
+             "--track", json.dumps({str(clip_dual): t1, clip_dual.name: t2}), expected=("E_USAGE", 2))
+
+    # 6. v10 workflow JSON with audioMatch: ZERO re-profiling & missingTargetPolicy fail vs skipMissing
+    def audio_edits_payload(gain_db=0.0, high_pass_hz=None):
+        payload = {
+            "muted": False,
+            "removed": False,
+            "leftMuted": False,
+            "rightMuted": False,
+            "normalizeLoudness": False,
+            "gainDB": gain_db,
+            "bassDB": 0.0,
+            "midDB": 0.0,
+            "trebleDB": 0.0,
+            "noiseReduction": 0.0,
+            "voiceMode": "off",
+        }
+        if high_pass_hz is not None:
+            payload["highPassHz"] = high_pass_hz
+        return payload
+
+    def audio_match_entry(path, gain_db, high_pass_hz=80.0):
+        p = Path(path)
+        return {
+            "target": {
+                "sourcePath": str(p),
+                "relativePath": p.name,
+                "fileName": p.name,
+            },
+            "clipClass": "ambience",
+            "disposition": "matched",
+            "isReference": False,
+            "before": audio_edits_payload(0.0, None),
+            "after": audio_edits_payload(gain_db, high_pass_hz),
+        }
+
+    wf_fail_id = str(uuid4())
+    wf_fail_payload = {
+        "id": wf_fail_id,
+        "version": 10,
+        "name": "Match Audio Replay Strict",
+        "steps": [],
+        "audioMatch": [{
+            "id": str(uuid4()),
+            "title": "Match Audio",
+            "mode": "tone",
+            "missingTargetPolicy": "fail",
+            "entries": [
+                audio_match_entry(clip_loud, -3.5, 80.0),
+                audio_match_entry(clip_quiet, 5.25, 80.0),
+            ],
+        }],
+    }
+    wf_fail = root / "match-audio-v10-fail.json"
+    wf_fail.write_text(json.dumps(wf_fail_payload))
+    wf_library = root / "workflows-v10.json"
+    wf_library.write_text(json.dumps([wf_fail_payload]))
+
+    validated = cli.call("automation", "validate", wf_fail, without_workspace=True)
+    assert validated["version"] == 10 and validated["requiresVideo"] is True, validated
+    assert len(validated["audioMatchSteps"]) == 1, validated
+    assert validated["audioMatchSteps"][0]["mode"] == "tone"
+    assert validated["audioMatchSteps"][0]["missingTargetPolicy"] == "fail"
+    assert validated["audioMatchSteps"][0]["entryCount"] == 2
+
+    inspected = cli.call("automation", "inspect", wf_fail_id, "--library", wf_library, without_workspace=True)
+    assert inspected["summary"]["version"] == 10
+    assert inspected["summary"]["audioMatchSteps"][0]["entryCount"] == 2
+
+    cli.call("media", "select", clip_loud, clip_quiet)
+    cli.call("audio", "set", "null", "--scope", "selection")
+    cli.call("analysis", "clear", "--feature", "audio.profile", without_workspace=True)
+    cleared_status = cli.call("analysis", "status", "--feature", "audio.profile", without_workspace=True)
+    assert cleared_status["stats"]["entries"] == 0, cleared_status
+
+    before_preview = digest(cli.workspace)
+    previewed = cli.call("automation", "preview", wf_fail, "--scope", "selection")
+    assert digest(cli.workspace) == before_preview
+    preview_items = {row["file"]: row for row in previewed["items"]}
+    assert preview_items[str(clip_loud)]["compatible"] is True
+    assert preview_items[str(clip_loud)]["decision"]["audio"]["gainDB"] == -3.5
+    assert preview_items[str(clip_loud)]["decision"]["audio"]["highPassHz"] == 80.0
+    assert preview_items[str(clip_quiet)]["compatible"] is True
+    assert preview_items[str(clip_quiet)]["decision"]["audio"]["gainDB"] == 5.25
+    assert preview_items[str(clip_quiet)]["decision"]["audio"]["highPassHz"] == 80.0
+    assert set(previewed["audioMatch"]["matchedTargets"]) == {str(clip_loud), str(clip_quiet)}
+    assert set(previewed["audioMatch"]["changedTargets"]) == {str(clip_loud), str(clip_quiet)}
+    assert cli.call("analysis", "status", "--feature", "audio.profile", without_workspace=True)["stats"]["entries"] == 0
+
+    applied_v10 = cli.call("automation", "apply", wf_fail, "--scope", "selection")
+    assert set(applied_v10["audioMatch"]["changedTargets"]) == {str(clip_loud), str(clip_quiet)}
+    assert cli.call("audio", "show", "--file", clip_loud)["gainDB"] == -3.5
+    assert cli.call("audio", "show", "--file", clip_loud)["highPassHz"] == 80.0
+    assert cli.call("audio", "show", "--file", clip_quiet)["gainDB"] == 5.25
+    assert cli.call("audio", "show", "--file", clip_quiet)["highPassHz"] == 80.0
+    assert cli.call("analysis", "status", "--feature", "audio.profile", without_workspace=True)["stats"]["entries"] == 0
+
+    # Verify automation run --dry-run replays v10 audioMatch without profiling
+    cli.call("audio", "set", "null", "--scope", "selection")
+    run_dry = cli.call("automation", "run", wf_fail, "--scope", "selection", "--preset", "prototype", "--dry-run")
+    job_by_file = {job["file"]: job for job in run_dry["jobs"]}
+    assert job_by_file[str(clip_loud)]["recipe"]["decision"]["audio"]["gainDB"] == -3.5
+    assert job_by_file[str(clip_quiet)]["recipe"]["decision"]["audio"]["gainDB"] == 5.25
+    assert cli.call("analysis", "status", "--feature", "audio.profile", without_workspace=True)["stats"]["entries"] == 0
+
+    # missingTargetPolicy: "fail" refuses atomically on missing or extra clip
+    cli.call("media", "select", clip_loud)
+    before_fail = digest(cli.workspace)
+    fail_preview_missing = cli.call("automation", "preview", wf_fail, "--scope", "selection")
+    assert "audioMatchError" in fail_preview_missing
+    assert fail_preview_missing["items"][0]["compatible"] is False
+    cli.call("automation", "apply", wf_fail, "--scope", "selection", expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == before_fail
+
+    cli.call("media", "select", clip_loud, clip_quiet, clip_dual)
+    before_extra = digest(cli.workspace)
+    fail_preview_extra = cli.call("automation", "preview", wf_fail, "--scope", "selection")
+    assert "audioMatchError" in fail_preview_extra
+    assert all(row["compatible"] is False for row in fail_preview_extra["items"])
+    cli.call("automation", "apply", wf_fail, "--scope", "selection", expected=("E_AUTOMATION", 1))
+    assert digest(cli.workspace) == before_extra
+    cli.call("automation", "run", wf_fail, "--scope", "selection", "--preset", "prototype", "--dry-run",
+             expected=("E_AUTOMATION", 1))
+
+    # missingTargetPolicy: "skipMissing" applies matched clips and leaves unmatched untouched
+    wf_skip_payload = {
+        "id": str(uuid4()),
+        "version": 10,
+        "name": "Match Audio Replay SkipMissing",
+        "steps": [],
+        "audioMatch": [{
+            "id": str(uuid4()),
+            "title": "Match Audio",
+            "mode": "tone",
+            "missingTargetPolicy": "skipMissing",
+            "entries": [
+                audio_match_entry(clip_loud, -3.5, 80.0),
+                audio_match_entry(root / "missing-recorded.mov", 2.0, 80.0),
+            ],
+        }],
+    }
+    wf_skip = root / "match-audio-v10-skip.json"
+    wf_skip.write_text(json.dumps(wf_skip_payload))
+
+    cli.call("media", "select", clip_loud, clip_dual)
+    applied_skip = cli.call("automation", "apply", wf_skip, "--scope", "selection")
+    assert applied_skip["audioMatch"]["matchedTargets"] == [str(clip_loud)], applied_skip
+    assert applied_skip["audioMatch"]["changedTargets"] == [str(clip_loud)], applied_skip
+    assert applied_skip["audioMatch"]["unmatchedTargets"] == [str(clip_dual)], applied_skip
+    assert applied_skip["audioMatch"]["skippedMissingEntries"] == ["missing-recorded.mov"], applied_skip
+    assert cli.call("audio", "show", "--file", clip_loud)["gainDB"] == -3.5
+    assert cli.call("audio", "show", "--file", clip_loud)["highPassHz"] == 80.0
+    dual_audio = cli.call("audio", "show", "--file", clip_dual)
+    assert dual_audio["gainDB"] == 0 and "highPassHz" not in dual_audio
+    assert cli.call("analysis", "status", "--feature", "audio.profile", without_workspace=True)["stats"]["entries"] == 0
+
+    # Still-only workspace on a v10 audioMatch workflow skips cleanly without E_AUTOMATION
+    still_cli = CLI(cli.binary, root / "still-only-workspace.json")
+    still_cli.call("workspace", "init")
+    still_cli.call("media", "add", PHOTO)
+    still_out = root / "still-only-out"
+    still_run = still_cli.call("automation", "run", wf_fail, still_out, "--scope", "all", "--dry-run")
+    assert still_run["jobs"] == [], still_run
+    assert still_run["skipped"] == [str(PHOTO)], still_run
+    assert len(still_run["workflowSkipped"]) == 1, still_run
+    assert still_run["workflowSkipped"][0]["file"] == str(PHOTO), still_run
+    assert "video" in still_run["workflowSkipped"][0]["error"].lower(), still_run
+    assert "audioMatch" not in still_run, still_run
+    assert not still_out.exists()
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
-             generation_contract, audio_editing, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
+             generation_contract, audio_editing, audio_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, media_places]
@@ -2005,7 +2365,8 @@ def main():
         cases = [("visual", lambda cli, root: visual(cli, root, options.app.resolve()))]
 
     if options.match:
-        cases = [(name, case) for name, case in cases if options.match in name]
+        pattern = re.compile(options.match)
+        cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
     failures = pending = 0

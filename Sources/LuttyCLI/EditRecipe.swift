@@ -223,12 +223,34 @@ struct EditRecipe {
                 throw CLIError.usage("Loudness target must be automatic, social, podcast or broadcast.")
             }
         }
-        var edits = try updating(equalized, with: updates, optional: ["loudnessTarget"])
+        var highPassHz = equalized.highPassHz
+        if let value = updates.removeValue(forKey: "highPassHz") {
+            if value is NSNull {
+                highPassHz = nil
+            } else {
+                highPassHz = try highPassFrequency(value)
+            }
+        }
+        var edits = try updating(equalized, with: updates, optional: ["loudnessTarget", "highPassHz"])
         edits.loudnessTarget = target
+        edits.highPassHz = highPassHz
         guard edits.isValid else {
-            throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, and noise reduction between 0 and 1.")
+            throw CLIError.usage("Audio gain must be between -24 and 12 dB, EQ between -12 and 12 dB, noise reduction between 0 and 1, and high-pass between 20 and 200 Hz.")
         }
         return edits
+    }
+
+    private static func highPassFrequency(_ value: Any) throws -> Double {
+        guard !(value is Bool),
+              let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
+              let hz = try? JSONDecoder().decode(Double.self, from: data),
+              hz.isFinite,
+              AudioEdits.highPassRangeHz.contains(hz) else {
+            throw CLIError.usage("High-pass frequency must be between 20 and 200 Hz or null.")
+        }
+        return hz
     }
 
     private static func eqGain(_ value: Any) throws -> Double {

@@ -324,7 +324,7 @@ public struct AutomationUnifyStep: Codable, Identifiable, Equatable, Sendable {
 extension AutomationWorkflow {
     public var hasUnifySteps: Bool { !unify.isEmpty }
     /// Grade steps and Unify steps together.
-    public var stepCount: Int { steps.count + unify.count }
+    public var stepCount: Int { steps.count + unify.count + audioMatch.count }
 
     /// The reel after this workflow's Unify steps, in order, starting from `commit`. Grade steps are not applied
     /// here; they change each file's grade and are replayed per file.

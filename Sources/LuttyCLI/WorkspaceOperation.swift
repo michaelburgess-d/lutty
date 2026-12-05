@@ -50,6 +50,9 @@ struct WorkspaceOperation {
         if id == "edit copy-from", command["dry-run"] != nil {
             return try await copyEdits(dryRun: true)
         }
+        if id == "audio profile" || (id == "audio match" && command["dry-run"] != nil) {
+            return try await AudioMatchCommands.run(command, state: state)
+        }
         var operation = self
         // Unedited videos default to their camera log tag, so read new or changed tags before anything resolves
         // a decision, and again for media the command added. A read-only command saves only the tags.
@@ -198,6 +201,8 @@ struct WorkspaceOperation {
             return try await editTimeline()
         case "audio show", "audio set", "audio preset", "audio waveform":
             return try await editAudio()
+        case "audio profile", "audio match":
+            return try await AudioMatchCommands.run(command, state: state)
         case "picture auto-frame":
             let file = try state.item(command["file"])
             var decision = state.decision(file)
@@ -1547,7 +1552,15 @@ struct WorkspaceOperation {
             let workflow = try AutomationCommands.resolve(reference, saved: saved != nil, libraryPath: command["library"])
             return try AutomationCommands.Replay(workflow: workflow, library: library)
         }
+        struct PreparedExportItem {
+            let file: String
+            let input: URL
+            let destination: URL
+            let formats: [String]
+            var decision: Decision
+        }
         let libraryPaths = library.map(\.path)
+        var preparedItems: [PreparedExportItem] = []
         var jobs: [WorkspaceState.Job] = []
         var skipped: [String] = []
         var workflowSkipped: [[String: String]] = []
@@ -1591,12 +1604,51 @@ struct WorkspaceOperation {
             } else {
                 decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
             }
-            for ext in formats {
-                let stem = input.deletingPathExtension().lastPathComponent + "__" + preset.id
-                let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
-                jobs.append(.init(file: file, output: output.path, status: "waiting",
+            preparedItems.append(PreparedExportItem(
+                file: file,
+                input: input,
+                destination: destination,
+                formats: formats,
+                decision: decision
+            ))
+        }
+        var audioMatchSummary: [String: Any]?
+        if let automation, automation.workflow.hasAudioMatchSteps, !preparedItems.isEmpty || files.isEmpty {
+            let eligibleURLs = preparedItems.map { $0.input.standardizedFileURL }
+            var audioMap: [URL: AudioEdits] = [:]
+            audioMap.reserveCapacity(preparedItems.count)
+            for item in preparedItems {
+                audioMap[item.input.standardizedFileURL] = item.decision.audio ?? AudioEdits()
+            }
+            let outcome: AutomationAudioMatchStep.ReplayOutcome
+            do {
+                outcome = try automation.workflow.applyingAudioMatch(to: audioMap, orderedTargets: eligibleURLs)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw CLIError.failed("E_AUTOMATION", error.localizedDescription)
+            }
+            for index in preparedItems.indices {
+                let url = preparedItems[index].input.standardizedFileURL
+                let beforeAudio = preparedItems[index].decision.audio ?? AudioEdits()
+                if let updatedAudio = outcome.updatedAudioEdits[url], updatedAudio != beforeAudio {
+                    preparedItems[index].decision.audio = updatedAudio
+                }
+            }
+            audioMatchSummary = [
+                "matchedTargets": outcome.matchedTargets.map(\.path),
+                "changedTargets": outcome.changedTargets.map(\.path),
+                "skippedMissingEntries": outcome.skippedMissingEntries.map(\.target.relativePath),
+                "unmatchedTargets": outcome.unmatchedTargets.map(\.path),
+            ]
+        }
+        for item in preparedItems {
+            for ext in item.formats {
+                let stem = item.input.deletingPathExtension().lastPathComponent + "__" + preset.id
+                let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
+                jobs.append(.init(file: item.file, output: output.path, status: "waiting",
                                   recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
-                                                       settings: stringSettings, decision: decision, library: libraryPaths)))
+                                                       settings: stringSettings, decision: item.decision, library: libraryPaths)))
             }
         }
         if planning {
@@ -1617,6 +1669,7 @@ struct WorkspaceOperation {
             if let automation {
                 result["workflow"] = AutomationCommands.describe(automation.workflow)
                 result["workflowSkipped"] = workflowSkipped
+                if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
                 if automation.workflow.hasMomentSteps {
                     result["unsavedMomentSteps"] = automation.workflow.momentStepCount
                     result["skippedMomentOperations"] = skippedMoments
@@ -1633,6 +1686,7 @@ struct WorkspaceOperation {
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)
             result["workflowSkipped"] = workflowSkipped
+            if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
             if automation.workflow.hasMomentSteps {
                 result["unsavedMomentSteps"] = automation.workflow.momentStepCount
                 result["skippedMomentOperations"] = skippedMoments

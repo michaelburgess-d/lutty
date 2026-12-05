@@ -25,6 +25,7 @@ struct AutomationPanel: View {
                 draftHeader
                 recordingStatus
                 steps
+                audioMatchSteps
                 unifySteps
                 WorkflowRunResults(automation: automation)
             }
@@ -68,6 +69,9 @@ struct AutomationPanel: View {
     private var stepSummary: String {
         let draft = automation.draft
         var parts = ["\(draft.steps.count) \(draft.steps.count == 1 ? "step" : "steps") for each file"]
+        if !draft.audioMatch.isEmpty {
+            parts.append("\(draft.audioMatch.count) Match Audio \(draft.audioMatch.count == 1 ? "step" : "steps")")
+        }
         if !draft.unify.isEmpty {
             parts.append("\(draft.unify.count) Unify \(draft.unify.count == 1 ? "step" : "steps")")
         }
@@ -102,6 +106,36 @@ struct AutomationPanel: View {
                     if step.requiresVideo { videoMarker }
                     stepButton("Record After Step", icon: "record.circle") { beginRecording(at: index + 1) }
                         .disabled(workspace.selection == nil || automation.running)
+                    stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
+                        .disabled(index == 0)
+                    stepButton("Move Step Down", icon: "arrow.down") { automation.move(step.id, by: 1) }
+                        .disabled(index == steps.count - 1)
+                    stepButton("Delete Step", icon: "trash") { automation.remove(step.id) }
+                }
+            }
+        }
+    }
+
+    /// Match Audio steps replay their recorded audio settings across the files a run targets, after the grade steps
+    /// apply to each file. Nothing is measured again.
+    @ViewBuilder private var audioMatchSteps: some View {
+        let steps = automation.draft.audioMatch
+        if !steps.isEmpty {
+            sectionHeading("Match Audio")
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                // Mode and clip count sit under the title, so the trailing cluster stays narrow.
+                stepRow(index: index, title: step.title,
+                        subtitle: "\(step.mode.title) · \(step.entries.count) \(step.entries.count == 1 ? "clip" : "clips")") {
+                    LuttyPicker("Missing Clips", selection: Binding(get: { step.missingTargetPolicy }, set: { policy in
+                                    automation.setAudioMatchPolicy(step.id, policy: policy)
+                                }),
+                                choices: AutomationAudioMatchStep.MissingTargetPolicy.allCases.map {
+                                    .init($0, $0 == .fail ? "Fail on Missing" : "Skip Missing")
+                                }, showsTitle: false)
+                        .fixedSize()
+                        .accessibilityIdentifier("lutty.workflows.audioMatchPolicy")
+                        .optionTooltip("Missing Clips", detail: "Fail on Missing stops the run when a recorded clip "
+                                       + "or a run’s clip has no match. Skip Missing leaves those clips unchanged.")
                     stepButton("Move Step Up", icon: "arrow.up") { automation.move(step.id, by: -1) }
                         .disabled(index == 0)
                     stepButton("Move Step Down", icon: "arrow.down") { automation.move(step.id, by: 1) }
@@ -174,15 +208,24 @@ struct AutomationPanel: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func stepRow<Actions: View>(index: Int, title: String, @ViewBuilder actions: () -> Actions) -> some View {
+    private func stepRow<Actions: View>(index: Int, title: String, subtitle: String? = nil,
+                                        @ViewBuilder actions: () -> Actions) -> some View {
         HStack(spacing: 8) {
             Text("\(index + 1).")
                 .font(LuttyTheme.bodyFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
-            Text(title)
-                .font(LuttyTheme.bodyFont.weight(.medium))
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(LuttyTheme.bodyFont.weight(.medium))
+                    .lineLimit(2)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             actions()
         }
         .padding(12)
@@ -292,6 +335,7 @@ struct AutomationPanel: View {
     private func savedDetails(_ workflow: AutomationWorkflow) -> [String] {
         var parts = ["\(workflow.stepCount) \(workflow.stepCount == 1 ? "step" : "steps")"]
         if workflow.requiresVideo { parts.append("Needs video") }
+        if workflow.hasAudioMatchSteps { parts.append("Match Audio") }
         if workflow.hasUnifySteps { parts.append("Unify reel") }
         if automation.batchWorkflowID == workflow.id { parts.append("Chosen in Batch") }
         if automation.draft.id == workflow.id { parts.append(automation.unsaved ? "Open, edited" : "Open") }
@@ -424,12 +468,12 @@ struct AutomationPanel: View {
                 guard let url = workspace.selection else { return }
                 workspace.runAutomation(automation.draft, on: [url], purpose: purpose)
             }
-            .disabled(workspace.selection == nil || automation.draft.steps.isEmpty)
+            .disabled(workspace.selection == nil || !runsOnFiles)
             Button("Selection (\(selected) \(selected == 1 ? "File" : "Files"))") {
                 let urls = workspace.media.filter(workspace.batchSelection.contains)
                 workspace.runAutomation(automation.draft, on: urls, purpose: purpose)
             }
-            .disabled(workspace.batchSelection.isEmpty || automation.draft.steps.isEmpty)
+            .disabled(workspace.batchSelection.isEmpty || !runsOnFiles)
             Button("Unify Reel") {
                 if purpose == .apply { workspace.page = .unify }
                 workspace.runUnifyAutomation(automation.draft, purpose: purpose)
@@ -458,6 +502,9 @@ struct AutomationPanel: View {
         .optionTooltip(title, detail: detail)
     }
 
+    /// The draft has steps that run on files: per-file steps or Match Audio steps.
+    private var runsOnFiles: Bool { !automation.draft.steps.isEmpty || automation.draft.hasAudioMatchSteps }
+
     /// Sends the saved workflow to Batch's Apply section, which then shows it as the chosen workflow.
     @ViewBuilder private var useInBatch: some View {
         let reason = batchReason
@@ -475,7 +522,7 @@ struct AutomationPanel: View {
 
     /// Why the draft cannot be used in Batch, or nil when it can.
     private var batchReason: String? {
-        if automation.draft.stepCount > 0, automation.draft.steps.isEmpty {
+        if automation.draft.stepCount > 0, automation.draft.steps.isEmpty, !automation.draft.hasAudioMatchSteps {
             return "Batch applies a workflow’s steps to each file. This workflow only changes the Unify reel."
         }
         if savedDraftID == nil || automation.unsaved { return "Save this workflow to use it in Batch." }

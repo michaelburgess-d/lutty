@@ -735,4 +735,272 @@ struct BatchAudioMatchTests {
         #expect(tamperedTx.replay(onto: [Self.clipA: AudioEdits()]).failure == .invalidTransaction)
         #expect(tamperedTx.prepareGradeCommit(for: [Self.clipA: Grade()]).failure == .invalidTransaction)
     }
+
+    // MARK: - keepReferenceUnchanged
+
+    @Test func optionsCodableIsBackwardCompatibleWithKeepReferenceUnchanged() throws {
+        // Legacy JSON missing `keepReferenceUnchanged` decodes with `false`.
+        let defaultOptions = BatchAudioMatch.Options(mode: .tone, reference: .clip(Self.clipB))
+        let encodedDefault = try JSONEncoder().encode(defaultOptions)
+        let defaultJSON = try #require(try JSONSerialization.jsonObject(with: encodedDefault) as? [String: Any])
+        #expect(defaultJSON["keepReferenceUnchanged"] == nil)
+        let decodedLegacy = try JSONDecoder().decode(BatchAudioMatch.Options.self, from: encodedDefault)
+        #expect(decodedLegacy == defaultOptions)
+        #expect(decodedLegacy.keepReferenceUnchanged == false)
+
+        // `keepReferenceUnchanged: true` encodes and round-trips cleanly.
+        let keptOptions = BatchAudioMatch.Options(
+            mode: .tone,
+            reference: .clip(Self.clipB),
+            keepReferenceUnchanged: true
+        )
+        let encodedKept = try JSONEncoder().encode(keptOptions)
+        let keptJSON = try #require(try JSONSerialization.jsonObject(with: encodedKept) as? [String: Any])
+        #expect(keptJSON["keepReferenceUnchanged"] as? Bool == true)
+        let decodedKept = try JSONDecoder().decode(BatchAudioMatch.Options.self, from: encodedKept)
+        #expect(decodedKept == keptOptions)
+        #expect(decodedKept.keepReferenceUnchanged == true)
+    }
+
+    @Test func keepReferenceUnchangedAnchorsBaselineWhileLeavingReferenceStrictlyUntouched() throws {
+        var refPreEdits = Self.richPreExistingEdits()
+        refPreEdits.normalizeLoudness = true
+        refPreEdits.gainDB = 3.0
+        let otherPreEdits = AudioEdits()
+
+        let profiles: [URL: AudioMatchProfile] = [
+            Self.clipA: Self.speechProfile(
+                loudness: -24.0,
+                noiseFloor: -55.0,
+                rumbleRatio: 0.50,
+                bands: AudioMatchBandValues(bass: -16, lowMid: -20, mid: -22, highMid: -24, treble: -26)
+            ),
+            Self.clipB: Self.speechProfile(
+                loudness: -18.0,
+                noiseFloor: -58.0,
+                rumbleRatio: 0.45,
+                bands: AudioMatchBandValues(bass: -22, lowMid: -20, mid: -19, highMid: -19, treble: -20)
+            ),
+            Self.clipC: Self.ambienceProfile(
+                loudness: -32.0,
+                noiseFloor: -50.0,
+                rumbleRatio: 0.05,
+                bands: AudioMatchBandValues(bass: -19, lowMid: -20, mid: -21, highMid: -22, treble: -23)
+            ),
+        ]
+        let edits: [URL: AudioEdits] = [
+            Self.clipA: otherPreEdits,
+            Self.clipB: refPreEdits,
+            Self.clipC: otherPreEdits,
+        ]
+        let identities: [URL: BatchAudioMatch.ClipIdentity] = [
+            Self.clipA: Self.tokenIdentity("a"),
+            Self.clipB: Self.tokenIdentity("b"),
+            Self.clipC: Self.tokenIdentity("c"),
+        ]
+        let scope = [Self.clipA, Self.clipB, Self.clipC]
+        let captured = BatchAudioMatch.CapturedInput(
+            orderedScope: scope,
+            audioEdits: edits,
+            profiles: profiles,
+            identities: identities
+        )
+        let current = BatchAudioMatch.CurrentState(
+            orderedScope: scope,
+            audioEdits: edits,
+            identities: identities
+        )
+
+        // Compare against `keepReferenceUnchanged: false`: non-reference adjustments must be identical.
+        let normalPreview = try #require(BatchAudioMatch.preview(
+            captured,
+            options: BatchAudioMatch.Options(mode: .tone, reference: .clip(Self.clipB), keepReferenceUnchanged: false)
+        ).value)
+        let keptOptions = BatchAudioMatch.Options(
+            mode: .tone,
+            reference: .clip(Self.clipB),
+            keepReferenceUnchanged: true
+        )
+        let keptPreview = try #require(BatchAudioMatch.preview(captured, options: keptOptions).value)
+
+        #expect(keptPreview.referenceUnchangedCount == 1)
+        #expect(keptPreview.matchedCount == 2)
+        #expect(keptPreview.changedCount == 2)
+
+        let refRow = try #require(keptPreview.row(for: Self.clipB))
+        #expect(refRow.isReference)
+        #expect(refRow.disposition == .referenceUnchanged)
+        #expect(refRow.adjustment.isNeutral)
+        #expect(refRow.after == refPreEdits)
+        #expect(!refRow.hasAudioEditsChange)
+
+        // Other clips receive the exact same baseline-anchored adjustments as when `keepReferenceUnchanged == false`.
+        #expect(keptPreview.row(for: Self.clipA)?.adjustment == normalPreview.row(for: Self.clipA)?.adjustment)
+        #expect(keptPreview.row(for: Self.clipC)?.adjustment == normalPreview.row(for: Self.clipC)?.adjustment)
+        #expect(keptPreview.row(for: Self.clipA)?.after == normalPreview.row(for: Self.clipA)?.after)
+        #expect(keptPreview.row(for: Self.clipC)?.after == normalPreview.row(for: Self.clipC)?.after)
+
+        let tx = try #require(BatchAudioMatch.prepareTransaction(from: keptPreview, current: current).value)
+        #expect(tx.referenceUnchangedCount == 1)
+        #expect(tx.matchedCount == 2)
+        #expect(tx.validate() == nil)
+
+        // Codable round-trip preserves `.referenceUnchanged` and passes integrity validation.
+        let decodedTx = try JSONDecoder().decode(BatchAudioMatch.Transaction.self, from: JSONEncoder().encode(tx))
+        #expect(decodedTx == tx)
+        #expect(decodedTx.validate() == nil)
+
+        // Apply, undo, redo, replay, and prepareGradeCommit leave reference clip strictly untouched.
+        let applied = try #require(decodedTx.apply(to: edits).value)
+        #expect(applied[Self.clipB] == refPreEdits)
+        #expect(applied[Self.clipA] == tx.entry(for: Self.clipA)?.after)
+        #expect(applied[Self.clipC] == tx.entry(for: Self.clipC)?.after)
+
+        let undone = try #require(decodedTx.undo(in: applied).value)
+        #expect(undone == edits)
+
+        let redone = try #require(decodedTx.redo(in: undone).value)
+        #expect(redone == applied)
+
+        // Replay onto modified reference edits must leave the reference untouched as well.
+        var replayTarget = edits
+        replayTarget[Self.clipB]?.gainDB = 4.5
+        replayTarget[Self.clipB]?.normalizeLoudness = true
+        let replayed = try #require(decodedTx.replay(onto: replayTarget).value)
+        #expect(replayed[Self.clipB] == replayTarget[Self.clipB])
+        #expect(replayed[Self.clipA] == tx.entry(for: Self.clipA)?.after)
+        #expect(replayed[Self.clipC] == tx.entry(for: Self.clipC)?.after)
+
+        // prepareGradeCommit excludes the reference clip from changedGrades and historyChanges.
+        func makeGrade(_ audio: AudioEdits) -> Grade {
+            var grade = Grade()
+            grade.audio = audio
+            return grade
+        }
+        let grades: [URL: Grade] = [
+            Self.clipA: makeGrade(otherPreEdits),
+            Self.clipB: makeGrade(refPreEdits),
+            Self.clipC: makeGrade(otherPreEdits),
+        ]
+        let commit = try #require(decodedTx.prepareGradeCommit(for: grades).value)
+        #expect(commit.historyChanges.count == 2)
+        #expect(commit.changedGrades[Self.clipB] == nil)
+        #expect(commit.updatedGrades[Self.clipB]?.audio == refPreEdits)
+        #expect(commit.updatedGrades[Self.clipA]?.audio == applied[Self.clipA])
+        #expect(commit.updatedGrades[Self.clipC]?.audio == applied[Self.clipC])
+    }
+
+    @Test func keepReferenceUnchangedStillFailsClosedOnReferenceStaleness() throws {
+        let fileA = try Self.makeTempFile(named: "ref-stale-a.mov", contents: "initial-a")
+        let fileRef = try Self.makeTempFile(named: "ref-stale-ref.mov", contents: "initial-ref")
+        defer {
+            try? FileManager.default.removeItem(at: fileA.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: fileRef.deletingLastPathComponent())
+        }
+
+        let fpA = try #require(UnifyFileFingerprint.resolved(fileA))
+        let fpRef = try #require(UnifyFileFingerprint.resolved(fileRef))
+        let baseTimeline = TimelineEdits()
+        let idA = BatchAudioMatch.ClipIdentity(sourceRevision: fpA, timeline: baseTimeline, snapshotToken: "track:2")
+        let idRef = BatchAudioMatch.ClipIdentity(sourceRevision: fpRef, timeline: baseTimeline, snapshotToken: "track:2")
+
+        var refEdits = AudioEdits()
+        refEdits.normalizeLoudness = true
+        refEdits.gainDB = 3.0
+
+        let baseEdits: [URL: AudioEdits] = [fileA: AudioEdits(), fileRef: refEdits]
+        let captured = BatchAudioMatch.CapturedInput(
+            orderedScope: [fileA, fileRef],
+            audioEdits: baseEdits,
+            profiles: [
+                fileA: Self.speechProfile(loudness: -22.0),
+                fileRef: Self.speechProfile(loudness: -16.0),
+            ],
+            identities: [fileA: idA, fileRef: idRef]
+        )
+        let options = BatchAudioMatch.Options(
+            mode: .tone,
+            reference: .clip(fileRef),
+            keepReferenceUnchanged: true
+        )
+        let preview = try #require(BatchAudioMatch.preview(captured, options: options).value)
+        let validCurrent = BatchAudioMatch.CurrentState(
+            orderedScope: [fileA, fileRef],
+            audioEdits: baseEdits,
+            identities: [fileA: idA, fileRef: idRef]
+        )
+        let tx = try #require(BatchAudioMatch.prepareTransaction(from: preview, current: validCurrent).value)
+
+        // 1. Reference source file revision drift -> staleSourceIdentity(fileRef).
+        try Data("mutated-reference-file-contents".utf8).write(to: fileRef)
+        let updatedFpRef = try #require(UnifyFileFingerprint.resolved(fileRef))
+        #expect(updatedFpRef != fpRef)
+        let staleSourceCurrent = BatchAudioMatch.CurrentState(
+            orderedScope: [fileA, fileRef],
+            audioEdits: baseEdits,
+            identities: [
+                fileA: idA,
+                fileRef: BatchAudioMatch.ClipIdentity(sourceRevision: updatedFpRef, timeline: baseTimeline, snapshotToken: "track:2"),
+            ]
+        )
+        #expect(BatchAudioMatch.prepareTransaction(from: preview, current: staleSourceCurrent).failure == .staleSourceIdentity(fileRef))
+
+        // 2. Reference snapshotToken drift -> staleSourceIdentity(fileRef).
+        let staleTrackCurrent = BatchAudioMatch.CurrentState(
+            orderedScope: [fileA, fileRef],
+            audioEdits: baseEdits,
+            identities: [
+                fileA: idA,
+                fileRef: BatchAudioMatch.ClipIdentity(sourceRevision: fpRef, timeline: baseTimeline, snapshotToken: "track:3"),
+            ]
+        )
+        #expect(BatchAudioMatch.prepareTransaction(from: preview, current: staleTrackCurrent).failure == .staleSourceIdentity(fileRef))
+
+        // 3. Reference timeline drift -> staleTimeline(fileRef).
+        var splitTimeline = baseTimeline
+        #expect(splitTimeline.split(at: 1.0, sourceDuration: 5.0) != nil)
+        let staleTimelineCurrent = BatchAudioMatch.CurrentState(
+            orderedScope: [fileA, fileRef],
+            audioEdits: baseEdits,
+            identities: [
+                fileA: idA,
+                fileRef: BatchAudioMatch.ClipIdentity(sourceRevision: fpRef, timeline: splitTimeline, snapshotToken: "track:2"),
+            ]
+        )
+        #expect(BatchAudioMatch.prepareTransaction(from: preview, current: staleTimelineCurrent).failure == .staleTimeline(fileRef))
+
+        func makeGrade(_ audio: AudioEdits, timeline: TimelineEdits = baseTimeline) -> Grade {
+            var grade = Grade()
+            grade.audio = audio
+            grade.timeline = timeline
+            return grade
+        }
+        let staleTimelineGrades: [URL: Grade] = [
+            fileA: makeGrade(AudioEdits()),
+            fileRef: makeGrade(refEdits, timeline: splitTimeline),
+        ]
+        #expect(tx.prepareGradeCommit(for: staleTimelineGrades).failure == .staleTimeline(fileRef))
+
+        // 4. Reference audio edits drift -> staleAudioEdits(fileRef) in prepareTransaction, apply, undo, and prepareGradeCommit.
+        var driftedEdits = baseEdits
+        driftedEdits[fileRef]?.gainDB = 1.0
+        let staleAudioCurrent = BatchAudioMatch.CurrentState(
+            orderedScope: [fileA, fileRef],
+            audioEdits: driftedEdits,
+            identities: [fileA: idA, fileRef: idRef]
+        )
+        #expect(BatchAudioMatch.prepareTransaction(from: preview, current: staleAudioCurrent).failure == .staleAudioEdits(fileRef))
+        #expect(tx.apply(to: driftedEdits).failure == .staleAudioEdits(fileRef))
+
+        let applied = try #require(tx.apply(to: baseEdits).value)
+        var mutatedApplied = applied
+        mutatedApplied[fileRef]?.gainDB = 1.0
+        #expect(tx.undo(in: mutatedApplied).failure == .staleAudioEdits(fileRef))
+
+        let staleAudioGrades: [URL: Grade] = [
+            fileA: makeGrade(AudioEdits()),
+            fileRef: makeGrade(driftedEdits[fileRef]!),
+        ]
+        #expect(tx.prepareGradeCommit(for: staleAudioGrades).failure == .staleAudioEdits(fileRef))
+    }
 }

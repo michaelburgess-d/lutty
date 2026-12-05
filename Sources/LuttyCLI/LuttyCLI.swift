@@ -238,7 +238,8 @@ struct LuttyCLI {
         if id == "media versions" || (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
             id == "media moments list" || id == "picture retouch list" ||
             id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "history list" ||
-            (["edit copy-from", "edit enhance", "picture set", "picture reset"].contains(id) && command["dry-run"] != nil) {
+            id == "audio profile" ||
+            (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match"].contains(id) && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot).run().0
         }

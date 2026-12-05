@@ -21,6 +21,7 @@ struct BatchPanel: View {
     @ObservedObject private var automation: AutomationWorkspace
     @ObservedObject private var clipboard = EditClipboard.shared
     @ObservedObject private var tutorials: GuidedTutorials
+    @StateObject private var audioMatch = BatchAudioMatchController()
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -35,6 +36,10 @@ struct BatchPanel: View {
             if case .applyKind = step { return true }
             return step == .apply
         }) { applySection }
+        LuttyDisclosure("Audio", id: "batch.audio") { audioSection }
+            .sheet(isPresented: $audioMatch.isPresented) {
+                BatchAudioMatchSheet(workspace: workspace, controller: audioMatch)
+            }
         LuttyDisclosure("Export", id: "batch.export", revealed: expects { step in
             if case .batchPreset = step { return true }
             return step == .batchExport
@@ -279,7 +284,7 @@ struct BatchPanel: View {
     /// The saved workflow to apply, with a dry-run Preview. Workflows' Use in Batch chooses one here.
     @ViewBuilder
     private var workflowControls: some View {
-        let workflows = automation.saved.filter { !$0.steps.isEmpty }
+        let workflows = automation.saved.filter { !$0.steps.isEmpty || $0.hasAudioMatchSteps }
         LuttyPicker("Workflow", selection: $automation.batchWorkflowID,
                     choices: [.init(nil, "None")] + workflows.map { .init($0.id, $0.name) })
             .disabled(automation.running)
@@ -293,6 +298,37 @@ struct BatchPanel: View {
             workspace.runAutomation(workflow, on: targets, purpose: .preview)
         }
         .disabled(automation.batchWorkflow == nil || count == 0 || automation.running || !automation.canEdit)
+    }
+
+    // MARK: Audio
+
+    /// Match Audio for the selected videos: one sheet measures them, previews the changes and applies them as one
+    /// undoable step.
+    @ViewBuilder private var audioSection: some View {
+        let selected = targets
+        let videos = selected.filter(GradeEngine.isVideo).count
+        let stills = selected.count - videos
+        Text(videos == 0 ? "No videos selected" : "\(videos) selected \(videos == 1 ? "video" : "videos")")
+            .font(LuttyTheme.bodyFont.weight(.medium))
+            .accessibilityIdentifier("lutty.batch.audioCount")
+        note("Match Audio sets each selected video’s gain, rumble filter, denoise and EQ so they sound alike, "
+             + "with one Undo." + (stills > 0 ? " \(stills) selected \(stills == 1 ? "photo is" : "photos are") skipped." : ""))
+        let reason: String? = videos == 0 ? "Select one or more videos first."
+            : workspace.batchEnhance.running ? "Wait for Enhance to finish."
+            : automation.running ? "Wait for the running workflow to finish." : nil
+        LuttyIconButton(title: "Match Audio…", systemImage: "waveform",
+                        detail: reason ?? "Measure the \(videos) selected \(videos == 1 ? "video" : "videos") and "
+                            + "preview matched levels and tone.",
+                        showsTitle: true) {
+            audioMatch.open(workspace: workspace)
+        }
+        .disabled(reason != nil)
+        .accessibilityIdentifier("lutty.batch.matchAudio")
+        if let reason, videos > 0 { note(reason) }
+        // Shown only while the matched selection is still selected, so its Undo claim stays true to what is shown.
+        if let summary = audioMatch.lastSummary, audioMatch.lastSummarySelection == workspace.batchSelection {
+            note("Last match: " + summary).accessibilityIdentifier("lutty.batch.matchAudioSummary")
+        }
     }
 
     // MARK: Export
