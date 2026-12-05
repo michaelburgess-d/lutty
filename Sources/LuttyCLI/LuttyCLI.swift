@@ -281,8 +281,8 @@ struct LuttyCLI {
             let operation = WorkspaceOperation(command: command, state: state, manifestFiles: manifest)
             let (output, update) = try await operation.run()
             if var update {
-                if !id.hasPrefix("history ") {
-                    try WorkspaceHistory.recording(command: id, before: state, after: &update)
+                if !id.hasPrefix("history "), command["dry-run"] == nil {
+                    try WorkspaceHistory.recording(command: command, output: output, before: state, after: &update)
                 }
                 try lock.save(update)
             }

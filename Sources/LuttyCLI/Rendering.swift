@@ -61,6 +61,7 @@ struct Render {
             result.customCropRatio = grade.customCropRatio
             result.geometry = grade.geometry
             result.textOverlays = grade.textOverlays
+            result.textTokenContext = grade.textTokenContext
         }
         return engine.render(frame.image, with: result, at: frame.time,
                              includeText: includeText,

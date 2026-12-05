@@ -426,6 +426,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let layers: [StyleLayerDecision]
         let layerLooks: [UUID?]
         let overlays: [TextOverlay]
+        let textTokenContext: TextTokenContext?
         let fullResolution: Bool
         let viewing: ViewingTransform
         let highDynamicRange: Bool
@@ -693,6 +694,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             ? ViewerSurface.quantizedHeadroom(screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) : 1
         let overlays = grade.textOverlays.filter { $0.isVisible(at: time) }
         grade.textOverlays = overlays
+        let tokenContext: TextTokenContext?
+        if let asset = workspace.selection, overlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+            workspace.ensureTextTokenMetadata(for: asset)
+            tokenContext = workspace.textTokenContext(for: asset)
+        } else {
+            tokenContext = nil
+        }
+        grade.textTokenContext = tokenContext
         // One placement for the frame, the text hit targets and the render key, read once per draw.
         let anchor = workspace.pictureAnchor
         if let canvasView {
@@ -702,7 +711,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                    let projected = fit.projected(to: canvasView.bounds.size) {
                     canvasView.textInteraction.update(asset: asset, overlays: overlays, canvas: canvas,
                                                       transform: projected.transform,
-                                                      selected: workspace.selectedTextOverlay)
+                                                      selected: workspace.selectedTextOverlay,
+                                                      tokenContext: tokenContext)
                 } else { canvasView.textInteraction.clear() }
             } else { canvasView.textInteraction.clear() }
         }
@@ -724,7 +734,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                             retouch: grade.retouch,
                             layers: grade.styleLayers, layerLooks: grade.styleLayers.map { layer in
                                 layer.styleKey.flatMap { grade.layerStyles[$0]?.id }
-                            }, overlays: overlays, fullResolution: fullResolution,
+                            }, overlays: overlays, textTokenContext: tokenContext,
+                            fullResolution: fullResolution,
                             viewing: viewing, highDynamicRange: highDynamicRange, headroom: headroom,
                             anchor: anchor, backingScale: backingScale)
         lastOverlayTime = time

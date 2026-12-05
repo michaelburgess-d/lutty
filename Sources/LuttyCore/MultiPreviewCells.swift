@@ -74,6 +74,7 @@ public enum MultiPreviewCell {
         result.customCropRatio = grade.customCropRatio
         result.geometry = grade.geometry
         result.textOverlays = grade.textOverlays
+        result.textTokenContext = grade.textTokenContext
         return result
     }
 

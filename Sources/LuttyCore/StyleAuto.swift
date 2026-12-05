@@ -208,6 +208,12 @@ public extension GradeEngine {
         } else if prepared.autoAdjustment?.mode != prepared.autoMode {
             prepared.autoAdjustment = try await analyze(source: source, with: prepared)
         }
+        if prepared.textTokenContext == nil,
+           prepared.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+            let metadata = try? await MediaMetadataReader.read(source)
+            try Task.checkCancellation()
+            prepared.textTokenContext = TextTokenContext(source: source, metadata: metadata)
+        }
         return prepared
     }
 

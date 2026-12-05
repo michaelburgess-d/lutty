@@ -98,15 +98,12 @@ extension Workspace {
     func enqueueQuickExport(source: URL, configuration: QuickExportConfiguration) -> Bool {
         guard let preset = ExportTarget(rawValue: configuration.preset),
               let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
-        let outputFolder = configuration.destination ?? defaultExportDirectory(for: source, batch: false)
         if let destination = configuration.destination,
            (try? QuickExportValidation.validateDestination(destination, allowCreatableParent: false)) == nil {
             return false
         }
-        let queued = enqueueExports([source], preset: preset, aspect: aspect, location: configuration.location,
-                                    batch: false, quick: configuration)
-        if queued { status = "Queued \(preset.title) · \(outputFolder.lastPathComponent)" }
-        return queued
+        return enqueueExports([source], preset: preset, aspect: aspect, location: configuration.location,
+                              batch: false, quick: configuration)
     }
 
     /// Batch's Export N: every selected file, including files the filters hide, with its committed edits. Nothing
@@ -140,11 +137,19 @@ extension Workspace {
     func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
                                 location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
                                 tutorialSource: URL? = nil, tutorialBatch: Bool = false) -> Bool {
+        if exportPreparation != nil {
+            status = "Already preparing an export."
+            return false
+        }
         if let tutorialSource, tutorials.run?.source == tutorialSource, tutorials.run?.pendingExport != nil {
             return false
         }
         // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
         guard whenCameraTagsKnown(sources, { [weak self] in
+            self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
+                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
+        }) else { return true }
+        guard whenTextTokenMetadataKnown(sources, { [weak self] in
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
                                  tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
         }) else { return true }
@@ -170,6 +175,9 @@ extension Workspace {
                 }
                 var decision = resolvedGrade(for: source)
                 if source != selection || loadedAutoKey != autoKey { decision.autoAdjustment = nil }
+                if decision.textOverlays.contains(where: { TextTokens.containsTokens($0.content) }) {
+                    decision.textTokenContext = textTokenContext(for: source)
+                }
                 for ext in formats {
                     let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
@@ -200,6 +208,9 @@ extension Workspace {
         scheduleExports()
         if let first = skipped.first {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
+        } else if let quick {
+            let outputFolder = quick.destination ?? defaultExportDirectory(for: firstJob.source, batch: false)
+            status = "Queued \(preset.title) · \(outputFolder.lastPathComponent)"
         }
         return true
     }

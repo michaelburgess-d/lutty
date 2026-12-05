@@ -49,12 +49,21 @@ extension Workspace {
         guard let source = selection, isVideo else { return }
         let exactTime = currentDisplayedFrameCMTime
         let fallbackTime = overlayTime ?? playhead
-        let decision = grade
+        var decision = grade
+        let needsTokens = decision.textOverlays.contains { TextTokens.containsTokens($0.content) }
+        let savedPlaces = needsTokens ? placeNames.savedNames : nil
+        let tokenIndex = needsTokens ? textTokenIndex(for: source) : nil
+        let cachedMetadata = needsTokens ? cachedTextTokenMetadata(for: source) : nil
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
         panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-frame.png"
         panel.directoryURL = source.deletingLastPathComponent()
         guard panel.runModal() == .OK, let path = panel.url else { return }
+        if needsTokens, let cachedMetadata {
+            decision.textTokenContext = TextTokenContext(source: source, metadata: cachedMetadata,
+                                                         savedPlaces: savedPlaces, index: tokenIndex)
+        }
+        let frozenDecision = decision
         Task {
             reportWorkflowStatus("Rendering frame…")
             do {
@@ -62,10 +71,22 @@ extension Workspace {
                     var names = ExportNames()
                     let target = names.allocate(path)
                     let engine = GradeEngine()
+                    var renderGrade = frozenDecision
+                    if needsTokens, renderGrade.textTokenContext == nil {
+                        let metadata: MediaMetadata?
+                        if let catalog = try? await MediaMetadataReader.readCatalog([source]),
+                           let entry = catalog[source] {
+                            metadata = entry
+                        } else {
+                            metadata = try? await MediaMetadataReader.read(source)
+                        }
+                        renderGrade.textTokenContext = TextTokenContext(source: source, metadata: metadata,
+                                                                        savedPlaces: savedPlaces, index: tokenIndex)
+                    }
                     let frame = if let exactTime {
-                        try await engine.captureVideoFrame(from: source, at: exactTime, with: decision)
+                        try await engine.captureVideoFrame(from: source, at: exactTime, with: renderGrade)
                     } else {
-                        try await engine.captureVideoFrame(from: source, at: fallbackTime, with: decision)
+                        try await engine.captureVideoFrame(from: source, at: fallbackTime, with: renderGrade)
                     }
                     try engine.writeCapturedFrame(frame.image, to: target)
                     return target
@@ -81,16 +102,37 @@ extension Workspace {
         guard let source = selection, isVideo else { return }
         let exactTime = currentDisplayedFrameCMTime
         let fallbackTime = overlayTime ?? playhead
-        let decision = grade
+        var decision = grade
+        let needsTokens = decision.textOverlays.contains { TextTokens.containsTokens($0.content) }
+        let savedPlaces = needsTokens ? placeNames.savedNames : nil
+        let tokenIndex = needsTokens ? textTokenIndex(for: source) : nil
+        let cachedMetadata = needsTokens ? cachedTextTokenMetadata(for: source) : nil
+        if needsTokens, let cachedMetadata {
+            decision.textTokenContext = TextTokenContext(source: source, metadata: cachedMetadata,
+                                                         savedPlaces: savedPlaces, index: tokenIndex)
+        }
+        let frozenDecision = decision
         Task {
             reportWorkflowStatus("Rendering frame…")
             do {
                 let png = try await Task.detached(priority: .userInitiated) {
                     let engine = GradeEngine()
+                    var renderGrade = frozenDecision
+                    if needsTokens, renderGrade.textTokenContext == nil {
+                        let metadata: MediaMetadata?
+                        if let catalog = try? await MediaMetadataReader.readCatalog([source]),
+                           let entry = catalog[source] {
+                            metadata = entry
+                        } else {
+                            metadata = try? await MediaMetadataReader.read(source)
+                        }
+                        renderGrade.textTokenContext = TextTokenContext(source: source, metadata: metadata,
+                                                                        savedPlaces: savedPlaces, index: tokenIndex)
+                    }
                     let frame = if let exactTime {
-                        try await engine.captureVideoFrame(from: source, at: exactTime, with: decision)
+                        try await engine.captureVideoFrame(from: source, at: exactTime, with: renderGrade)
                     } else {
-                        try await engine.captureVideoFrame(from: source, at: fallbackTime, with: decision)
+                        try await engine.captureVideoFrame(from: source, at: fallbackTime, with: renderGrade)
                     }
                     guard let bytes = engine.context.pngRepresentation(of: frame.image, format: .RGBA8,
                                                                        colorSpace: GradeEngine.sRGB) else {

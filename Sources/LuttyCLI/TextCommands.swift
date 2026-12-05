@@ -61,6 +61,17 @@ enum TextCommands {
         }
 
         var result: [String: Any] = ["file": file, "overlays": try json(overlays)]
+        if command.command.id == "text list" {
+            let context = await tokenContext(for: file, in: state, overlays: overlays, readOnly: true)
+            result["resolved"] = try overlays.map { overlay -> [String: Any] in
+                let resolution = TextTokens.resolve(overlay.content, in: context)
+                return [
+                    "id": overlay.id.uuidString,
+                    "text": resolution.text,
+                    "issues": try json(resolution.issues),
+                ]
+            }
+        }
         if let changedOverlay { result["overlay"] = try json(changedOverlay) }
         guard overlays != before else { return (result, nil) }
         decision.textOverlays = overlays.isEmpty ? nil : overlays
@@ -97,5 +108,126 @@ enum TextCommands {
                 throw CLIError.usage("Use a nonnegative start and an end after the start.")
             }
         }
+    }
+
+    static func filteredOrder(
+        in state: WorkspaceState,
+        preloadedCatalog: [URL: MediaMetadata] = [:],
+        readOnly: Bool = false
+    ) async -> [String] {
+        guard !state.filter.search.isEmpty, !state.savedPlaceNames.isEmpty else {
+            return state.filtered()
+        }
+        let searchQuery = state.filter.search
+        var filter = state.filter
+        filter.search = ""
+        let candidates = state.filtered(using: filter)
+        let savedNames = state.savedPlaceNames
+        var catalog = preloadedCatalog
+        let missing = candidates
+            .map { URL(fileURLWithPath: $0) }
+            .filter { catalog[$0] == nil }
+        if !missing.isEmpty {
+            if let loaded = try? await MediaMetadataReader.readCatalog(missing, cache: readOnly ? nil : .shared) {
+                for (url, metadata) in loaded {
+                    catalog[url] = metadata
+                }
+            } else {
+                for url in missing {
+                    if let metadata = try? await MediaMetadataReader.read(url) {
+                        catalog[url] = metadata
+                    }
+                }
+            }
+        }
+        return candidates.filter { path in
+            let url = URL(fileURLWithPath: path)
+            if url.lastPathComponent.localizedCaseInsensitiveContains(searchQuery) { return true }
+            return MediaPlaces.Coordinate(catalog[url])
+                .flatMap { savedNames.nearestName(for: $0) }?
+                .localizedCaseInsensitiveContains(searchQuery) == true
+        }
+    }
+
+    static func tokenIndex(
+        for file: String,
+        in state: WorkspaceState,
+        filtered: [String]? = nil,
+        fallbackOrder: [String]? = nil
+    ) -> Int? {
+        if let index = (filtered ?? state.filtered()).firstIndex(of: file) { return index + 1 }
+        if let index = state.files.firstIndex(of: file) { return index + 1 }
+        if let index = fallbackOrder?.firstIndex(of: file) { return index + 1 }
+        return nil
+    }
+
+    static func tokenContext(
+        for file: String,
+        in state: WorkspaceState,
+        overlays: [TextOverlay],
+        fallbackOrder: [String]? = nil,
+        readOnly: Bool = false
+    ) async -> TextTokenContext? {
+        guard overlays.contains(where: { TextTokens.containsTokens($0.content) }) else { return nil }
+        let url = URL(fileURLWithPath: file)
+        var catalog: [URL: MediaMetadata] = [:]
+        let metadata: MediaMetadata?
+        if let loaded = try? await MediaMetadataReader.readCatalog([url], cache: readOnly ? nil : .shared),
+           let entry = loaded[url] {
+            metadata = entry
+            catalog[url] = entry
+        } else {
+            metadata = try? await MediaMetadataReader.read(url)
+            if let metadata { catalog[url] = metadata }
+        }
+        let filtered = await filteredOrder(in: state, preloadedCatalog: catalog, readOnly: readOnly)
+        return TextTokenContext(
+            source: url,
+            metadata: metadata,
+            savedPlaces: state.savedPlaceNames,
+            index: tokenIndex(for: file, in: state, filtered: filtered, fallbackOrder: fallbackOrder)
+        )
+    }
+
+    static func tokenContexts(
+        for files: [String],
+        in state: WorkspaceState,
+        fallbackOrder: [String]? = nil,
+        readOnly: Bool = false
+    ) async -> [String: TextTokenContext] {
+        guard !files.isEmpty else { return [:] }
+        var seen = Set<String>()
+        let unique = files.filter { seen.insert($0).inserted }
+        let urls = unique.map { URL(fileURLWithPath: $0) }
+        var catalog: [URL: MediaMetadata] = [:]
+        if let loaded = try? await MediaMetadataReader.readCatalog(urls, cache: readOnly ? nil : .shared) {
+            catalog = loaded
+        } else {
+            for url in urls {
+                if let entry = try? await MediaMetadataReader.read(url) {
+                    catalog[url] = entry
+                }
+            }
+        }
+        let filtered = await filteredOrder(in: state, preloadedCatalog: catalog, readOnly: readOnly)
+        let filteredMap = Dictionary(filtered.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
+        let allMap = Dictionary(state.files.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
+        let fallbackMap = fallbackOrder.map {
+            Dictionary($0.enumerated().map { ($0.element, $0.offset + 1) }, uniquingKeysWith: { first, _ in first })
+        } ?? [:]
+        let savedPlaces = state.savedPlaceNames
+        var contexts: [String: TextTokenContext] = [:]
+        contexts.reserveCapacity(unique.count)
+        for file in unique {
+            let url = URL(fileURLWithPath: file)
+            let index = filteredMap[file] ?? allMap[file] ?? fallbackMap[file]
+            contexts[file] = TextTokenContext(
+                source: url,
+                metadata: catalog[url],
+                savedPlaces: savedPlaces,
+                index: index
+            )
+        }
+        return contexts
     }
 }

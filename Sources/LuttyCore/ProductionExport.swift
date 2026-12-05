@@ -643,7 +643,8 @@ public enum ProductionExport {
             }
         }
         return engine.compositeText(over: canvas, overlays: grade.textOverlays, at: time,
-                                    layoutSize: size == outputSize ? nil : outputSize)
+                                    layoutSize: size == outputSize ? nil : outputSize,
+                                    context: grade.textTokenContext)
     }
 
     static func shouldCover(_ source: CGSize, in target: CGSize, tolerance: CGFloat = 2.0) -> Bool {

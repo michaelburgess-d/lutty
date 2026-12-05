@@ -9,6 +9,7 @@ final class TextCanvasInteraction {
         let overlays: [TextOverlay]
         let canvas: CGRect
         let transform: CGAffineTransform
+        let tokenContext: TextTokenContext?
     }
 
     private typealias Item = TextOverlayHitTarget
@@ -33,12 +34,15 @@ final class TextCanvasInteraction {
     /// Opens the adjustment popover for an overlay, anchored to its frame in view coordinates.
     var requestEdit: ((UUID, CGRect) -> Void)?
 
-    func update(asset: URL, overlays: [TextOverlay], canvas: CGRect, transform: CGAffineTransform, selected: UUID?) {
+    func update(asset: URL, overlays: [TextOverlay], canvas: CGRect, transform: CGAffineTransform,
+                selected: UUID?, tokenContext: TextTokenContext? = nil) {
         if let drag, drag.asset != asset { self.drag = nil }
-        let next = LayoutKey(asset: asset, overlays: overlays, canvas: canvas, transform: transform)
+        let next = LayoutKey(asset: asset, overlays: overlays, canvas: canvas, transform: transform,
+                             tokenContext: tokenContext)
         if next != key {
             key = next
-            items = TextOverlayHitTest.targets(for: overlays, canvas: canvas, transform: transform)
+            items = TextOverlayHitTest.targets(for: overlays, canvas: canvas, transform: transform,
+                                               context: tokenContext)
         }
         decoration.outline = items.first { $0.overlay.id == selected }?.bounds
     }

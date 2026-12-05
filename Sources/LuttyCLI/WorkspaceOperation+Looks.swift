@@ -37,8 +37,10 @@ extension WorkspaceOperation {
             if command["dry-run"] != nil {
                 return (["targets": targets, "inputChanges": changes], nil)
             }
+            var changed = false
             for file in targets {
-                var target = state.decision(file)
+                let original = state.decision(file)
+                var target = original
                 target.look = source.look
                 target.strength = source.strength
                 target.styleLayers = source.styleLayers
@@ -49,13 +51,17 @@ extension WorkspaceOperation {
                     target.inputLut = source.inputLut
                     target.rendering = source.rendering
                 }
-                state.decisions[file] = target
+                if !WorkspaceHistory.decisionsEqual(original, target) {
+                    state.decisions[file] = target
+                    changed = true
+                }
             }
-            return (["targets": targets, "inputChanges": changes], state)
+            return (["targets": targets, "inputChanges": changes], changed ? state : nil)
         default: break
         }
         let file = try state.item(command["file"])
-        var grade = state.decision(file)
+        let original = state.decision(file)
+        var grade = original
         switch id {
         case "grade show": return (try json(grade), nil)
         case "look select":
@@ -94,6 +100,9 @@ extension WorkspaceOperation {
             try await AutoBiasCommands.changeModeWithMetadata(mode, file: file, decision: &grade)
         default: break
         }
+        guard !WorkspaceHistory.decisionsEqual(original, grade) else {
+            return (try json(original), nil)
+        }
         state.decisions[file] = grade
         return (try json(grade), state)
     }
@@ -121,8 +130,10 @@ extension WorkspaceOperation {
         if let file = command["file"] { files = [try state.item(file)] }
         else { files = try state.scope(command["scope"] ?? "current") }
         var results: [[String: Any]] = []
+        var changed = false
         for file in files {
-            var decision = state.decision(file)
+            let original = state.decision(file)
+            var decision = original
             let grade = try decision.grade(library: state.styleURLs)
             let source = URL(fileURLWithPath: file)
             let editedTime = GradeEngine.isVideo(source) ? (time ?? (file == state.current ? state.transport.time : nil)) : nil
@@ -130,13 +141,16 @@ extension WorkspaceOperation {
                                                                          editedTime: editedTime)
             let picture = estimate.applying(to: grade.picture, controls: controls)
             decision.picture = picture == PictureAdjustments() && decision.picture == nil ? nil : picture
-            state.decisions[file] = decision
+            if !WorkspaceHistory.decisionsEqual(original, decision) {
+                state.decisions[file] = decision
+                changed = true
+            }
             results.append(["file": file, "picture": try json(picture), "estimate": try json(estimate),
                             "applied": StyleAutoControl.allCases.filter {
                                 controls.contains($0) && estimate.controls.contains($0)
                             }.map(\.rawValue)])
         }
         return (["method": method.rawValue, "files": files, "results": results],
-                command["dry-run"] == nil ? state : nil)
+                changed && command["dry-run"] == nil ? state : nil)
     }
 }

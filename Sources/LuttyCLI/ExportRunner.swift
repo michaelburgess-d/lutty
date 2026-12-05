@@ -8,6 +8,33 @@ struct ExportRecipe: Codable {
     let settings: [String: String]
     let decision: Decision
     let library: [String]?
+    let tokenContext: TextTokenContext?
+
+    init(preset: String, aspect: String, location: String, settings: [String: String],
+         decision: Decision, library: [String]?, tokenContext: TextTokenContext? = nil) {
+        self.preset = preset
+        self.aspect = aspect
+        self.location = location
+        self.settings = settings
+        self.decision = decision
+        self.library = library
+        self.tokenContext = tokenContext
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case preset, aspect, location, settings, decision, library, tokenContext
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        preset = try values.decode(String.self, forKey: .preset)
+        aspect = try values.decode(String.self, forKey: .aspect)
+        location = try values.decode(String.self, forKey: .location)
+        settings = try values.decode([String: String].self, forKey: .settings)
+        decision = try values.decode(Decision.self, forKey: .decision)
+        library = try values.decodeIfPresent([String].self, forKey: .library)
+        tokenContext = try values.decodeIfPresent(TextTokenContext.self, forKey: .tokenContext)
+    }
 }
 
 enum ExportRunner {
@@ -21,7 +48,8 @@ enum ExportRunner {
         do {
             guard let recipe = job.recipe else { throw CLIError.failed("E_EXPORT", "This job has no export recipe.") }
             let source = URL(fileURLWithPath: job.file)
-            let grade = try recipe.decision.grade(library: (recipe.library ?? []).map { URL(fileURLWithPath: $0) })
+            var grade = try recipe.decision.grade(library: (recipe.library ?? []).map { URL(fileURLWithPath: $0) })
+            grade.textTokenContext = recipe.tokenContext
             try staging.requireUnused(output)
             let identity: UnifyFileIdentity
             var warnings: [String] = []

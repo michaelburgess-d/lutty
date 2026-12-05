@@ -192,6 +192,7 @@ extension Workspace {
                     mediaDates = [:]
                     posterCache.clearEntries()
                     posters.reset()
+                    resetTextTokenMetadata()
                 }, completion: { [self] in
                     folderScan = nil
                     requestedFolder = nil
@@ -705,6 +706,7 @@ extension Workspace {
         previewLoadFailed = false
         guard let url else { leavePreviewFullscreen(); return }
         grade = resolvedGrade(for: url, includingSelection: false)
+        ensureTextTokenMetadata(for: url)
         // A missing style file keeps its loaded tables; say so rather than replacing the warning with the file name.
         status = styleWarning ?? missingStyleWarning(for: grade) ?? url.lastPathComponent
         if isVideo { loadVideo(url) } else { loadStill(url) }

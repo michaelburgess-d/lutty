@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generated": "2026-12-05",
-  "source": "e3b423c",
+  "source": "16db769",
   "entries": [
     {
       "kind": "shortcutAction",
@@ -268,10 +268,10 @@
         "media mark"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "No --dry-run on multi-item --scope; not recorded in WorkspaceHistory (matches app WorkflowStore, confirm with owner).",
+      "history": "recorded",
+      "missing": "media mark has no --dry-run with --scope.",
       "decision": "extend",
-      "reason": "Proposal: add --dry-run to media mark for multi-item scopes; confirm with owner whether marks stay outside undo history."
+      "reason": "Marks became undoable under history scope media with Batch Culling (workstream C)."
     },
     {
       "kind": "shortcutAction",
@@ -281,10 +281,10 @@
         "media mark"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "No --dry-run on multi-item --scope; not recorded in WorkspaceHistory (matches app WorkflowStore, confirm with owner).",
+      "history": "recorded",
+      "missing": "media mark has no --dry-run with --scope.",
       "decision": "extend",
-      "reason": "Proposal: add --dry-run to media mark for multi-item scopes; confirm with owner whether marks stay outside undo history."
+      "reason": "Marks became undoable under history scope media with Batch Culling (workstream C)."
     },
     {
       "kind": "shortcutAction",
@@ -294,10 +294,10 @@
         "media mark"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "No --dry-run on multi-item --scope; not recorded in WorkspaceHistory (matches app WorkflowStore, confirm with owner).",
+      "history": "recorded",
+      "missing": "media mark has no --dry-run with --scope.",
       "decision": "extend",
-      "reason": "Proposal: add --dry-run to media mark for multi-item scopes; confirm with owner whether marks stay outside undo history."
+      "reason": "Marks became undoable under history scope media with Batch Culling (workstream C)."
     },
     {
       "kind": "shortcutAction",
@@ -1092,11 +1092,11 @@
       "cli": [
         "edit reset"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit reset is not recorded in WorkspaceHistory and clears pending redo.",
-      "decision": "extend",
-      "reason": "Proposal: record edit reset in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -1105,11 +1105,11 @@
       "cli": [
         "edit copy-from"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit copy-from replaces interactive clipboard copy/paste but is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -1118,11 +1118,11 @@
       "cli": [
         "edit copy-from"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit copy-from is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -1131,11 +1131,11 @@
       "cli": [
         "edit copy-from"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit copy-from --groups is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -1145,8 +1145,8 @@
         "edit copy-from"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "CLI requires explicit source path (no last-edited-item shortcut) and edit copy-from is not recorded in WorkspaceHistory.",
+      "history": "recorded",
+      "missing": "The CLI needs an explicit source path; there is no last-edited-item shortcut.",
       "decision": "extend",
       "reason": "Proposal: record edit copy-from in WorkspaceHistory; interactive last-edited tracking is optional in scripts."
     },
@@ -1250,11 +1250,11 @@
       "cli": [
         "edit enhance"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit enhance is not recorded in WorkspaceHistory (invalidates pending redo instead of creating an undo transaction).",
-      "decision": "extend",
-      "reason": "Proposal: record edit enhance in WorkspaceHistory as a single multi-field transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "shortcutAction",
@@ -1656,11 +1656,11 @@
         "style layers remove",
         "look select"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "style layers commands record history, but look select does not record WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record look select in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "uiAction",
@@ -1669,11 +1669,11 @@
       "cli": [
         "edit reset"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit reset is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit reset in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "uiAction",
@@ -1834,11 +1834,11 @@
         "style layers set",
         "style layers remove"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "look select is not recorded in WorkspaceHistory (style layers commands are recorded).",
-      "decision": "extend",
-      "reason": "Proposal: record look select in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -1848,11 +1848,11 @@
         "look select",
         "style layers set"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "look select --strength is not recorded in WorkspaceHistory (style layers set is recorded).",
-      "decision": "extend",
-      "reason": "Proposal: record look select in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -1875,11 +1875,11 @@
       "cli": [
         "grade input"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -1941,11 +1941,11 @@
       "cli": [
         "edit reset"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit reset is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit reset in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -1968,8 +1968,8 @@
         "look apply"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "look apply is not recorded in WorkspaceHistory and look apply --dry-run acquires WorkspaceLock instead of using a read-only snapshot.",
+      "history": "recorded",
+      "missing": "look apply --dry-run takes the workspace lock instead of reading a snapshot.",
       "decision": "extend",
       "reason": "Proposal: record look apply in WorkspaceHistory and make look apply --dry-run lock-free."
     },
@@ -1981,8 +1981,8 @@
         "edit recipe"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit recipe is not recorded in WorkspaceHistory and lacks --dry-run for multi-item --scope.",
+      "history": "recorded",
+      "missing": "edit recipe has no --dry-run for multi-item --scope.",
       "decision": "extend",
       "reason": "Proposal: record edit recipe in WorkspaceHistory and add lock-free --dry-run."
     },
@@ -1995,11 +1995,11 @@
         "automation apply",
         "automation run"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "automation apply mutates decisions and moments without recording in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record automation apply in WorkspaceHistory as one transaction covering grade and moments."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -2237,8 +2237,8 @@
         "style auto"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "style auto mutates decision.picture but is omitted from WorkspaceHistory.Field(command:), and style auto --dry-run acquires WorkspaceLock.",
+      "history": "recorded",
+      "missing": "style auto --dry-run takes the workspace lock instead of reading a snapshot.",
       "decision": "extend",
       "reason": "Proposal: add style auto to WorkspaceHistory (.picture) and make style auto --dry-run lock-free."
     },
@@ -2249,11 +2249,11 @@
       "cli": [
         "grade auto"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade auto is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade auto in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -2288,8 +2288,8 @@
         "auto bias update"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias update is not recorded in WorkspaceHistory and lacks --dry-run.",
+      "history": "recorded",
+      "missing": "auto bias update has no --dry-run.",
       "decision": "extend",
       "reason": "Proposal: record auto bias update in WorkspaceHistory and add --dry-run."
     },
@@ -2300,11 +2300,11 @@
       "cli": [
         "edit enhance"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit enhance is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit enhance in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -2313,11 +2313,11 @@
       "cli": [
         "edit enhance"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit enhance --scope is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit enhance in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -2606,11 +2606,11 @@
       "cli": [
         "edit copy-from"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit copy-from is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit copy-from in WorkspaceHistory as one transaction."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "workspaceMethod",
@@ -2739,11 +2739,11 @@
         "grade auto",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade auto and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade auto and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2754,8 +2754,8 @@
         "automation apply"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias update and automation apply are not recorded in WorkspaceHistory; no per-item auto bias clear command.",
+      "history": "recorded",
+      "missing": "No per-item auto bias clear command.",
       "decision": "extend",
       "reason": "Proposal: record auto bias update and automation apply in WorkspaceHistory and add per-item auto bias clear."
     },
@@ -2767,11 +2767,11 @@
         "grade input",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2781,11 +2781,11 @@
         "grade input",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input --rendering and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2795,11 +2795,11 @@
         "grade input",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input --lut and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2810,11 +2810,11 @@
         "look apply",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "look select, look apply, and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record look select, look apply, and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2825,11 +2825,11 @@
         "edit recipe",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "look select, edit recipe, and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record look select, edit recipe, and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2891,8 +2891,8 @@
         "automation apply"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "Workflow replay can apply shotGrades via automation apply, but there is no direct CLI command to inspect or edit per-shot grades (ShotGradingCommands.swift is dormant) and automation apply is not recorded in WorkspaceHistory.",
+      "history": "recorded",
+      "missing": "No direct CLI command to inspect or edit shot grades; the shots grade commands exist but are not registered.",
       "decision": "add",
       "reason": "Proposal: wire dormant shots grade list/show/set/reset into Contract.swift and record automation apply in WorkspaceHistory."
     },
@@ -2935,11 +2935,11 @@
         "style auto",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "style auto and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record style auto and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -2949,11 +2949,11 @@
         "edit enhance",
         "automation apply"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "edit enhance and automation apply are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record edit enhance and automation apply in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "automationStep",
@@ -3057,11 +3057,11 @@
         "grade show",
         "grade input"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -3073,11 +3073,11 @@
         "look apply",
         "edit recipe"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "look select, look apply, and edit recipe are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record look select, look apply, and edit recipe in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -3087,11 +3087,11 @@
         "grade show",
         "grade input"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input --lut is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -3102,11 +3102,11 @@
         "look select",
         "edit recipe"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "look select --strength and edit recipe are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record look select and edit recipe in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -3198,11 +3198,11 @@
         "grade auto",
         "edit enhance"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade auto and edit enhance are not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade auto and edit enhance in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -3214,8 +3214,8 @@
         "grade auto"
       ],
       "status": "partial",
-      "history": "not-recorded",
-      "missing": "auto bias update is not recorded in WorkspaceHistory and lacks --dry-run; no per-item auto bias clear command.",
+      "history": "recorded",
+      "missing": "auto bias update has no --dry-run; no per-item auto bias clear command.",
       "decision": "extend",
       "reason": "Proposal: record auto bias update in WorkspaceHistory, add --dry-run, and add per-item auto bias clear."
     },
@@ -3359,11 +3359,11 @@
         "grade show",
         "grade input"
       ],
-      "status": "partial",
-      "history": "not-recorded",
-      "missing": "grade input --rendering is not recorded in WorkspaceHistory.",
-      "decision": "extend",
-      "reason": "Proposal: record grade input in WorkspaceHistory."
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "editField",
@@ -4713,6 +4713,31 @@
     },
     {
       "id": "media poster",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull analyze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull list",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull groups",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull auto-pick",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "media cull reject-flagged",
       "inCapabilities": true,
       "inCLIdoc": true
     },

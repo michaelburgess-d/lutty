@@ -223,6 +223,9 @@ public struct Grade: Sendable {
     public var styleLayers: [StyleLayerDecision] = []
     public var layerStyles: [String: Cube] = [:]
     public var textOverlays: [TextOverlay] = []
+    /// Transient per-item context for resolving text overlay tokens during rendering. Never persisted in
+    /// saved edits, recipes, history or Automation, and never stored on `Workspace.grade`.
+    public var textTokenContext: TextTokenContext? = nil
     public var timeline = TimelineEdits()
     public var shotGrades = ShotGrades()
     public var audio = AudioEdits()
@@ -380,10 +383,10 @@ public struct GradeEngine: Sendable {
             // Lay the text out on a clear frame and composite it once, so a translucent picture inside the
             // frame is not composited over itself.
             let text = compositeText(over: CIImage(color: .clear).cropped(to: frame), overlays: grade.textOverlays,
-                                     at: time)
+                                     at: time, context: grade.textTokenContext)
             return text.composited(over: result)
         }
-        return compositeText(over: result, overlays: grade.textOverlays, at: time)
+        return compositeText(over: result, overlays: grade.textOverlays, at: time, context: grade.textTokenContext)
     }
 
     /// The graded, cropped picture before film grain and text. Grain is returned as a separate amount map in
