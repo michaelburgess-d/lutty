@@ -1042,6 +1042,7 @@ final class Workspace: ObservableObject {
     var shotTask: Task<Void, Never>?
     var shotRequest = 0
     var shotMarkerFocused = false
+    var styleLayerRowFocused = false
 
     // MARK: Shot Picture grading (WorkspaceShotGrading.swift)
     struct DisplayedFrameStamp: Equatable {

@@ -2852,7 +2852,7 @@
     {
       "kind": "workspaceMethod",
       "id": "Workspace.runAutoStyleControls",
-      "where": "Sources/LuttyApp/WorkspaceStyles.swift:230",
+      "where": "Sources/LuttyApp/WorkspaceStyles.swift:231",
       "cli": [
         "style auto"
       ],

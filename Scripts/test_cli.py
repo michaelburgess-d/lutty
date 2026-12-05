@@ -6178,6 +6178,20 @@ def settings(cli, root):
     assert "editing.brush.defaultSize" in reset_brush_size["resetKeys"], reset_brush_size
     assert cli.call("settings", "get", "editing.brush.defaultSize", without_workspace=True)["isOverridden"] is False
 
+    brush_hardness = cli.call("settings", "get", "editing.brush.defaultHardness", without_workspace=True)
+    assert brush_hardness["value"] == 0.75 and brush_hardness["default"] == 0.75 and brush_hardness["isOverridden"] is False, brush_hardness
+    assert brush_hardness["min"] == 0 and brush_hardness["max"] == 1 and brush_hardness["step"] == 0.05, brush_hardness
+    assert brush_hardness["affectsRendering"] is False, brush_hardness
+    cli.call("settings", "set", "editing.brush.defaultHardness", "1.5", expected=("E_USAGE", 2), without_workspace=True)
+    assert cli.call("settings", "get", "editing.brush.defaultHardness", without_workspace=True)["isOverridden"] is False
+
+    brush_feather = cli.call("settings", "get", "editing.brush.defaultFeather", without_workspace=True)
+    assert brush_feather["value"] == 0.2 and brush_feather["default"] == 0.2 and brush_feather["isOverridden"] is False, brush_feather
+    assert brush_feather["min"] == 0 and brush_feather["max"] == 1 and brush_feather["step"] == 0.05, brush_feather
+    assert brush_feather["affectsRendering"] is False, brush_feather
+    cli.call("settings", "set", "editing.brush.defaultFeather", "-0.1", expected=("E_USAGE", 2), without_workspace=True)
+    assert cli.call("settings", "get", "editing.brush.defaultFeather", without_workspace=True)["isOverridden"] is False
+
     brush_search = cli.call("settings", "list", "--search", "brush", without_workspace=True)
     brush_search_keys = {entry["key"] for entry in brush_search["settings"]}
     assert {

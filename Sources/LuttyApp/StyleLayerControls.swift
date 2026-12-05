@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -55,6 +56,8 @@ struct StyleLayerControls: View {
     @Binding var brush: StyleBrushSettings
     /// The context and overflow menu for a layer's row: the same adjustments its library tile offers.
     var rowMenu: ((StyleLayerDecision) -> AnyView)?
+    var onRowFocusChanged: (Bool) -> Void = { _ in }
+    @FocusState private var focusedRowID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -72,6 +75,8 @@ struct StyleLayerControls: View {
                 .accessibilityIdentifier("lutty.styleLayers.rows")
             }
         }
+        .onChange(of: focusedRowID) { _, id in onRowFocusChanged(id != nil) }
+        .onDisappear { onRowFocusChanged(false) }
     }
 
     /// One layer: selection bar, eye toggle, kind glyph, name, mask glyph, strength/hidden, and `⋯` actions menu.
@@ -131,13 +136,20 @@ struct StyleLayerControls: View {
             .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: 5) } }
             .contentShape(Rectangle())
             .overlay {
-                StyleTilePointer(single: { _ in select(layer.id) }, double: nil)
+                StyleTilePointer(single: { _ in
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    }
+                    select(layer.id)
+                    focusedRowID = layer.id
+                }, double: nil)
                     .accessibilityHidden(true)
             }
             .contextMenu {
                 if let rowMenu { rowMenu(layer) }
             }
             .focusable()
+            .focused($focusedRowID, equals: layer.id)
             .onKeyPress(keys: [.return, .space]) { press in
                 guard press.phase == .down else { return .ignored }
                 select(layer.id)

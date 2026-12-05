@@ -157,6 +157,32 @@ struct SettingsRegistryTests {
         #expect(Set(privacySearch.map(\.key)) == privacyKeys)
     }
 
+    @Test func brushDefaultsSearchOrderingAndPaletteDestinations() throws {
+        let brushMatches = SettingsRegistry.search("brush")
+        let brushKeys = Set(brushMatches.map(\.key))
+        #expect(Set(StyleBrushDefaults.allKeys).isSubset(of: brushKeys))
+
+        let editingEntries = SettingsRegistry.entries(in: .editing)
+        let previewDelayOrder = try #require(editingEntries.first { $0.key == "editing.stylePreviewDelay" }?.order)
+        let styleAutoOrder = try #require(editingEntries.first { $0.key == "editing.styleAuto.method" }?.order)
+        #expect(previewDelayOrder == 30)
+        #expect(styleAutoOrder == 40)
+        for key in StyleBrushDefaults.allKeys {
+            let order = try #require(editingEntries.first { $0.key == key }?.order)
+            #expect(order > previewDelayOrder && order < styleAutoOrder,
+                    "Expected \(key) order \(order) to sit strictly between \(previewDelayOrder) and \(styleAutoOrder)")
+        }
+
+        let paletteIndex = PaletteIndex(
+            entries: PaletteDestination.allCases.map { $0.entry(hasSelection: true, isVideo: true) }
+        )
+        #expect(paletteIndex.search("brush").contains { $0.id == PaletteDestination.toolSettings.entryID })
+        #expect(paletteIndex.search("brush defaults").contains { $0.id == PaletteDestination.toolSettings.entryID })
+        let adjustmentsMatches = Set(paletteIndex.search("adjustments").map(\.id))
+        #expect(adjustmentsMatches.contains(PaletteDestination.exposure.entryID))
+        #expect(adjustmentsMatches.contains(PaletteDestination.tonalRGB.entryID))
+    }
+
     // MARK: - 3. Validation & CLI Parsing
 
     @Test func validationAndCLIParsing() throws {
@@ -468,6 +494,24 @@ struct SettingsRegistryTests {
         grade.picture.warmth = 0.22
         grade.picture.saturation = 0.18
         grade.picture.contrast = 0.12
+        var brushedAdjustments = PictureAdjustments()
+        brushedAdjustments.exposure = 0.45
+        brushedAdjustments.saturation = 0.25
+        grade.styleLayers = [
+            StyleLayerDecision(
+                name: "Brushed Lift",
+                mask: .brush,
+                strokes: [
+                    StyleBrushStroke(
+                        points: [StyleMaskPoint(x: 0.5, y: 0.5)],
+                        radius: 0.25,
+                        hardness: 0.75,
+                        feather: 0.20
+                    )
+                ],
+                adjustments: brushedAdjustments
+            )
+        ]
 
         let baseline = renderBitmap(engine.render(source, with: grade, at: nil), bounds: bounds, engine: engine)
 

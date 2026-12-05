@@ -52,7 +52,8 @@ struct StylesPanel: View {
                                            adjustments: target.adjustments ?? PictureAdjustments()
                                        )
                                    }))
-                               })
+                               },
+                               onRowFocusChanged: { workspace.styleLayerRowFocused = $0 })
                 .disabled(workspace.selection == nil)
         }
         .accessory { addLayerMenu }
@@ -105,7 +106,9 @@ struct StylesPanel: View {
                     .disabled(workspace.selection == nil)
             } else {
                 if workspace.selectedStyleLayerDecision != nil && !workspace.isEditingAdjustmentLayer {
-                    LuttyRowNote("Style layers have no sliders of their own. These change the whole image.")
+                    LuttyRowNote(workspace.isEditingShotPicture
+                        ? "Style layers have no sliders of their own. These change \(adjustmentsDetail)."
+                        : "Style layers have no sliders of their own. These change the whole image.")
                 }
                 ShotPictureScopeHeader(workspace: workspace)
                 VStack(alignment: .leading, spacing: 6) {
@@ -439,9 +442,9 @@ struct StylesPanel: View {
                 .disabled(workspace.selection == nil || workspace.grade.picture.withoutVignette == PictureAdjustments())
                 Divider()
                 Button("Reset Adjustments") {
-                    workspace.grade.picture = PictureAdjustments()
+                    workspace.resetWholeImageAdjustments()
                 }
-                .disabled(workspace.selection == nil || workspace.grade.picture == PictureAdjustments())
+                .disabled(workspace.selection == nil || workspace.grade.picture.withoutDepth == PictureAdjustments())
             }
         }
     }
@@ -658,7 +661,7 @@ struct StylesEditingTargetHeader: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        let active = workspace.brushEditing || workspace.isEditingAdjustmentLayer
+        let active = workspace.isStyleBrushTargetActive || workspace.isEditingAdjustmentLayer
 
         return HStack(spacing: 6) {
             Image(systemName: workspace.editingTargetSymbol)
@@ -673,9 +676,10 @@ struct StylesEditingTargetHeader: View {
                 .layoutPriority(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(workspace.editingTargetTitle)
-            if workspace.brushEditing {
+            if workspace.isStyleBrushTargetActive {
                 Button("Done") {
                     workspace.styleBrush.enabled = false
+                    workspace.viewerRedraw.send()
                 }
                 .font(LuttyTheme.secondaryFont.weight(.semibold))
                 .buttonStyle(LuttyButtonStyle(prominent: true))
@@ -690,7 +694,7 @@ struct StylesEditingTargetHeader: View {
                 .buttonStyle(LuttyButtonStyle())
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("lutty.styles.target.wholeImage")
-                .optionTooltip("Whole Image", detail: "Return Adjustments to Whole Image and exit brush paint mode.")
+                .optionTooltip("Whole Image", detail: "Return Adjustments to Whole Image.")
             }
         }
         .padding(.horizontal, 8)

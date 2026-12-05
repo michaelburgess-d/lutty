@@ -12,7 +12,6 @@ struct StyleBrushToolBlock: View {
     @Binding var layers: [StyleLayerDecision]
     @Binding var brush: StyleBrushSettings
     let mode: Mode
-    var onEditingChanged: (Bool) -> Void = { _ in }
     var onFillMask: ((UUID) -> Void)? = nil
     var onClearMask: ((UUID) -> Void)? = nil
     var onDuplicateInverted: ((UUID) -> Void)? = nil
@@ -51,10 +50,12 @@ struct StyleBrushToolBlock: View {
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text("B")
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.accent.opacity(0.75))
-                        .accessibilityHidden(true)
+                    if let key = settings.shortcuts.bindings(for: .toggleBrush).first?.display {
+                        Text(key)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.accent.opacity(0.75))
+                            .accessibilityHidden(true)
+                    }
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -92,9 +93,9 @@ struct StyleBrushToolBlock: View {
                 isAtDefault: { abs($0 - settings.brushDefaults.size) < 1e-9 },
                 labelWidth: 65,
                 readoutWidth: 44,
-                accessibilityTitle: "Brush Size",
-                onEditingChanged: onEditingChanged
+                accessibilityTitle: "Brush Size"
             )
+            .optionTooltip("Size", detail: "Brush radius relative to the picture's shorter side. Press [ or ] to resize.")
 
             LuttyInlineSliderRow(
                 title: "Hardness",
@@ -105,9 +106,9 @@ struct StyleBrushToolBlock: View {
                 isAtDefault: { abs($0 - settings.brushDefaults.hardness) < 1e-9 },
                 labelWidth: 65,
                 readoutWidth: 44,
-                accessibilityTitle: "Brush Hardness",
-                onEditingChanged: onEditingChanged
+                accessibilityTitle: "Brush Hardness"
             )
+            .optionTooltip("Hardness", detail: "How much of the brush stays solid before its edge softens.")
 
             LuttyInlineSliderRow(
                 title: "Feather",
@@ -118,8 +119,7 @@ struct StyleBrushToolBlock: View {
                 isAtDefault: { abs($0 - settings.brushDefaults.feather) < 1e-9 },
                 labelWidth: 65,
                 readoutWidth: 44,
-                accessibilityTitle: "Brush Feather",
-                onEditingChanged: onEditingChanged
+                accessibilityTitle: "Brush Feather"
             )
             .optionTooltip("Feather", detail: "Extend new strokes past the brush size with a soft edge.")
 
@@ -329,7 +329,6 @@ struct StyleMaskSection: View {
                             layers: $layers,
                             brush: $brush,
                             mode: .smartRefinement,
-                            onEditingChanged: onEditingChanged,
                             onFillMask: onFillMask,
                             onClearMask: onClearMask,
                             onDuplicateInverted: onDuplicateInverted,
@@ -345,7 +344,6 @@ struct StyleMaskSection: View {
                     layers: $layers,
                     brush: $brush,
                     mode: .brushMask,
-                    onEditingChanged: onEditingChanged,
                     onFillMask: onFillMask,
                     onClearMask: onClearMask,
                     onDuplicateInverted: onDuplicateInverted,
@@ -369,14 +367,19 @@ struct StyleMaskSection: View {
             if layer.strokes.isEmpty {
                 return "Brush · not painted"
             }
-            return "Brush · \(layer.strokes.count == 1 ? "1 stroke" : "\(layer.strokes.count) strokes")"
+            let strokeText = layer.strokes.count == 1 ? "1 stroke" : "\(layer.strokes.count) strokes"
+            return layer.mask == .inverseBrush
+                ? "Brush · inverted · \(strokeText)"
+                : "Brush · \(strokeText)"
         case .smart:
             guard let config = layer.smartMask else { return "Smart Mask" }
             if config.kind == .depth {
                 let range = config.depthRange ?? DepthMaskRange()
                 let near = StyleStackEditing.percent(range.near).dropLast()
                 let far = StyleStackEditing.percent(range.far)
-                return "Depth · \(near)–\(far)" + (config.refinement.invert ? " · inverted" : "")
+                return "Depth · \(near)–\(far)"
+                    + (config.refinement.invert ? " · inverted" : "")
+                    + (brush.enabled ? " · refining" : "")
             }
             return config.kind.title
                 + (config.refinement.invert ? " · inverted" : "")

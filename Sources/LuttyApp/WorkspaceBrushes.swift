@@ -29,9 +29,15 @@ extension Workspace {
         selectedAdjustmentLayer != nil
     }
 
+    /// True while the Styles inspector is actively targeting a layer with brush painting enabled,
+    /// matching `StyleMaskSection` and `StyleBrushToolBlock` even while `sourceSize == .zero`.
+    var isStyleBrushTargetActive: Bool {
+        page == .looks && styleBrush.enabled && selectedStyleLayerDecision != nil
+    }
+
     /// Concise title for the pinned target bar at the top of the Styles inspector.
     var editingTargetTitle: String {
-        if brushEditing, let layer = selectedStyleLayerDecision {
+        if isStyleBrushTargetActive, let layer = selectedStyleLayerDecision {
             return layer.name
         }
         if let layer = selectedAdjustmentLayer {
@@ -48,7 +54,7 @@ extension Workspace {
 
     /// Leading SF Symbol representing the current editing target in the Styles target bar.
     var editingTargetSymbol: String {
-        if brushEditing {
+        if isStyleBrushTargetActive {
             return "paintbrush.pointed.fill"
         }
         if isEditingAdjustmentLayer {
@@ -113,6 +119,17 @@ extension Workspace {
             guard layer.isAdjustmentLayer else { return }
             layer.adjustments = PictureAdjustments()
         }
+    }
+
+    /// Resets Whole Image adjustments while preserving Depth Effects, as a single discrete undoable edit.
+    func resetWholeImageAdjustments() {
+        sliderEditing(false)
+        guard grade.picture.withoutDepth != PictureAdjustments() else { return }
+        var next = grade
+        let preservedDepth = next.picture.depth
+        next.picture = PictureAdjustments()
+        next.picture.depth = preservedDepth
+        edit("Reset Adjustments", scope: .styles, grade: next)
     }
 
     /// Resets one tonal RGB channel, one tonal range, or all tonal RGB ranges on Whole Image or an adjustment layer
@@ -233,9 +250,11 @@ extension Workspace {
         startBrushing(target)
     }
 
-    /// Clears a brush layer's mask back to empty in one undoable edit.
+    /// Clears a brush layer's mask back to empty, or clears brush refinement strokes on a smart mask, in one undoable edit.
     func clearStyleLayerMask(_ id: UUID) {
-        updateStyleLayer(id, "Clear Mask") { layer in
+        let isSmart = (grade.styleLayers.first(where: { $0.id == id })
+            ?? (id == originalStyleID ? legacyStyleLayer : nil))?.mask == .smart
+        updateStyleLayer(id, isSmart ? "Clear Brush Strokes" : "Clear Mask") { layer in
             if layer.mask.usesBrush { layer.mask = .brush }
             layer.strokes.removeAll()
         }

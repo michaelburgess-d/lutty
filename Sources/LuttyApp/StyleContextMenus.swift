@@ -92,6 +92,7 @@ struct StyleLayerMenu: View {
             Button(layer.mask == .inverseBrush
                    ? (layer.isAdjustmentLayer ? "Brush Out Adjustment" : "Brush Out Style")
                    : "Paint on Picture") {
+                workspace.styleBrush.erases = false
                 workspace.startBrushing(layer.id)
             }
             .disabled(!layer.enabled || !layer.hasActiveContent)

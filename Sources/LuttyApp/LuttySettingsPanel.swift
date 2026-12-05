@@ -860,7 +860,7 @@ struct LuttySettingsPanel: View {
             LuttyIconButton(title: "Restore Brush Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
                 settings.resetBrushDefaults()
             }
-            .disabled(settings.brushDefaults == .factory)
+            .disabled(StyleBrushDefaults.allKeys.allSatisfy { !settings.isOverridden($0) })
         }
     }
 
