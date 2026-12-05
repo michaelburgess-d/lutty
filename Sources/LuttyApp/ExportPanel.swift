@@ -381,7 +381,8 @@ struct ExportPanel: View {
     }
 
     private func exportJobRow(_ job: AppExportJob) -> some View {
-        let hasOutput = job.status == .done && FileManager.default.fileExists(atPath: job.destination.path)
+        let shareable = ShareButton.shareableOutputs(finished: job.status == .done, outputs: [job.destination])
+        let hasOutput = !shareable.isEmpty
         return VStack(alignment: .leading, spacing: 6) {
             Text(job.destination.lastPathComponent).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
             Text(job.error ?? job.actualBytes.map {
@@ -410,6 +411,7 @@ struct ExportPanel: View {
                         NSWorkspace.shared.activateFileViewerSelecting([job.destination])
                     }
                     .disabled(!hasOutput)
+                    if hasOutput { ShareButton(urls: shareable) }
                 }
             }
         }
@@ -424,6 +426,7 @@ struct ExportPanel: View {
                 Button("Reveal in Finder", systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([job.destination])
                 }
+                ShareLink("Share…", items: shareable)
                 Button("Copy Path", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(job.destination.path, forType: .string)
