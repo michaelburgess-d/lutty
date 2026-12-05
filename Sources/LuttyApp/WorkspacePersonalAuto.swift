@@ -14,10 +14,26 @@ struct PersonalAutoPreference: Equatable {
     let source: URL
     let input: InputProfile
     let kind: AutoBiasKey.Kind
+    /// `Workspace.mediaInfoRevision` when this lookup ran, so a file reload invalidates it.
+    let infoRevision: Int
+    /// The item's normalized capture-metadata camera identity, or nil when absent.
+    let camera: AutoBiasCameraIdentity?
+    /// The file revision when capture metadata was read cleanly. Nil if metadata could not be read or the file was
+    /// unavailable, so a later explicit action re-checks instead of caching a transient miss.
+    let cameraRevision: UnifyFileFingerprint?
     /// The saved setting that applies, if any.
     let key: AutoBiasKey?
     /// The offset an item would copy, with strength applied.
     let offset: AutoBias?
+
+    /// Default save key for this item: camera + kind when identified, otherwise input profile + kind.
+    var saveKey: AutoBiasKey {
+        AutoBiasKey.preferred(camera: camera, profile: input, kind: kind)
+    }
+
+    fileprivate func matches(_ context: PersonalAutoContext) -> Bool {
+        source == context.source && input == context.input && kind == context.kind && infoRevision == context.infoRevision
+    }
 }
 
 /// What Make This My Auto would save, captured when the sheet opened.
@@ -26,12 +42,126 @@ struct PersonalAutoReview: Identifiable {
     let source: URL
     let input: InputProfile
     let kind: AutoBiasKey.Kind
+    let infoRevision: Int
+    /// The item's normalized capture-metadata camera identity, or nil when absent.
+    let camera: AutoBiasCameraIdentity?
+    /// The file revision when the review opened; Save's `applyHere` requires the file revision to stay unchanged.
+    let revision: UnifyFileFingerprint?
     let baseline: PersonalAutoBaseline
     /// The item's sliders and stored offset when the sheet opened; Save applies only if they are unchanged.
     let picture: PictureAdjustments
     let itemBias: AutoBias?
     /// The full offset from plain Auto: the baseline to the current look, including any stored offset.
     let offset: AutoBias
+
+    /// Primary key Make This My Auto saves: camera + kind when capture metadata identifies a camera,
+    /// otherwise input profile + kind.
+    var saveKey: AutoBiasKey {
+        AutoBiasKey.preferred(camera: camera, profile: input, kind: kind)
+    }
+}
+
+fileprivate struct PersonalAutoContext: Equatable, Sendable {
+    let source: URL
+    let input: InputProfile
+    let kind: AutoBiasKey.Kind
+    let infoRevision: Int
+}
+
+fileprivate struct CachedPersonalAutoCamera: Sendable {
+    let camera: AutoBiasCameraIdentity?
+    let revision: UnifyFileFingerprint
+}
+
+fileprivate struct PersonalAutoCameraRead: Sendable {
+    let camera: AutoBiasCameraIdentity?
+    let revision: UnifyFileFingerprint?
+    /// True when Plan 53 metadata was read cleanly for `revision` (including untagged media with no camera tags).
+    let verified: Bool
+    /// False when the file changed on disk while metadata was being read or the task was cancelled.
+    let stable: Bool
+
+    func isCurrent(for source: URL) -> Bool {
+        stable && UnifyFileFingerprint.resolved(source) == revision
+    }
+}
+
+fileprivate struct ResolvedPersonalAuto: Sendable {
+    let key: AutoBiasKey
+    let offset: AutoBias?
+}
+
+fileprivate struct PersonalAutoLookup: Sendable {
+    let cameraRead: PersonalAutoCameraRead
+    let resolved: Result<ResolvedPersonalAuto?, Error>
+
+    var camera: AutoBiasCameraIdentity? { cameraRead.camera }
+    var cameraRevision: UnifyFileFingerprint? { cameraRead.verified ? cameraRead.revision : nil }
+
+    func isCurrent(for source: URL) -> Bool {
+        cameraRead.isCurrent(for: source)
+    }
+}
+
+/// Off-main-actor reader for Personal Auto preferences and Plan 53 capture metadata.
+fileprivate enum PersonalAutoReader {
+    static func camera(for source: URL, cached: CachedPersonalAutoCamera?) async -> PersonalAutoCameraRead {
+        guard let startRevision = UnifyFileFingerprint.resolved(source) else {
+            return PersonalAutoCameraRead(camera: nil, revision: nil, verified: false, stable: true)
+        }
+        if let cached, cached.revision == startRevision {
+            return PersonalAutoCameraRead(camera: cached.camera, revision: startRevision, verified: true, stable: true)
+        }
+        let metadata: MediaMetadata?
+        let verified: Bool
+        do {
+            let catalog = try await MediaMetadataReader.readCatalog([source])
+            metadata = catalog[source]
+            verified = metadata != nil
+        } catch {
+            metadata = nil
+            verified = false
+        }
+        guard !Task.isCancelled else {
+            return PersonalAutoCameraRead(camera: nil, revision: startRevision, verified: false, stable: false)
+        }
+        guard UnifyFileFingerprint.resolved(source) == startRevision else {
+            return PersonalAutoCameraRead(camera: nil, revision: startRevision, verified: false, stable: false)
+        }
+        return PersonalAutoCameraRead(
+            camera: AutoBiasCameraIdentity(metadata: metadata),
+            revision: startRevision,
+            verified: verified,
+            stable: true
+        )
+    }
+
+    static func lookup(
+        source: URL, input: InputProfile, kind: AutoBiasKey.Kind,
+        cachedCamera: CachedPersonalAutoCamera?
+    ) async -> PersonalAutoLookup {
+        await Task.detached(priority: .userInitiated) {
+            let cameraRead = await Self.camera(for: source, cached: cachedCamera)
+            guard cameraRead.stable, !Task.isCancelled else {
+                return PersonalAutoLookup(cameraRead: cameraRead, resolved: .success(nil))
+            }
+            let resolved: Result<ResolvedPersonalAuto?, Error> = Result {
+                let entries = try AutoBiasStore.shared.entries()
+                guard let entry = AutoBiasStore.resolve(
+                    entries, camera: cameraRead.camera, profile: input, kind: kind
+                ) else { return nil }
+                let offset = try entry.resolvedOffset()
+                return ResolvedPersonalAuto(key: entry.key, offset: offset)
+            }
+            return PersonalAutoLookup(cameraRead: cameraRead, resolved: resolved)
+        }.value
+    }
+
+    static func cameraDetached(for source: URL, cached: CachedPersonalAutoCamera?) async -> PersonalAutoCameraRead {
+        await Task.detached(priority: .userInitiated) {
+            await Self.camera(for: source, cached: cached)
+        }.value
+    }
 }
 
 extension AutoBias.Control {
@@ -99,15 +229,34 @@ enum PersonalAutoText {
     }
 
     static func key(_ key: AutoBiasKey) -> String {
-        let profile = key.profile?.title ?? (key.kind == nil ? "All media" : "All inputs")
-        return key.kind == nil ? profile : profile + " · " + kind(key.kind)
+        var parts: [String] = []
+        if let camera = key.camera { parts.append(camera.displayName) }
+        if let profile = key.profile { parts.append(profile.title) }
+        if let kind = key.kind { parts.append(self.kind(kind)) }
+        if parts.isEmpty { return "All media" }
+        if key.camera == nil, key.profile == nil {
+            return "All inputs · " + parts[0]
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
 extension Workspace {
-    private var personalAutoContext: (source: URL, input: InputProfile, kind: AutoBiasKey.Kind)? {
+    private var personalAutoContext: PersonalAutoContext? {
         guard let selection else { return nil }
-        return (selection, grade.input.supported(for: selection), AutoBiasKey.Kind(source: selection))
+        return PersonalAutoContext(
+            source: selection,
+            input: grade.input.supported(for: selection),
+            kind: AutoBiasKey.Kind(source: selection),
+            infoRevision: mediaInfoRevision
+        )
+    }
+
+    private func cachedPersonalAutoCamera(for context: PersonalAutoContext) -> CachedPersonalAutoCamera? {
+        guard let preference = personalAutoPreference,
+              preference.matches(context),
+              let revision = preference.cameraRevision else { return nil }
+        return CachedPersonalAutoCamera(camera: preference.camera, revision: revision)
     }
 
     /// Whether Source Auto is on for the selected item, so a stored offset takes effect.
@@ -121,7 +270,7 @@ extension Workspace {
     /// The current preference when it differs from the item's stored copy and Auto is on.
     var personalAutoUpdateAvailable: Bool {
         guard personalAutoIsOn, let context = personalAutoContext, let preference = personalAutoPreference,
-              preference.source == context.source, preference.input == context.input,
+              preference.matches(context),
               let offset = preference.offset else { return false }
         return offset != grade.autoBias
     }
@@ -149,25 +298,29 @@ extension Workspace {
         }
         let request = personalAutoRequest
         let startMode = grade.autoMode
+        let cachedCamera = cachedPersonalAutoCamera(for: context)
         Task { [weak self] in
-            let result = await Self.readPersonalAuto(input: context.input, kind: context.kind)
-            // Drop the read if the selection, input or Auto choice changed, or another request followed.
-            guard let self, self.personalAutoRequest == request, self.selection == context.source,
-                  self.grade.input.supported(for: context.source) == context.input,
-                  self.grade.autoMode == startMode, self.grade.autoBias == nil else { return }
+            let lookup = await PersonalAutoReader.lookup(
+                source: context.source, input: context.input, kind: context.kind,
+                cachedCamera: cachedCamera
+            )
+            // Drop the read if the selection, file revision, input or Auto choice changed, or another request followed.
+            guard let self, self.personalAutoRequest == request, self.personalAutoContext == context,
+                  self.grade.autoMode == startMode, self.grade.autoBias == nil,
+                  lookup.isCurrent(for: context.source) else { return }
             var next = self.grade
             next.autoMode = mode
-            if case .success(let resolved) = result { next.autoBias = resolved?.offset }
+            if case .success(let resolved) = lookup.resolved { next.autoBias = resolved?.offset }
             // The sliders as they are just before Auto applies, which is what the user nudges from.
             self.personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: next.picture, fromEnabling: true)
             self.grade = next
-            self.applyPersonalAutoPreference(result, context: context)
+            self.applyPersonalAutoLookup(lookup, context: context)
         }
     }
 
-    /// Called when the Source Auto controls are shown, and when the item, its input or Auto changes while they
-    /// are. An item whose Auto is already on, inherited or loaded, is measured from its Picture values now:
-    /// Lutty does not know what they were before Auto.
+    /// Called when the Source Auto controls are shown, and when the item, its file revision, its input or Auto
+    /// changes while they are. An item whose Auto is already on, inherited or loaded, is measured from its Picture
+    /// values now: Lutty does not know what they were before Auto.
     func presentPersonalAuto() {
         guard let context = personalAutoContext else {
             personalAutoPreference = nil
@@ -176,7 +329,7 @@ extension Workspace {
         if personalAutoIsOn, personalAutoBaselines[context.source] == nil {
             personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: grade.picture, fromEnabling: false)
         }
-        if personalAutoPreference.map({ $0.source != context.source || $0.input != context.input }) ?? false {
+        if personalAutoPreference.map({ !$0.matches(context) }) ?? false {
             personalAutoPreference = nil
         }
         refreshPersonalAutoPreference()
@@ -193,21 +346,32 @@ extension Workspace {
         guard let context = personalAutoContext else { return }
         personalAutoPreferenceRequest += 1
         let request = personalAutoPreferenceRequest
+        let cachedCamera = cachedPersonalAutoCamera(for: context)
         Task { [weak self] in
-            let result = await Self.readPersonalAuto(input: context.input, kind: context.kind)
-            guard let self, self.personalAutoPreferenceRequest == request else { return }
-            self.applyPersonalAutoPreference(result, context: context)
+            let lookup = await PersonalAutoReader.lookup(
+                source: context.source, input: context.input, kind: context.kind,
+                cachedCamera: cachedCamera
+            )
+            guard let self, self.personalAutoPreferenceRequest == request,
+                  lookup.isCurrent(for: context.source) else { return }
+            self.applyPersonalAutoLookup(lookup, context: context)
         }
     }
 
-    private func applyPersonalAutoPreference(_ result: Result<(key: AutoBiasKey, offset: AutoBias?)?, Error>,
-                                             context: (source: URL, input: InputProfile, kind: AutoBiasKey.Kind)) {
-        guard selection == context.source, grade.input.supported(for: context.source) == context.input else { return }
-        switch result {
+    private func applyPersonalAutoLookup(_ lookup: PersonalAutoLookup, context: PersonalAutoContext) {
+        guard personalAutoContext == context else { return }
+        switch lookup.resolved {
         case .success(let resolved):
-            personalAutoPreference = PersonalAutoPreference(source: context.source, input: context.input,
-                                                            kind: context.kind, key: resolved?.key,
-                                                            offset: resolved?.offset)
+            personalAutoPreference = PersonalAutoPreference(
+                source: context.source,
+                input: context.input,
+                kind: context.kind,
+                infoRevision: context.infoRevision,
+                camera: lookup.camera,
+                cameraRevision: lookup.cameraRevision,
+                key: resolved?.key,
+                offset: resolved?.offset
+            )
         case .failure(let error):
             personalAutoPreference = nil
             personalAutoNotice = "My Auto could not be read, so it was not used: " + error.localizedDescription
@@ -240,19 +404,42 @@ extension Workspace {
             return
         }
         personalAutoNotice = nil
-        personalAutoReview = PersonalAutoReview(source: context.source, input: context.input, kind: context.kind,
-                                                baseline: baseline, picture: grade.picture,
-                                                itemBias: grade.autoBias, offset: offset)
+        personalAutoRequest += 1
+        let request = personalAutoRequest
+        let startPicture = grade.picture
+        let startBias = grade.autoBias
+        if let cached = cachedPersonalAutoCamera(for: context),
+           UnifyFileFingerprint.resolved(context.source) == cached.revision {
+            personalAutoReview = PersonalAutoReview(
+                source: context.source, input: context.input, kind: context.kind,
+                infoRevision: context.infoRevision, camera: cached.camera, revision: cached.revision,
+                baseline: baseline, picture: startPicture, itemBias: startBias, offset: offset
+            )
+            return
+        }
+        Task { [weak self] in
+            let cameraRead = await PersonalAutoReader.cameraDetached(for: context.source, cached: nil)
+            guard let self, self.personalAutoRequest == request, self.personalAutoContext == context,
+                  self.personalAutoIsOn, self.personalAutoBaselines[context.source] == baseline,
+                  self.grade.picture == startPicture, self.grade.autoBias == startBias,
+                  cameraRead.isCurrent(for: context.source) else { return }
+            self.personalAutoReview = PersonalAutoReview(
+                source: context.source, input: context.input, kind: context.kind,
+                infoRevision: context.infoRevision, camera: cameraRead.camera, revision: cameraRead.revision,
+                baseline: baseline, picture: startPicture, itemBias: startBias, offset: offset
+            )
+        }
     }
 
-    /// Saves the reviewed offset for the item's input profile and kind, and optionally as the fallback for every
-    /// input of that kind. With `applyHere`, the item then stores the saved copy and its taught sliders return to
-    /// the baseline in one edit, so the picture does not change and unrelated Picture edits stay.
+    /// Saves the reviewed offset for the item's camera and kind when capture metadata identifies a camera
+    /// (otherwise input profile and kind), and optionally as the fallback for all media of that kind.
+    /// With `applyHere`, the item then stores the saved copy and its taught sliders return to the baseline
+    /// in one edit, so the picture does not change and unrelated Picture edits stay.
     func savePersonalAuto(_ review: PersonalAutoReview, includeFallback: Bool, applyHere: Bool) {
         personalAutoReview = nil
         personalAutoRequest += 1
         let request = personalAutoRequest
-        var keys = [AutoBiasKey(profile: review.input, kind: review.kind)]
+        var keys = [review.saveKey]
         if includeFallback { keys.append(AutoBiasKey(kind: review.kind)) }
         let entries = keys.map { AutoBiasStore.Entry(key: $0, offset: review.offset) }
         let title = PersonalAutoText.key(keys[0])
@@ -275,9 +462,11 @@ extension Workspace {
                 + (includeFallback ? " Also used for other \(PersonalAutoText.kind(review.kind, plural: true))." : "")
             self.refreshPersonalAutoPreference()
             guard applyHere else { return }
-            guard self.personalAutoRequest == request, self.selection == review.source, self.personalAutoIsOn,
+            guard self.personalAutoRequest == request, self.selection == review.source,
+                  self.mediaInfoRevision == review.infoRevision, self.personalAutoIsOn,
                   self.grade.input.supported(for: review.source) == review.input,
-                  self.grade.picture == review.picture, self.grade.autoBias == review.itemBias else {
+                  self.grade.picture == review.picture, self.grade.autoBias == review.itemBias,
+                  UnifyFileFingerprint.resolved(review.source) == review.revision else {
                 self.personalAutoNotice = "Saved My Auto for \(title). This item changed while saving, so its "
                     + "edit was left as it was."
                 return
@@ -305,14 +494,18 @@ extension Workspace {
         personalAutoRequest += 1
         let request = personalAutoRequest
         let startBias = grade.autoBias
+        let cachedCamera = cachedPersonalAutoCamera(for: context)
         Task { [weak self] in
-            let result = await Self.readPersonalAuto(input: context.input, kind: context.kind)
-            guard let self, self.personalAutoRequest == request, self.selection == context.source,
-                  self.grade.input.supported(for: context.source) == context.input, self.personalAutoIsOn,
-                  self.grade.autoBias == startBias else { return }
-            self.applyPersonalAutoPreference(result, context: context)
-            guard case .success(let resolved) = result, let offset = resolved?.offset else {
-                if case .success = result { self.personalAutoNotice = "There is no My Auto for this media now." }
+            let lookup = await PersonalAutoReader.lookup(
+                source: context.source, input: context.input, kind: context.kind,
+                cachedCamera: cachedCamera
+            )
+            guard let self, self.personalAutoRequest == request, self.personalAutoContext == context,
+                  self.personalAutoIsOn, self.grade.autoBias == startBias,
+                  lookup.isCurrent(for: context.source) else { return }
+            self.applyPersonalAutoLookup(lookup, context: context)
+            guard case .success(let resolved) = lookup.resolved, let offset = resolved?.offset else {
+                if case .success = lookup.resolved { self.personalAutoNotice = "There is no My Auto for this media now." }
                 return
             }
             guard offset != startBias else { return }
@@ -320,19 +513,6 @@ extension Workspace {
             next.autoBias = offset
             self.edit("Update to Current My Auto", scope: .styles, grade: next)
         }
-    }
-
-    /// The saved setting that applies to an input and kind, read off the main thread.
-    private static func readPersonalAuto(input: InputProfile, kind: AutoBiasKey.Kind) async
-        -> Result<(key: AutoBiasKey, offset: AutoBias?)?, Error> {
-        await Task.detached(priority: .userInitiated) { () -> Result<(key: AutoBiasKey, offset: AutoBias?)?, Error> in
-            Result {
-                let entries = try AutoBiasStore.shared.entries()
-                guard let entry = AutoBiasStore.resolve(entries, profile: input, kind: kind) else { return nil }
-                let offset = try entry.resolvedOffset()
-                return (key: entry.key, offset: offset)
-            }
-        }.value
     }
 
     /// Returns every taught control to its baseline value. With the full offset stored on the item, Auto then

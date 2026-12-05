@@ -29,9 +29,7 @@ struct PersonalAutoControls: View {
                 Button("Update to Current My Auto", action: workspace.updateItemPersonalAuto)
                     .buttonStyle(.link)
                     .font(LuttyTheme.secondaryFont)
-                    .help(workspace.grade.autoBias == nil
-                          ? "This item does not include your current My Auto."
-                          : "This item keeps an earlier My Auto. Updating copies the current one.")
+                    .help(updateHelpText)
             }
             if let notice = workspace.personalAutoNotice {
                 Text(notice)
@@ -46,11 +44,19 @@ struct PersonalAutoControls: View {
             workspace.personalAutoNotice = nil
             workspace.presentPersonalAuto()
         }
+        .onChange(of: workspace.mediaInfoRevision) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: workspace.grade.input) { _, _ in workspace.presentPersonalAuto() }
         .onChange(of: isOn) { _, _ in workspace.presentPersonalAuto() }
         .sheet(item: $workspace.personalAutoReview) { review in
             PersonalAutoReviewSheet(workspace: workspace, review: review)
         }
+    }
+
+    private var updateHelpText: String {
+        let target = workspace.personalAutoPreference?.key.map { " (\(PersonalAutoText.key($0)))" } ?? ""
+        return workspace.grade.autoBias == nil
+            ? "This item does not include your current My Auto\(target)."
+            : "This item keeps an earlier My Auto. Updating copies the current one\(target)."
     }
 }
 
@@ -83,7 +89,7 @@ struct PersonalAutoReviewSheet: View {
     }
 
     var body: some View {
-        let target = PersonalAutoText.key(AutoBiasKey(profile: review.input, kind: review.kind))
+        let target = PersonalAutoText.key(review.saveKey)
         VStack(alignment: .leading, spacing: 12) {
             Text("Make This My Auto").font(LuttyTheme.sectionFont)
             Text("My Auto for \(target)").font(LuttyTheme.bodyFont)
@@ -103,7 +109,9 @@ struct PersonalAutoReviewSheet: View {
                     + "Styles. Earlier settings from before Auto are not known.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Toggle("Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) without their own setting",
+            Toggle(review.camera != nil
+                   ? "Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) from cameras without their own setting"
+                   : "Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) without their own setting",
                    isOn: $options.includeFallback)
             Toggle("Use on this item now", isOn: $options.applyHere)
                 .accessibilityHint("Moves the change from the sliders into My Auto, so the picture stays the same.")
@@ -131,7 +139,7 @@ struct PersonalAutoReviewSheet: View {
     }
 }
 
-/// Settings › Tools › My Auto: each saved offset with its input and kind, a strength slider and Remove.
+/// Settings › Tools › My Auto: each saved offset with its camera, input and kind, a strength slider and Remove.
 struct PersonalAutoSettings: View {
     /// False where a surrounding disclosure already says My Auto.
     var showsTitle = true
@@ -236,12 +244,12 @@ struct PersonalAutoSettings: View {
                 if showsTitle { Text("My Auto").font(LuttyTheme.sectionFont) }
                 Spacer()
                 LuttyIconButton(title: "Import My Auto", systemImage: "square.and.arrow.down",
-                                detail: "Import offsets and replace matching profile and kind preferences.",
+                                detail: "Import offsets and replace matching camera, profile and kind preferences.",
                                 action: model.importPreferences)
                 LuttyIconButton(title: "Export My Auto", systemImage: "square.and.arrow.up",
                                 action: model.exportPreferences)
             }
-            Text("Offsets Auto adds for each input and kind. Edited items keep their saved offsets until you update them in Styles.")
+            Text("Offsets Auto adds for each camera, input and kind. Edited items keep their saved offsets until you update them in Styles.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = model.message {
