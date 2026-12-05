@@ -299,13 +299,9 @@ struct MediaSelector: View {
 
     private func arrow(_ title: String, detail: String, icon: String, enabled: Bool,
                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).frame(width: 21, height: 30).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityLabel(title)
-        .optionTooltip(title, detail: detail)
+        TrayIconButton(title: title, systemImage: icon, detail: detail,
+                       size: CGSize(width: 21, height: 30), action: action)
+            .disabled(!enabled)
     }
 
     private func stripTile(_ url: URL, in shown: [URL], isExample: Bool, role: TraySelectorRole, size: CGSize,
@@ -1062,9 +1058,7 @@ private struct SelectorFilterPopover: View {
                                     showsTitle: true, action: workspace.clearAllMediaFilters)
                 }
             }
-            Text("Applies on every tab. The selection does not change.")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyRowNote("Applies on every tab. The selection does not change.")
         }
         .padding(14)
         .frame(width: 280)

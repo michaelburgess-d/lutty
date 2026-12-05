@@ -533,3 +533,42 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
         return String(value)
     }
 }
+
+public extension SettingDescriptor {
+    /// UI slider bounds, step, unit, and default derived from a `.double` setting descriptor.
+    struct DoubleSliderSpec: Equatable, Sendable {
+        public let range: ClosedRange<Double>
+        public let step: Double?
+        public let unit: String?
+        public let defaultValue: Double
+
+        public init(range: ClosedRange<Double>, step: Double?, unit: String?, defaultValue: Double) {
+            self.range = range
+            self.step = step
+            self.unit = unit
+            self.defaultValue = defaultValue
+        }
+    }
+
+    /// Slider specification when this descriptor has a finite `.double` range, valid positive `step` (if set),
+    /// and a finite numeric default.
+    var doubleSliderSpec: DoubleSliderSpec? {
+        guard case .double(let minVal, let maxVal, let step, let unit) = kind,
+              minVal.isFinite, maxVal.isFinite, minVal < maxVal,
+              let defaultDouble = defaultValue.doubleValue, defaultDouble.isFinite else { return nil }
+        if let step, !(step.isFinite && step > 0) { return nil }
+        return DoubleSliderSpec(range: minVal...maxVal, step: step, unit: unit, defaultValue: defaultDouble)
+    }
+
+    /// Discrete allowed integers when this descriptor defines a non-empty constrained `.int` list.
+    var allowedIntChoices: [Int]? {
+        guard case .int(_, _, let allowed, _) = kind, let allowed, !allowed.isEmpty else { return nil }
+        return allowed
+    }
+
+    /// Choice list when this descriptor has a `.choice` value kind.
+    var choices: [SettingChoice]? {
+        guard case .choice(let options) = kind else { return nil }
+        return options
+    }
+}

@@ -137,38 +137,6 @@ private struct PreviewOverlayFrame<Content: View>: View {
     }
 }
 
-/// A plain icon button for the tray's rows and edge columns: a glyph with no surface behind it, like the
-/// transport's Play button. `active` draws it in the accent colour, for the current choice of a toggle.
-struct TrayIconButton: View {
-    /// The cell in a row: as tall as the Play button.
-    static let rowSize = CGSize(width: 30, height: 28)
-    /// The glyph size, as large as Play and Grab Frame so each icon reads at a glance.
-    static let glyphSize: CGFloat = 15
-
-    let title: String
-    let systemImage: String
-    var detail = ""
-    var shortcut: ShortcutAction?
-    var active = false
-    var size = TrayIconButton.rowSize
-    let action: () -> Void
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: Self.glyphSize, weight: .medium))
-                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                .frame(width: size.width, height: size.height)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .opacity(enabled ? 1 : 0.4)
-        .accessibilityLabel(title)
-        .optionTooltip(title, detail: detail, action: shortcut)
-    }
-}
-
 /// The preview's controls: Single | Multi, Enhance on the editing tabs, Clean Up, Expand Preview and Full Screen,
 /// with Multi's pages before them. They are the same on a clip's transport row and on a still's own row, so each
 /// keeps its place at the right, directly below the preview.

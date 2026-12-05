@@ -61,23 +61,7 @@ struct LuttyApp: App {
                 // The media selector's size: Hidden, Strip, Rows or Grid, plus the cycle and hide shortcuts' commands.
                 MediaSelectorCommands(workspace: workspace)
                 Divider()
-                Menu("Safe-Zone Guides") {
-                    Picker("Safe-Zone Guide", selection: Binding(
-                        get: { workspace.layout.safeZoneGuide },
-                        set: { workspace.setSafeZoneGuide($0) }
-                    )) {
-                        ForEach(SafeZoneGuide.allCases) { guide in
-                            Text(guide.title).tag(guide)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                    Divider()
-                    Toggle("Show 3:4 Grid Crop on Reel", isOn: Binding(
-                        get: { workspace.layout.showReelGridCrop },
-                        set: { workspace.setShowReelGridCrop($0) }
-                    ))
-                }
+                SafeZoneGuideCommands(workspace: workspace)
                 Divider()
                 // Inspector, timeline lanes, Single | Multi, the Info overlay and Reset Layout (PreviewOverlays.swift).
                 LayoutCommands(workspace: workspace)
@@ -103,6 +87,31 @@ struct LuttyApp: App {
                 Button("Import Styles…", action: workspace.importLooks)
                     .disabled(!workspace.loadedExamples)
             }
+        }
+    }
+}
+
+private struct SafeZoneGuideCommands: View {
+    let workspace: Workspace
+
+    var body: some View {
+        let layout = workspace.layout
+        Menu("Safe-Zone Guides") {
+            Picker("Safe-Zone Guide", selection: Binding(
+                get: { layout.safeZoneGuide },
+                set: { workspace.setSafeZoneGuide($0) }
+            )) {
+                ForEach(SafeZoneGuide.allCases) { guide in
+                    Text(guide.title).tag(guide)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            Divider()
+            Toggle("Show 3:4 Grid Crop on Reel", isOn: Binding(
+                get: { layout.showReelGridCrop },
+                set: { workspace.setShowReelGridCrop($0) }
+            ))
         }
     }
 }

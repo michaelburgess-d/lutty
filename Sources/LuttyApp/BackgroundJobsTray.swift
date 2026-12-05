@@ -6,7 +6,7 @@ struct JobsStatusItem: View {
     var compact = false
     var open: (BackgroundJob.OpenTarget) -> Void
     /// Model downloads open Settings › Models.
-    @EnvironmentObject private var workspace: Workspace
+    var openModels: () -> Void = {}
     @StateObject private var presentation = Presentation()
 
     @MainActor private final class Presentation: ObservableObject {
@@ -122,7 +122,7 @@ struct JobsStatusItem: View {
                                 if let target = entry.kind.openTarget {
                                     open(target)
                                 } else {
-                                    workspace.openModelSettings()
+                                    openModels()
                                 }
                             }
                         }

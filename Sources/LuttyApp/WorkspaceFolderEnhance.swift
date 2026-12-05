@@ -146,8 +146,7 @@ extension Workspace {
                     $playing.map { _ in () }.eraseToAnyPublisher(),
                     $exportJobs.map { _ in () }.eraseToAnyPublisher(),
                     $exportPreparation.map { _ in () }.eraseToAnyPublisher(),
-                    $enhancingAsset.map { _ in () }.eraseToAnyPublisher(),
-                    $batchEnhance.map { _ in () }.eraseToAnyPublisher(),
+                    enhanceStore.activity.eraseToAnyPublisher(),
                     automation.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
                 ]
                 folderEnhanceWatch = Publishers.MergeMany(triggers)

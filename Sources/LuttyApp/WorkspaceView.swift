@@ -100,7 +100,8 @@ struct WorkspaceView: View {
                                    workspace.page = .record
                                    workspace.record.section = .composite
                                }
-                           })
+                           },
+                           openModelSettings: { workspace.openModelSettings() })
                     .devLabel("StatusLine")
             }
         }
@@ -218,7 +219,8 @@ struct WorkspaceView: View {
             LuttySettingsPanel(section: $navigation.settingsSection, generation: workspace.generation,
                                placeNames: workspace.placeNames,
                                loadsModels: !workspace.isCaptureSession,
-                               layout: workspace.layoutAdapter)
+                               layout: workspace.layoutAdapter,
+                               models: workspace.models)
                 .devLabel("LuttySettingsPanel", .above)
         case .help:
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
@@ -471,6 +473,7 @@ struct StatusLine: View {
     var applyHistory: ((EditDirection, EditScope?, UUID?) -> Void)?
     var jobs: BackgroundJobs?
     var openJobTarget: ((BackgroundJob.OpenTarget) -> Void)?
+    var openModelSettings: (() -> Void)?
 
     @StateObject private var metrics = Metrics()
 
@@ -499,7 +502,8 @@ struct StatusLine: View {
                     .devLabel("HistoryStatusItem")
             }
             if let jobs, let openJobTarget {
-                JobsStatusItem(jobs: jobs, compact: isCompact, open: openJobTarget)
+                JobsStatusItem(jobs: jobs, compact: isCompact, open: openJobTarget,
+                               openModels: openModelSettings ?? {})
                     .devLabel("JobsStatusItem")
             }
             ForEach(toggles) { toggle in
