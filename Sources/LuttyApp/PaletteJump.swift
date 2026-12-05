@@ -218,6 +218,9 @@ struct PaletteHighlight: View {
     let anchors: [TutorialMarker: Anchor<CGRect>]
     let page: Page
     let selection: URL?
+    /// Whether the inspector the control lives in is drawn. Hiding it, or entering full-screen preview, means the
+    /// control can no longer mount, so the jump ends quietly. A jump leaving full screen never turns this off.
+    var inspectorShown = true
 
     var body: some View {
         GeometryReader { geometry in
@@ -243,6 +246,7 @@ struct PaletteHighlight: View {
         .accessibilityHidden(true)
         .onChange(of: page) { _, page in jump.cancelIfStale(page: page, selection: selection) }
         .onChange(of: selection) { _, selection in jump.cancelIfStale(page: page, selection: selection) }
+        .onChange(of: inspectorShown) { _, shown in if !shown { jump.cancel() } }
     }
 
     /// The control's frame and the inspector viewport it is clipped to, once most of the control is visible.

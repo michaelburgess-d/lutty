@@ -539,6 +539,8 @@ extension Workspace {
         case .audio: "audio.level"
         }
         LuttySectionRegistry.open(section)
+        // The owner's control is in the inspector, so a hidden inspector is shown, as a palette jump does.
+        if !layout.inspector { layout.inspector = true }
         page = step.barPage
         if step == .frame, page == .picture, !cropEditing { beginCrop() }
     }

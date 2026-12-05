@@ -82,7 +82,8 @@ struct WorkspaceView: View {
             ZStack {
                 TutorialCoach(workspace: workspace, anchors: targets)
                 PaletteHighlight(jump: workspace.paletteJump, anchors: targets, page: workspace.page,
-                                 selection: workspace.selection)
+                                 selection: workspace.selection,
+                                 inspectorShown: !workspace.previewFullscreen && workspace.layout.inspector)
             }
         }
         .overlay { CommandPaletteOverlay(workspace: workspace, palette: workspace.commandPalette) }
