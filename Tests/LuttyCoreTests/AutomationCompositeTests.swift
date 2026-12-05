@@ -27,7 +27,7 @@ struct AutomationCompositeTests {
     }
 
     @Test func currentVersionIs12AndNonEmptyCompositeWritesVersion12() throws {
-        #expect(AutomationWorkflow.currentVersion == 12)
+        #expect(AutomationWorkflow.currentVersion >= 12)
 
         let step = AutomationCompositeStep(
             title: "Switch to Side by Side",

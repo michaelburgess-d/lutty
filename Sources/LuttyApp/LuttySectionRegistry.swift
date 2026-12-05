@@ -92,6 +92,7 @@ enum LuttySectionRegistry {
         .section("media.filter", .page(.media)),
         .section("media.selection", .page(.media)),
         .section("media.info", .page(.media)),
+        .section("media.moments", .page(.media)),
         .section("media.examples", .page(.media)),
         .section("media.folder", .page(.media)),
         .section("media.missing", .page(.media)),

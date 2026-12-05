@@ -55,27 +55,47 @@ enum MediaFlagFilter: String, CaseIterable {
     case any = "Any", tooShort = "Too Short", duplicate = "Duplicate", accidental = "Accidental"
 }
 
+enum MediaMomentsFilter: String, CaseIterable {
+    case any = "Any"
+    case hasMoments = "Has Moments"
+    case noMoments = "No Moments"
+    case notAnalyzed = "Not Analysed"
+
+    var value: MediaGrouping.MomentFilter? {
+        switch self {
+        case .any: nil
+        case .hasMoments: .hasMoments
+        case .noMoments: .noMoments
+        case .notAnalyzed: .notAnalyzed
+        }
+    }
+}
+
 /// The Media inspector's metadata filters. They live only for the session, like search, and are combined with AND.
 /// An active filter needs the catalog: files whose value is unknown, not yet read or unreadable do not match.
 struct MediaFilterState: Equatable {
     var orientation = MediaOrientationFilter.any
     var length = MediaLengthFilter.any
     var flag = MediaFlagFilter.any
+    var moments = MediaMomentsFilter.any
     var hasAudio = false
     var hdr = false
     var hasLocation = false
 
-    var isEmpty: Bool { orientation == .any && length == .any && flag == .any && !hasAudio && !hdr && !hasLocation }
+    var isEmpty: Bool {
+        orientation == .any && length == .any && flag == .any && moments == .any && !hasAudio && !hdr && !hasLocation
+    }
 
     /// The typed core filter, or nil when nothing is active. The bands always form a valid range.
     var filter: MediaGrouping.Filter? {
-        guard orientation != .any || length != .any || flag == .tooShort || hasAudio || hdr || hasLocation else {
+        guard orientation != .any || length != .any || flag == .tooShort || moments != .any || hasAudio || hdr || hasLocation else {
             return nil
         }
         let bounds = length.bounds
         return try? MediaGrouping.Filter(orientation: orientation.value, minSeconds: bounds.min,
                                          maxSeconds: bounds.max, hasAudio: hasAudio, hdr: hdr,
-                                         hasLocation: hasLocation, flag: flag == .tooShort ? .tooShort : nil)
+                                         hasLocation: hasLocation, flag: flag == .tooShort ? .tooShort : nil,
+                                         moments: moments.value)
     }
 
 }
@@ -88,11 +108,13 @@ extension MediaSort {
         case .captured: .captured
         case .duration: .duration
         case .size: .size
+        case .interest: .interest
+        case .moments: .moments
         }
     }
 
-    /// Name and Modified use facts the folder scan already has. The other keys need the metadata catalog.
-    var needsCatalog: Bool { self != .name && self != .modified }
+    /// Name, Modified, Interest and Moments use facts already on hand. The other keys need the metadata catalog.
+    var needsCatalog: Bool { self != .name && self != .modified && self != .interest && self != .moments }
 }
 
 /// Identifies a Media grid section: a core group, or a Place group, whose keys are separate in `MediaGrouping`.
@@ -164,6 +186,8 @@ final class MediaCatalog: ObservableObject {
         let filter: MediaFilterState
         /// Saved place names change Place, Day and Event titles without changing the catalog.
         let placeNamesRevision: Int
+        /// Automatic moments updates change Interest/Moments sort and Moments filter without changing the catalog.
+        let momentsRevision: Int
     }
 
     @Published private(set) var phase = Phase.idle
@@ -534,7 +558,14 @@ extension Workspace {
     }
 
     func mediaGroupingItems(_ urls: [URL]) -> [MediaGrouping.Item] {
-        urls.map { MediaGrouping.Item(url: $0, modificationDate: mediaDates[$0], metadata: mediaCatalog.metadata(for: $0)) }
+        urls.map {
+            MediaGrouping.Item(
+                url: $0,
+                modificationDate: mediaDates[$0],
+                metadata: mediaCatalog.metadata(for: $0),
+                interest: moments.interest(for: $0, committed: clipMoments(for: $0))
+            )
+        }
     }
 
     /// The catalog order for the list. Metadata filters apply first, so groups count only matching items. With a
@@ -568,7 +599,8 @@ extension Workspace {
         guard mediaGroup != .none else { return nil }
         let key = MediaCatalog.SectionKey(urls: urls, revision: mediaCatalog.revision, group: mediaGroup,
                                           sort: mediaSort, filter: mediaFilter,
-                                          placeNamesRevision: placeNames.revision)
+                                          placeNamesRevision: placeNames.revision,
+                                          momentsRevision: moments.revision)
         if let cached = mediaCatalog.sectionCache, cached.key == key { return cached.sections }
         let sections: [MediaSection]
         if mediaGroup == .place {
@@ -880,6 +912,33 @@ enum MediaTileFacts {
         if let place = placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty { parts.append(place) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+
+    static func momentLine(_ interest: ClipInterest?, duration: Double? = nil) -> String? {
+        guard let interest, interest.momentCount > 0 else { return nil }
+        var parts: [String] = [interest.momentCount == 1 ? "1 moment" : "\(interest.momentCount) moments"]
+        if !interest.reasons.isEmpty {
+            parts.append(interest.reasons.prefix(3).map(\.rawValue).joined(separator: ", "))
+        }
+        if interest.interestingSeconds > 0 {
+            let formatted = formatClock(interest.interestingSeconds)
+            if let duration, duration.isFinite, duration > 0 {
+                parts.append("\(formatted) of \(formatClock(duration))")
+            } else {
+                parts.append(formatted)
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func formatClock(_ seconds: Double) -> String {
+        let whole = max(0, Int(seconds.rounded()))
+        let hours = whole / 3600
+        let minutes = whole / 60 % 60
+        let secs = whole % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, secs)
+            : String(format: "%d:%02d", minutes, secs)
+    }
 }
 
 /// Adds the catalog facts line to a tile's tooltip and the spoken duration to its VoiceOver value. As a modifier
@@ -889,6 +948,8 @@ struct MediaFactsTooltip: ViewModifier {
     @ObservedObject var catalog: MediaCatalog
     /// Saved place names only; a tooltip never starts a lookup.
     @ObservedObject var placeNames: PlaceNameStore
+    var moments: MomentsController? = nil
+    var committedMoments: ClipMoments = ClipMoments()
     let url: URL
     let title: String
     let detail: String
@@ -898,10 +959,14 @@ struct MediaFactsTooltip: ViewModifier {
         let metadata = catalog.metadata(for: url)
         let placeName = placeNames.savedName(for: metadata)
         let facts = MediaTileFacts.line(metadata, placeName: placeName)
+        let momentSummary = GradeEngine.isVideo(url)
+            ? MediaTileFacts.momentLine(moments?.interest(for: url, committed: committedMoments),
+                                        duration: metadata?.duration)
+            : nil
         let duration = GradeEngine.isVideo(url) ? MediaDurationBadgeText.spoken(metadata) : nil
         content
             .accessibilityValue([value.isEmpty ? nil : value, duration].compactMap { $0 }.joined(separator: ", "))
-            .optionTooltip(title, detail: [detail.isEmpty ? nil : detail, facts].compactMap { $0 }.joined(separator: "\n"))
+            .optionTooltip(title, detail: [detail.isEmpty ? nil : detail, facts, momentSummary].compactMap { $0 }.joined(separator: "\n"))
     }
 }
 
@@ -958,6 +1023,9 @@ struct MediaFilterControls: View {
         LuttyPicker("Flag", selection: $workspace.mediaFilter.flag,
                     choices: MediaFlagFilter.allCases.map { .init($0, $0.rawValue) })
             .optionTooltip("Flag", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
+        LuttyPicker("Moments", selection: $workspace.mediaFilter.moments,
+                    choices: MediaMomentsFilter.allCases.map { .init($0, $0.rawValue) })
+            .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
         HStack(spacing: 4) {
             Toggle("Has audio", isOn: $workspace.mediaFilter.hasAudio)
             Toggle("HDR", isOn: $workspace.mediaFilter.hdr)

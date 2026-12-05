@@ -37,6 +37,8 @@ struct MediaSelector: View {
     @ObservedObject private var cull: CullController
     /// Clip-version stacks (plan 53).
     @ObservedObject private var versions: MediaVersionsController
+    /// Automatic Moments (plan 54): heat strips and tooltips for `.choose` video tiles.
+    @ObservedObject private var moments: MomentsController
     @FocusState private var gridSearchFocused: Bool
 
     init(workspace: Workspace, height: CGFloat = 0, columnHeight: CGFloat = 0, maximumGridHeight: CGFloat = 0) {
@@ -44,6 +46,7 @@ struct MediaSelector: View {
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
         _cull = ObservedObject(wrappedValue: workspace.cull)
         _versions = ObservedObject(wrappedValue: workspace.versions)
+        _moments = ObservedObject(wrappedValue: workspace.moments)
         self.height = height
         self.columnHeight = columnHeight
         self.maximumGridHeight = maximumGridHeight
@@ -357,6 +360,13 @@ struct MediaSelector: View {
                 .overlay(alignment: .bottomTrailing) {
                     if !compact && video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
                 }
+                .overlay(alignment: .bottom) {
+                    if role == .choose && !compact && video,
+                       let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
+                       !bins.isEmpty {
+                        MomentHeatStripView(bins: bins)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     badge(url, role: role, selected: selected, large: false, shown: shown)
                 }
@@ -393,6 +403,8 @@ struct MediaSelector: View {
         .accessibilityHint(accessibilityHint(url, role: role, selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
+                                    moments: role == .choose ? moments : nil,
+                                    committedMoments: role == .choose ? workspace.clipMoments(for: url) : ClipMoments(),
                                     url: url, title: title,
                                     detail: tooltip(url, origin: origin, role: role, selected: selected),
                                     value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
@@ -734,6 +746,14 @@ struct MediaSelector: View {
                                 .background(.black.opacity(0.65), in: Capsule())
                                 .padding(4)
                                 .accessibilityHidden(true)
+                            }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if role == .choose && video,
+                               let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
+                               !bins.isEmpty {
+                                MomentHeatStripView(bins: bins)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
                             }
                         }
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.

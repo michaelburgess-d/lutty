@@ -11,7 +11,7 @@ public struct Moment: Identifiable, Codable, Equatable, Sendable {
         case suggested, kept, dismissed
     }
 
-    public enum Reason: String, Codable, Sendable {
+    public enum Reason: String, CaseIterable, Codable, Hashable, Sendable {
         case speech, laughter, shout, motion, subject, faces, trim, manual
     }
 
@@ -112,6 +112,13 @@ public struct Moment: Identifiable, Codable, Equatable, Sendable {
                         origin: .user, score: 1, reasons: [.manual], state: .kept, label: label)
     }
 
+    /// Returns a copy of this moment with the requested state.
+    public func withState(_ state: State) -> Moment {
+        var copy = self
+        copy.state = state
+        return copy
+    }
+
     /// Sets edited range bounds and keeps the moment. The original source point and identity are retained.
     public func adjusted(start: CMTime, end: CMTime, timeline: TimelineEdits,
                          sourceDuration: CMTime) throws -> Self {
@@ -192,6 +199,96 @@ public struct ClipMoments: Codable, Equatable, Sendable {
                                                    debugDescription: "Committed moments need unique IDs and kept or dismissed state.")
         }
         self.moments = moments
+    }
+
+    /// Merges committed moments with detector suggestions, keeping all `.kept` moments and dropping
+    /// any suggestion overlapping a `.dismissed` or `.kept` moment by more than 50% of its duration.
+    public static func resolve(committed: ClipMoments, suggested: [Moment]) -> [Moment] {
+        let committedIDs = Set(committed.moments.map(\.id))
+        let kept = committed.moments.filter { $0.state == .kept }
+        let dismissed = committed.moments.filter { $0.state == .dismissed }
+
+        func overlapsSignificantly(_ candidate: Moment, against existing: [Moment]) -> Bool {
+            let start = candidate.sourceStart.seconds
+            let end = candidate.sourceEnd.seconds
+            let duration = end - start
+            guard duration.isFinite, duration > 0 else { return true }
+            for other in existing {
+                let overlap = min(end, other.sourceEnd.seconds) - max(start, other.sourceStart.seconds)
+                if overlap > duration * 0.5 { return true }
+            }
+            return false
+        }
+
+        let surviving = suggested.filter { candidate in
+            guard candidate.state == .suggested, !committedIDs.contains(candidate.id) else { return false }
+            return !overlapsSignificantly(candidate, against: dismissed)
+                && !overlapsSignificantly(candidate, against: kept)
+        }
+        return (kept + surviving).sorted { lhs, rhs in
+            if lhs.sourceStart != rhs.sourceStart { return lhs.sourceStart < rhs.sourceStart }
+            if lhs.sourceTime != rhs.sourceTime { return lhs.sourceTime < rhs.sourceTime }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+}
+
+/// Summary of a clip's active moments and per-bin score strip for Media sorting, filtering, and heat strips.
+public struct ClipInterest: Codable, Equatable, Hashable, Sendable {
+    public let interest: Double
+    public let momentCount: Int
+    public let interestingSeconds: Double
+    public let reasons: [Moment.Reason]
+    public let heatBins: [Float]
+
+    public init(interest: Double, momentCount: Int, interestingSeconds: Double,
+                reasons: [Moment.Reason], heatBins: [Float] = []) {
+        self.interest = interest.isFinite ? min(1, max(0, interest)) : 0
+        self.momentCount = max(0, momentCount)
+        self.interestingSeconds = interestingSeconds.isFinite ? max(0, interestingSeconds) : 0
+        self.reasons = reasons
+        self.heatBins = heatBins.map { $0.isFinite ? min(1, max(0, $0)) : 0 }
+    }
+
+    public static func summarize(moments: [Moment], heatBins: [Float] = []) -> ClipInterest {
+        let active = moments.filter { $0.state != .dismissed }
+        guard !active.isEmpty else {
+            return ClipInterest(interest: 0, momentCount: 0, interestingSeconds: 0,
+                                reasons: [], heatBins: heatBins)
+        }
+        let best = active.map(\.score).max() ?? 0
+        let count = active.count
+        let lifted = min(1.0, max(0.0, best + 0.05 * log2(Double(count))))
+
+        let sortedSpans = active
+            .map { (start: $0.sourceStart.seconds, end: $0.sourceEnd.seconds) }
+            .filter { $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }
+            .sorted { $0.start < $1.start }
+        var mergedSeconds = 0.0
+        var currentStart: Double?
+        var currentEnd: Double = 0
+        for span in sortedSpans {
+            if let start = currentStart {
+                if span.start <= currentEnd {
+                    currentEnd = max(currentEnd, span.end)
+                } else {
+                    mergedSeconds += currentEnd - start
+                    currentStart = span.start
+                    currentEnd = span.end
+                }
+            } else {
+                currentStart = span.start
+                currentEnd = span.end
+            }
+        }
+        if let start = currentStart {
+            mergedSeconds += currentEnd - start
+        }
+
+        let reasonSet = Set(active.flatMap(\.reasons))
+        let orderedReasons = Moment.Reason.allCases.filter(reasonSet.contains)
+        return ClipInterest(interest: lifted, momentCount: count, interestingSeconds: mergedSeconds,
+                            reasons: orderedReasons, heatBins: heatBins)
     }
 }
 
@@ -303,23 +400,15 @@ private struct MomentTimeline {
     }
 
     func projection(of moment: Moment) -> Moment.Projection {
-        var fragments: [Range<CMTime>] = []
-        var previousSourceEnd: CMTime?
-        for segment in segments where segment.kind == .clip {
-            let start = max(moment.sourceStart, segment.sourceStartTime)
-            let end = min(moment.sourceEnd, segment.sourceEndTime)
-            guard start < end else { continue }
-            let editedStart = editedTime(for: start, in: segment)
-            let editedEnd = editedTime(for: end, in: segment)
-            guard TimelineTimeMath.isTimelineTime(editedStart), TimelineTimeMath.isTimelineTime(editedEnd),
-                  editedStart < editedEnd else { continue }
-            if let last = fragments.last, last.upperBound == editedStart, previousSourceEnd == start {
-                fragments[fragments.count - 1] = last.lowerBound..<editedEnd
-            } else {
-                fragments.append(editedStart..<editedEnd)
-            }
-            previousSourceEnd = end
+        let maxSourceEnd = segments.reduce(CMTime.zero) { current, segment in
+            TimelineTimeMath.isTimelineTime(segment.sourceEndTime) && segment.sourceEndTime > current
+                ? segment.sourceEndTime : current
         }
+        let timeMap = TimelineTimeMap(segments: segments, sourceDuration: maxSourceEnd)
+        let sourceSpanDuration = TimelineTimeMath.offset(.zero, from: moment.sourceStart, to: moment.sourceEnd)
+        let sourceRange = CMTimeRange(start: moment.sourceStart, duration: sourceSpanDuration)
+        let fragments = timeMap.visibleEditedRanges(forSourceRange: sourceRange, includeFreezes: false)
+            .map { $0.start..<$0.end }
         let point = editedPoint(for: moment.sourceTime)
         let bounds: Range<CMTime>?
         if point != nil, let index = visibleSegmentIndex(at: moment.sourceTime) {

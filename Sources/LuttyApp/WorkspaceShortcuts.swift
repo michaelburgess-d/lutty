@@ -141,14 +141,33 @@ extension Workspace {
                 }
             }
         }
-        guard let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) else { return false }
-        if match.phase == .suppressedRepeat { return true }
-        if match.phase == .released {
-            compareMode = nil
+        if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
+            if match.phase == .suppressedRepeat { return true }
+            if match.phase == .released {
+                compareMode = nil
+                return true
+            }
+            performShortcut(match.action)
             return true
         }
-        performShortcut(match.action)
-        return true
+        // Unmodified Return keeps a selected suggested moment without requiring Tab focus on the lane marker,
+        // while preserving Media's `openInPicture` and Crop's `commitCrop`.
+        if event.type == .keyDown, !event.isARepeat, [36, 76].contains(event.keyCode),
+           !LuttySettings.shared.isRecordingShortcut,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           hasSelectedSuggestedMoment, page != .media, !cropEditing,
+           let selectedID = selectedMomentID,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText, !(window.firstResponder is NSControl) {
+                keepMoment(selectedID)
+                return true
+            }
+        }
+        return false
     }
 
     private func canPerformShortcut(_ action: ShortcutAction) -> Bool {
@@ -164,8 +183,11 @@ extension Workspace {
         case .freezeFrame: canInsertFreezeFrame
         case .detectShots: canDetectShots
         case .addMoment: canAddMoment
+        case .findMoments: isVideo && !moments.running
         case .previousMoment, .nextMoment: hasMomentLane
+        case .keepMoment: hasSelectedSuggestedMoment
         case .dismissMoment: hasSelectedMoment
+        case .keepOnlyMoments: canKeepOnlyMoments
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown:
             grade.styleLayers.contains { $0.id == selectedStyleLayer }
         case .addTitle, .addText, .addWatermark, .crop, .rotateLeft, .rotateRight, .flipHorizontal, .flipVertical,
@@ -300,9 +322,12 @@ extension Workspace {
         case .freezeFrame: insertFreezeFrame()
         case .detectShots: detectShots()
         case .addMoment: addMoment(at: playhead)
+        case .findMoments: findMomentsForCurrent()
         case .previousMoment: navigateMoment(forward: false)
         case .nextMoment: navigateMoment(forward: true)
+        case .keepMoment: if let id = selectedMomentID { keepMoment(id) }
         case .dismissMoment: if let id = selectedMomentID { dismissMoment(id) }
+        case .keepOnlyMoments: keepOnlyMoments()
         case .deleteSection: deleteTimelineSegment()
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
@@ -435,7 +460,10 @@ extension Workspace {
         case .freezeFrame: freezeUnavailableReason
         case .detectShots: shotDetectionUnavailableReason
         case .addMoment: "Needs the playhead over visible clip footage"
+        case .findMoments: moments.running ? "Wait for the current analysis to finish" : "Needs a video"
         case .previousMoment, .nextMoment: "Needs a clip with moments"
+        case .keepMoment: "Needs a selected suggested moment"
+        case .keepOnlyMoments: "Needs a video with moments to keep"
         case .disableStyle, .toggleBrush, .undoStroke, .moveStyleUp, .moveStyleDown: "Needs a selected style layer"
         case .undo: "Nothing to undo"
         case .redo: "Nothing to redo"

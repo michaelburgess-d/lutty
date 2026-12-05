@@ -409,6 +409,38 @@ struct MediaGroupingTests {
         #expect(closeGroups[0].key != closeGroups[1].key)
     }
 
+    @Test func interestAndMomentsSortsOrderDescendingWithMissingAndZeroLast() throws {
+        let highInterest = MediaGrouping.Item(
+            url: URL(fileURLWithPath: "/a-high-interest.mov"),
+            interest: ClipInterest(interest: 0.92, momentCount: 1, interestingSeconds: 5, reasons: [.laughter])
+        )
+        let manyMoments = MediaGrouping.Item(
+            url: URL(fileURLWithPath: "/b-many-moments.mov"),
+            interest: ClipInterest(interest: 0.78, momentCount: 4, interestingSeconds: 18, reasons: [.speech])
+        )
+        let zeroMoments = MediaGrouping.Item(
+            url: URL(fileURLWithPath: "/c-zero.mov"),
+            interest: ClipInterest(interest: 0, momentCount: 0, interestingSeconds: 0, reasons: [])
+        )
+        let unanalyzed = MediaGrouping.Item(url: URL(fileURLWithPath: "/d-unanalyzed.mov"))
+        let still = MediaGrouping.Item(url: URL(fileURLWithPath: "/e-photo.jpg"))
+
+        let all = [still, unanalyzed, zeroMoments, manyMoments, highInterest]
+        #expect(paths(MediaGrouping.sort(all, by: .interest)) == [
+            "/a-high-interest.mov", "/b-many-moments.mov", "/c-zero.mov", "/d-unanalyzed.mov", "/e-photo.jpg",
+        ])
+        #expect(paths(MediaGrouping.sort(all, by: .moments)) == [
+            "/b-many-moments.mov", "/a-high-interest.mov", "/c-zero.mov", "/d-unanalyzed.mov", "/e-photo.jpg",
+        ])
+
+        let hasMoments = try MediaGrouping.Filter(moments: .hasMoments)
+        #expect(paths(all.filter(hasMoments.matches)) == ["/b-many-moments.mov", "/a-high-interest.mov"])
+        let noMoments = try MediaGrouping.Filter(moments: .noMoments)
+        #expect(paths(all.filter(noMoments.matches)) == ["/c-zero.mov"])
+        let notAnalyzed = try MediaGrouping.Filter(moments: .notAnalyzed)
+        #expect(paths(all.filter(notAnalyzed.matches)) == ["/d-unanalyzed.mov"])
+    }
+
     private func metadata(_ set: (inout MediaMetadata) -> Void) -> MediaMetadata {
         var facts = MediaMetadata()
         set(&facts)

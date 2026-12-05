@@ -33,7 +33,8 @@ enum MediaKind: String, CaseIterable {
     }
 }
 enum MediaSort: String, CaseIterable {
-    case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size"
+    case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size",
+         interest = "Interest", moments = "Moments"
 }
 
 struct MediaPanel: View {
@@ -46,6 +47,8 @@ struct MediaPanel: View {
     @ObservedObject private var cull: CullController
     /// Clip-version stacks (plan 53): duplicate & trim stacks, confirmation status, and Reject Flagged.
     @ObservedObject private var versions: MediaVersionsController
+    /// Automatic Moments (plan 54): cached signal lookup, analysis progress, and heat strips.
+    @ObservedObject private var moments: MomentsController
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
@@ -54,6 +57,7 @@ struct MediaPanel: View {
         _placeNames = ObservedObject(wrappedValue: workspace.placeNames)
         _cull = ObservedObject(wrappedValue: workspace.cull)
         _versions = ObservedObject(wrappedValue: workspace.versions)
+        _moments = ObservedObject(wrappedValue: workspace.moments)
     }
 
     var body: some View {
@@ -149,6 +153,7 @@ struct MediaPanel: View {
         if workspace.selection != nil {
             MediaInfoSection(workspace: workspace)
         }
+        MomentsInspectorSection(workspace: workspace, moments: moments)
         let guidedExample = tutorialExample
         let visibleExamples = workspace.workflow.visibleMarkedMedia(workspace.visibleExamples)
         let examples = guidedExample.map { wanted in [wanted.url] + visibleExamples.filter { $0 != wanted.url } }
@@ -420,6 +425,14 @@ private struct MediaTile: View {
                 .overlay(alignment: .bottomTrailing) {
                     if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
                 }
+                .overlay(alignment: .bottom) {
+                    if GradeEngine.isVideo(url),
+                       let bins = workspace.moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
+                       !bins.isEmpty {
+                        MomentHeatStripView(bins: bins)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                }
                 .overlay {
                     if current {
                         RoundedRectangle(cornerRadius: 5).strokeBorder(LuttyTheme.primary, lineWidth: 1.5)
@@ -475,6 +488,8 @@ private struct MediaTile: View {
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
+                                    moments: workspace.moments,
+                                    committedMoments: workspace.clipMoments(for: url),
                                     url: url, title: workspace.mediaTitle(url),
                                     detail: url.lastPathComponent, value: ([selected ? "Selected" : ""]
                                         + (mark == .unmarked ? [] : [mark.title])

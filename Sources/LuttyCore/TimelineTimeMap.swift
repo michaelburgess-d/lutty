@@ -222,7 +222,9 @@ public struct TimelineTimeMap: Equatable, Sendable {
     }
 
     /// Visible edited fragments of a source-timed span (for Moments, Captions, Shot Ranges).
-    public func visibleEditedRanges(forSourceRange sourceRange: CMTimeRange) -> [CMTimeRange] {
+    /// Pass `includeFreezes: false` so moments split cleanly across freeze-frame holds.
+    public func visibleEditedRanges(forSourceRange sourceRange: CMTimeRange,
+                                    includeFreezes: Bool = true) -> [CMTimeRange] {
         guard sourceRange.isValid, !sourceRange.isIndefinite,
               TimelineTimeMath.isTimelineTime(sourceRange.start),
               TimelineTimeMath.isTimelineTime(sourceRange.duration),
@@ -242,7 +244,8 @@ public struct TimelineTimeMap: Equatable, Sendable {
             case .gap:
                 continue
             case .freeze:
-                guard rangeStart <= segment.sourceStartTime && segment.sourceStartTime < rangeEnd,
+                guard includeFreezes,
+                      rangeStart <= segment.sourceStartTime && segment.sourceStartTime < rangeEnd,
                       TimelineTimeMath.isTimelineTime(segment.startTime),
                       TimelineTimeMath.isTimelineTime(segment.endTime),
                       segment.endTime > segment.startTime else {

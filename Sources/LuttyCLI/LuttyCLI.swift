@@ -258,14 +258,14 @@ struct LuttyCLI {
         if id == "media list" ||
             (id == "media versions" && MediaVersionsCommands.isReadOnly(command)) ||
             (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
-            id == "media moments list" || id == "picture retouch list" ||
+            id == "media moments analyze" || id == "media moments list" || id == "picture retouch list" ||
             id == "auto bias save-from" || id == "picture show" || id == "text list" || id == "style layers list" || id == "style custom list" || id == "mask status" || id == "mask export" || id == "history list" ||
             id == "audio profile" || id == "grade match show" || id == "export preflight" ||
             id == "media cull analyze" || id == "media cull list" || id == "media cull groups" ||
             (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick",
               "export split",
               "grade match apply", "grade match set", "grade match remove",
-              "media cull auto-pick", "media cull reject-flagged"].contains(id) && command["dry-run"] != nil) {
+              "media cull auto-pick", "media cull reject-flagged", "media moments keep-only"].contains(id) && command["dry-run"] != nil) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot).run().0
         }
@@ -295,6 +295,10 @@ struct LuttyCLI {
         if id == "media versions", !MediaVersionsCommands.isReadOnly(command) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             try await MediaVersionsCommands.warmCache(command, state: snapshot)
+        }
+        if id == "media moments keep-only", command["dry-run"] == nil {
+            let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
+            try await MomentCommands.warmCache(command, state: snapshot)
         }
         var shotMatchWarm: ShotMatchCacheWarmResult?
         if id == "grade match apply", command["dry-run"] == nil, command["no-cache"] == nil {

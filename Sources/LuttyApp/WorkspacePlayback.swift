@@ -250,6 +250,7 @@ extension Workspace {
         timelineLoad.reset()
         queuedSeek = nil
         activeSeek = nil
+        lastMomentSkipTarget = nil
         if let endObservation {
             NotificationCenter.default.removeObserver(endObservation)
             self.endObservation = nil
@@ -394,7 +395,13 @@ extension Workspace {
         invalidateNavigation()
         playing = true
         if tutorials.run?.source == selection { tutorials.perform(.play) }
-        if speed > 0 && playhead >= duration - 0.04 || speed < 0 && playhead <= 0.04 {
+        if speed > 0 && playhead >= duration - 0.04,
+           moments.playMomentsOnly,
+           let firstStart = mergedVisibleMomentFragments.first?.lowerBound {
+            lastMomentSkipTarget = firstStart
+            playhead = firstStart
+            queueSeek(to: TimelineEdits.roundedTime(firstStart), precise: true)
+        } else if speed > 0 && playhead >= duration - 0.04 || speed < 0 && playhead <= 0.04 {
             let target = speed > 0 ? 0 : duration
             let revision = navigationRevision
             Task { [weak self] in
@@ -406,6 +413,10 @@ extension Workspace {
                 self.playhead = time.seconds
                 self.queueSeek(to: time, precise: true)
             }
+        } else if moments.playMomentsOnly, speed > 0, let entryTarget = initialMomentPlaybackTarget(from: playhead) {
+            lastMomentSkipTarget = entryTarget
+            playhead = entryTarget
+            queueSeek(to: TimelineEdits.roundedTime(entryTarget), precise: true)
         } else {
             startTransport()
         }
@@ -414,6 +425,7 @@ extension Workspace {
     func stopTransport() {
         let wasBuffered = bufferedPlaybackActive
         playing = false
+        lastMomentSkipTarget = nil
         steppedPlayback?.cancel()
         steppedPlayback = nil
         transportWatch?.cancel()
@@ -558,14 +570,32 @@ extension Workspace {
 
     /// Timed seeks for fast forward on items that cannot play fast natively.
     private func startSeekLoop(rate: Double) {
-        let start = playhead
         steppedPlayback = Task { [weak self] in
             let clock = ContinuousClock()
-            let began = clock.now
+            var anchorTime = self?.playhead ?? 0
+            var anchorInstant = clock.now
             while let self, !Task.isCancelled, self.playing, !self.scrubbing {
-                let elapsed = began.duration(to: clock.now).components
+                let elapsed = anchorInstant.duration(to: clock.now).components
                 let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1.0e18
-                let next = start + rate * seconds
+                var next = anchorTime + rate * seconds
+                if rate > 0, self.moments.playMomentsOnly {
+                    let fragments = self.mergedVisibleMomentFragments
+                    if !fragments.isEmpty {
+                        let endTolerance = 0.03
+                        let inFragment = fragments.contains { next >= $0.lowerBound - 0.02 && next < $0.upperBound - endTolerance }
+                        if !inFragment {
+                            if let upcoming = fragments.first(where: { $0.lowerBound > next - 0.02 }) {
+                                next = upcoming.lowerBound
+                                anchorTime = next
+                                anchorInstant = clock.now
+                            } else if let last = fragments.last, next >= last.upperBound - endTolerance {
+                                self.scrub(to: min(self.duration, last.upperBound), precise: true)
+                                self.stopTransport()
+                                break
+                            }
+                        }
+                    }
+                }
                 self.scrub(to: next)
                 if next <= 0 && rate < 0 || next >= self.duration && rate > 0 {
                     self.stopTransport()
@@ -648,6 +678,7 @@ extension Workspace {
         profileScrub = LuttyProfiler.active?.begin("scrub.press", page: page.automationName)
         invalidateNavigation()
         scrubbing = true
+        lastMomentSkipTarget = nil
         shotPictureScrubbingChanged()
         steppedPlayback?.cancel()
         steppedPlayback = nil
@@ -797,6 +828,71 @@ extension Workspace {
     /// The transport is moving to `seconds` of the edited timeline.
     func multiPreviewTransportSeeked(to seconds: Double, precise: Bool) {
         multiPreview.transportSeeked(to: seconds, precise: precise)
+    }
+
+    // MARK: Play Moments Only (plan 54)
+
+    private var mergedVisibleMomentFragments: [Range<Double>] {
+        let raw = momentLaneEntries
+            .filter(\.isVisible)
+            .flatMap(\.fragments)
+            .filter { $0.lowerBound.isFinite && $0.upperBound.isFinite && $0.upperBound > $0.lowerBound }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [Range<Double>] = []
+        for fragment in raw {
+            if let last = merged.last, fragment.lowerBound <= last.upperBound + 0.05 {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, fragment.upperBound)
+            } else {
+                merged.append(fragment)
+            }
+        }
+        return merged
+    }
+
+    private func initialMomentPlaybackTarget(from position: Double) -> Double? {
+        let fragments = mergedVisibleMomentFragments
+        guard !fragments.isEmpty else { return nil }
+        if fragments.contains(where: { position >= $0.lowerBound - 0.05 && position < $0.upperBound - 0.05 }) {
+            return nil
+        }
+        if let upcoming = fragments.first(where: { $0.lowerBound > position + 0.02 }) {
+            return upcoming.lowerBound
+        }
+        return fragments[0].lowerBound
+    }
+
+    /// While Play Moments Only is enabled during forward playback, skips gaps between visible
+    /// moment fragments and pauses cleanly at the end of the final fragment.
+    func enforcePlayMomentsOnlyIfNeeded(at position: Double) {
+        guard playing, isVideo, speed > 0, moments.playMomentsOnly,
+              !scrubbing, !seeking, queuedSeek == nil else { return }
+        let fragments = mergedVisibleMomentFragments
+        guard !fragments.isEmpty else { return }
+        let leadTolerance = max(0.06, 1.5 / max(1, videoFrameRate))
+        let endTolerance = 0.03
+        if fragments.contains(where: { position >= $0.lowerBound - leadTolerance && position < $0.upperBound - endTolerance }) {
+            if let lastTarget = lastMomentSkipTarget, position >= lastTarget - 1e-4 {
+                lastMomentSkipTarget = nil
+            }
+            return
+        }
+        if let next = fragments.first(where: { $0.lowerBound > position + 0.02 }) {
+            let hopWindow = max(0.5, 4.0 / max(1, videoFrameRate))
+            if let lastTarget = lastMomentSkipTarget,
+               abs(lastTarget - next.lowerBound) < 1e-4,
+               next.lowerBound - position <= hopWindow {
+                return
+            }
+            lastMomentSkipTarget = next.lowerBound
+            playhead = next.lowerBound
+            queueSeek(to: TimelineEdits.roundedTime(next.lowerBound), precise: true)
+            return
+        }
+        if let last = fragments.last, position >= last.upperBound - endTolerance {
+            lastMomentSkipTarget = nil
+            playhead = min(duration, last.upperBound)
+            stopTransport()
+        }
     }
 
     /// The Multi preview plays other cells' audio instead of the current file's.

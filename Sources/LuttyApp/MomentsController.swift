@@ -1,0 +1,505 @@
+import Combine
+import Foundation
+import LuttyCore
+
+/// Observable state, warm-cache hydration, and bounded background analysis for Automatic Moments (Plan 54).
+///
+/// Suggested moments live here and in `AnalysisCache`; they are never written to undo history until the user
+/// keeps, adjusts, or dismisses one. Analysis pauses while a clip plays or an export renders, and shows one
+/// cancellable `.analysis` entry in `BackgroundJobs` after 500 ms.
+@MainActor
+final class MomentsController: ObservableObject {
+    private weak var workspace: Workspace?
+
+    @Published private(set) var suggestedByFile: [URL: [Moment]] = [:]
+    @Published private(set) var interestByFile: [URL: ClipInterest] = [:]
+    @Published private(set) var analyzed: Set<URL> = []
+    @Published private(set) var running = false
+    @Published private(set) var paused = false
+    @Published private(set) var completedCount = 0
+    @Published private(set) var totalCount = 0
+    @Published var playMomentsOnly = false
+    @Published private(set) var revision = 0
+
+    private var subscriptions: Set<AnyCancellable> = []
+    private var analysisTask: Task<Void, Never>?
+    private var cacheTask: Task<Void, Never>?
+    private var jobDelayTask: Task<Void, Never>?
+    private var activeJobID: UUID?
+    private var runToken = UUID()
+    private var cacheToken = UUID()
+    private var inFlightCacheURLs: Set<URL> = []
+    private var queuedCacheURLs: [URL] = []
+    private var queuedCacheForceReload: Set<URL> = []
+    private var activeAnalysisTargets: Set<URL> = []
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        workspace.$media
+            .sink { [weak self] urls in
+                MainActor.assumeIsolated { self?.mediaChanged(urls) }
+            }
+            .store(in: &subscriptions)
+        workspace.$selection
+            .removeDuplicates()
+            .sink { [weak self] url in
+                MainActor.assumeIsolated {
+                    if let url { self?.loadWarmCache(for: [url]) }
+                }
+            }
+            .store(in: &subscriptions)
+    }
+
+    deinit {
+        analysisTask?.cancel()
+        cacheTask?.cancel()
+        jobDelayTask?.cancel()
+    }
+
+    // MARK: - Queries
+
+    func suggested(for url: URL) -> [Moment] {
+        suggestedByFile[url] ?? []
+    }
+
+    func resolvedMoments(for url: URL, committed: ClipMoments) -> [Moment] {
+        ClipMoments.resolve(committed: committed, suggested: suggested(for: url))
+    }
+
+    func interest(for url: URL, committed: ClipMoments) -> ClipInterest? {
+        let resolved = resolvedMoments(for: url, committed: committed)
+        if let stored = interestByFile[url] {
+            return ClipInterest.summarize(moments: resolved, heatBins: stored.heatBins)
+        }
+        guard !resolved.isEmpty else { return nil }
+        return ClipInterest.summarize(moments: resolved)
+    }
+
+    func activeSuggestions(for url: URL) -> [Moment] {
+        let committed = workspace?.clipMoments(for: url) ?? ClipMoments()
+        return resolvedMoments(for: url, committed: committed).filter { $0.state == .suggested }
+    }
+
+    func hasSuggestions(for url: URL) -> Bool {
+        !activeSuggestions(for: url).isEmpty
+    }
+
+    func cameraLogTagsChanged(for urls: [URL]) {
+        loadWarmCache(for: urls, forceReload: true)
+    }
+
+    func notifyCommittedChanged(for url: URL) {
+        guard let workspace else { return }
+        if let stored = interestByFile[url] {
+            let resolved = resolvedMoments(for: url, committed: workspace.clipMoments(for: url))
+            interestByFile[url] = ClipInterest.summarize(moments: resolved, heatBins: stored.heatBins)
+        }
+        revision &+= 1
+        notifyWorkspaceIfNeeded(affectsCurrentSelection: workspace.selection == url)
+    }
+
+    func clearSuggestions(for url: URL) {
+        let hadSuggested = suggestedByFile.removeValue(forKey: url) != nil
+        guard let workspace else { return }
+        let committed = workspace.clipMoments(for: url)
+        if let stored = interestByFile[url] {
+            let activeCommitted = committed.moments.filter { $0.state != .dismissed }
+            if activeCommitted.isEmpty {
+                interestByFile[url] = ClipInterest(interest: 0, momentCount: 0, interestingSeconds: 0,
+                                                   reasons: [], heatBins: stored.heatBins)
+            } else {
+                interestByFile[url] = ClipInterest.summarize(moments: activeCommitted, heatBins: stored.heatBins)
+            }
+        }
+        if hadSuggested {
+            revision &+= 1
+            notifyWorkspaceIfNeeded(affectsCurrentSelection: workspace.selection == url)
+        }
+    }
+
+    // MARK: - Warm Cache Hydration
+
+    private func currentWorkspaceURLs(mediaOverride: [URL]? = nil) -> Set<URL> {
+        let mediaURLs = mediaOverride ?? workspace?.media ?? []
+        let exampleURLs = workspace?.examples ?? []
+        return Set(mediaURLs).union(exampleURLs)
+    }
+
+    private func mediaChanged(_ urls: [URL]) {
+        let retained = currentWorkspaceURLs(mediaOverride: urls)
+        suggestedByFile = suggestedByFile.filter { retained.contains($0.key) }
+        interestByFile = interestByFile.filter { retained.contains($0.key) }
+        analyzed = analyzed.intersection(retained)
+        queuedCacheURLs = queuedCacheURLs.filter { retained.contains($0) }
+        queuedCacheForceReload = queuedCacheForceReload.intersection(retained)
+        if cacheTask != nil, !inFlightCacheURLs.isSubset(of: retained) {
+            cacheToken = UUID()
+            cacheTask?.cancel()
+            cacheTask = nil
+            inFlightCacheURLs.removeAll()
+        }
+        if running, !activeAnalysisTargets.isSubset(of: retained) {
+            cancelAnalysis()
+        }
+        loadWarmCache(for: urls)
+    }
+
+    /// Reads cached moment signals off the main actor without decoding any media,
+    /// populating heat strips, Interest/Moments sort, and timeline suggestions immediately.
+    func loadWarmCache(for urls: [URL], forceReload: Bool = false) {
+        guard workspace != nil else { return }
+        let retained = currentWorkspaceURLs()
+        var seen = Set<URL>()
+        let candidates = urls.filter { url in
+            retained.contains(url) && GradeEngine.isVideo(url) && seen.insert(url).inserted
+        }
+        let targets = candidates.filter { url in
+            if forceReload { return true }
+            return !analyzed.contains(url) && !inFlightCacheURLs.contains(url)
+        }
+        guard !targets.isEmpty else { return }
+
+        if cacheTask != nil {
+            for url in targets {
+                if !queuedCacheURLs.contains(url) {
+                    queuedCacheURLs.append(url)
+                }
+                if forceReload {
+                    queuedCacheForceReload.insert(url)
+                }
+            }
+            return
+        }
+
+        startWarmCacheTask(for: targets, forceReloadSet: forceReload ? Set(targets) : [])
+    }
+
+    private func startWarmCacheTask(for targets: [URL], forceReloadSet: Set<URL>) {
+        guard let workspace, !targets.isEmpty else { return }
+
+        struct LookupSpec: Sendable {
+            let url: URL
+            let committed: ClipMoments
+            let timeline: TimelineEdits
+            let inputProfile: InputProfile?
+            let forceReload: Bool
+        }
+
+        let specs: [LookupSpec] = targets.map { url in
+            let grade = workspace.resolvedGrade(for: url)
+            return LookupSpec(
+                url: url,
+                committed: workspace.clipMoments(for: url),
+                timeline: grade.timeline,
+                inputProfile: grade.input,
+                forceReload: forceReloadSet.contains(url)
+            )
+        }
+
+        let token = UUID()
+        cacheToken = token
+        inFlightCacheURLs = Set(targets)
+        cacheTask = Task { [weak self] in
+            let worker = Task.detached(priority: .utility) { () -> (hits: [(URL, MomentAnalyzer.Result)], forcedMisses: [URL]) in
+                var hits: [(URL, MomentAnalyzer.Result)] = []
+                var forcedMisses: [URL] = []
+                for spec in specs {
+                    if Task.isCancelled { break }
+                    if let cached = MomentAnalyzer.cachedResult(
+                        for: spec.url,
+                        committed: spec.committed,
+                        timeline: spec.timeline,
+                        inputProfile: spec.inputProfile,
+                        cache: .shared
+                    ) {
+                        hits.append((spec.url, cached))
+                    } else if spec.forceReload {
+                        forcedMisses.append(spec.url)
+                    }
+                }
+                return (hits, forcedMisses)
+            }
+            let outcome = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let self, self.cacheToken == token else { return }
+            self.cacheTask = nil
+            self.inFlightCacheURLs.removeAll()
+
+            if let workspace = self.workspace {
+                let retained = self.currentWorkspaceURLs()
+                var changed = false
+                var affectsSelection = false
+                for (url, result) in outcome.hits where retained.contains(url) {
+                    self.suggestedByFile[url] = result.suggested
+                    let currentCommitted = workspace.clipMoments(for: url)
+                    let resolved = self.resolvedMoments(for: url, committed: currentCommitted)
+                    self.interestByFile[url] = ClipInterest.summarize(moments: resolved, heatBins: result.interest.heatBins)
+                    self.analyzed.insert(url)
+                    changed = true
+                    if workspace.selection == url { affectsSelection = true }
+                }
+                for url in outcome.forcedMisses where retained.contains(url) {
+                    let removedSuggested = self.suggestedByFile.removeValue(forKey: url) != nil
+                    let removedInterest = self.interestByFile.removeValue(forKey: url) != nil
+                    let removedAnalyzed = self.analyzed.remove(url) != nil
+                    if removedSuggested || removedInterest || removedAnalyzed {
+                        changed = true
+                        if workspace.selection == url { affectsSelection = true }
+                    }
+                }
+                if changed {
+                    self.revision &+= 1
+                    self.notifyWorkspaceIfNeeded(affectsCurrentSelection: affectsSelection)
+                }
+            }
+
+            if !self.queuedCacheURLs.isEmpty {
+                let retained = self.currentWorkspaceURLs()
+                let nextForce = self.queuedCacheForceReload.intersection(retained)
+                let nextURLs = self.queuedCacheURLs.filter { url in
+                    retained.contains(url) && GradeEngine.isVideo(url)
+                        && (nextForce.contains(url) || !self.analyzed.contains(url))
+                }
+                self.queuedCacheURLs.removeAll()
+                self.queuedCacheForceReload.removeAll()
+                if !nextURLs.isEmpty {
+                    self.startWarmCacheTask(for: nextURLs, forceReloadSet: nextForce)
+                }
+            }
+        }
+    }
+
+    // MARK: - Background Analysis
+
+    func cancelAnalysis() {
+        runToken = UUID()
+        activeAnalysisTargets.removeAll()
+        analysisTask?.cancel()
+        analysisTask = nil
+        jobDelayTask?.cancel()
+        jobDelayTask = nil
+        if let jobID = activeJobID {
+            workspace?.jobs.finish(jobID, state: .cancelled)
+            activeJobID = nil
+        }
+        running = false
+        paused = false
+    }
+
+    func findMoments(for urls: [URL], force: Bool = false) {
+        guard let workspace else { return }
+        var seen = Set<URL>()
+        let videos = urls.filter { GradeEngine.isVideo($0) && seen.insert($0).inserted }
+        guard !videos.isEmpty else {
+            workspace.status = "Select a video clip to find moments."
+            return
+        }
+
+        cancelAnalysis()
+        let token = UUID()
+        runToken = token
+        activeAnalysisTargets = Set(videos)
+        running = true
+        paused = false
+        completedCount = 0
+        totalCount = videos.count
+
+        struct TargetSpec: Sendable {
+            let url: URL
+            let committed: ClipMoments
+            let timeline: TimelineEdits
+            let inputProfile: InputProfile?
+        }
+
+        let specs: [TargetSpec] = videos.map { url in
+            let grade = workspace.resolvedGrade(for: url)
+            let inputProfile: InputProfile? = workspace.inputFollowsCameraTag(url) ? nil : grade.input
+            return TargetSpec(
+                url: url,
+                committed: workspace.clipMoments(for: url),
+                timeline: grade.timeline,
+                inputProfile: inputProfile
+            )
+        }
+
+        let jobTitle = specs.count == 1
+            ? "Find Moments · \(specs[0].url.lastPathComponent)"
+            : "Find Moments (\(specs.count) clips)"
+
+        // Show one cancellable `.analysis` job in Jobs only if the run exceeds 500 ms.
+        jobDelayTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+            } catch {
+                return
+            }
+            guard let self, self.runToken == token, self.running, let workspace = self.workspace else { return }
+            let jobID = workspace.jobs.start(jobTitle, kind: .analysis,
+                                             detail: self.jobDetailText()) { [weak self] in
+                Task { @MainActor in self?.cancelAnalysis() }
+            }
+            workspace.jobs.update(jobID, detail: self.jobDetailText(),
+                                  completed: self.completedCount, total: self.totalCount)
+            self.activeJobID = jobID
+        }
+
+        analysisTask = Task { [weak self] in
+            guard let self else { return }
+            var failedCount = 0
+            var totalFound = 0
+
+            for (index, spec) in specs.enumerated() {
+                guard !Task.isCancelled, self.runToken == token else { break }
+
+                // Pause cleanly while a clip plays or an export renders.
+                while let workspace = self.workspace, workspace.playing || workspace.exporting {
+                    guard !Task.isCancelled, self.runToken == token else { break }
+                    if !self.paused {
+                        self.paused = true
+                        self.updateActiveJob()
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                guard !Task.isCancelled, self.runToken == token else { break }
+                if self.paused {
+                    self.paused = false
+                    self.updateActiveJob()
+                }
+
+                let checkpointHandler: @Sendable () async throws -> Void = { [weak self] in
+                    while true {
+                        try Task.checkCancellation()
+                        let shouldPause = await MainActor.run { [weak self] () -> Bool in
+                            guard let self, self.runToken == token, let ws = self.workspace else { return false }
+                            let busy = ws.playing || ws.exporting
+                            if self.paused != busy {
+                                self.paused = busy
+                                self.updateActiveJob()
+                            }
+                            return busy
+                        }
+                        if !shouldPause { break }
+                        try await Task.sleep(for: .milliseconds(250))
+                    }
+                }
+
+                let clipIndex = index
+                let clipCount = specs.count
+                let progressHandler: @Sendable (AnalysisProgress) -> Void = { [weak self] progress in
+                    guard let frac = progress.fraction else { return }
+                    let overall = (Double(clipIndex) + min(1, max(0, frac))) / Double(max(1, clipCount))
+                    Task { @MainActor [weak self] in
+                        guard let self, self.runToken == token, let jobID = self.activeJobID else { return }
+                        self.workspace?.jobs.updateFraction(jobID, fraction: overall, detail: progress.stage)
+                    }
+                }
+
+                let context = AnalysisJobContext(onProgress: progressHandler, onCheckpoint: checkpointHandler)
+                let worker = Task.detached(priority: .utility) {
+                    try await MomentAnalyzer.analyze(
+                        url: spec.url,
+                        committed: spec.committed,
+                        timeline: spec.timeline,
+                        inputProfile: spec.inputProfile,
+                        force: force,
+                        cache: .shared,
+                        context: context
+                    )
+                }
+
+                do {
+                    let result = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                    guard !Task.isCancelled, self.runToken == token, let workspace = self.workspace else { break }
+                    guard self.currentWorkspaceURLs().contains(spec.url) else {
+                        self.completedCount = index + 1
+                        self.updateActiveJob()
+                        continue
+                    }
+                    self.suggestedByFile[spec.url] = result.suggested
+                    let currentCommitted = workspace.clipMoments(for: spec.url)
+                    let resolved = self.resolvedMoments(for: spec.url, committed: currentCommitted)
+                    self.interestByFile[spec.url] = ClipInterest.summarize(moments: resolved, heatBins: result.interest.heatBins)
+                    self.analyzed.insert(spec.url)
+                    totalFound += resolved.filter { $0.state == .suggested }.count
+                    self.completedCount = index + 1
+                    self.revision &+= 1
+                    self.updateActiveJob()
+                    self.notifyWorkspaceIfNeeded(affectsCurrentSelection: workspace.selection == spec.url)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    failedCount += 1
+                    self.completedCount = index + 1
+                    self.updateActiveJob()
+                }
+            }
+
+            guard self.runToken == token else { return }
+            self.jobDelayTask?.cancel()
+            self.jobDelayTask = nil
+            self.activeAnalysisTargets.removeAll()
+            self.running = false
+            self.paused = false
+            self.analysisTask = nil
+
+            let summary: String
+            if Task.isCancelled {
+                summary = "Cancelled"
+                if let jobID = self.activeJobID {
+                    self.workspace?.jobs.finish(jobID, state: .cancelled)
+                    self.activeJobID = nil
+                }
+            } else if failedCount == specs.count {
+                summary = "Could not analyze moments for \(specs.count == 1 ? specs[0].url.lastPathComponent : "these clips")."
+                if let jobID = self.activeJobID {
+                    self.workspace?.jobs.finish(jobID, state: .failed, detail: summary)
+                    self.activeJobID = nil
+                }
+                self.workspace?.status = summary
+            } else {
+                if specs.count == 1 {
+                    let count = self.activeSuggestions(for: specs[0].url).count
+                    summary = count == 0
+                        ? "No automatic moments found in \(specs[0].url.lastPathComponent)."
+                        : (count == 1 ? "Found 1 moment." : "Found \(count) moments.")
+                } else {
+                    summary = "Analyzed \(specs.count - failedCount) of \(specs.count) clips (\(totalFound) suggested moments)."
+                }
+                if let jobID = self.activeJobID {
+                    self.workspace?.jobs.finish(jobID, state: .completed, detail: summary)
+                    self.activeJobID = nil
+                }
+                self.workspace?.status = summary
+            }
+        }
+    }
+
+    private func jobDetailText() -> String {
+        if paused { return "Paused while playing or exporting" }
+        return "\(completedCount) of \(totalCount)"
+    }
+
+    private func updateActiveJob() {
+        guard let jobID = activeJobID else { return }
+        workspace?.jobs.update(jobID, detail: jobDetailText(), completed: completedCount, total: totalCount)
+    }
+
+    private func notifyWorkspaceIfNeeded(affectsCurrentSelection: Bool) {
+        guard let workspace else { return }
+        let sortNeedsRefresh = workspace.mediaSort == .interest || workspace.mediaSort == .moments
+        let filterNeedsRefresh = workspace.mediaFilter.moments != .any
+        if sortNeedsRefresh || filterNeedsRefresh {
+            workspace.invalidateMediaLists()
+        }
+        if affectsCurrentSelection || sortNeedsRefresh || filterNeedsRefresh {
+            workspace.objectWillChange.send()
+        }
+    }
+}
