@@ -377,6 +377,7 @@ public actor CullAnalyzer {
     private static let rawFileExtensions: Set<String> = [
         "arw", "dng", "cr2", "cr3", "nef", "raf", "orf", "rw2", "pef", "srw", "sr2", "srf", "rwl", "3fr", "iiq",
     ]
+    private static let nativeCropContext = CIContext(options: [.workingColorSpace: GradeEngine.sRGB, .cacheIntermediates: false])
 
     private static func decodeNativeROICrop(from url: URL, roiNormalized: CGRect?) -> CGImage? {
         let ext = url.pathExtension.lowercased()
@@ -392,8 +393,7 @@ public actor CullAnalyzer {
                 roiNormalized: roiNormalized,
                 maxSide: CGFloat(maxNativeROISide)
             )
-            let context = CIContext(options: [.workingColorSpace: GradeEngine.sRGB, .cacheIntermediates: false])
-            return context.createCGImage(output.cropped(to: cropRect), from: cropRect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+            return nativeCropContext.createCGImage(output.cropped(to: cropRect), from: cropRect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
         }
 
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -427,8 +427,7 @@ public actor CullAnalyzer {
             roiNormalized: roiNormalized,
             maxSide: CGFloat(maxNativeROISide)
         )
-        let context = CIContext(options: [.workingColorSpace: GradeEngine.sRGB, .cacheIntermediates: false])
-        return context.createCGImage(oriented.cropped(to: cropRect), from: cropRect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        return nativeCropContext.createCGImage(oriented.cropped(to: cropRect), from: cropRect, format: .RGBA8, colorSpace: GradeEngine.sRGB)
     }
 
     private static func nativeCropRectBottomLeft(
@@ -705,20 +704,8 @@ public actor CullAnalyzer {
         }
 
         let isLog = inputProfile.isLog
-        let isHDRToneMapped: Bool
-        if inputProfile.hdrTransferOverride != nil {
-            isHDRToneMapped = true
-        } else if inputProfile == .display {
-            let asset = try? await MediaFormats.prepareVideoAsset(url)
-            if let track = try? await asset?.loadTracks(withMediaType: .video).first,
-               let transfer = try? await VideoTransfer.of(track) {
-                isHDRToneMapped = transfer.isHDR
-            } else {
-                isHDRToneMapped = false
-            }
-        } else {
-            isHDRToneMapped = false
-        }
+        let isHDRToneMapped = inputProfile.hdrTransferOverride != nil
+            || (inputProfile == .display && timeline.hasHDRTransfer)
 
         var logGrade = Grade()
         if isLog {

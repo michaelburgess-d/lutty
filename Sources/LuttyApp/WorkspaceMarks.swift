@@ -18,7 +18,6 @@ extension Workspace {
             pendingRelinks: pending
         )
         workflow.replaceMarks(result.table.persistedMarks)
-        libraryMarksLoaded = true
         if result.libraryChanged {
             snapshot.marks = result.table.persistedMarks
             snapshot.pendingMarkRelinks = nil

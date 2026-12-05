@@ -137,6 +137,15 @@ package struct AnalysisCache: Sendable {
         let hasDamaged = !readResult.damagedDigests.isEmpty
         let shouldTouch = touchLRU && !readResult.hitDigests.isEmpty
         if hasDamaged || shouldTouch {
+            let shortTouchTimeout = !hasDamaged && shouldTouch
+            if shortTouchTimeout {
+                sqlite3_busy_timeout(database.connection, min(busyTimeoutMilliseconds, 10))
+            }
+            defer {
+                if shortTouchTimeout {
+                    sqlite3_busy_timeout(database.connection, busyTimeoutMilliseconds)
+                }
+            }
             do {
                 try database.transaction {
                     if hasDamaged {
@@ -162,8 +171,9 @@ package struct AnalysisCache: Sendable {
                         }
                     }
                 }
-            } catch CacheError.sqlite(let code) where !hasDamaged && ((code & 0xFF) == SQLITE_BUSY || (code & 0xFF) == SQLITE_LOCKED) {
-                // Pure best-effort LRU bookkeeping must never fail concurrent readers on writer contention.
+            } catch CacheError.sqlite(let code) where (code & 0xFF) == SQLITE_BUSY || (code & 0xFF) == SQLITE_LOCKED {
+                // Verified hits from the read transaction stay valid; best-effort LRU bookkeeping and
+                // damaged-row cleanup must never fail concurrent readers on writer contention.
             }
         }
 

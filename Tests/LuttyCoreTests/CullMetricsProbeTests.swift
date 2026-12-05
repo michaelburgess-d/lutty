@@ -665,13 +665,13 @@ struct CullMetricsProbeTests {
             #expect(exp.isOverexposed)
         }
 
-        let portraitCases: [(String, Float, Float, Float, Float, Float)] = [
-            ("Backlit portrait (good face)", 0.35, 0.02, 0.78, 0.56, 0.002),
-            ("Backlit clipped-face control", 0.35, 0.01, 0.80, 0.86, 0.12),
-            ("Low-key portrait (good face)", 0.00, 0.65, 0.15, 0.48, 0.00),
-            ("Low-key crushed-face control", 0.00, 0.70, 0.12, 0.14, 0.00),
+        let portraitCases: [(label: String, clipped: Float, crushed: Float, mean: Float, faceLuma: Float, faceClip: Float, expectedOver: Bool, expectedUnder: Bool)] = [
+            ("Backlit portrait (good face)", 0.35, 0.02, 0.78, 0.56, 0.002, false, false),
+            ("Backlit clipped-face control", 0.35, 0.01, 0.80, 0.86, 0.12, true, false),
+            ("Low-key portrait (good face)", 0.00, 0.65, 0.15, 0.48, 0.00, false, false),
+            ("Low-key crushed-face control", 0.00, 0.70, 0.12, 0.14, 0.00, false, true),
         ]
-        for (label, clipped, crushed, mean, faceLuma, faceClip) in portraitCases {
+        for (label, clipped, crushed, mean, faceLuma, faceClip, expectedOver, expectedUnder) in portraitCases {
             let exp = CullScoring.evaluateExposure(
                 clippedHighlights: clipped,
                 crushedShadows: crushed,
@@ -693,6 +693,11 @@ struct CullMetricsProbeTests {
                 String(exp.isUnderexposed),
                 exp.exposureNorm
             ))
+            #expect(exp.isOverexposed == expectedOver)
+            #expect(exp.isUnderexposed == expectedUnder)
+            if !expectedOver && !expectedUnder {
+                #expect(exp.exposureNorm >= 0.70)
+            }
         }
 
         print(lines.joined(separator: "\n"))
@@ -1022,7 +1027,8 @@ struct CullMetricsProbeTests {
         let pitch35 = CullFace(boundingBox: primaryBox, captureQuality: 0.85, eyesClosed: true, yawDegrees: 0, pitchDegrees: 35)
         let bystanderClosed = CullFace(boundingBox: bystanderBox, captureQuality: 0.50, eyesClosed: true, yawDegrees: 0, pitchDegrees: 0)
 
-        func recordFaceCase(_ label: String, faces: [CullFace]) {
+        @discardableResult
+        func recordFaceCase(_ label: String, faces: [CullFace]) -> (eyesClosed: Bool, faceNorm: Float?, composite: Float) {
             let fNorm = CullScoring.faceNorm(for: faces)
             let comp = CullScoring.compositeScore(
                 aestheticsScore: 0.4,
@@ -1044,14 +1050,23 @@ struct CullMetricsProbeTests {
             )
             let faceStr = fNorm.map { String(format: "%8.4f", $0) } ?? "       —"
             lines.append("\(Self.pad(label, 38)) | \(Self.pad(String(analysis.eyesClosed), 10)) | \(faceStr) | \(String(format: "%9.4f", comp))")
+            return (analysis.eyesClosed, fNorm, comp)
         }
 
-        recordFaceCase("yaw == nil (eyesClosed flag set)", faces: [nilYaw])
-        recordFaceCase("pitch == nil (eyesClosed flag set)", faces: [nilPitch])
-        recordFaceCase("|yaw| = 45 deg (eyesClosed flag set)", faces: [yaw45])
-        recordFaceCase("|pitch| = 35 deg (eyesClosed flag set)", faces: [pitch35])
-        recordFaceCase("Primary open + bystander blink", faces: [primaryOpen, bystanderClosed])
-        recordFaceCase("Primary frontal blink", faces: [primaryClosed])
+        let nilYawRes = recordFaceCase("yaw == nil (eyesClosed flag set)", faces: [nilYaw])
+        let nilPitchRes = recordFaceCase("pitch == nil (eyesClosed flag set)", faces: [nilPitch])
+        let yaw45Res = recordFaceCase("|yaw| = 45 deg (eyesClosed flag set)", faces: [yaw45])
+        let pitch35Res = recordFaceCase("|pitch| = 35 deg (eyesClosed flag set)", faces: [pitch35])
+        let bystanderRes = recordFaceCase("Primary open + bystander blink", faces: [primaryOpen, bystanderClosed])
+        let primaryBlinkRes = recordFaceCase("Primary frontal blink", faces: [primaryClosed])
+
+        #expect(!nilYawRes.eyesClosed && abs((nilYawRes.faceNorm ?? 0) - 0.85) < 1e-4)
+        #expect(!nilPitchRes.eyesClosed && abs((nilPitchRes.faceNorm ?? 0) - 0.85) < 1e-4)
+        #expect(!yaw45Res.eyesClosed && abs((yaw45Res.faceNorm ?? 0) - 0.85) < 1e-4)
+        #expect(!pitch35Res.eyesClosed && abs((pitch35Res.faceNorm ?? 0) - 0.85) < 1e-4)
+        #expect(!bystanderRes.eyesClosed && (bystanderRes.faceNorm ?? 0) > (primaryBlinkRes.faceNorm ?? 1))
+        #expect(primaryBlinkRes.eyesClosed && abs((primaryBlinkRes.faceNorm ?? 0) - 0.40) < 1e-4)
+        #expect(primaryBlinkRes.composite < nilYawRes.composite && primaryBlinkRes.composite < bystanderRes.composite)
 
         let blurryHighAes = CullScoring.compositeScore(
             aestheticsScore: 0.8,

@@ -335,10 +335,24 @@ struct AnalysisCacheTests {
         #expect(missSnapshot.hits.isEmpty)
         #expect(missElapsed < .milliseconds(500))
 
-        // 3. Default touchLRU: true on cache hits degrades best-effort LRU touch on SQLITE_BUSY without failing.
-        let fastCache = AnalysisCache(directory: fixture.directory, busyTimeoutMilliseconds: 50)
-        let busyHitSnapshot = try fastCache.get([hitKey])
+        // 3. Default touchLRU: true on cache hits caps best-effort LRU touch timeout (~10 ms) instead of
+        //    stalling for the full 1,000 ms busy timeout, and degrades cleanly on SQLITE_BUSY.
+        let touchStart = clock.now
+        let busyHitSnapshot = try cache.get([hitKey])
+        let touchElapsed = touchStart.duration(to: clock.now)
         #expect(busyHitSnapshot.hits == [hitKey: payload])
+        #expect(touchElapsed < .milliseconds(500))
+
+        // 4. Verified hits still return if damaged-row cleanup hits SQLITE_BUSY under write contention.
+        sqlite3_exec(writer, "ROLLBACK", nil, nil, nil)
+        let damagedKey = try makeKey(source, parameters: ["sample": 3])
+        try cache.put(Data([7, 8]), for: damagedKey)
+        try runSQL("UPDATE entries SET payload = x'FFFF' WHERE digest = '\(damagedKey.digest)'", at: fixture.database)
+        try #require(sqlite3_exec(writer, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+
+        let fastCache = AnalysisCache(directory: fixture.directory, busyTimeoutMilliseconds: 30)
+        let damagedAndHit = try fastCache.get([damagedKey, hitKey])
+        #expect(damagedAndHit.hits == [hitKey: payload])
     }
 
     private func makeKey(_ source: SourceFingerprint, feature: String = "masks.foreground",

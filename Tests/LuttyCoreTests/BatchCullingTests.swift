@@ -1450,6 +1450,95 @@ struct BatchCullingTests {
         #expect(reversedGroups == groups)
     }
 
+    @Test func multiProbeLSHHandlesNonZeroMeanAndOverflowedBucketsOver5000() {
+        let total = 5_050
+        let dim = 64
+        let overflowCount = 100 // > maxBucketNeighbors (64)
+        var state: UInt64 = 0xCAFE_BABE_1357_2468
+        func nextUnitVector() -> [Float] {
+            var v = [Float](repeating: 0, count: dim)
+            var sumSq: Float = 0
+            for k in 0..<dim {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                z = z ^ (z >> 31)
+                let f = Float(Int64(bitPattern: z) >> 40) / Float(1 << 23)
+                v[k] = f
+                sumSq += f * f
+            }
+            let inv = 1.0 / sqrt(max(1e-12, sumSq))
+            for k in 0..<dim { v[k] *= inv }
+            return v
+        }
+
+        // Large non-zero mean shift across every embedding: without mean-centering before hyperplane
+        // projection, all vectors would collapse into a single hyperplane orthant.
+        let meanShift = [Float](repeating: 4.5, count: dim)
+        let overflowAxis = nextUnitVector()
+        let overflowBurstA = 5
+        let overflowBurstB = 95 // Both inside the 100-item overflowed bucket, > 64 slots apart
+        let overflowBurstSeed = nextUnitVector()
+
+        // Background 3-frame burst placed far apart in the non-zero-mean population.
+        let bgAnchor = nextUnitVector()
+        let bgIndices = [250, 2_100, 4_200]
+
+        var urls: [URL] = []
+        urls.reserveCapacity(total)
+        var analyses: [URL: CullAnalysis] = [:]
+        analyses.reserveCapacity(total)
+
+        for idx in 0..<total {
+            let url = URL(fileURLWithPath: String(format: "/lsh-overflow/item_%05d.jpg", idx))
+            urls.append(url)
+            var vec = [Float](repeating: 0, count: dim)
+            if idx < overflowCount {
+                // Strongly biased along `overflowAxis` so all 100 items collide into the same overflowed
+                // LSH bucket (> 64), while their orthogonal noise keeps unrelated pairs > threshold apart.
+                let orth = (idx == overflowBurstA || idx == overflowBurstB) ? overflowBurstSeed : nextUnitVector()
+                let jitter = (idx == overflowBurstB) ? nextUnitVector() : [Float](repeating: 0, count: dim)
+                for k in 0..<dim {
+                    vec[k] = meanShift[k] + 6.0 * overflowAxis[k] + 0.70 * orth[k] + 0.06 * jitter[k]
+                }
+            } else if bgIndices.contains(idx) {
+                let jitter = nextUnitVector()
+                for k in 0..<dim {
+                    vec[k] = meanShift[k] + bgAnchor[k] + 0.07 * jitter[k]
+                }
+            } else {
+                let unit = nextUnitVector()
+                for k in 0..<dim {
+                    vec[k] = meanShift[k] + unit[k]
+                }
+            }
+            analyses[url] = CullAnalysis(
+                sharpnessScore: 0.8,
+                isBlurry: false,
+                clippedHighlights: 0,
+                crushedShadows: 0,
+                meanLuminance: 0.5,
+                isOverexposed: false,
+                isUnderexposed: false,
+                compositeScore: Float(idx % 10) / 10.0,
+                featurePrintData: CullGrouper.encodeFeaturePrint(floats: vec),
+                captureDate: nil
+            )
+        }
+
+        let groups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: .normal)
+        let overflowPairExpected: Set<URL> = [urls[overflowBurstA], urls[overflowBurstB]]
+        #expect(groups.contains { Set($0.members) == overflowPairExpected })
+
+        let bgExpected = Set(bgIndices.map { urls[$0] })
+        #expect(groups.contains { Set($0.members) == bgExpected })
+
+        // Reversed input order must stay deterministic.
+        let reversedGroups = CullGrouper.group(urls: Array(urls.reversed()), analyses: analyses, sensitivity: .normal)
+        #expect(reversedGroups == groups)
+    }
+
     // MARK: - Canonical Video Decode & InputProfile Cache Key (Stage 3 / Imaging #7)
 
     private enum SyntheticVideoTag {

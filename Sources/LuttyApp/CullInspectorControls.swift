@@ -98,7 +98,8 @@ struct CullInspectorControls: View {
             if !CullScoring.isAestheticsAvailable {
                 Label("Technical quality only", systemImage: "info.circle")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .optionTooltip("Technical Quality", detail: "Aesthetics and utility detection require macOS 15 or later")
+                    .optionTooltip("Technical Quality",
+                                   detail: "Neural aesthetics require macOS 15 or later; using technical quality and heuristic utility detection.")
             }
         }
         .padding(8)
@@ -165,16 +166,13 @@ struct CullInspectorControls: View {
     }
 
     private var rejectMenu: some View {
-        let utility = CullScoring.isAestheticsAvailable
-        let primary: Set<CullIssue> = utility ? [.blurry, .utility] : [.blurry]
-        let title = utility ? "Reject Blurry & Utility" : "Reject Blurry"
+        let primary = CullActions.defaultRejectIssues
+        let title = "Reject Blurry & Utility"
         let flagged = cull.flaggedCount > 0
         return Menu {
-            Button(utility ? "Blurry & Utility" : "Blurry") { workspace.cullRejectFlagged(primary, label: title) }
-            if utility {
-                Button("Blurry Only") { workspace.cullRejectFlagged([.blurry], label: "Reject Blurry") }
-                Button("Utility Only") { workspace.cullRejectFlagged([.utility], label: "Reject Utility") }
-            }
+            Button("Blurry & Utility") { workspace.cullRejectFlagged(primary, label: title) }
+            Button("Blurry Only") { workspace.cullRejectFlagged([.blurry], label: "Reject Blurry") }
+            Button("Utility Only") { workspace.cullRejectFlagged([.utility], label: "Reject Utility") }
             Button("Eyes Closed") { workspace.cullRejectFlagged([.eyesClosed], label: "Reject Eyes Closed") }
             Button("Exposure Problems") {
                 workspace.cullRejectFlagged([.overexposed, .underexposed], label: "Reject Exposure Problems")

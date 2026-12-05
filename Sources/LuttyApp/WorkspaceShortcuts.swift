@@ -332,7 +332,8 @@ extension Workspace {
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             "Needs selected media on the Media tab"
         case .markPick, .markReject, .clearMark:
-            page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab"
+            !libraryMarksLoaded ? "Loading library…"
+                : (page == .media || page == .batch ? "Needs selected media" : "Only on the Media or Batch tab")
         case .deleteSection: "Needs a section that can be deleted"
         case .freezeFrame: freezeUnavailableReason
         case .detectShots: shotDetectionUnavailableReason

@@ -62,6 +62,7 @@ extension Workspace {
         }
         await addAndWait(snapshot.styles.map { URL(fileURLWithPath: $0) }, styleOnly: true)
         saveEnabled = true
+        libraryMarksLoaded = true
         if changed {
             libraryRevision += 1
             scheduleLibraryWrite()

@@ -1,5 +1,6 @@
 import Accelerate
 import Foundation
+import os
 import Vision
 
 /// A burst / near-duplicate stack produced by `CullGrouper`.
@@ -19,7 +20,7 @@ public struct CullGroup: Equatable, Sendable {
     }
 }
 
-private struct DecodedFeaturePrint {
+private struct DecodedFeaturePrint: @unchecked Sendable {
     let vector: [Float]?
     let normSq: Float
     /// Legacy fallback used only if an archived `VNFeaturePrintObservation` has a non-float `elementType`.
@@ -34,8 +35,8 @@ private struct DecodedFeaturePrint {
 /// parses `"LFP1"` raw float buffers or unarchives legacy `VNFeaturePrintObservation` payloads once rather than on
 /// every call. An entry is reused only while its payload bytes are unchanged. Thread-safe; grouping results are
 /// identical with or without it.
-public final class CullFeaturePrintCache: @unchecked Sendable {
-    private struct PackedMatrix {
+public final class CullFeaturePrintCache: Sendable {
+    private struct PackedMatrix: Sendable {
         let urls: [URL]
         let payloads: [Data]
         let dim: Int
@@ -43,31 +44,34 @@ public final class CullFeaturePrintCache: @unchecked Sendable {
         let normSq: [Float]
     }
 
-    private let lock = NSLock()
-    private var entries: [URL: (data: Data, decoded: DecodedFeaturePrint)] = [:]
-    private var decodes = 0
-    private var packedMatrix: PackedMatrix?
+    private struct State: Sendable {
+        var entries: [URL: (data: Data, decoded: DecodedFeaturePrint)] = [:]
+        var decodes = 0
+        var packedMatrix: PackedMatrix?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     public init() {}
 
     /// Files with a decoded entry.
-    public var count: Int { lock.withLock { entries.count } }
+    public var count: Int { state.withLock { $0.entries.count } }
 
     /// How many payloads have been decoded since the cache was made.
-    public var decodeCount: Int { lock.withLock { decodes } }
+    public var decodeCount: Int { state.withLock { $0.decodes } }
 
     /// Keeps only entries for `urls`, as when the folder changes.
     public func retain(only urls: Set<URL>) {
-        lock.withLock {
-            entries = entries.filter { urls.contains($0.key) }
-            packedMatrix = nil
+        state.withLock { state in
+            state.entries = state.entries.filter { urls.contains($0.key) }
+            state.packedMatrix = nil
         }
     }
 
     public func removeAll() {
-        lock.withLock {
-            entries.removeAll()
-            packedMatrix = nil
+        state.withLock { state in
+            state.entries.removeAll()
+            state.packedMatrix = nil
         }
     }
 
@@ -84,37 +88,35 @@ public final class CullFeaturePrintCache: @unchecked Sendable {
     }
 
     fileprivate func decodedBatch(for urls: [URL], payloads: [Data?]) -> [DecodedFeaturePrint] {
-        var results = Array(repeating: DecodedFeaturePrint.empty, count: urls.count)
-        var misses: [(index: Int, url: URL, data: Data)] = []
-
-        lock.withLock {
+        var (results, misses) = state.withLock { state -> ([DecodedFeaturePrint], [(index: Int, url: URL, data: Data)]) in
+            var hits = Array(repeating: DecodedFeaturePrint.empty, count: urls.count)
+            var missing: [(index: Int, url: URL, data: Data)] = []
             for index in 0..<urls.count {
                 guard let data = payloads[index] else { continue }
                 let url = urls[index]
-                if let hit = entries[url], Self.sameBytes(hit.data, data) {
-                    results[index] = hit.decoded
+                if let hit = state.entries[url], Self.sameBytes(hit.data, data) {
+                    hits[index] = hit.decoded
                 } else {
-                    misses.append((index, url, data))
+                    missing.append((index, url, data))
                 }
             }
+            return (hits, missing)
         }
 
         guard !misses.isEmpty else { return results }
 
-        var newlyDecoded: [(url: URL, data: Data, decoded: DecodedFeaturePrint)] = []
-        newlyDecoded.reserveCapacity(misses.count)
-        for miss in misses {
+        let newlyDecoded: [(url: URL, data: Data, decoded: DecodedFeaturePrint)] = misses.map { miss in
             let decoded = CullGrouper.decodeFeaturePrint(miss.data)
             results[miss.index] = decoded
-            newlyDecoded.append((miss.url, miss.data, decoded))
+            return (miss.url, miss.data, decoded)
         }
 
-        lock.withLock {
+        state.withLock { state in
             for item in newlyDecoded {
-                entries[item.url] = (item.data, item.decoded)
-                decodes += 1
+                state.entries[item.url] = (item.data, item.decoded)
+                state.decodes += 1
             }
-            packedMatrix = nil
+            state.packedMatrix = nil
         }
         return results
     }
@@ -125,8 +127,8 @@ public final class CullFeaturePrintCache: @unchecked Sendable {
     ) -> (dim: Int, matrix: [Float], normSq: [Float])? {
         let count = urls.count
         guard count >= 2 else { return nil }
-        return lock.withLock {
-            guard let packed = packedMatrix,
+        return state.withLock { state in
+            guard let packed = state.packedMatrix,
                   packed.urls.count == count else { return nil }
             for i in 0..<count {
                 guard packed.urls[i] == urls[i],
@@ -153,10 +155,11 @@ public final class CullFeaturePrintCache: @unchecked Sendable {
             guard let data = payloads[i] else { return }
             packedPayloads.append(data)
         }
-        lock.withLock {
-            packedMatrix = PackedMatrix(
+        let immutablePayloads = packedPayloads
+        state.withLock { state in
+            state.packedMatrix = PackedMatrix(
                 urls: urls,
-                payloads: packedPayloads,
+                payloads: immutablePayloads,
                 dim: dim,
                 matrix: matrix,
                 normSq: normSq
@@ -1066,24 +1069,86 @@ public enum CullGrouper {
             planeIdx += 2
         }
 
-        // Project all vectors onto all hyperplanes in one BLAS call: projections = matrix * planesᵀ (count × totalPlanes).
-        var projections = [Float](repeating: 0, count: count * totalPlanes)
+        // Mean-center feature vectors before random-projection hashing so non-zero-mean embeddings
+        // (such as positive-orthant Vision vectors) split cleanly across hyperplanes. Keep uncentered
+        // `matrix` untouched for exact Euclidean distance checks below.
+        var meanDouble = [Double](repeating: 0, count: dim)
         matrix.withUnsafeBufferPointer { matBuf in
-            planes.withUnsafeBufferPointer { planeBuf in
-                projections.withUnsafeMutableBufferPointer { projBuf in
-                    guard let matBase = matBuf.baseAddress,
-                          let planeBase = planeBuf.baseAddress,
-                          let projBase = projBuf.baseAddress else { return }
-                    cblas_sgemm(
-                        CblasRowMajor, CblasNoTrans, CblasTrans,
-                        Int32(count), Int32(totalPlanes), Int32(dim),
-                        1.0,
-                        matBase, Int32(dim),
-                        planeBase, Int32(dim),
-                        0.0,
-                        projBase, Int32(totalPlanes)
-                    )
+            guard let matBase = matBuf.baseAddress else { return }
+            for localIdx in 0..<count {
+                let row = matBase + localIdx * dim
+                for d in 0..<dim {
+                    meanDouble[d] += Double(row[d])
                 }
+            }
+        }
+        let invCount = 1.0 / Double(count)
+        let negMean = meanDouble.map { -Float($0 * invCount) }
+
+        // Project mean-centered vectors onto all hyperplanes in one BLAS call:
+        // projections = centeredMatrix * planesᵀ (count × totalPlanes).
+        var projections = [Float](repeating: 0, count: count * totalPlanes)
+        do {
+            let centeredMatrix = [Float](unsafeUninitializedCapacity: count * dim) { dstBuf, initializedCount in
+                guard let dstBase = dstBuf.baseAddress else {
+                    initializedCount = 0
+                    return
+                }
+                matrix.withUnsafeBufferPointer { matBuf in
+                    negMean.withUnsafeBufferPointer { negMeanBuf in
+                        guard let matBase = matBuf.baseAddress,
+                              let negMeanBase = negMeanBuf.baseAddress else { return }
+                        for localIdx in 0..<count {
+                            let offset = localIdx * dim
+                            vDSP_vadd(matBase + offset, 1, negMeanBase, 1, dstBase + offset, 1, vDSP_Length(dim))
+                        }
+                    }
+                }
+                initializedCount = count * dim
+            }
+
+            centeredMatrix.withUnsafeBufferPointer { matBuf in
+                planes.withUnsafeBufferPointer { planeBuf in
+                    projections.withUnsafeMutableBufferPointer { projBuf in
+                        guard let matBase = matBuf.baseAddress,
+                              let planeBase = planeBuf.baseAddress,
+                              let projBase = projBuf.baseAddress else { return }
+                        cblas_sgemm(
+                            CblasRowMajor, CblasNoTrans, CblasTrans,
+                            Int32(count), Int32(totalPlanes), Int32(dim),
+                            1.0,
+                            matBase, Int32(dim),
+                            planeBase, Int32(dim),
+                            0.0,
+                            projBase, Int32(totalPlanes)
+                        )
+                    }
+                }
+            }
+        }
+
+        func hashRotatedStart(localIdx: Int, table: Int, bucketHash: Int, bucketSize: Int) -> Int {
+            var z = UInt64(bitPattern: Int64(localIdx)) &* 0x9E37_79B9_7F4A_7C15
+            z ^= UInt64(bitPattern: Int64(table)) &* 0xBF58_476D_1CE4_E5B9
+            z ^= UInt64(bitPattern: Int64(bucketHash)) &* 0x94D0_49BB_1331_11EB
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            z = z ^ (z >> 31)
+            return Int(z % UInt64(bucketSize))
+        }
+
+        func coprimeStride(bucketSize: Int, sampleCount: Int) -> Int {
+            var step = max(1, bucketSize / max(1, sampleCount))
+            while true {
+                var a = step
+                var b = bucketSize
+                while b != 0 {
+                    let t = a % b
+                    a = b
+                    b = t
+                }
+                if a == 1 { return step }
+                step += 1
             }
         }
 
@@ -1098,6 +1163,7 @@ public enum CullGrouper {
                 for table in 0..<numTables {
                     let planeOffset = table * bitsPerTable
                     var hashes = [Int](repeating: 0, count: count)
+                    var slotInBucket = [Int](repeating: 0, count: count)
                     var buckets = [[Int]](repeating: [], count: bucketCount)
 
                     for localIdx in 0..<count {
@@ -1109,44 +1175,66 @@ public enum CullGrouper {
                             }
                         }
                         hashes[localIdx] = hash
+                        slotInBucket[localIdx] = buckets[hash].count
                         buckets[hash].append(localIdx)
                     }
 
-                    func probeBucket(_ bucket: [Int], for localIdx: Int) {
-                        guard !bucket.isEmpty else { return }
-                        let range: Range<Int>
-                        if bucket.count <= maxBucketNeighbors {
-                            range = 0..<bucket.count
-                        } else {
-                            // Bound huge identical buckets deterministically around localIdx's position.
-                            let pos = bucket.firstIndex(of: localIdx) ?? 0
-                            let half = maxBucketNeighbors / 2
-                            let start = max(0, min(bucket.count - maxBucketNeighbors, pos - half))
-                            range = start..<(start + maxBucketNeighbors)
+                    func considerCandidate(_ other: Int, for localIdx: Int) {
+                        if other == localIdx { return }
+                        let lo = min(localIdx, other)
+                        let hi = max(localIdx, other)
+                        let key = IndexedDistanceEvaluator.pairKey(lo, hi)
+                        guard seenPairs.insert(key).inserted else { return }
+                        let dist = exactVectorDistance(
+                            matBase + lo * dim,
+                            matBase + hi * dim,
+                            dim: dim
+                        )
+                        if dist <= threshold {
+                            edges.append(Edge(i: indices[lo], j: indices[hi], distance: dist))
                         }
-                        for pos in range {
-                            let other = bucket[pos]
-                            if other == localIdx { continue }
-                            let lo = min(localIdx, other)
-                            let hi = max(localIdx, other)
-                            let key = IndexedDistanceEvaluator.pairKey(lo, hi)
-                            guard seenPairs.insert(key).inserted else { continue }
-                            let dist = exactVectorDistance(
-                                matBase + lo * dim,
-                                matBase + hi * dim,
-                                dim: dim
-                            )
-                            if dist <= threshold {
-                                edges.append(Edge(i: indices[lo], j: indices[hi], distance: dist))
+                    }
+
+                    func probeBucket(_ bucket: [Int], bucketHash: Int, for localIdx: Int, ownSlot: Int?) {
+                        let bucketSize = bucket.count
+                        guard bucketSize > 0 else { return }
+                        if bucketSize <= maxBucketNeighbors {
+                            for other in bucket {
+                                considerCandidate(other, for: localIdx)
                             }
+                            return
+                        }
+                        // For overflowed buckets (> maxBucketNeighbors), avoid O(|bucket|) `firstIndex` scans and
+                        // fixed `0..<64` prefixes: combine a short local ring around `ownSlot` (preserving burst
+                        // chain connectivity) with a deterministic hash-rotated coprime-strided sweep across the
+                        // entire bucket so distant entries and neighbor-bucket items are sampled uniformly.
+                        let stridedCount: Int
+                        if let ownSlot {
+                            let localHalf = 8
+                            for delta in -localHalf...localHalf where delta != 0 {
+                                let pos = (ownSlot + delta + bucketSize) % bucketSize
+                                considerCandidate(bucket[pos], for: localIdx)
+                            }
+                            stridedCount = maxBucketNeighbors - (localHalf * 2)
+                        } else {
+                            stridedCount = maxBucketNeighbors
+                        }
+                        let start = hashRotatedStart(localIdx: localIdx, table: table, bucketHash: bucketHash, bucketSize: bucketSize)
+                        let strideStep = coprimeStride(bucketSize: bucketSize, sampleCount: stridedCount)
+                        var pos = start
+                        for _ in 0..<stridedCount {
+                            considerCandidate(bucket[pos], for: localIdx)
+                            pos += strideStep
+                            if pos >= bucketSize { pos %= bucketSize }
                         }
                     }
 
                     for localIdx in 0..<count {
                         let hash = hashes[localIdx]
-                        probeBucket(buckets[hash], for: localIdx)
+                        probeBucket(buckets[hash], bucketHash: hash, for: localIdx, ownSlot: slotInBucket[localIdx])
                         for bit in 0..<bitsPerTable {
-                            probeBucket(buckets[hash ^ (1 << bit)], for: localIdx)
+                            let neighborHash = hash ^ (1 << bit)
+                            probeBucket(buckets[neighborHash], bucketHash: neighborHash, for: localIdx, ownSlot: nil)
                         }
                     }
                 }
