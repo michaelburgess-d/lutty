@@ -41,6 +41,26 @@ extension Workspace {
         selection.map { textTokenContext(for: $0) }
     }
 
+    /// True while an on-demand metadata load for `url` is still running.
+    func isLoadingTextTokenMetadata(for url: URL) -> Bool {
+        textTokenMetadata.inFlight.contains(url)
+    }
+
+    /// Token issues to show in the UI for `overlay` on `url`, suppressing transient metadata-dependent
+    /// empty warnings while metadata is still loading.
+    func visibleTextTokenIssues(for overlay: TextOverlay, url: URL) -> [TextTokens.Issue] {
+        let issues = TextTokens.resolve(overlay.content, in: textTokenContext(for: url)).issues
+        guard isLoadingTextTokenMetadata(for: url) else { return issues }
+        return issues.filter { issue in
+            switch issue {
+            case .unknown, .empty(.name, _), .empty(.index, _):
+                return true
+            case .empty(.date, _), .empty(.time, _), .empty(.place, _), .empty(.camera, _):
+                return false
+            }
+        }
+    }
+
     /// Triggers an on-demand metadata read for `url` when it has token overlays and no metadata yet,
     /// publishing and redrawing the viewer once the metadata arrives.
     func ensureTextTokenMetadata(for url: URL) {
@@ -78,6 +98,7 @@ extension Workspace {
                 }
             } else {
                 self.textTokenMetadata.failed.insert(url)
+                self.objectWillChange.send()
             }
         }
     }
@@ -108,16 +129,16 @@ extension Workspace {
             }
             let results = await read.value
             guard let self else { return }
-            var added = false
+            var changed = false
             for url in pending {
                 if let metadata = results[url] {
                     self.textTokenMetadata.entries[url] = metadata
-                    added = true
-                } else {
-                    self.textTokenMetadata.failed.insert(url)
+                    changed = true
+                } else if self.textTokenMetadata.failed.insert(url).inserted {
+                    changed = true
                 }
             }
-            if added { self.objectWillChange.send() }
+            if changed { self.objectWillChange.send() }
             work()
         }
         return false

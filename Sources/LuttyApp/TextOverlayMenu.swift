@@ -252,6 +252,7 @@ struct TextOverlayEditor: View {
     @ObservedObject var workspace: Workspace
     let overlayID: UUID
     @StateObject private var fonts = FontFamilies()
+    @FocusState private var textFocused: Bool
 
     @MainActor private final class FontFamilies: ObservableObject {
         lazy var all = Array(Set(NSFontManager.shared.availableFontFamilies)).sorted()
@@ -260,11 +261,23 @@ struct TextOverlayEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let overlay = workspace.grade.textOverlays.first(where: { $0.id == overlayID }) {
-                HStack {
-                    Text(overlay.content.isEmpty ? overlay.kind.title : overlay.content)
+                let tokenContext = workspace.currentTextTokenContext
+                let resolution = TextTokens.resolve(overlay.content, in: tokenContext)
+                let issues = workspace.selection.map { workspace.visibleTextTokenIssues(for: overlay, url: $0) } ?? resolution.issues
+                let hasTokenEffect = resolution.text != overlay.content || !resolution.issues.isEmpty || TextTokens.containsTokens(overlay.content)
+                HStack(spacing: 6) {
+                    Text(Self.headerTitle(overlay: overlay, resolvedText: resolution.text))
                         .font(LuttyTheme.sectionFont).lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
+                    LuttyIconMenu(title: "Insert Token", systemImage: "curlybraces",
+                                  detail: "Insert a token filled from capture metadata or saved place names.") {
+                        ForEach(TextTokens.Kind.allCases, id: \.self) { kind in
+                            Button(tokenMenuLabel(kind, context: tokenContext)) {
+                                insertToken(kind)
+                            }
+                        }
+                    }
                     LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",
                                   detail: "Current font: " + overlay.fontName) {
                         ForEach(fontNames(overlay.fontName), id: \.self) { name in
@@ -273,7 +286,7 @@ struct TextOverlayEditor: View {
                     }
                     .accessibilityValue(overlay.fontName)
                 }
-                editor(overlay)
+                editor(overlay, resolution: resolution, issues: issues, hasTokenEffect: hasTokenEffect)
             } else {
                 Text("This text layer was removed.")
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
@@ -287,17 +300,77 @@ struct TextOverlayEditor: View {
         .luttyFormControls()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Text adjustments")
+        .onAppear {
+            if let asset = workspace.selection {
+                workspace.ensureTextTokenMetadata(for: asset)
+            }
+        }
     }
 
-    private func editor(_ overlay: TextOverlay) -> some View {
+    private func editor(_ overlay: TextOverlay, resolution: TextTokens.Resolution,
+                        issues: [TextTokens.Issue], hasTokenEffect: Bool) -> some View {
         let defaults = overlay.presetID.flatMap(TextPreset.init(rawValue:))?.overlay() ?? TextOverlay(kind: overlay.kind)
+        let showsResolvedOverlay = !textFocused && hasTokenEffect
+        let resolvedTrimmedEmpty = resolution.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: setting(overlay, \.content))
-                .frame(height: 62)
-                .scrollContentBackground(.hidden)
-                .padding(4)
+            VStack(alignment: .leading, spacing: 4) {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: setting(overlay, \.content))
+                        .focused($textFocused)
+                        .frame(height: 62)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .opacity(showsResolvedOverlay ? 0.01 : 1)
+                        .accessibilityLabel("Overlay text")
+                        .accessibilityValue(showsResolvedOverlay
+                            ? (resolvedTrimmedEmpty ? "Empty on this item" : resolution.text)
+                            : overlay.content)
+                        .accessibilityHint(hasTokenEffect ? "Contains tokens. Focus to edit the raw template." : "")
+                    if showsResolvedOverlay {
+                        ScrollView {
+                            Group {
+                                if resolvedTrimmedEmpty {
+                                    Text("Empty on this item")
+                                        .italic()
+                                        .foregroundStyle(LuttyTheme.secondary)
+                                } else {
+                                    Text(resolution.text)
+                                        .foregroundStyle(LuttyTheme.primary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                        }
+                        .frame(height: 62)
+                        .padding(4)
+                        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
                 .luttyInputSurface()
-                .accessibilityLabel("Overlay text")
+                if hasTokenEffect {
+                    if showsResolvedOverlay {
+                        Text("Showing resolved text. Click to edit tokens.")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    } else if textFocused {
+                        Text(resolvedTrimmedEmpty ? "Resolved: empty on this item" : "Resolved: \(resolution.text)")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                if !issues.isEmpty {
+                    ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in
+                        Label(issue.message, systemImage: "exclamationmark.triangle")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(.yellow)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             editSlider("Size", value: setting(overlay, \.fontScale), in: 0.015...0.25, defaultValue: defaults.fontScale)
             editSlider("Opacity", value: setting(overlay, \.opacity), in: 0...1, defaultValue: defaults.opacity)
             ColorPicker("Text color", selection: colorBinding(overlay, \.color), supportsOpacity: false)
@@ -401,6 +474,52 @@ struct TextOverlayEditor: View {
     private func update(_ modify: (inout TextOverlay) -> Void) {
         guard let index = workspace.grade.textOverlays.firstIndex(where: { $0.id == overlayID }) else { return }
         modify(&workspace.grade.textOverlays[index])
+    }
+
+    private func insertToken(_ kind: TextTokens.Kind) {
+        let token = "{\(kind.rawValue)}"
+        workspace.adjustTextOverlay(overlayID, label: "Insert Text Token") { overlay in
+            if let last = overlay.content.last, !last.isWhitespace && !last.isNewline {
+                overlay.content.append(" ")
+            }
+            overlay.content.append(token)
+        }
+    }
+
+    private func tokenMenuLabel(_ kind: TextTokens.Kind, context: TextTokenContext?) -> String {
+        let token = "{\(kind.rawValue)}"
+        let base = "\(kind.menuTitle) — \(token)"
+        let resolved = TextTokens.resolve(token, in: context)
+        guard !resolved.hasIssues, !resolved.text.isEmpty else { return base }
+        return "\(base) (\(resolved.text))"
+    }
+
+    private static func headerTitle(overlay: TextOverlay, resolvedText: String) -> String {
+        let resolved = firstNonEmptyLine(resolvedText)
+        if !resolved.isEmpty { return resolved }
+        let raw = firstNonEmptyLine(overlay.content)
+        return raw.isEmpty ? overlay.kind.title : raw
+    }
+
+    private static func firstNonEmptyLine(_ text: String) -> String {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+}
+
+private extension TextTokens.Kind {
+    var menuTitle: String {
+        switch self {
+        case .date: "Date"
+        case .time: "Time"
+        case .place: "Place"
+        case .name: "File Name"
+        case .camera: "Camera"
+        case .index: "Index"
+        }
     }
 }
 

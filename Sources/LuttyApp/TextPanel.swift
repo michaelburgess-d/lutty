@@ -68,10 +68,16 @@ struct TextPanel: View {
                     .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
             } else {
                 overlayRows
+                tokenIssueCallout
                 Text("Double-click text in the preview, or right-click it or its layer, to adjust it. Drag text to move it, or drag a corner to resize. Hold Shift to scale each axis independently. Press Delete or use the menu to remove the selected layer.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear {
+            if let asset = workspace.selection {
+                workspace.ensureTextTokenMetadata(for: asset)
             }
         }
         .onChange(of: workspace.selection) { presets.adjusting = nil }
@@ -79,34 +85,85 @@ struct TextPanel: View {
 
     /// Topmost layer first, matching what a click in the preview reaches.
     private var overlayRows: some View {
-        let names = Self.layerNames(workspace.grade.textOverlays)
+        let tokenContext = workspace.currentTextTokenContext
+        let names = Self.layerNames(workspace.grade.textOverlays, context: tokenContext)
         return VStack(alignment: .leading, spacing: 4) {
             ForEach(workspace.grade.textOverlays.reversed()) { overlay in
-                overlayRow(overlay, name: names[overlay.id] ?? overlay.kind.title)
+                let issues = workspace.selection.map { workspace.visibleTextTokenIssues(for: overlay, url: $0) } ?? []
+                overlayRow(overlay, name: names[overlay.id] ?? overlay.kind.title, issues: issues)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Text Layers")
     }
 
+    @ViewBuilder
+    private var tokenIssueCallout: some View {
+        if let asset = workspace.selection {
+            let selectedIssues = workspace.grade.textOverlays
+                .first { $0.id == workspace.selectedTextOverlay }
+                .map { workspace.visibleTextTokenIssues(for: $0, url: asset) } ?? []
+            if !selectedIssues.isEmpty {
+                tokenIssueLines(selectedIssues.map(\.message))
+            } else {
+                let flagged = workspace.grade.textOverlays.reversed().compactMap { overlay -> (TextOverlay, [TextTokens.Issue])? in
+                    let issues = workspace.visibleTextTokenIssues(for: overlay, url: asset)
+                    return issues.isEmpty ? nil : (overlay, issues)
+                }
+                if !flagged.isEmpty {
+                    let names = Self.layerNames(workspace.grade.textOverlays, context: workspace.currentTextTokenContext)
+                    let messages = flagged.flatMap { overlay, issues in
+                        let layerName = names[overlay.id] ?? overlay.kind.title
+                        return issues.map { "\(layerName): \($0.message)" }
+                    }
+                    tokenIssueLines(messages)
+                }
+            }
+        }
+    }
+
+    private func tokenIssueLines(_ messages: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     /// Row names by overlay. Layers with the same text are numbered from the bottom of the stack, so two "Name"
     /// layers read "Name 1" and "Name 2" in the list, the menus and VoiceOver.
-    static func layerNames(_ overlays: [TextOverlay]) -> [UUID: String] {
+    static func layerNames(_ overlays: [TextOverlay], context: TextTokenContext? = nil) -> [UUID: String] {
         let base = overlays.map { overlay in
-            let text = overlay.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                .split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-            return text.isEmpty ? overlay.kind.title : text
+            let resolved = firstNonEmptyLine(TextTokens.resolve(overlay.content, in: context).text)
+            if !resolved.isEmpty { return resolved }
+            let raw = firstNonEmptyLine(overlay.content)
+            return raw.isEmpty ? overlay.kind.title : raw
         }
         return Dictionary(zip(overlays.map(\.id), EditorLabels.numbered(base)), uniquingKeysWith: { first, _ in first })
     }
 
-    private func overlayRow(_ overlay: TextOverlay, name: String) -> some View {
+    private static func firstNonEmptyLine(_ text: String) -> String {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    private func overlayRow(_ overlay: TextOverlay, name: String, issues: [TextTokens.Issue]) -> some View {
         let selected = workspace.selectedTextOverlay == overlay.id
         let menu = TextOverlayMenu(workspace: workspace, overlayID: overlay.id) {
             workspace.selectedTextOverlay = overlay.id
             presets.adjusting = overlay.id
         }
         let choose = { workspace.selectedTextOverlay = overlay.id }
+        let baseValue = overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden"
+        let accessibilityValue = issues.isEmpty
+            ? baseValue
+            : baseValue + ", " + issues.map(\.message).joined(separator: "; ")
         return HStack(spacing: 6) {
             // Not a SwiftUI Button: a plain Button under the pointer kept a secondary click from reaching the row
             // menu. The primary click goes through the style tile's AppKit surface, which passes secondary and
@@ -118,6 +175,13 @@ struct TextPanel: View {
                     .frame(width: 16)
                 Text(name).lineLimit(1)
                 Spacer(minLength: 4)
+                if !issues.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.yellow)
+                        .optionTooltip("Text token issue", detail: issues.map(\.message).joined(separator: "\n"))
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 6)
             .frame(minHeight: 30)
@@ -138,7 +202,7 @@ struct TextPanel: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(name)
-            .accessibilityValue(overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden")
+            .accessibilityValue(accessibilityValue)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { choose() }
             .accessibilityAction(named: "Adjust Text") { menu.adjust() }
