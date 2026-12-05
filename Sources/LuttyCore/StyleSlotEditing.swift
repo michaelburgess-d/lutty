@@ -37,6 +37,7 @@ public extension StyleStackEditing {
     static func slotStrengthEditKey(from before: Grade, to after: Grade) -> String? {
         guard let look = after.look, before.look?.id == look.id, before.strength != after.strength,
               before.styleLayers == after.styleLayers, before.picture == after.picture,
+              before.shotMatch == after.shotMatch, before.shotGrades == after.shotGrades,
               before.technicalLook?.id == after.technicalLook?.id, before.input == after.input,
               before.rendering == after.rendering, before.autoMode == after.autoMode,
               before.autoBias == after.autoBias, before.retouch == after.retouch else { return nil }

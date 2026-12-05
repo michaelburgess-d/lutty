@@ -150,6 +150,26 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public var momentStepCount: Int { steps.count(where: \.hasMomentOperations) }
     public var gradeStepCount: Int { steps.count(where: \.hasGradeOperations) }
 
+    /// Standardized file paths of any `.resolveWhenAvailable` Shot Match references in this workflow.
+    public var shotMatchReferencePaths: Set<String> {
+        var paths: Set<String> = []
+        for step in steps {
+            if let match = step.shotMatch, match.replayMode == .resolveWhenAvailable,
+               let path = match.layer?.reference.path, !path.isEmpty {
+                paths.insert(URL(fileURLWithPath: path).standardizedFileURL.path)
+            }
+            if let shotGrades = step.shotGradesForReplay {
+                for section in shotGrades.sections {
+                    if let match = section.shotMatch, match.replayMode == .resolveWhenAvailable,
+                       let path = match.layer?.reference.path, !path.isEmpty {
+                        paths.insert(URL(fileURLWithPath: path).standardizedFileURL.path)
+                    }
+                }
+            }
+        }
+        return paths
+    }
+
     public func validate() throws {
         guard (1...Self.currentVersion).contains(declaredVersion) else {
             throw LuttyError.message("This workflow needs a newer version of Lutty.")
@@ -294,23 +314,43 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
 
         /// Replay on one source using that target's Enhance opt-outs.
         public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
-                          enhanceDeclined: Set<EnhanceStep> = []) async throws -> Grade {
+                          enhanceDeclined: Set<EnhanceStep> = [],
+                          referenceGrade: (@Sendable (URL) -> Grade?)? = nil) async throws -> Grade {
             try requireGradeOnly()
             return try await apply(to: original, moments: ClipMoments(), source: source,
                                    sourceDuration: sourceDuration, exactSourceDuration: nil,
-                                   enhanceDeclined: enhanceDeclined).grade
+                                   enhanceDeclined: enhanceDeclined,
+                                   referenceGrade: referenceGrade,
+                                   shotMatchCache: AnalysisCache.shared).grade
         }
 
         /// Replay grade and moment edits in order using that target's Enhance opt-outs.
         public func apply(to original: Grade, moments: ClipMoments, source: URL,
-                          sourceDuration: CMTime? = nil, enhanceDeclined: Set<EnhanceStep> = []) async throws -> ReplayResult {
+                          sourceDuration: CMTime? = nil, enhanceDeclined: Set<EnhanceStep> = [],
+                          referenceGrade: (@Sendable (URL) -> Grade?)? = nil) async throws -> ReplayResult {
             try await apply(to: original, moments: moments, source: source,
                             sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
-                            enhanceDeclined: enhanceDeclined)
+                            enhanceDeclined: enhanceDeclined,
+                            referenceGrade: referenceGrade,
+                            shotMatchCache: AnalysisCache.shared)
+        }
+
+        package func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
+                           enhanceDeclined: Set<EnhanceStep> = [],
+                           referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+                           shotMatchCache: AnalysisCache?) async throws -> Grade {
+            try requireGradeOnly()
+            return try await apply(to: original, moments: ClipMoments(), source: source,
+                                   sourceDuration: sourceDuration, exactSourceDuration: nil,
+                                   enhanceDeclined: enhanceDeclined,
+                                   referenceGrade: referenceGrade,
+                                   shotMatchCache: shotMatchCache).grade
         }
 
         private func apply(to original: Grade, moments: ClipMoments, source: URL, sourceDuration: Double?,
-                           exactSourceDuration: CMTime?, enhanceDeclined: Set<EnhanceStep>) async throws -> ReplayResult {
+                           exactSourceDuration: CMTime?, enhanceDeclined: Set<EnhanceStep>,
+                           referenceGrade: (@Sendable (URL) -> Grade?)?,
+                           shotMatchCache: AnalysisCache?) async throws -> ReplayResult {
             var result: ReplayResult = (original, moments, 0)
             let isVideo = GradeEngine.isVideo(source)
             var sharedEngine: GradeEngine?
@@ -336,11 +376,19 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                         result.grade.shotMatch = try await matchStep.resolvedLayer(
                             for: source,
                             targetGrade: result.grade,
-                            engine: engine
+                            engine: engine,
+                            referenceGrade: referenceGrade,
+                            cache: shotMatchCache
                         )
                     }
                     if let shotGrades = step.shotGradesForReplay, shotGrades.changesShotMatch {
-                        try await shotGrades.applyResolvingShotMatch(to: &result.grade, source: source, engine: engine)
+                        try await shotGrades.applyResolvingShotMatch(
+                            to: &result.grade,
+                            source: source,
+                            engine: engine,
+                            referenceGrade: referenceGrade,
+                            cache: shotMatchCache
+                        )
                     }
                     if let request = step.autoFrameRequest, let mode = AutoFrameMode(rawValue: request.mode) {
                         result.grade = try await engine().autoFramed(result.grade, source: source, mode: mode)

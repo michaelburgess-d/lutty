@@ -64,7 +64,14 @@ extension WorkspaceOperation {
         let colorStrength = try command["color-strength"].map {
             try command.number($0, in: ShotMatchOptions.unitRange, label: "color-strength")
         } ?? 1.0
-        let skinAware = command["no-skin-aware"] == nil
+        let skinAwareMode: ShotMatchSkinAwareMode = if command["skin-aware"] != nil {
+            .on
+        } else if command["no-skin-aware"] != nil {
+            .off
+        } else {
+            .auto
+        }
+        let skinAware = skinAwareMode == .on
         let skinProtection = try command["skin-protection"].map {
             try command.number($0, in: ShotMatchOptions.unitRange, label: "skin-protection")
         } ?? 0.65
@@ -79,8 +86,14 @@ extension WorkspaceOperation {
         )
 
         let dryRun = command["dry-run"] != nil
-        let useCache = command["no-cache"] == nil
+        // Keep `--dry-run` free of AnalysisCache disk writes (including LRU access updates).
+        let useCache = command["no-cache"] == nil && !dryRun
         let targets = try await resolveShotMatchTargets()
+
+        // Ensure default-input videos (e.g. Apple Log) resolve their camera log tags even in read-only `--dry-run`
+        // mode and for external reference clips outside the workspace.
+        let cameraTagCandidates = Array(Set(targets.map(\.file) + [refPath]))
+        await CameraTagIngest.prepare(cameraTagCandidates, state: state)
 
         let referenceGrade: Grade
         if state.files.contains(refPath) || state.decisions[refPath] != nil {
@@ -122,7 +135,8 @@ extension WorkspaceOperation {
                     target: targetInput,
                     reference: referenceInput,
                     referenceMode: referenceMode,
-                    options: options
+                    options: options,
+                    skinAwareMode: skinAwareMode
                 )
             } catch is CancellationError {
                 throw CancellationError()

@@ -287,6 +287,40 @@ public struct ShotGrades: Codable, Equatable, Hashable, Sendable {
         overrides.removeAll()
     }
 
+    /// True when at least one shot carries a manual Picture delta override (ignoring Shot Match-only entries).
+    public var hasAnyPictureDelta: Bool {
+        overrides.values.contains { $0.pictureDelta != nil }
+    }
+
+    /// Number of shots with a manual Picture delta override (ignoring Shot Match-only entries).
+    public var pictureDeltaCount: Int {
+        overrides.values.count { $0.pictureDelta != nil }
+    }
+
+    /// Clears only the manual Picture delta for `sectionID`, preserving any per-shot `ShotMatchLayer`.
+    public mutating func resetPictureDelta(for sectionID: UUID) {
+        guard var existing = overrides[sectionID], existing.pictureDelta != nil else { return }
+        existing.pictureDelta = nil
+        if existing.isEmpty {
+            overrides.removeValue(forKey: sectionID)
+        } else {
+            overrides[sectionID] = existing
+        }
+    }
+
+    /// Clears all manual Picture deltas across every shot while preserving per-shot `ShotMatchLayer` overrides.
+    public mutating func resetAllPictureDeltas() {
+        var next: [UUID: ShotGradeOverride] = [:]
+        next.reserveCapacity(overrides.count)
+        for (id, var override) in overrides {
+            override.pictureDelta = nil
+            if !override.isEmpty {
+                next[id] = override
+            }
+        }
+        overrides = next
+    }
+
     public mutating func copyOverride(from sourceID: UUID, to targetID: UUID) {
         guard sourceID != targetID else { return }
         if let source = overrides[sourceID], !source.isEmpty {
@@ -551,6 +585,29 @@ public extension Grade {
         shotGrades.resetAll()
     }
 
+    internal func matchesCommittedFieldsExceptShotMatchAndShotGrades(_ other: Grade) -> Bool {
+        input == other.input &&
+            rendering == other.rendering &&
+            technicalLook?.id == other.technicalLook?.id &&
+            unresolvedTechnicalStyle == other.unresolvedTechnicalStyle &&
+            autoMode == other.autoMode &&
+            autoBias == other.autoBias &&
+            picture == other.picture &&
+            look?.id == other.look?.id &&
+            unresolvedCreativeStyle == other.unresolvedCreativeStyle &&
+            strength == other.strength &&
+            crop == other.crop &&
+            cropRectangle == other.cropRectangle &&
+            customCropRatio == other.customCropRatio &&
+            cropVariants == other.cropVariants &&
+            geometry.normalized == other.geometry.normalized &&
+            retouch == other.retouch &&
+            styleLayers == other.styleLayers &&
+            textOverlays == other.textOverlays &&
+            timeline == other.timeline &&
+            audio == other.audio
+    }
+
     private func matchesCommittedFieldsExceptPictureAndShotGrades(_ other: Grade) -> Bool {
         input == other.input &&
             rendering == other.rendering &&
@@ -797,7 +854,9 @@ extension ShotGrades {
         func applyResolvingShotMatch(
             to grade: inout Grade,
             source: URL,
-            engine: () -> GradeEngine
+            engine: () -> GradeEngine,
+            referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+            cache: AnalysisCache? = AnalysisCache.shared
         ) async throws {
             let spans = grade.timeline.keptSectionSpans
             for change in sections {
@@ -809,7 +868,9 @@ extension ShotGrades {
                     for: source,
                     targetGrade: grade,
                     shotSectionID: target.id,
-                    engine: engine
+                    engine: engine,
+                    referenceGrade: referenceGrade,
+                    cache: cache
                 )
                 grade.shotGrades.setShotMatch(resolved, for: target.id)
             }

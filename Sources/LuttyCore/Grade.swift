@@ -413,11 +413,12 @@ public struct GradeEngine: Sendable {
         let sourceFraming = grade.framing(in: image.extent)
         let sourceCrop = showFullCanvas ? sourceFraming.canvas : grade.cropBounds(in: image.extent)
         if grade.rendersScene {
-            // Auto, exposure, warmth and tint scale scene light, and Contrast, Highlights and Shadows shape the
-            // scene curve, ahead of the rendering. Glow and halation bloom from scene light before the curve.
-            let bloom = sceneBloom(image, with: grade, auto: auto, at: time, referenceBounds: sourceCrop,
-                                   resolve: resolve)
-            result = renderScene(image, with: grade, auto: auto, bloom: bloom)
+            // Auto, Shot Match EV/WB, and Picture exposure/warmth/tint scale scene light, and Contrast, Highlights
+            // and Shadows shape the scene curve, ahead of the rendering. Glow and halation bloom from scene light
+            // after Shot Match EV/WB and before the curve.
+            let bloom = sceneBloom(image, with: grade, auto: auto, shotMatch: activeShotMatch,
+                                   at: time, referenceBounds: sourceCrop, resolve: resolve)
+            result = renderScene(image, with: grade, auto: auto, shotMatch: activeShotMatch, bloom: bloom)
             picture.exposure = 0
             picture.warmth = 0
             picture.tint = 0
@@ -436,11 +437,11 @@ public struct GradeEngine: Sendable {
                                                   removeFringing: grade.geometry.removeFringing, sourceScale: sourceScale)
         }
         // Shot Match runs after normalization/Auto and optical lens corrections, and before display Picture
-        // controls, creative looks, and style layers. On the `rendersScene` path, `renderScene` has already
-        // developed log/RAW scene light into the working Rec.709 space, so applying `applyShotMatch` here keeps
-        // preview, export, stills, and thumbnails on one unified render path matching `renderForShotMatchTarget`.
+        // controls, creative looks, and style layers. On the `rendersScene` path, EV and WB gains already ran
+        // in scene light inside `renderScene`, so only the Oklab tone curve, contrast, MKL chroma, and skin
+        // protection apply here (`postSceneOnly: true`).
         if let activeShotMatch {
-            result = applyShotMatch(result, layer: activeShotMatch)
+            result = applyShotMatch(result, layer: activeShotMatch, postSceneOnly: grade.rendersScene)
         }
         result = adjustPicture(result, with: picture, includeVignette: false)
         if let look = grade.look, grade.lookStrength > 0 {

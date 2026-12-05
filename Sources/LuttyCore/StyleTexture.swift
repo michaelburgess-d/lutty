@@ -290,7 +290,8 @@ struct RenderedPicture {
 extension GradeEngine {
     /// Glow and halation of a scene-rendered grade, as linear scene light to add before the rendering curve.
     /// Each style layer with texture contributes inside its brush mask.
-    func sceneBloom(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?, at time: Double?,
+    func sceneBloom(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?,
+                    shotMatch: ShotMatchLayer? = nil, at time: Double?,
                     referenceBounds: CGRect, resolve: (String) -> Cube?) -> CIImage? {
         let extent = image.extent
         guard !extent.isInfinite, !extent.isEmpty else { return nil }
@@ -299,7 +300,7 @@ extension GradeEngine {
                 layer.styleKey.flatMap(resolve) != nil && !(layer.mask == .brush && layer.strokes.isEmpty)
         }
         guard !layers.isEmpty else { return nil }
-        let light = sceneLight(image, with: grade, auto: auto)
+        let light = sceneLight(image, with: grade, auto: auto, shotMatch: shotMatch)
         let reference = StyleTexture.valid(referenceBounds) ?? extent
         guard let blurs = StyleTexture.highlightBlurs(of: light, threshold: StyleTexture.sceneThreshold,
                                                       bounds: extent, reference: reference) else { return nil }

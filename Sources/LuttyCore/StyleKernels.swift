@@ -218,15 +218,16 @@ struct SceneDevelopment {
         rendersDisplay = false
     }
 
-    /// Auto and the Picture exposure, warmth and tint scale scene light, and Contrast, Highlights and Shadows
-    /// shape the curve, so the rendering handles the highlights they bring into range.
-    init(grade: Grade, auto: AutoAdjustment?, rendersDisplay: Bool = true) {
+    /// Auto, Shot Match scene EV/WB, and Picture exposure/warmth/tint scale scene light, and Contrast, Highlights
+    /// and Shadows shape the curve, so the rendering handles the highlights they bring into range.
+    init(grade: Grade, auto: AutoAdjustment?, shotMatch: ShotMatchLayer? = nil, rendersDisplay: Bool = true) {
         let terms = auto?.sceneTerms
         rows = SonyColor.rows(grade.input)
         gamut = GamutCompression(grade.input)
         decodesLinearLight = grade.input == .cameraRaw
         autoGains = terms?.gains ?? .one
-        pictureGains = grade.picture.sceneGains * (grade.sceneLookGain ?? 1)
+        let matchGains = shotMatch?.sceneReferredGains ?? .one
+        pictureGains = matchGains * grade.picture.sceneGains * (grade.sceneLookGain ?? 1)
         black = terms?.black ?? 0
         vibrance = terms?.vibrance ?? 0
         let lowestGain = (autoGains * pictureGains).min()
@@ -266,10 +267,17 @@ struct SceneDevelopment {
             ? simd_max(.zero, encoded)
             : SIMD3(SonyColor.decode(encoded.x), SonyColor.decode(encoded.y), SonyColor.decode(encoded.z))
         let (red, green, blue) = rows
-        var rgb = gamut.apply(SIMD3(dot(red, code), dot(green, code), dot(blue, code)) * autoGains)
+        let rgb = gamut.apply(SIMD3(dot(red, code), dot(green, code), dot(blue, code)) * autoGains)
         guard rendersDisplay else { return ColourReference.display(rgb * pictureGains) }
-        let shadow = simd_max(.zero, SIMD3(repeating: 1) - rgb / 0.18)
-        rgb = simd_max(.zero, rgb - black * shadow * shadow)
+        return renderDisplayFromGamutSceneLight(rgb, bloom: bloom)
+    }
+
+    /// Applies the post-gamut-compression scene development stages (veiling black, picture/match/look gains,
+    /// bloom, highlights/shadows shape, tone curve, saturation, vibrance) to linear scene light, returning
+    /// encoded Rec.709 display RGB. Mirrors `developScene` pixel-for-pixel.
+    func renderDisplayFromGamutSceneLight(_ gamutRGB: SIMD3<Float>, bloom: SIMD3<Float> = .zero) -> SIMD3<Float> {
+        let shadow = simd_max(.zero, SIMD3(repeating: 1) - gamutRGB / 0.18)
+        var rgb = simd_max(.zero, gamutRGB - black * shadow * shadow)
         rgb = rgb * pictureGains + simd_max(.zero, bloom)
         let y = ColourReference.luma(rgb)
         if y > 0, !shape.isIdentity { rgb *= shape.luminance(y) / y }
@@ -277,6 +285,26 @@ struct SceneDevelopment {
         if rendering.saturation != 1 { result = ColourReference.scaleChroma(result, rendering.saturation) }
         if vibrance != 0 { result = ColourReference.vibrance(result, vibrance) }
         return simd_clamp(result, .zero, .one)
+    }
+
+    /// Inverts the neutral luminance mapping (`shape` + `rendering.tone`) to find the scene-linear luminance
+    /// that maps to `displayLuminance` in `[0, 1]`. Used by `ShotMatcher` Stage 1 on `rendersScene` inputs.
+    func inverseSceneLuminance(for displayLuminance: Float) -> Float {
+        let clamped = min(Float(0.995), max(Float(1e-5), displayLuminance))
+        let maxScene = max(shape.white, SceneRendering.middleGray * 2)
+        var lo: Float = 0
+        var hi: Float = maxScene
+        for _ in 0..<32 {
+            let mid = 0.5 * (lo + hi)
+            let shaped = shape.isIdentity ? mid : shape.luminance(mid)
+            let mapped = rendering.tone(shaped)
+            if mapped < clamped {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return 0.5 * (lo + hi)
     }
 }
 
@@ -306,16 +334,20 @@ extension GradeEngine {
 
     /// Develops a scene-referred source with Lutty's rendering. `bloom` is linear highlight light added
     /// to the scene before the curve.
-    func renderScene(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?, bloom: CIImage? = nil) -> CIImage {
+    func renderScene(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?,
+                     shotMatch: ShotMatchLayer? = nil, bloom: CIImage? = nil) -> CIImage {
         // Apple Log reaches the kernel re-encoded as S-Log3 / S-Gamut3; other inputs pass through.
         StyleKernels.apply(StyleKernels.scene, to: sceneInput(image, input: grade.input),
-                           arguments: SceneDevelopment(grade: grade, auto: auto).arguments(bloom: bloom))
+                           arguments: SceneDevelopment(grade: grade, auto: auto, shotMatch: shotMatch).arguments(bloom: bloom))
     }
 
-    /// Scene light after Auto and the Picture exposure, warmth and tint, encoded in the working space.
-    func sceneLight(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?) -> CIImage {
+    /// Scene light after Auto, optional Shot Match scene gains, and Picture exposure, warmth and tint,
+    /// encoded in the working space.
+    func sceneLight(_ image: CIImage, with grade: Grade, auto: AutoAdjustment?,
+                    shotMatch: ShotMatchLayer? = nil) -> CIImage {
         StyleKernels.apply(StyleKernels.scene, to: sceneInput(image, input: grade.input),
-                           arguments: SceneDevelopment(grade: grade, auto: auto, rendersDisplay: false).arguments(bloom: nil))
+                           arguments: SceneDevelopment(grade: grade, auto: auto, shotMatch: shotMatch,
+                                                       rendersDisplay: false).arguments(bloom: nil))
     }
 }
 

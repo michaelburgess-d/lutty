@@ -25,7 +25,7 @@ enum ExportRunner {
             try staging.requireUnused(output)
             let identity: UnifyFileIdentity
             var warnings: [String] = []
-            if recipe.preset == "prototype", !grade.timeline.changesPlayback {
+            if recipe.preset == "prototype", !grade.timeline.changesPlayback, grade.shotGrades.isEmpty {
                 let render = Render()
                 let prepared = try await render.prepare(grade, source: job.file)
                 if GradeEngine.isVideo(source) {

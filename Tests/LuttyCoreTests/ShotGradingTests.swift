@@ -798,6 +798,43 @@ struct ShotGradingTests {
         #expect(replayedFull.shotGrades.isEmpty)
     }
 
+    @Test func resettingShotPictureDeltasPreservesPerShotMatchesAndCountsOnlyPictureDeltas() throws {
+        var shotGrades = ShotGrades()
+        let shot1 = UUID()
+        let shot2 = UUID()
+        let shot3 = UUID()
+        let match1 = ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: 0.4))
+        let match2 = ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: -0.6))
+        let delta1 = try ShotPictureDelta(offsets: [.exposure: 0.5])
+        let delta3 = try ShotPictureDelta(offsets: [.warmth: -0.3])
+
+        // Shot 1: both Picture delta and Shot Match.
+        try shotGrades.setPictureDelta(delta1, for: shot1)
+        shotGrades.setShotMatch(match1, for: shot1)
+        // Shot 2: Shot Match only (must NOT count as a Picture override).
+        shotGrades.setShotMatch(match2, for: shot2)
+        // Shot 3: Picture delta only.
+        try shotGrades.setPictureDelta(delta3, for: shot3)
+
+        #expect(shotGrades.count == 3)
+        #expect(shotGrades.hasAnyPictureDelta == true)
+        #expect(shotGrades.pictureDeltaCount == 2)
+
+        // Resetting Shot 1's Picture delta leaves Shot 1's Shot Match intact.
+        shotGrades.resetPictureDelta(for: shot1)
+        #expect(shotGrades.pictureDelta(for: shot1) == nil)
+        #expect(shotGrades.shotMatch(for: shot1) == match1)
+        #expect(shotGrades.pictureDeltaCount == 1)
+
+        // Resetting all Picture deltas clears Shot 3's entry while keeping Shot 1 and Shot 2 matches intact.
+        shotGrades.resetAllPictureDeltas()
+        #expect(shotGrades.hasAnyPictureDelta == false)
+        #expect(shotGrades.pictureDeltaCount == 0)
+        #expect(shotGrades.shotMatch(for: shot1) == match1)
+        #expect(shotGrades.shotMatch(for: shot2) == match2)
+        #expect(shotGrades[shot3] == nil)
+    }
+
     // MARK: - Helpers
 
     private static func sampleRGB(_ image: CIImage, context: CIContext) -> (r: Int, g: Int, b: Int) {

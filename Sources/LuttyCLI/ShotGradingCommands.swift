@@ -100,12 +100,12 @@ enum ShotGradingCommands {
             var shotGrades = decision.shotGrades ?? ShotGrades()
             let resetIDs: [String]
             if resetAll {
-                resetIDs = shots.filter { shotGrades[$0.sectionID] != nil }.map(\.sectionID.uuidString)
-                shotGrades.resetAll()
+                resetIDs = shots.filter { shotGrades.pictureDelta(for: $0.sectionID) != nil }.map(\.sectionID.uuidString)
+                shotGrades.resetAllPictureDeltas()
             } else if let selector {
                 let shot = try resolveShot(selector, in: shots)
-                resetIDs = shotGrades[shot.sectionID] != nil ? [shot.sectionID.uuidString] : []
-                shotGrades.reset(sectionID: shot.sectionID)
+                resetIDs = shotGrades.pictureDelta(for: shot.sectionID) != nil ? [shot.sectionID.uuidString] : []
+                shotGrades.resetPictureDelta(for: shot.sectionID)
             } else {
                 resetIDs = []
             }

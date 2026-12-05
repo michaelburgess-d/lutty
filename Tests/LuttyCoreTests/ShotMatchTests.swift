@@ -1,5 +1,7 @@
+import AVFoundation
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import Foundation
 import Testing
 import simd
@@ -387,7 +389,6 @@ struct ShotMatchTests {
 
     @Test func skinProtectionPreservesSkinHueAgainstShiftedBackground() async throws {
         let engine = GradeEngine()
-        let matcher = ShotMatcher(engine: engine, cache: nil)
 
         // Synthetic portrait: skin-hue central patch + strongly shifted cyan (target) vs magenta (reference) background.
         let skinLinear = SIMD3<Float>(0.48, 0.25, 0.16)
@@ -398,17 +399,36 @@ struct ShotMatchTests {
         let reference = makePortraitPatchImage(width: 96, height: 64, skin: skinLinear, background: magentaLinear)
         let refSkinHue = oklabHueDegrees(skinLinear)
 
-        let unprotectedLayer = try await matcher.match(
-            targetImage: target,
-            referenceImage: reference,
-            options: ShotMatchOptions(strength: 1.0, skinAware: false, skinProtection: 0.0),
-            allowVision: false
+        // Build proxy samples with simulated Vision face mask weights (facesDetected = 1 in both frames).
+        let tgtLinear = renderRec709Pixels(target, engine: engine).map { ColourReference.linear($0) }
+        let refLinear = renderRec709Pixels(reference, engine: engine).map { ColourReference.linear($0) }
+        let tgtMask = VisionSkinMasker.oklabSkinPriorMask(linearPixels: tgtLinear)
+        let refMask = VisionSkinMasker.oklabSkinPriorMask(linearPixels: refLinear)
+        let tgtSamples = zip(tgtLinear, tgtMask).map { ShotMatchSample(rgb: $0, skinWeight: $1) }
+        let refSamples = zip(refLinear, refMask).map { ShotMatchSample(rgb: $0, skinWeight: $1) }
+
+        let unprotectedParams = ShotMatcher.solve(
+            targetSamples: tgtSamples,
+            referenceSamples: refSamples,
+            targetFacesDetected: 1,
+            referenceFacesDetected: 1,
+            options: ShotMatchOptions(strength: 1.0, skinAware: false, skinProtection: 0.0)
         )
-        let protectedLayer = try await matcher.match(
-            targetImage: target,
-            referenceImage: reference,
-            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.85),
-            allowVision: false
+        let protectedParams = ShotMatcher.solve(
+            targetSamples: tgtSamples,
+            referenceSamples: refSamples,
+            targetFacesDetected: 1,
+            referenceFacesDetected: 1,
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.85)
+        )
+
+        let unprotectedLayer = ShotMatchLayer(
+            parameters: unprotectedParams,
+            options: ShotMatchOptions(strength: 1.0, skinAware: false, skinProtection: 0.0)
+        )
+        let protectedLayer = ShotMatchLayer(
+            parameters: protectedParams,
+            options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.85)
         )
 
         var gUnprot = Grade(); gUnprot.autoMode = .off; gUnprot.shotMatch = unprotectedLayer
@@ -423,13 +443,22 @@ struct ShotMatchTests {
         #expect(driftProtected < 4.0, "Expected skin-aware hue drift < 4°, got \(driftProtected)°")
         #expect(driftUnprotected > 12.0, "Expected unprotected hue drift > 12°, got \(driftUnprotected)°")
 
-        // Increasing skinProtection from 0 -> 1 on the same layer reduces hue drift monotonically.
-        var layerNoProt = unprotectedLayer
-        layerNoProt.options.skinAware = true
-        layerNoProt.options.skinProtection = 0.0
-        var layerFullProt = unprotectedLayer
-        layerFullProt.options.skinAware = true
-        layerFullProt.options.skinProtection = 1.0
+        // Render-time hue-prior protection (even with skinWeight == 0, i.e. user explicitly enables Skin-Aware
+        // with no faces) suppresses MKL hue drift monotonically while remaining anchored to post-WB Lab so
+        // Warmth/Tint fine-tuning still affects skin.
+        let mklShiftParams = ShotMatchParameters(
+            exposureEV: 0,
+            warmth: 0,
+            tint: 0,
+            mklMatrix: [1.0, 0.35, -0.35, 1.0],
+            meanSrcAB: [0, 0],
+            meanRefAB: [-0.04, 0.03],
+            skinWeight: 0
+        )
+        var layerNoProt = ShotMatchLayer(parameters: mklShiftParams,
+                                         options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 0.0))
+        var layerFullProt = ShotMatchLayer(parameters: mklShiftParams,
+                                           options: ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 1.0))
 
         var g0 = Grade(); g0.autoMode = .off; g0.shotMatch = layerNoProt
         var g1 = Grade(); g1.autoMode = .off; g1.shotMatch = layerFullProt
@@ -441,7 +470,70 @@ struct ShotMatchTests {
             oklabHueDegrees(centerPatchMeanLinear(engine.render(target, with: g1), width: 96, height: 64, engine: engine)),
             refSkinHue
         )
+        #expect(drift0 > 10.0)
         #expect(drift1 < drift0 * 0.25, "Expected skinProtection=1 to suppress drift: \(drift1)° vs \(drift0)°")
+
+        // Post-WB anchor check: Warmth fine-tune moves skin chroma even with skinProtection = 1.0 and skinWeight = 0.
+        layerNoProt.parameters.warmth = 0
+        layerFullProt.parameters = ShotMatchParameters(warmth: 0.6, skinWeight: 0)
+        layerFullProt.options = ShotMatchOptions(strength: 1.0, skinAware: true, skinProtection: 1.0)
+        let skinEncoded = ColourReference.display(skinLinear)
+        let skinAfterWarmProt = ColourReference.linear(ShotMatchKernel.applyCPU(skinEncoded, layer: layerFullProt))
+        var layerWarmUnprot = layerFullProt
+        layerWarmUnprot.options.skinAware = false
+        let skinAfterWarmUnprot = ColourReference.linear(ShotMatchKernel.applyCPU(skinEncoded, layer: layerWarmUnprot))
+        #expect(simd_distance(skinAfterWarmProt, skinAfterWarmUnprot) < 1e-4,
+                "Post-WB skin protection must not fight WB/Warmth fine-tune on skin.")
+    }
+
+    @Test func defaultOptionsOnFaceFreeWarmImageDoNotAnchorWBOrFreezeOrange() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // Face-free warm/orange wood-like scene with neutral grey border patches:
+        // Target has neutral grey + cool-shifted orange; reference has neutral grey + warm orange.
+        // Without Vision faces, default ShotMatchOptions() must leave skinAware=false, anchor WB on
+        // the neutral greys (not 70% on orange), and must not freeze orange hues in the kernel.
+        let width = 64
+        let height = 36
+        func makeWarmWoodScene(wood: SIMD3<Float>, neutral: SIMD3<Float>) -> CIImage {
+            var floats = [Float](repeating: 0, count: width * height * 4)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let isNeutral = x < 16
+                    let lin = isNeutral ? neutral : wood
+                    let enc = ColourReference.display(simd_clamp(lin, .zero, .one))
+                    let idx = (y * width + x) * 4
+                    floats[idx] = enc.x
+                    floats[idx + 1] = enc.y
+                    floats[idx + 2] = enc.z
+                    floats[idx + 3] = 1.0
+                }
+            }
+            return makeCIImageFromRec709Floats(floats, width: width, height: height)
+        }
+
+        // Identical neutral grey (0.35), distinct saturated warm wood/orange hues (inside skin hue prior [18°, 74°],
+        // with chroma > 0.08 so they do not contaminate the neutral chroma bucket).
+        let target = makeWarmWoodScene(wood: SIMD3(0.46, 0.26, 0.08), neutral: SIMD3(0.35, 0.35, 0.35))
+        let reference = makeWarmWoodScene(wood: SIMD3(0.56, 0.18, 0.08), neutral: SIMD3(0.35, 0.35, 0.35))
+
+        let layer = try await matcher.match(
+            targetImage: target,
+            referenceImage: reference,
+            options: ShotMatchOptions(),
+            allowVision: true
+        )
+        #expect(layer.options.skinAware == false, "Face-free default match must turn Skin-Aware off automatically.")
+        #expect(abs(layer.parameters.warmth) < 0.08, "WB must anchor on neutrals, not orange wood: warmth=\(layer.parameters.warmth)")
+        #expect(abs(layer.parameters.tint) < 0.08, "WB must anchor on neutrals, not orange wood: tint=\(layer.parameters.tint)")
+
+        // Rendered orange patch moves cleanly toward the reference orange hue (not frozen by skin protection).
+        var g = Grade(); g.autoMode = .off; g.shotMatch = layer
+        let beforeDe = meanOklabDeltaE(renderRec709Pixels(target, engine: engine), renderRec709Pixels(reference, engine: engine))
+        let afterDe = meanOklabDeltaE(renderRec709Pixels(engine.render(target, with: g), engine: engine),
+                                      renderRec709Pixels(reference, engine: engine))
+        #expect(afterDe < beforeDe * 0.4, "Expected orange wood colour to match cleanly without being frozen: \(afterDe) vs \(beforeDe)")
     }
 
     // MARK: - AnalysisCache Wiring (`shots.match-stats`)
@@ -575,6 +667,497 @@ struct ShotMatchTests {
         let afterL = meanLinearLuma(after)
         let refL = meanLinearLuma(refPixels)
         #expect(abs(afterL - refL) < abs(beforeL - refL))
+    }
+
+    // MARK: - Canonical Grade Hash, Duplicate Style Keys, Stale Detection & Cache Invalidation
+
+    @Test func canonicalGradeHashHandlesDuplicateKeysRelaunchAndInvalidation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-hash-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let engine = GradeEngine()
+        let refURL = tempDir.appending(path: "ref.png")
+        let tgtURL = tempDir.appending(path: "tgt.png")
+        let lutURL = tempDir.appending(path: "custom.cube")
+
+        let cubeV1 = """
+        TITLE "Custom V1"
+        LUT_1D_SIZE 2
+        0.0 0.0 0.0
+        1.0 0.9 0.8
+        """
+        let cubeV2 = """
+        TITLE "Custom V2"
+        LUT_1D_SIZE 2
+        0.0 0.0 0.0
+        0.8 0.95 1.0
+        """
+        try Data(cubeV1.utf8).write(to: lutURL)
+
+        let refImage = makeRichColorImage(width: 64, height: 36)
+        try engine.context.writePNGRepresentation(of: refImage, to: refURL, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        try engine.context.writePNGRepresentation(of: refImage, to: tgtURL, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+
+        let cache = AnalysisCache(directory: tempDir.appending(path: "cache", directoryHint: .isDirectory))
+        let matcher = ShotMatcher(engine: engine, cache: cache)
+
+        let look1 = try Cube(file: lutURL)
+        var refGrade = Grade()
+        refGrade.autoMode = .folderDefault
+        refGrade.look = Cube(stock: .warm)
+        refGrade.strength = 0.7
+        refGrade.layerStyles[lutURL.path] = look1
+        // Duplicate styleKey layers must not trap.
+        refGrade.styleLayers = [
+            StyleLayerDecision(name: "Layer A", styleKey: lutURL.path, strength: 0.4),
+            StyleLayerDecision(name: "Layer B", styleKey: lutURL.path, strength: 0.6),
+        ]
+
+        // (a) Reference is NOT stale immediately after matching (raw `.folderDefault` + nil autoAdjustment vs preparedGrade).
+        let matched = try await matcher.matchWithResult(
+            target: ShotMatchInput(url: tgtURL, grade: Grade()),
+            reference: ShotMatchInput(url: refURL, grade: refGrade),
+            referenceMode: .graded
+        )
+        let recordedHash = try #require(matched.layer.reference.referenceGradeHash)
+        let immediateCheckHash = GradeEngine.shotMatchGradeHash(
+            for: refGrade,
+            sourceURL: refURL,
+            role: .reference,
+            referenceMode: .graded,
+            pictureOwner: matched.layer.reference.shotSectionID
+        )
+        #expect(immediateCheckHash == recordedHash, "Reference must not be stale immediately after matching.")
+
+        // Also matches an explicitly prepared grade (resolved autoMode + attached autoAdjustment).
+        let preparedRef = try await engine.preparedGrade(for: refURL, with: refGrade)
+        let preparedHash = GradeEngine.shotMatchGradeHash(
+            for: preparedRef,
+            sourceURL: refURL,
+            role: .reference,
+            referenceMode: .graded,
+            pictureOwner: nil
+        )
+        #expect(preparedHash == recordedHash)
+
+        // (b) Not stale after simulated relaunch (fresh Cube instances for the same stock look and .cube file).
+        var relaunchedRefGrade = refGrade
+        relaunchedRefGrade.look = Cube(stock: .warm)
+        let freshLook = try Cube(file: lutURL)
+        #expect(freshLook.id != look1.id)
+        relaunchedRefGrade.layerStyles[lutURL.path] = freshLook
+        let relaunchHash = GradeEngine.shotMatchGradeHash(
+            for: relaunchedRefGrade,
+            sourceURL: refURL,
+            role: .reference,
+            referenceMode: .graded,
+            pictureOwner: nil
+        )
+        #expect(relaunchHash == recordedHash, "Fresh Cube instances for the same stock/file must hash identically.")
+
+        // Repeat match with fresh Cube instances hits AnalysisCache.
+        let relaunchMatch = try await matcher.matchWithResult(
+            target: ShotMatchInput(url: tgtURL, grade: Grade()),
+            reference: ShotMatchInput(url: refURL, grade: relaunchedRefGrade),
+            referenceMode: .graded
+        )
+        #expect(relaunchMatch.referenceCacheHit == true)
+
+        // In-place reload of an edited .cube file keeps Cube.id but MUST change the canonical hash and miss the cache.
+        try Data(cubeV2.utf8).write(to: lutURL)
+        let reloadedLook = try await look1.reloaded(from: lutURL)
+        #expect(reloadedLook.id == look1.id)
+        var editedLUTGrade = refGrade
+        editedLUTGrade.layerStyles[lutURL.path] = reloadedLook
+        let editedLUTHash = GradeEngine.shotMatchGradeHash(
+            for: editedLUTGrade,
+            sourceURL: refURL,
+            role: .reference,
+            referenceMode: .graded,
+            pictureOwner: nil
+        )
+        #expect(editedLUTHash != recordedHash, "Editing a .cube file on disk must invalidate the canonical hash.")
+        let afterLUTEdit = try await matcher.matchWithResult(
+            target: ShotMatchInput(url: tgtURL, grade: Grade()),
+            reference: ShotMatchInput(url: refURL, grade: editedLUTGrade),
+            referenceMode: .graded
+        )
+        #expect(afterLUTEdit.referenceCacheHit == false)
+
+        // (c) Editing the reference's grade, its shot grade, or its timeline makes it stale and misses the cache.
+        var editedPicture = refGrade
+        editedPicture.picture.warmth = 0.25
+        #expect(GradeEngine.shotMatchGradeHash(for: editedPicture, sourceURL: refURL, role: .reference,
+                                               referenceMode: .graded, pictureOwner: nil) != recordedHash)
+
+        let videoURL = tempDir.appending(path: "clip.mov")
+        var videoGrade = Grade()
+        videoGrade.autoMode = .off
+        let baseVideoHash = GradeEngine.shotMatchGradeHash(for: videoGrade, sourceURL: videoURL, role: .reference,
+                                                           referenceMode: .graded, pictureOwner: nil)
+        // Editing timeline (split + trim) changes hash.
+        let rawShot2ID = videoGrade.splitTimeline(at: 0.5, sourceDuration: 1.0)
+        let shot2ID = try #require(rawShot2ID)
+        let afterSplitHash = GradeEngine.shotMatchGradeHash(for: videoGrade, sourceURL: videoURL, role: .reference,
+                                                            referenceMode: .graded, pictureOwner: nil)
+        #expect(afterSplitHash != baseVideoHash)
+
+        // Editing a shot's grade changes the clip-level reference hash.
+        var editedShotGrade = videoGrade
+        try editedShotGrade.shotGrades.setPictureDelta(try ShotPictureDelta(offsets: [.exposure: 0.4]), for: shot2ID)
+        let afterShotEditHash = GradeEngine.shotMatchGradeHash(for: editedShotGrade, sourceURL: videoURL, role: .reference,
+                                                               referenceMode: .graded, pictureOwner: nil)
+        #expect(afterShotEditHash != afterSplitHash)
+
+        // Same-clip shot reference (shotSectionID = shot1ID): adding a match to shot2ID does NOT invalidate shot1ID!
+        let shot1ID = try #require(videoGrade.timeline.keptSectionIDs.first { $0 != shot2ID })
+        let shot1RefHash = GradeEngine.shotMatchGradeHash(for: videoGrade, sourceURL: videoURL, role: .reference,
+                                                          referenceMode: .graded, pictureOwner: shot1ID)
+        var withShot2Match = videoGrade
+        withShot2Match.shotGrades.setShotMatch(ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: 0.3)), for: shot2ID)
+        #expect(GradeEngine.shotMatchGradeHash(for: withShot2Match, sourceURL: videoURL, role: .reference,
+                                               referenceMode: .graded, pictureOwner: shot1ID) == shot1RefHash)
+        var withShot1Edit = withShot2Match
+        try withShot1Edit.shotGrades.setPictureDelta(try ShotPictureDelta(offsets: [.warmth: 0.3]), for: shot1ID)
+        #expect(GradeEngine.shotMatchGradeHash(for: withShot1Edit, sourceURL: videoURL, role: .reference,
+                                               referenceMode: .graded, pictureOwner: shot1ID) != shot1RefHash)
+    }
+
+    // MARK: - Scene-Referred Split (Highlight Recovery, Roll-off & Target Look/Bloom Parity)
+
+    @Test func sceneReferredSplitRecoversAndRollsHighlights() async throws {
+        let engine = GradeEngine()
+        let matcher = ShotMatcher(engine: engine, cache: nil)
+
+        // Build an S-Log3 image with two distinct bright highlight bands above display white (~1.5 and ~3.5 scene linear).
+        func encodeSLog3(_ linear: Float) -> Float {
+            if linear >= 0.01125 {
+                return Float((420.0 + log10((Double(linear) + 0.01) / 0.19) * 261.5) / 1023.0)
+            }
+            return Float((Double(linear) * (171.2102946929 - 95.0) / 0.01125 + 95.0) / 1023.0)
+        }
+
+        let width = 64
+        let height = 36
+        var floats = [Float](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                // Left half: midtones (0.72, overexposed +2 EV); top-right: 2.5 linear; bottom-right: 6.0 linear.
+                let sceneVal: Float = if x < width / 2 {
+                    0.72
+                } else if y < height / 2 {
+                    2.5
+                } else {
+                    6.0
+                }
+                let code = encodeSLog3(sceneVal)
+                let idx = (y * width + x) * 4
+                floats[idx] = code
+                floats[idx + 1] = code
+                floats[idx + 2] = code
+                floats[idx + 3] = 1.0
+            }
+        }
+        let slogOverexposed = makeCIImageFromRec709Floats(floats, width: width, height: height)
+
+        var targetGrade = Grade()
+        targetGrade.input = .slog3Cine
+        targetGrade.autoMode = .off
+        #expect(targetGrade.rendersScene)
+
+        // 1. Self-match on rendersScene produces near-identity parameters.
+        let selfLayer = try await matcher.match(
+            targetImage: slogOverexposed,
+            targetGrade: targetGrade,
+            referenceImage: slogOverexposed,
+            referenceGrade: targetGrade,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(abs(selfLayer.parameters.exposureEV) < 0.25)
+        #expect(abs(selfLayer.parameters.warmth) < 0.05)
+        #expect(abs(selfLayer.parameters.tint) < 0.05)
+
+        // 2. Match overexposed S-Log3 (+2 EV) to a middle-gray (0.18) reference -> negative EV runs in scene light
+        //    so the two bright highlight bands (2.5 vs 6.0) stay clearly separated (not crushed to the same flat level).
+        let midGrayRef = makeSolidRec709Image(encoded: ColourReference.display(SIMD3(0.18, 0.18, 0.18)),
+                                              width: width, height: height)
+        var refGrade = Grade()
+        refGrade.input = .display
+        refGrade.autoMode = .off
+        let recoveredLayer = try await matcher.match(
+            targetImage: slogOverexposed,
+            targetGrade: targetGrade,
+            referenceImage: midGrayRef,
+            referenceGrade: refGrade,
+            options: ShotMatchOptions(skinAware: false),
+            allowVision: false
+        )
+        #expect(recoveredLayer.parameters.exposureEV < -1.0,
+                "Expected strong negative scene EV, got \(recoveredLayer.parameters.exposureEV)")
+        var matchedGrade = targetGrade
+        matchedGrade.shotMatch = recoveredLayer
+        let outPixels = renderRec709Pixels(engine.render(slogOverexposed, with: matchedGrade), engine: engine)
+        let band1 = outPixels[(height / 4) * width + (width * 3 / 4)].x
+        let band2 = outPixels[(height * 3 / 4) * width + (width * 3 / 4)].x
+        #expect(band2 > band1 + 0.03,
+                "Scene-referred negative EV must preserve highlight separation (band1=\(band1), band2=\(band2)).")
+
+        // 3. Positive EV (+2 EV) on an S-Log3 image rolls smoothly through SceneRendering (stays <= 1.0, monotonic)
+        //    instead of hard-clipping bright bands to identical 1.0.
+        let positiveLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 2.0),
+            options: ShotMatchOptions(strength: 1.0, skinAware: false)
+        )
+        var boostedGrade = targetGrade
+        boostedGrade.shotMatch = positiveLayer
+        let boostedPixels = renderRec709Pixels(engine.render(slogOverexposed, with: boostedGrade), engine: engine)
+        let midBoosted = boostedPixels[(height / 2) * width + (width / 4)].x
+        let hiBoosted = boostedPixels[(height * 3 / 4) * width + (width * 3 / 4)].x
+        #expect(midBoosted < 0.99 && hiBoosted <= 1.001 && hiBoosted > midBoosted)
+
+        // 4. Target hash on rendersScene invalidates when sceneLookGain or blooming style layers change.
+        let baseTargetHash = GradeEngine.shotMatchGradeHash(for: targetGrade, role: .target, referenceMode: nil)
+        var bloomGrade = targetGrade
+        var bloomLayer = StyleLayerDecision(name: "Glow", styleKey: StockLook.warm.rawValue, strength: 0.6)
+        bloomLayer.texture = StyleTexture(glow: 0.5)
+        bloomGrade.styleLayers = [bloomLayer]
+        let bloomTargetHash = GradeEngine.shotMatchGradeHash(for: bloomGrade, role: .target, referenceMode: nil)
+        #expect(bloomTargetHash != baseTargetHash)
+    }
+
+    // MARK: - Kernel HDR Continuity, Wide-Gamut P3, Shadow Safety & Full CPU/GPU Parity
+
+    @Test func kernelHDRWideGamutShadowsAndFullCPUGPUParity() {
+        let engine = GradeEngine()
+
+        // 1. HDR evGain < 1 at low strength (0.01) must stay continuous with strength 0 (no sudden clamp to ~2.0).
+        let hdrLinear = SIMD3<Float>(4.0, 3.2, 2.4)
+        let hdrEncoded = ColourReference.display(hdrLinear)
+        let lowStrengthLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: -1.0, warmth: 0.4),
+            options: ShotMatchOptions(strength: 0.01, skinAware: false)
+        )
+        let lowCPU = ColourReference.linear(ShotMatchKernel.applyCPU(hdrEncoded, layer: lowStrengthLayer))
+        #expect(lowCPU.x > 3.85, "Strength 0.01 must stay close to 4.0 HDR peak without clamping, got \(lowCPU.x)")
+
+        // Warm WB on HDR red must not clip HDR red below its post-WB peak.
+        let warmHDRLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 0.0, warmth: 0.8),
+            options: ShotMatchOptions(strength: 1.0, skinAware: false)
+        )
+        let warmHDRCPU = ColourReference.linear(ShotMatchKernel.applyCPU(hdrEncoded, layer: warmHDRLayer))
+        #expect(warmHDRCPU.x > 4.4, "Warm WB on HDR red must preserve WB peak > 4.4, got \(warmHDRCPU.x)")
+
+        // 2. Wide-gamut P3 input with negative linear Rec.709 channel must not be crushed to >= 0.
+        let p3GreenLinear = SIMD3<Float>(-0.12, 0.55, 0.08)
+        let p3GreenEncoded = ColourReference.display(p3GreenLinear)
+        let gentleLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 0.1),
+            options: ShotMatchOptions(strength: 0.05, skinAware: false)
+        )
+        let p3Out = ColourReference.linear(ShotMatchKernel.applyCPU(p3GreenEncoded, layer: gentleLayer))
+        #expect(p3Out.x < -0.08, "Negative wide-gamut channel must not be crushed to 0, got \(p3Out.x)")
+
+        // 3. Near-black neutral with large MKL chroma offset stays neutral black (no neon shadows).
+        let blackEncoded = SIMD3<Float>(0, 0, 0)
+        let offsetLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(
+                mklMatrix: [1.3, 0.2, 0.2, 1.2],
+                meanSrcAB: [0.0, 0.0],
+                meanRefAB: [0.18, -0.15]
+            ),
+            options: ShotMatchOptions(strength: 1.0, skinAware: false)
+        )
+        let blackOut = ColourReference.linear(ShotMatchKernel.applyCPU(blackEncoded, layer: offsetLayer))
+        #expect(blackOut.max() < 1e-4 && abs(blackOut.x - blackOut.y) < 1e-4 && abs(blackOut.y - blackOut.z) < 1e-4,
+                "Pure black must stay neutral black even with large MKL offset: \(blackOut)")
+
+        // 4. Full CPU vs GPU parity with non-identity toneCurveL, contrast, MKL matrix + offset, AND skinProtection.
+        let complexLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(
+                exposureEV: 0.35,
+                warmth: -0.25,
+                tint: 0.18,
+                contrast: 0.28,
+                toneCurveL: [0.02, 0.14, 0.32, 0.54, 0.74, 0.89, 0.99],
+                mklMatrix: [1.18, -0.12, -0.12, 0.86],
+                meanSrcAB: [0.02, -0.01],
+                meanRefAB: [-0.03, 0.04]
+            ),
+            options: ShotMatchOptions(strength: 0.85, toneStrength: 0.9, colorStrength: 0.8,
+                                      skinAware: true, skinProtection: 0.75)
+        )
+        let testColors: [SIMD3<Float>] = [
+            SIMD3(0.0, 0.0, 0.0),
+            SIMD3(0.04, 0.04, 0.05),
+            SIMD3(0.48, 0.25, 0.16), // skin hue
+            SIMD3(0.18, 0.45, 0.62), // cool blue
+            SIMD3(0.75, 0.65, 0.20), // warm yellow
+            SIMD3(-0.10, 0.50, 0.06), // wide-gamut P3 negative red
+            SIMD3(2.8, 2.1, 1.4),    // HDR extended range
+        ]
+        var floats = [Float](repeating: 0, count: testColors.count * 4)
+        for (i, lin) in testColors.enumerated() {
+            let enc = ColourReference.display(lin)
+            floats[i * 4] = enc.x
+            floats[i * 4 + 1] = enc.y
+            floats[i * 4 + 2] = enc.z
+            floats[i * 4 + 3] = 1.0
+        }
+        let strip = makeCIImageFromRec709Floats(floats, width: testColors.count, height: 1)
+
+        for postSceneOnly in [false, true] {
+            let gpuPixels = renderRec709Pixels(
+                engine.applyShotMatch(strip, layer: complexLayer, postSceneOnly: postSceneOnly),
+                engine: engine
+            )
+            for (i, lin) in testColors.enumerated() {
+                let cpu = ShotMatchKernel.applyCPU(ColourReference.display(lin), layer: complexLayer,
+                                                   postSceneOnly: postSceneOnly)
+                let gpu = gpuPixels[i]
+                #expect(abs(cpu.x - gpu.x) < 0.01, "CPU/GPU R mismatch at \(i) (postScene=\(postSceneOnly)): \(cpu) vs \(gpu)")
+                #expect(abs(cpu.y - gpu.y) < 0.01, "CPU/GPU G mismatch at \(i) (postScene=\(postSceneOnly)): \(cpu) vs \(gpu)")
+                #expect(abs(cpu.z - gpu.z) < 0.01, "CPU/GPU B mismatch at \(i) (postScene=\(postSceneOnly)): \(cpu) vs \(gpu)")
+            }
+        }
+    }
+
+    // MARK: - Fine-Tune Setters, WB Decoupling & Active-Component Identity
+
+    @Test func fineTuneSettersWBDecouplingAndLayerIdentity() {
+        // Fine-tune setters reach the full effective range without mid-range delta clamping.
+        var params = ShotMatchParameters(exposureEV: -3.5, warmth: -0.8, tint: 0.9, contrast: -0.8)
+        params.effectiveWarmth = 0.5
+        #expect(abs(params.effectiveWarmth - 0.5) < 1e-9)
+        #expect(abs(params.warmthDelta - 1.3) < 1e-9)
+
+        params.effectiveTint = -1.2
+        #expect(abs(params.effectiveTint - (-1.2)) < 1e-9)
+        #expect(abs(params.tintDelta - (-2.1)) < 1e-9)
+
+        params.effectiveExposureEV = 4.0
+        #expect(abs(params.effectiveExposureEV - 4.0) < 1e-9)
+        #expect(abs(params.exposureEVDelta - 7.5) < 1e-9)
+
+        params.effectiveContrast = 0.5
+        #expect(abs(params.effectiveContrast - 0.5) < 1e-9)
+        #expect(abs(params.contrastDelta - 1.3) < 1e-9)
+
+        // Warmth solve does not cross-couple into tint.
+        let pureWarmGains = ShotMatchParameters.whiteBalanceGains(warmth: 0.8, tint: 0.0)
+        let neutral = SIMD3<Double>(0.4, 0.4, 0.4)
+        let warmed = SIMD3<Double>(0.4 * Double(pureWarmGains.x), 0.4 * Double(pureWarmGains.y), 0.4 * Double(pureWarmGains.z))
+        let solved = ShotMatchOklab.solveWhiteBalance(sourceRGB: neutral, referenceRGB: warmed)
+        #expect(abs(solved.warmth - 0.8) < 0.02, "Expected warmth ~0.8, got \(solved.warmth)")
+        #expect(abs(solved.tint) < 0.005, "Warmth must not cross-couple into tint, got \(solved.tint)")
+
+        // ShotMatchLayer.isIdentity skips kernel when only the zero-strength component is non-identity.
+        let toneOnlyLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 1.2, contrast: 0.3),
+            options: ShotMatchOptions(strength: 1.0, toneStrength: 0.0, colorStrength: 1.0)
+        )
+        #expect(toneOnlyLayer.isIdentity == true)
+
+        let colorOnlyLayer = ShotMatchLayer(
+            parameters: ShotMatchParameters(warmth: 0.5, tint: -0.3, mklMatrix: [1.2, 0, 0, 0.8]),
+            options: ShotMatchOptions(strength: 1.0, toneStrength: 1.0, colorStrength: 0.0)
+        )
+        #expect(colorOnlyLayer.isIdentity == true)
+    }
+
+    // MARK: - Preview vs Export Parity (Clip & Per-Shot, Including Prototype Preset)
+
+    @Test func previewVsExportParityForClipAndPerShotShotMatch() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "lutty-shotmatch-parity-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let engine = GradeEngine()
+
+        // 1. Still preview vs ProductionExport parity.
+        let stillSrc = dir.appending(path: "still.png")
+        let stillOut = dir.appending(path: "still-export.tiff")
+        let rich = makeRichColorImage(width: 64, height: 36)
+        try engine.context.writePNGRepresentation(of: rich, to: stillSrc, format: .RGBA8, colorSpace: GradeEngine.sRGB)
+        var stillGrade = Grade()
+        stillGrade.autoMode = .off
+        stillGrade.shotMatch = ShotMatchLayer(
+            parameters: ShotMatchParameters(exposureEV: 0.45, warmth: -0.3, tint: 0.12),
+            options: ShotMatchOptions(strength: 0.9, skinAware: false)
+        )
+        _ = try await ProductionExport.runVerified(
+            source: stillSrc,
+            grade: stillGrade,
+            destination: stillOut,
+            preset: "high-def-image",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+        let openedStill = try engine.openStill(stillSrc, preview: false, lensCorrection: true, input: .display)
+        let previewStillPixels = renderRec709Pixels(engine.render(openedStill, with: stillGrade), engine: engine)
+        let exportedStill = try engine.openStill(stillOut, preview: false, lensCorrection: true, input: .display)
+        let exportedStillPixels = renderRec709Pixels(exportedStill, engine: engine)
+        let stillDiff = meanChannelError(previewStillPixels, exportedStillPixels)
+        #expect(stillDiff <= 1.0 / 255.0 + 1e-3, "Still preview vs export mismatch: \(stillDiff)")
+
+        // 2. Split-only video clip with per-shot Shot Match exported via `prototype` preset through ProductionExport.
+        let videoSrc = dir.appending(path: "two-shot.mov")
+        let videoOut = dir.appending(path: "two-shot-proto.mp4")
+        try await writeTestVideo(
+            to: videoSrc,
+            width: 64,
+            height: 36,
+            frameRate: .rate30,
+            frameCount: 12,
+            colorForPixel: { _, _, _ in (128, 128, 128) }
+        )
+        let frames = try await VideoFrameTimeline.load(from: videoSrc)
+        var videoGrade = Grade()
+        videoGrade.autoMode = .off
+        let rawSplit = try await videoGrade.splitTimeline(at: 6.0 / 30.0, using: frames)
+        let split = try #require(rawSplit)
+        #expect(!videoGrade.timeline.changesPlayback)
+        let segments = try await frames.snappedSegments(for: videoGrade.timeline)
+        #expect(segments.count == 2)
+        let shot1ID = segments[0].sectionID
+        let shot2ID = split.id
+
+        videoGrade.shotGrades.setShotMatch(
+            ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: -0.9), options: ShotMatchOptions(skinAware: false)),
+            for: shot1ID
+        )
+        videoGrade.shotGrades.setShotMatch(
+            ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: 0.9), options: ShotMatchOptions(skinAware: false)),
+            for: shot2ID
+        )
+
+        _ = try await ProductionExport.runVerified(
+            source: videoSrc,
+            grade: videoGrade,
+            destination: videoOut,
+            preset: "prototype",
+            aspect: "keep",
+            includeLocation: false,
+            settings: [:]
+        )
+
+        // Decode exported frames at shot 1 (frame 2) and shot 2 (frame 9) and compare against preview render.
+        let exportedFrames = try await VideoFrameTimeline.load(from: videoOut)
+        for (frameIndex, expectedOwner) in [(2, shot1ID), (9, shot2ID)] {
+            let t = Double(frameIndex) / 30.0
+            let srcFrame = try await frames.frameWithTimestamp(at: t, input: .display)
+            let previewRendered = engine.render(srcFrame.image, with: videoGrade, at: t, pictureOwner: expectedOwner)
+            let expFrame = try await exportedFrames.frameWithTimestamp(at: t, input: .display)
+            let previewLuma = meanLinearLuma(renderRec709Pixels(previewRendered, engine: engine))
+            let exportedLuma = meanLinearLuma(renderRec709Pixels(expFrame.image, engine: engine))
+            #expect(abs(previewLuma - exportedLuma) < 0.03,
+                    "Prototype export per-shot Shot Match mismatch at frame \(frameIndex): preview=\(previewLuma) export=\(exportedLuma)")
+        }
     }
 
     // MARK: - Synthetic Image & Metric Helpers

@@ -3218,7 +3218,7 @@ def shot_match(cli, root):
     assert dry_row["colorStrength"] == 0.8 and dry_row["skinAware"] is False
     assert dry_row["skinProtection"] == 0.5 and dry_row["elapsedMs"] >= 0
 
-    # 3. Apply commits match, populates grade show, and hits AnalysisCache on repeat
+    # 3. Apply commits match (dry-run did not write to AnalysisCache), populates grade show, and hits cache on repeat
     applied = cli.call(
         "grade", "match", "apply",
         "--reference", hero,
@@ -3230,7 +3230,18 @@ def shot_match(cli, root):
     )
     assert applied["dryRun"] is False
     [row] = applied["results"]
-    assert row["cacheHit"] is True and applied["reference"]["cacheHit"] is True
+    assert row["cacheHit"] is False and applied["reference"]["cacheHit"] is False
+
+    repeat_applied = cli.call(
+        "grade", "match", "apply",
+        "--reference", hero,
+        "--strength", "0.9",
+        "--tone-strength", "0.85",
+        "--color-strength", "0.8",
+        "--no-skin-aware",
+        "--skin-protection", "0.5",
+    )
+    assert repeat_applied["results"][0]["cacheHit"] is True and repeat_applied["reference"]["cacheHit"] is True
 
     uncached = cli.call("grade", "match", "apply", "--reference", hero, "--no-cache", "--dry-run")
     assert uncached["reference"]["cacheHit"] is False and uncached["results"][0]["cacheHit"] is False
@@ -3305,7 +3316,7 @@ def shot_match(cli, root):
     cli.call("history", "redo")
     assert cli.call("grade", "match", "show")["hasMatch"] is False
 
-    # 8. Per-shot match on split clip + styles undo
+    # 8. Per-shot match on split clip + default prototype export parity + styles undo
     cli.call("media", "select", clip)
     cli.call("timeline", "split", "0.5")
     shot_applied = cli.call("grade", "match", "apply", "--reference", hero, "--file", clip, "--shot", "2")
@@ -3314,6 +3325,12 @@ def shot_match(cli, root):
     assert cli.call("grade", "match", "show", "--file", clip, "--shot", "2")["hasMatch"] is True
     assert cli.call("grade", "match", "show", "--file", clip, "--shot", "1")["hasMatch"] is False
     assert cli.call("grade", "match", "show", "--file", clip)["hasMatch"] is False
+    # Split-only clip with per-shot Shot Match must route through ProductionExport on the default prototype preset.
+    proto_dir = root / "shot-match-proto-export"
+    proto_dir.mkdir(exist_ok=True)
+    proto_job = cli.call("export", "run", proto_dir)["jobs"][0]
+    assert proto_job["status"] == "done", proto_job
+    assert Path(proto_job["output"]).exists()
     cli.call("history", "undo", "--scope", "styles")
     assert cli.call("grade", "match", "show", "--file", clip, "--shot", "2")["hasMatch"] is False
 

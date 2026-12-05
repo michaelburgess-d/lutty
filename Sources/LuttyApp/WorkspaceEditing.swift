@@ -64,6 +64,7 @@ extension Workspace {
         reset.layerStyles = importedLayerStyles
         reset.timeline.rippleDelete = rippleDelete
         cancelStylePreview()
+        endMatchReferenceComparison()
         selectedStyleLayer = nil
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
@@ -294,6 +295,20 @@ extension Workspace {
              usesEnhance ? enhanceDeclined(for: $0) : [])
         }
         let styles = importedLayerStyles
+        var savedRefGrades: [URL: Grade] = [:]
+        for path in workflow.shotMatchReferencePaths {
+            let refURL = URL(fileURLWithPath: path).standardizedFileURL
+            if refURL == selection || decisions[refURL] != nil || snapshot.edits[refURL.path] != nil || media.contains(refURL) {
+                savedRefGrades[refURL] = resolvedGrade(for: refURL)
+            }
+        }
+        let capturedRefGrades = savedRefGrades
+        let refGradeLookup: (@Sendable (URL) -> Grade?)?
+        if capturedRefGrades.isEmpty {
+            refGradeLookup = nil
+        } else {
+            refGradeLookup = { url in capturedRefGrades[url.standardizedFileURL] }
+        }
         let monitor = jobs
         let job = monitor.start(workflow.name, kind: .automation)
         monitor.update(job, completed: 0, total: originals.count)
@@ -327,14 +342,16 @@ extension Workspace {
                     if usesMoments {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(url) : nil
                         let result = try await prepared.apply(to: grade, moments: originalMoments, source: url,
-                                                              sourceDuration: duration, enhanceDeclined: declines)
+                                                              sourceDuration: duration, enhanceDeclined: declines,
+                                                              referenceGrade: refGradeLookup)
                         grades[url] = result.grade
                         moments[url] = result.moments
                         skippedMoments += result.skippedMomentOperations
                     } else {
                         let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoInfo(url).duration : nil
                         grades[url] = try await prepared.apply(to: grade, source: url, sourceDuration: duration,
-                                                               enhanceDeclined: declines)
+                                                               enhanceDeclined: declines,
+                                                               referenceGrade: refGradeLookup)
                     }
                     assessments.append(.init(id: url, error: nil))
                 } catch is CancellationError {

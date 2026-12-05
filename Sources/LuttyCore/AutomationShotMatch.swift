@@ -128,10 +128,10 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
               ShotMatchParameters.bipolarRange.contains(p.warmth),
               ShotMatchParameters.bipolarRange.contains(p.tint),
               ShotMatchParameters.bipolarRange.contains(p.contrast),
-              ShotMatchParameters.exposureRange.contains(p.exposureEVDelta),
-              ShotMatchParameters.bipolarRange.contains(p.warmthDelta),
-              ShotMatchParameters.bipolarRange.contains(p.tintDelta),
-              ShotMatchParameters.bipolarRange.contains(p.contrastDelta),
+              ShotMatchParameters.exposureDeltaRange.contains(p.exposureEVDelta),
+              ShotMatchParameters.whiteBalanceDeltaRange.contains(p.warmthDelta),
+              ShotMatchParameters.whiteBalanceDeltaRange.contains(p.tintDelta),
+              ShotMatchParameters.contrastDeltaRange.contains(p.contrastDelta),
               (0.0...1.0).contains(p.skinWeight),
               p.toneCurveL.count == ShotMatchParameters.toneCurveKnotCount,
               p.mklMatrix.count == 4,
@@ -150,11 +150,19 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
     /// Resolves the layer to apply during media-backed replay: re-solves against the reference file
     /// when `replayMode == .resolveWhenAvailable` and the reference file is readable on disk,
     /// otherwise returns the stored `layer`.
+    ///
+    /// - For `.graded` references, re-solving requires the reference's saved grade via `referenceGrade`;
+    ///   when no saved grade is available (e.g. standalone replay outside a workspace), replay falls back
+    ///   to the recorded layer rather than silently re-solving against an ungraded `Grade()`.
+    /// - Non-cancellation errors (such as a corrupt or unreadable reference file) fall back cleanly to
+    ///   the recorded layer instead of aborting replay.
     func resolvedLayer(
         for targetURL: URL,
         targetGrade: Grade,
         shotSectionID: UUID? = nil,
-        engine: () -> GradeEngine
+        engine: () -> GradeEngine,
+        referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+        cache: AnalysisCache? = AnalysisCache.shared
     ) async throws -> ShotMatchLayer? {
         guard let recorded = layer else { return nil }
         guard replayMode == .resolveWhenAvailable,
@@ -169,19 +177,48 @@ public struct ShotMatchAutomation: Codable, Equatable, Sendable {
         guard isReadable, MediaFiles.isMedia(refURL) else {
             return recorded
         }
-        let matcher = ShotMatcher(engine: engine(), useCache: true)
-        var resolved = try await matcher.match(
-            target: ShotMatchInput(url: targetURL, grade: targetGrade, shotSectionID: shotSectionID),
-            reference: ShotMatchInput(url: refURL, frameTime: recorded.reference.frameTime),
-            referenceMode: recorded.reference.referenceMode,
-            options: recorded.options
-        )
-        // Preserve any user fine-tune deltas recorded on top of the solved baseline.
-        resolved.parameters.exposureEVDelta = recorded.parameters.exposureEVDelta
-        resolved.parameters.warmthDelta = recorded.parameters.warmthDelta
-        resolved.parameters.tintDelta = recorded.parameters.tintDelta
-        resolved.parameters.contrastDelta = recorded.parameters.contrastDelta
-        return resolved
+        let resolvedRefGrade: Grade
+        switch recorded.reference.referenceMode {
+        case .graded:
+            guard let saved = referenceGrade?(refURL) else {
+                return recorded
+            }
+            resolvedRefGrade = saved
+        case .source:
+            if let saved = referenceGrade?(refURL) {
+                resolvedRefGrade = saved
+            } else {
+                var external = Grade()
+                external.input = PreviewMedia.defaultInput(for: refURL, inherited: nil)
+                external.autoMode = .off
+                resolvedRefGrade = external
+            }
+        }
+        let matcher = ShotMatcher(engine: engine(), cache: cache)
+        do {
+            var resolved = try await matcher.match(
+                target: ShotMatchInput(url: targetURL, grade: targetGrade, shotSectionID: shotSectionID),
+                reference: ShotMatchInput(
+                    url: refURL,
+                    grade: resolvedRefGrade,
+                    frameTime: recorded.reference.frameTime,
+                    shotSectionID: recorded.reference.shotSectionID
+                ),
+                referenceMode: recorded.reference.referenceMode,
+                options: recorded.options,
+                skinAwareMode: recorded.options.skinAware ? .on : .off
+            )
+            // Preserve any user fine-tune deltas recorded on top of the solved baseline.
+            resolved.parameters.exposureEVDelta = recorded.parameters.exposureEVDelta
+            resolved.parameters.warmthDelta = recorded.parameters.warmthDelta
+            resolved.parameters.tintDelta = recorded.parameters.tintDelta
+            resolved.parameters.contrastDelta = recorded.parameters.contrastDelta
+            return resolved
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return recorded
+        }
     }
 }
 
@@ -203,7 +240,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
     }
 
     private enum RefKey: String, CodingKey {
-        case path, frameTime, referenceMode, sourceSummary, facesDetected, referenceGradeHash
+        case path, frameTime, referenceMode, sourceSummary, facesDetected, referenceGradeHash, shotSectionID
     }
 
     private enum OptKey: String, CodingKey {
@@ -244,6 +281,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
             let summary = try r.decodeIfPresent(String.self, forKey: .sourceSummary)
             let faces = try r.decodeIfPresent(Int.self, forKey: .facesDetected) ?? 0
             let gradeHash = try r.decodeIfPresent(String.self, forKey: .referenceGradeHash)
+            let shotSectionID = try r.decodeIfPresent(UUID.self, forKey: .shotSectionID)
             if let frameTime, !frameTime.isFinite || frameTime < 0 {
                 errors.append("Shot Match reference frameTime must be >= 0.")
             }
@@ -256,7 +294,8 @@ struct StrictShotMatchLayer: Decodable, Sendable {
                 referenceMode: mode,
                 sourceSummary: summary,
                 facesDetected: faces,
-                referenceGradeHash: gradeHash
+                referenceGradeHash: gradeHash,
+                shotSectionID: shotSectionID
             )
         } else {
             reference = ShotMatchReference()
@@ -276,7 +315,7 @@ struct StrictShotMatchLayer: Decodable, Sendable {
             let strength = try o.decodeIfPresent(Double.self, forKey: .strength) ?? 1.0
             let toneStrength = try o.decodeIfPresent(Double.self, forKey: .toneStrength) ?? 1.0
             let colorStrength = try o.decodeIfPresent(Double.self, forKey: .colorStrength) ?? 1.0
-            let skinAware = try o.decodeIfPresent(Bool.self, forKey: .skinAware) ?? true
+            let skinAware = try o.decodeIfPresent(Bool.self, forKey: .skinAware) ?? false
             let skinProtection = try o.decodeIfPresent(Double.self, forKey: .skinProtection) ?? 0.65
             let enabled = try o.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
 
@@ -339,10 +378,10 @@ struct StrictShotMatchLayer: Decodable, Sendable {
             check(warmth, in: ShotMatchParameters.bipolarRange, name: "warmth")
             check(tint, in: ShotMatchParameters.bipolarRange, name: "tint")
             check(contrast, in: ShotMatchParameters.bipolarRange, name: "contrast")
-            check(exposureEVDelta, in: ShotMatchParameters.exposureRange, name: "exposureEVDelta")
-            check(warmthDelta, in: ShotMatchParameters.bipolarRange, name: "warmthDelta")
-            check(tintDelta, in: ShotMatchParameters.bipolarRange, name: "tintDelta")
-            check(contrastDelta, in: ShotMatchParameters.bipolarRange, name: "contrastDelta")
+            check(exposureEVDelta, in: ShotMatchParameters.exposureDeltaRange, name: "exposureEVDelta")
+            check(warmthDelta, in: ShotMatchParameters.whiteBalanceDeltaRange, name: "warmthDelta")
+            check(tintDelta, in: ShotMatchParameters.whiteBalanceDeltaRange, name: "tintDelta")
+            check(contrastDelta, in: ShotMatchParameters.contrastDeltaRange, name: "contrastDelta")
             check(skinWeight, in: 0...1, name: "skinWeight")
 
             if toneCurveL.count != ShotMatchParameters.toneCurveKnotCount ||

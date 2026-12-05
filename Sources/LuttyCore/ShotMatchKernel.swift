@@ -16,18 +16,21 @@ enum ShotMatchKernel {
         let mkl: SIMD4<Float>
         let meanSrcAB: SIMD2<Float>
         let meanRefAB: SIMD2<Float>
-        let skinCenterAB: SIMD2<Float>
         let skinProtection: Float
-        let usePostWBAnchor: Bool
 
-        init(layer: ShotMatchLayer) {
+        init(layer: ShotMatchLayer, postSceneOnly: Bool = false) {
             let params = layer.parameters
             let opts = layer.options
             let tone = Float(opts.toneStrength)
             let color = Float(opts.colorStrength)
-            self.evGain = Float(exp2(params.effectiveExposureEV * Double(tone)))
-            let fullWB = params.effectiveWhiteBalanceGains
-            self.wbGains = SIMD3<Float>.one + (fullWB - SIMD3<Float>.one) * color
+            if postSceneOnly {
+                self.evGain = 1
+                self.wbGains = .one
+            } else {
+                self.evGain = Float(exp2(params.effectiveExposureEV * Double(tone)))
+                let fullWB = params.effectiveWhiteBalanceGains
+                self.wbGains = SIMD3<Float>.one + (fullWB - SIMD3<Float>.one) * color
+            }
             self.strength = Float(opts.strength)
             self.toneStrength = tone
             self.colorStrength = color
@@ -47,9 +50,7 @@ enum ShotMatchKernel {
             )
             self.meanSrcAB = SIMD2(Float(params.meanSrcAB[0]), Float(params.meanSrcAB[1]))
             self.meanRefAB = SIMD2(Float(params.meanRefAB[0]), Float(params.meanRefAB[1]))
-            self.skinCenterAB = SIMD2(Float(params.skinCenterLab[1]), Float(params.skinCenterLab[2]))
             self.skinProtection = opts.skinAware ? Float(opts.skinProtection) : 0
-            self.usePostWBAnchor = params.skinWeight > 0.001
         }
 
         var arguments: [Any] {
@@ -62,8 +63,7 @@ enum ShotMatchKernel {
                 CIVector(x: CGFloat(curveM[4]), y: CGFloat(curveM[5]), z: CGFloat(curveM[6]), w: 0),
                 CIVector(x: CGFloat(mkl.x), y: CGFloat(mkl.y), z: CGFloat(mkl.z), w: CGFloat(mkl.w)),
                 CIVector(x: CGFloat(meanSrcAB.x), y: CGFloat(meanSrcAB.y), z: CGFloat(meanRefAB.x), w: CGFloat(meanRefAB.y)),
-                CIVector(x: CGFloat(skinCenterAB.x), y: CGFloat(skinCenterAB.y), z: CGFloat(skinProtection),
-                         w: usePostWBAnchor ? 1 : 0),
+                NSNumber(value: skinProtection),
             ]
         }
     }
@@ -147,40 +147,40 @@ enum ShotMatchKernel {
             return hueWeight * chromaWeight * lightWeight;
         }
 
-        vec2 smGamutBisectStep(vec3 lab, float upperBound, vec2 range) {
+        vec2 smGamutBisectStep(vec3 lab, float lowerBound, float upperBound, vec2 range) {
             float mid = 0.5 * (range.x + range.y);
             vec3 c = smOklabToLinear(vec3(lab.x, lab.y * mid, lab.z * mid));
             float lowC = min(c.r, min(c.g, c.b));
             float highC = max(c.r, max(c.g, c.b));
-            return (lowC >= 0.0 && highC <= upperBound) ? vec2(mid, range.y) : vec2(range.x, mid);
+            return (lowC >= lowerBound && highC <= upperBound) ? vec2(mid, range.y) : vec2(range.x, mid);
         }
 
-        vec3 smOklabToLinearGamutSafe(vec3 lab, float upperBound) {
+        vec3 smOklabToLinearGamutSafe(vec3 lab, float lowerBound, float upperBound) {
             vec3 rgb = smOklabToLinear(lab);
             float lowC = min(rgb.r, min(rgb.g, rgb.b));
             float highC = max(rgb.r, max(rgb.g, rgb.b));
-            if (lowC >= -0.000001 && highC <= upperBound + 0.000001) {
-                return max(vec3(0.0), rgb);
+            if (lowC >= lowerBound - 0.000001 && highC <= upperBound + 0.000001) {
+                return clamp(rgb, vec3(lowerBound), vec3(upperBound));
             }
-            if (lab.x <= 0.0) { return vec3(0.0); }
+            if (lab.x <= 0.0 && lowerBound >= 0.0) { return vec3(0.0); }
             vec2 range = vec2(0.0, 1.0);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
-            range = smGamutBisectStep(lab, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
+            range = smGamutBisectStep(lab, lowerBound, upperBound, range);
             vec3 clipped = smOklabToLinear(vec3(lab.x, lab.y * range.x, lab.z * range.x));
-            return clamp(clipped, vec3(0.0), vec3(upperBound));
+            return clamp(clipped, vec3(lowerBound), vec3(upperBound));
         }
 
         kernel vec4 luttyShotMatch(__sample pixel, vec4 evWb, vec4 strengths,
                                    vec4 curveY0, vec4 curveY1, vec4 curveM0, vec4 curveM1,
-                                   vec4 mkl, vec4 means, vec4 skin) {
+                                   vec4 mkl, vec4 means, float skinProtection) {
             vec4 p = unpremultiply(pixel);
             vec3 lightOrig = linearRGB(p.rgb);
             vec3 labOrig = smLinearToOklab(lightOrig);
@@ -199,19 +199,20 @@ enum ShotMatchKernel {
             vec2 centered = abSrc - means.xy;
             vec2 mapped = vec2(mkl.x * centered.x + mkl.y * centered.y,
                                mkl.z * centered.x + mkl.w * centered.y) + means.zw;
-            vec2 abColored = mix(abSrc, mapped, strengths.z);
+            float shadowFade = smoothstep(0.0, 0.15, Ltoned);
+            vec2 abColored = mix(abSrc, mapped, strengths.z * shadowFade);
 
-            if (skin.z > 0.0) {
-                float wSkin = max(smSkinAffinity(labOrig), smSkinAffinity(labWB));
-                float prot = skin.z * wSkin;
+            if (skinProtection > 0.0) {
+                float wSkin = smSkinAffinity(labWB);
+                float prot = skinProtection * wSkin;
                 if (prot > 0.0001) {
-                    vec2 anchorAB = skin.w > 0.5 ? labWB.yz : labOrig.yz;
+                    vec2 anchorAB = labWB.yz;
                     float cAnchor = length(anchorAB);
                     float cAfter = length(abColored);
                     if (cAnchor > 0.005 && cAfter > 0.005) {
                         vec2 uAfter = abColored / cAfter;
                         vec2 uAnchor = anchorAB / cAnchor;
-                        // Signed hue shift from anchor to post-MKL chroma, soft-limited by skin protection.
+                        // Signed hue shift from post-WB anchor to post-MKL chroma, soft-limited by skin protection.
                         float crossZ = uAnchor.x * uAfter.y - uAnchor.y * uAfter.x;
                         float dotV = clamp(dot(uAnchor, uAfter), -1.0, 1.0);
                         float shiftAngle = atan(crossZ, dotV);
@@ -232,17 +233,24 @@ enum ShotMatchKernel {
             if (labOrig.x >= 0.0 && labOut.x < 0.0) { labOut.x = 0.0; }
 
             float neutral = labOut.x * labOut.x * labOut.x;
+            float origPeak = max(lightOrig.r, max(lightOrig.g, lightOrig.b));
             float evPeak = max(lightEV.r, max(lightEV.g, lightEV.b));
-            float upperBound = max(1.0, max(neutral, evPeak));
-            vec3 rgbLin = smOklabToLinearGamutSafe(labOut, upperBound);
+            float wbPeak = max(lightWB.r, max(lightWB.g, lightWB.b));
+            float upperBound = max(1.0, max(neutral, max(origPeak, max(evPeak, wbPeak))));
+            float origLow = min(lightOrig.r, min(lightOrig.g, lightOrig.b));
+            float evLow = min(lightEV.r, min(lightEV.g, lightEV.b));
+            float wbLow = min(lightWB.r, min(lightWB.g, lightWB.b));
+            float lowerBound = min(0.0, min(origLow, min(evLow, wbLow)));
+            vec3 rgbLin = smOklabToLinearGamutSafe(labOut, lowerBound, upperBound);
             return premultiply(vec4(displayRGB(rgbLin), p.a));
         }
         """
 
     /// Exact CPU reference mirror of `luttyShotMatch`, operating on one encoded Rec.709 pixel.
-    static func applyCPU(_ encoded: SIMD3<Float>, layer: ShotMatchLayer) -> SIMD3<Float> {
-        guard layer.isEffective else { return encoded }
-        let u = Uniforms(layer: layer)
+    static func applyCPU(_ encoded: SIMD3<Float>, layer: ShotMatchLayer, postSceneOnly: Bool = false) -> SIMD3<Float> {
+        let active = postSceneOnly ? layer.hasPostSceneEffect : layer.isEffective
+        guard active else { return encoded }
+        let u = Uniforms(layer: layer, postSceneOnly: postSceneOnly)
         let lightOrig = ColourReference.linear(encoded)
         let labOrig = ShotMatchOklab.linearToOklab(lightOrig)
 
@@ -263,14 +271,14 @@ enum ShotMatchKernel {
             u.mkl.x * centered.x + u.mkl.y * centered.y,
             u.mkl.z * centered.x + u.mkl.w * centered.y
         ) + u.meanRefAB
-        var abColored = abSrc + (mapped - abSrc) * u.colorStrength
+        let shadowFade = smoothstepCPU(0, 0.15, lToned)
+        var abColored = abSrc + (mapped - abSrc) * (u.colorStrength * shadowFade)
 
         if u.skinProtection > 0 {
-            let wSkin = max(VisionSkinMasker.skinHuePrior(oklab: labOrig),
-                            VisionSkinMasker.skinHuePrior(oklab: labWB))
+            let wSkin = VisionSkinMasker.skinHuePrior(oklab: labWB)
             let prot = u.skinProtection * wSkin
             if prot > 0.0001 {
-                let anchorAB = u.usePostWBAnchor ? SIMD2<Float>(labWB.y, labWB.z) : SIMD2<Float>(labOrig.y, labOrig.z)
+                let anchorAB = SIMD2<Float>(labWB.y, labWB.z)
                 let cAnchor = hypot(anchorAB.x, anchorAB.y)
                 let cAfter = hypot(abColored.x, abColored.y)
                 if cAnchor > 0.005 && cAfter > 0.005 {
@@ -296,9 +304,15 @@ enum ShotMatchKernel {
         if labOrig.x >= 0 && labOut.x < 0 { labOut.x = 0 }
 
         let neutral = labOut.x * labOut.x * labOut.x
-        let upperBound = max(Float(1.0), max(neutral, lightEV.max()))
-        let rgbLin = oklabToLinearGamutSafeCPU(labOut, upperBound: upperBound)
+        let upperBound = max(Float(1.0), max(neutral, max(lightOrig.max(), max(lightEV.max(), lightWB.max()))))
+        let lowerBound = min(Float(0.0), min(lightOrig.min(), min(lightEV.min(), lightWB.min())))
+        let rgbLin = oklabToLinearGamutSafeCPU(labOut, lowerBound: lowerBound, upperBound: upperBound)
         return ColourReference.display(rgbLin)
+    }
+
+    private static func smoothstepCPU(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(Float(1), max(Float(0), (x - edge0) / (edge1 - edge0)))
+        return t * t * (3 - 2 * t)
     }
 
     private static func evalToneCurveCPU(_ x: Float, y: [Float], m: [Float]) -> Float {
@@ -322,34 +336,40 @@ enum ShotMatchKernel {
         return 1 - 0.5 * pow((1 - l) / 0.5, slope)
     }
 
-    private static func oklabToLinearGamutSafeCPU(_ lab: SIMD3<Float>, upperBound: Float) -> SIMD3<Float> {
+    private static func oklabToLinearGamutSafeCPU(_ lab: SIMD3<Float>, lowerBound: Float, upperBound: Float) -> SIMD3<Float> {
+        let lowVec = SIMD3<Float>(repeating: lowerBound)
+        let highVec = SIMD3<Float>(repeating: upperBound)
         let rgb = ShotMatchOklab.oklabToLinear(lab)
-        if rgb.min() >= -1e-6 && rgb.max() <= upperBound + 1e-6 {
-            return simd_max(.zero, rgb)
+        if rgb.min() >= lowerBound - 1e-6 && rgb.max() <= upperBound + 1e-6 {
+            return simd_clamp(rgb, lowVec, highVec)
         }
-        guard lab.x > 0 else { return .zero }
+        if lab.x <= 0 && lowerBound >= 0 { return .zero }
         var lo: Float = 0
         var hi: Float = 1
         for _ in 0..<10 {
             let mid = 0.5 * (lo + hi)
             let c = ShotMatchOklab.oklabToLinear(SIMD3(lab.x, lab.y * mid, lab.z * mid))
-            if c.min() >= 0 && c.max() <= upperBound {
+            if c.min() >= lowerBound && c.max() <= upperBound {
                 lo = mid
             } else {
                 hi = mid
             }
         }
         let clipped = ShotMatchOklab.oklabToLinear(SIMD3(lab.x, lab.y * lo, lab.z * lo))
-        return simd_clamp(clipped, .zero, SIMD3(repeating: upperBound))
+        return simd_clamp(clipped, lowVec, highVec)
     }
 }
 
 public extension GradeEngine {
     /// Applies an editable `ShotMatchLayer` in a single GPU pass.
+    /// When `postSceneOnly` is true (used after `renderScene` on `rendersScene` inputs), EV and WB gains have already
+    /// run in scene-referred light so only the Oklab tone curve, contrast, MKL chroma, and skin protection execute here.
     /// Returns `image` untouched when `layer` is nil, disabled, strength 0, or numerically identity.
-    func applyShotMatch(_ image: CIImage, layer: ShotMatchLayer?) -> CIImage {
-        guard let layer, layer.isEffective else { return image }
-        let uniforms = ShotMatchKernel.Uniforms(layer: layer)
+    func applyShotMatch(_ image: CIImage, layer: ShotMatchLayer?, postSceneOnly: Bool = false) -> CIImage {
+        guard let layer else { return image }
+        let active = postSceneOnly ? layer.hasPostSceneEffect : layer.isEffective
+        guard active else { return image }
+        let uniforms = ShotMatchKernel.Uniforms(layer: layer, postSceneOnly: postSceneOnly)
         return StyleKernels.apply(StyleKernels.shotMatch, to: image, arguments: uniforms.arguments)
     }
 }

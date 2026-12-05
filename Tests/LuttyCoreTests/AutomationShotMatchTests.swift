@@ -334,27 +334,29 @@ struct AutomationShotMatchTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let tempCache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
         let refURL = dir.appending(path: "ref-bright.png")
         let tgtURL = dir.appending(path: "tgt-dark.png")
         try writeSolidPNG(r: 0.72, g: 0.64, b: 0.52, to: refURL)
         try writeSolidPNG(r: 0.24, g: 0.24, b: 0.26, to: tgtURL)
 
-        // 1. Reference exists on disk: resolveWhenAvailable re-solves and preserves user fine-tune deltas.
-        var recorded = sampleLayer(path: refURL.path, summary: refURL.lastPathComponent, exposureEV: -1.5, warmth: -0.5)
-        recorded.parameters.exposureEVDelta = 0.15
-        recorded.parameters.warmthDelta = -0.05
-        let step = try AutomationStep.shotMatchStep(
-            title: "Resolve Match",
-            layer: recorded,
+        // 1. `.source` reference exists on disk: resolveWhenAvailable re-solves and preserves user fine-tune deltas.
+        var recordedSource = sampleLayer(path: refURL.path, summary: refURL.lastPathComponent, exposureEV: -1.5, warmth: -0.5)
+        recordedSource.reference.referenceMode = .source
+        recordedSource.parameters.exposureEVDelta = 0.15
+        recordedSource.parameters.warmthDelta = -0.05
+        let sourceStep = try AutomationStep.shotMatchStep(
+            title: "Resolve Source Match",
+            layer: recordedSource,
             replayMode: .resolveWhenAvailable
         )
-        let wf = AutomationWorkflow(name: "Resolve Match", steps: [step])
-        #expect(wf.version == 11)
-        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(wf))
-        try decoded.validate()
+        let sourceWF = AutomationWorkflow(name: "Resolve Source Match", steps: [sourceStep])
+        #expect(sourceWF.version == 11)
+        let decodedSource = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(sourceWF))
+        try decodedSource.validate()
 
-        let prepared = try decoded.prepared(availableStyles: [:])
-        let resolvedGrade = try await prepared.apply(to: Grade(), source: tgtURL)
+        let preparedSource = try decodedSource.prepared(availableStyles: [:])
+        let resolvedGrade = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
         let resolvedLayer = try #require(resolvedGrade.shotMatch)
         // Bright ref vs dark target -> freshly solved exposureEV must be positive (not the stale -1.5).
         #expect(resolvedLayer.parameters.exposureEV > 0.5)
@@ -362,10 +364,69 @@ struct AutomationShotMatchTests {
         #expect(abs(resolvedLayer.parameters.exposureEVDelta - 0.15) < 1e-6)
         #expect(abs(resolvedLayer.parameters.warmthDelta - (-0.05)) < 1e-6)
 
-        // 2. Reference removed from disk: falls back cleanly to the stored recorded layer.
+        // 2. `.graded` reference without a workspace saved-grade lookup falls back cleanly to the recorded layer
+        //    rather than silently re-solving against an ungraded `Grade()`.
+        var recordedGraded = sampleLayer(path: refURL.path, summary: refURL.lastPathComponent, exposureEV: -1.5, warmth: -0.5)
+        recordedGraded.reference.referenceMode = .graded
+        let gradedStep = try AutomationStep.shotMatchStep(
+            title: "Resolve Graded Match",
+            layer: recordedGraded,
+            replayMode: .resolveWhenAvailable
+        )
+        let preparedGraded = try AutomationWorkflow(name: "Resolve Graded", steps: [gradedStep])
+            .prepared(availableStyles: [:])
+        let gradedWithoutLookup = try await preparedGraded.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
+        #expect(gradedWithoutLookup.shotMatch == recordedGraded)
+
+        // 3. `.graded` reference WITH a saved-grade lookup re-solves against the reference's saved grade.
+        var savedRefGrade = Grade()
+        savedRefGrade.autoMode = .off
+        savedRefGrade.picture.exposure = 1.0
+        let capturedRefGrade = savedRefGrade
+        let gradedWithLookup = try await preparedGraded.apply(
+            to: Grade(),
+            source: tgtURL,
+            referenceGrade: { url in url.standardizedFileURL == refURL.standardizedFileURL ? capturedRefGrade : nil },
+            shotMatchCache: tempCache
+        )
+        let reSolvedGraded = try #require(gradedWithLookup.shotMatch)
+        #expect(reSolvedGraded.parameters.exposureEV > resolvedLayer.parameters.exposureEV + 0.2)
+
+        // 4. Corrupt-but-present reference file falls back cleanly to recorded layer without aborting replay.
+        try Data("not a valid png".utf8).write(to: refURL)
+        let corruptFallback = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
+        #expect(corruptFallback.shotMatch == recordedSource)
+
+        // 5. Reference removed from disk: falls back cleanly to the stored recorded layer.
         try FileManager.default.removeItem(at: refURL)
-        let fallbackGrade = try await prepared.apply(to: Grade(), source: tgtURL)
-        #expect(fallbackGrade.shotMatch == recorded)
+        let missingFallback = try await preparedSource.apply(to: Grade(), source: tgtURL, shotMatchCache: tempCache)
+        #expect(missingFallback.shotMatch == recordedSource)
+    }
+
+    @Test func continuousEditKeyRejectsCompoundChangesAndStrictDecodeAllowsWideFineTuneDeltas() throws {
+        var before = Grade()
+        before.shotMatch = sampleLayer()
+
+        // Changing strength alongside an unrelated field (`crop` or `picture`) must NOT return a coalescing key.
+        var compound = before
+        compound.shotMatch?.options.strength = 0.5
+        compound.crop = .square
+        #expect(compound.shotMatchContinuousEditKey(from: before) == nil)
+
+        var compoundPicture = before
+        compoundPicture.shotMatch?.options.strength = 0.5
+        compoundPicture.picture.exposure = 0.3
+        #expect(compoundPicture.shotMatchContinuousEditKey(from: before) == nil)
+
+        // Wide fine-tune deltas (e.g. warmth -0.8 -> effective 0.5 => delta 1.3) pass strict decode and validation.
+        var wideLayer = sampleLayer(warmth: -0.8, tint: 0.9)
+        wideLayer.parameters.effectiveWarmth = 0.5
+        wideLayer.parameters.effectiveTint = -1.2
+        wideLayer.parameters.effectiveExposureEV = 3.5
+        let wideStep = try AutomationStep.shotMatchStep(title: "Wide Fine-Tune", layer: wideLayer)
+        let wideWF = AutomationWorkflow(name: "Wide Fine-Tune", steps: [wideStep])
+        let decodedWide = try JSONDecoder().decode(AutomationWorkflow.self, from: try JSONEncoder().encode(wideWF))
+        try decodedWide.validate()
     }
 
     @Test func automationV11ValidatesVersionAndOutOfRangeValues() throws {

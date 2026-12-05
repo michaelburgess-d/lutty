@@ -25,6 +25,8 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
     }
     /// Optional canonical hash of the reference grade when computed in `.graded` mode (used for stale detection).
     public var referenceGradeHash: String?
+    /// Optional timeline `Section.id` when the reference targets a specific shot in a multi-shot clip.
+    public var shotSectionID: UUID?
 
     public init(
         path: String? = nil,
@@ -32,7 +34,8 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         referenceMode: Mode = .graded,
         sourceSummary: String? = nil,
         facesDetected: Int = 0,
-        referenceGradeHash: String? = nil
+        referenceGradeHash: String? = nil,
+        shotSectionID: UUID? = nil
     ) {
         self.path = path
         if let frameTime, frameTime.isFinite {
@@ -44,10 +47,11 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         self.sourceSummary = sourceSummary
         self.facesDetected = max(0, facesDetected)
         self.referenceGradeHash = referenceGradeHash
+        self.shotSectionID = shotSectionID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case path, frameTime, referenceMode, sourceSummary, facesDetected, referenceGradeHash
+        case path, frameTime, referenceMode, sourceSummary, facesDetected, referenceGradeHash, shotSectionID
     }
 
     public init(from decoder: Decoder) throws {
@@ -58,13 +62,15 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
         let summary = try container.decodeIfPresent(String.self, forKey: .sourceSummary)
         let faces = try container.decodeIfPresent(Int.self, forKey: .facesDetected) ?? 0
         let gradeHash = try container.decodeIfPresent(String.self, forKey: .referenceGradeHash)
+        let shotSectionID = try container.decodeIfPresent(UUID.self, forKey: .shotSectionID)
         self.init(
             path: path,
             frameTime: frameTime,
             referenceMode: mode,
             sourceSummary: summary,
             facesDetected: faces,
-            referenceGradeHash: gradeHash
+            referenceGradeHash: gradeHash,
+            shotSectionID: shotSectionID
         )
     }
 
@@ -78,7 +84,18 @@ public struct ShotMatchReference: Codable, Equatable, Hashable, Sendable {
             try container.encode(facesDetected, forKey: .facesDetected)
         }
         try container.encodeIfPresent(referenceGradeHash, forKey: .referenceGradeHash)
+        try container.encodeIfPresent(shotSectionID, forKey: .shotSectionID)
     }
+}
+
+/// Controls how `ShotMatcher` resolves `ShotMatchOptions.skinAware` during a solve.
+public enum ShotMatchSkinAwareMode: String, Codable, Equatable, Hashable, Sendable {
+    /// Automatically enable Skin-Aware when Vision detects a face in either frame (or when `options.skinAware` is explicitly true); off on face-free scenes.
+    case auto
+    /// Always enable Skin-Aware (using Vision face regions when found, else render-time Oklab hue-prior protection).
+    case on
+    /// Always disable Skin-Aware, even when Vision detects faces.
+    case off
 }
 
 /// User-facing blend and protection controls for a `ShotMatchLayer`.
@@ -105,7 +122,7 @@ public struct ShotMatchOptions: Codable, Equatable, Hashable, Sendable {
         strength: Double = 1.0,
         toneStrength: Double = 1.0,
         colorStrength: Double = 1.0,
-        skinAware: Bool = true,
+        skinAware: Bool = false,
         skinProtection: Double = 0.65,
         enabled: Bool = true
     ) {
@@ -126,7 +143,7 @@ public struct ShotMatchOptions: Codable, Equatable, Hashable, Sendable {
         let strength = try container.decodeIfPresent(Double.self, forKey: .strength) ?? 1.0
         let toneStrength = try container.decodeIfPresent(Double.self, forKey: .toneStrength) ?? 1.0
         let colorStrength = try container.decodeIfPresent(Double.self, forKey: .colorStrength) ?? 1.0
-        let skinAware = try container.decodeIfPresent(Bool.self, forKey: .skinAware) ?? true
+        let skinAware = try container.decodeIfPresent(Bool.self, forKey: .skinAware) ?? false
         let skinProtection = try container.decodeIfPresent(Double.self, forKey: .skinProtection) ?? 0.65
         let enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         self.init(
@@ -153,8 +170,14 @@ public struct ShotMatchOptions: Codable, Equatable, Hashable, Sendable {
 public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
     public static let exposureRange: ClosedRange<Double> = -3.5...3.5
     public static let effectiveExposureRange: ClosedRange<Double> = -4.0...4.0
+    /// Delta range spanning any baseline in `exposureRange` to any target in `effectiveExposureRange`.
+    public static let exposureDeltaRange: ClosedRange<Double> = -7.5...7.5
     public static let bipolarRange: ClosedRange<Double> = -1.0...1.0
     public static let effectiveWhiteBalanceRange: ClosedRange<Double> = -2.0...2.0
+    /// Delta range spanning any baseline in `bipolarRange` to any target in `effectiveWhiteBalanceRange`.
+    public static let whiteBalanceDeltaRange: ClosedRange<Double> = -3.0...3.0
+    /// Delta range spanning any baseline in `bipolarRange` to any target in `bipolarRange`.
+    public static let contrastDeltaRange: ClosedRange<Double> = -2.0...2.0
     public static let chromaMeanRange: ClosedRange<Double> = -0.5...0.5
     public static let toneCurveKnotCount = 7
     public static let toneCurveKnotPositions: [Double] = (0..<7).map { Double($0) / 6.0 }
@@ -205,16 +228,16 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
 
     // User fine-tune deltas layered on top of computed baseline
     public var exposureEVDelta: Double {
-        didSet { exposureEVDelta = Self.clamp(exposureEVDelta, to: Self.exposureRange) }
+        didSet { exposureEVDelta = Self.clamp(exposureEVDelta, to: Self.exposureDeltaRange) }
     }
     public var warmthDelta: Double {
-        didSet { warmthDelta = Self.clamp(warmthDelta, to: Self.bipolarRange) }
+        didSet { warmthDelta = Self.clamp(warmthDelta, to: Self.whiteBalanceDeltaRange) }
     }
     public var tintDelta: Double {
-        didSet { tintDelta = Self.clamp(tintDelta, to: Self.bipolarRange) }
+        didSet { tintDelta = Self.clamp(tintDelta, to: Self.whiteBalanceDeltaRange) }
     }
     public var contrastDelta: Double {
-        didSet { contrastDelta = Self.clamp(contrastDelta, to: Self.bipolarRange) }
+        didSet { contrastDelta = Self.clamp(contrastDelta, to: Self.contrastDeltaRange) }
     }
 
     public init(
@@ -243,10 +266,10 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         self.meanRefAB = Self.sanitizeAB(meanRefAB)
         self.skinCenterLab = Self.sanitizeSkinCenter(skinCenterLab)
         self.skinWeight = Self.clamp(skinWeight, to: 0...1)
-        self.exposureEVDelta = Self.clamp(exposureEVDelta, to: Self.exposureRange)
-        self.warmthDelta = Self.clamp(warmthDelta, to: Self.bipolarRange)
-        self.tintDelta = Self.clamp(tintDelta, to: Self.bipolarRange)
-        self.contrastDelta = Self.clamp(contrastDelta, to: Self.bipolarRange)
+        self.exposureEVDelta = Self.clamp(exposureEVDelta, to: Self.exposureDeltaRange)
+        self.warmthDelta = Self.clamp(warmthDelta, to: Self.whiteBalanceDeltaRange)
+        self.tintDelta = Self.clamp(tintDelta, to: Self.whiteBalanceDeltaRange)
+        self.contrastDelta = Self.clamp(contrastDelta, to: Self.contrastDeltaRange)
     }
 
     public static let identity = ShotMatchParameters()
@@ -255,7 +278,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         get { Self.clamp(exposureEV + exposureEVDelta, to: Self.effectiveExposureRange) }
         set {
             let clamped = Self.clamp(newValue, to: Self.effectiveExposureRange)
-            exposureEVDelta = Self.clamp(clamped - exposureEV, to: Self.exposureRange)
+            exposureEVDelta = clamped - exposureEV
         }
     }
 
@@ -263,7 +286,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         get { Self.clamp(warmth + warmthDelta, to: Self.effectiveWhiteBalanceRange) }
         set {
             let clamped = Self.clamp(newValue, to: Self.effectiveWhiteBalanceRange)
-            warmthDelta = Self.clamp(clamped - warmth, to: Self.bipolarRange)
+            warmthDelta = clamped - warmth
         }
     }
 
@@ -271,7 +294,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         get { Self.clamp(tint + tintDelta, to: Self.effectiveWhiteBalanceRange) }
         set {
             let clamped = Self.clamp(newValue, to: Self.effectiveWhiteBalanceRange)
-            tintDelta = Self.clamp(clamped - tint, to: Self.bipolarRange)
+            tintDelta = clamped - tint
         }
     }
 
@@ -279,7 +302,7 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         get { Self.clamp(contrast + contrastDelta, to: Self.bipolarRange) }
         set {
             let clamped = Self.clamp(newValue, to: Self.bipolarRange)
-            contrastDelta = Self.clamp(clamped - contrast, to: Self.bipolarRange)
+            contrastDelta = clamped - contrast
         }
     }
 
@@ -294,25 +317,41 @@ public struct ShotMatchParameters: Codable, Equatable, Hashable, Sendable {
         contrastDelta = 0
     }
 
-    /// True when applying these parameters performs a no-op within numerical tolerance.
-    public var isIdentity: Bool {
-        let eps = 1e-6
-        guard abs(effectiveExposureEV) < eps,
-              abs(effectiveWarmth) < eps,
-              abs(effectiveTint) < eps,
-              abs(effectiveContrast) < eps else {
-            return false
-        }
+    /// True when the tone component (exposure, contrast, or lightness curve) is non-identity.
+    func hasToneEffect(eps: Double = 1e-6) -> Bool {
+        if abs(effectiveExposureEV) >= eps { return true }
+        return hasPostSceneToneEffect(eps: eps)
+    }
+
+    /// True when the post-scene tone component (contrast or Oklab lightness curve, excluding scene EV) is non-identity.
+    func hasPostSceneToneEffect(eps: Double = 1e-6) -> Bool {
+        if abs(effectiveContrast) >= eps { return true }
         for i in 0..<Self.toneCurveKnotCount {
-            if abs(toneCurveL[i] - Self.identityToneCurveL[i]) > eps { return false }
+            if abs(toneCurveL[i] - Self.identityToneCurveL[i]) > eps { return true }
         }
+        return false
+    }
+
+    /// True when the colour component (white balance or Oklab MKL chroma) is non-identity.
+    func hasColorEffect(eps: Double = 1e-6) -> Bool {
+        if abs(effectiveWarmth) >= eps || abs(effectiveTint) >= eps { return true }
+        return hasPostSceneColorEffect(eps: eps)
+    }
+
+    /// True when the post-scene colour component (Oklab MKL chroma, excluding scene WB) is non-identity.
+    func hasPostSceneColorEffect(eps: Double = 1e-6) -> Bool {
         for i in 0..<4 {
-            if abs(mklMatrix[i] - Self.identityMKLMatrix[i]) > eps { return false }
+            if abs(mklMatrix[i] - Self.identityMKLMatrix[i]) > eps { return true }
         }
         if abs(meanSrcAB[0] - meanRefAB[0]) > eps || abs(meanSrcAB[1] - meanRefAB[1]) > eps {
-            return false
+            return true
         }
-        return true
+        return false
+    }
+
+    /// True when applying these parameters performs a no-op within numerical tolerance.
+    public var isIdentity: Bool {
+        !hasToneEffect() && !hasColorEffect()
     }
 
     /// Linear RGB white-balance gains in the exact `PictureAdjustments.whiteBalanceGains` basis.
@@ -440,12 +479,47 @@ public struct ShotMatchLayer: Codable, Equatable, Hashable, Sendable {
     /// True when applying this layer has no visual effect and can be skipped cleanly.
     public var isIdentity: Bool {
         guard options.enabled, options.strength > 0 else { return true }
-        if options.toneStrength <= 0 && options.colorStrength <= 0 { return true }
-        return parameters.isIdentity
+        let hasTone = options.toneStrength > 0 && parameters.hasToneEffect()
+        let hasColor = options.colorStrength > 0 && parameters.hasColorEffect()
+        return !hasTone && !hasColor
     }
 
     /// Convenience inverse of `isIdentity`.
     public var isEffective: Bool { !isIdentity }
+
+    /// True when the post-scene Oklab pass (tone curve, contrast, MKL chroma) has a non-identity effect.
+    var hasPostSceneEffect: Bool {
+        guard options.enabled, options.strength > 0 else { return false }
+        let hasTone = options.toneStrength > 0 && parameters.hasPostSceneToneEffect()
+        let hasColor = options.colorStrength > 0 && parameters.hasPostSceneColorEffect()
+        return hasTone || hasColor
+    }
+
+    /// Linear scene-light EV and white-balance gains applied ahead of the scene rendering curve on `rendersScene` inputs.
+    /// Scaled smoothly by `strength`, `toneStrength`, and `colorStrength` so `strength == 0` is exact `.one`.
+    var sceneReferredGains: SIMD3<Float> {
+        guard options.enabled, options.strength > 0 else { return .one }
+        let eps = 1e-6
+        let evGain: Float
+        if options.toneStrength > 0 && abs(parameters.effectiveExposureEV) >= eps {
+            evGain = Float(exp2(parameters.effectiveExposureEV * options.toneStrength * options.strength))
+        } else {
+            evGain = 1
+        }
+        let wbGains: SIMD3<Float>
+        if options.colorStrength > 0 && (abs(parameters.effectiveWarmth) >= eps || abs(parameters.effectiveTint) >= eps) {
+            let fullWB = parameters.effectiveWhiteBalanceGains
+            let weight = Float(options.colorStrength * options.strength)
+            wbGains = SIMD3(
+                pow(max(fullWB.x, 0.05), weight),
+                pow(max(fullWB.y, 0.05), weight),
+                pow(max(fullWB.z, 0.05), weight)
+            )
+        } else {
+            wbGains = .one
+        }
+        return wbGains * evGain
+    }
 
     private enum CodingKeys: String, CodingKey {
         case reference, parameters, options
@@ -608,15 +682,17 @@ enum ShotMatchOklab {
         let adaptedWhite = simd_max(xyzToLinearRGB(bradfordLMSToXYZ(whiteLMS * lmsGain)), SIMD3(repeating: 1e-4))
         let redOverBlue = adaptedWhite.x / adaptedWhite.z
         let greenOverMagenta = adaptedWhite.y / (adaptedWhite.x * adaptedWhite.z).squareRoot()
-        // Exact inverse of `PictureAdjustments.whiteBalanceGains` (same algebra as `StyleControlsAuto.temperature`):
-        // (1 + 0.20 w) / (1 - 0.22 w) = redOverBlue
-        // (1 - 0.08 m) / (1 + 0.20 m) = greenOverMagenta
-        let warmth = (redOverBlue - 1.0) / (0.20 + 0.22 * redOverBlue)
-        let tint = (1.0 - greenOverMagenta) / (0.08 + 0.20 * greenOverMagenta)
-        return (
-            warmth.isFinite ? min(1, max(-1, warmth)) : 0,
-            tint.isFinite ? min(1, max(-1, tint)) : 0
-        )
+        // Exact inverse of `PictureAdjustments.whiteBalanceGains`:
+        // R/B = (1 + 0.20 w) / (1 - 0.22 w) = redOverBlue
+        // G/sqrt(R*B) = (1 - 0.08 m) / ((1 + 0.20 m) * sqrt((1 + 0.20 w)(1 - 0.22 w))) = greenOverMagenta
+        // Multiply by sqrt((1 + 0.20 w)(1 - 0.22 w)) so warmth does not cross-couple into tint.
+        let rawWarmth = (redOverBlue - 1.0) / (0.20 + 0.22 * redOverBlue)
+        let warmth = rawWarmth.isFinite ? min(1, max(-1, rawWarmth)) : 0
+        let warmthCoupling = max(1e-4, (1.0 + 0.20 * warmth) * (1.0 - 0.22 * warmth)).squareRoot()
+        let decoupledGreenOverMagenta = greenOverMagenta * warmthCoupling
+        let rawTint = (1.0 - decoupledGreenOverMagenta) / (0.08 + 0.20 * decoupledGreenOverMagenta)
+        let tint = rawTint.isFinite ? min(1, max(-1, rawTint)) : 0
+        return (warmth, tint)
     }
 }
 
@@ -975,6 +1051,7 @@ public extension Grade {
     /// Coalescing key when a single continuous Shot Match slider changed (clip-level or one shot),
     /// or `nil` for discrete/compound edits.
     package func shotMatchContinuousEditKey(from before: Grade) -> String? {
+        guard matchesCommittedFieldsExceptShotMatchAndShotGrades(before) else { return nil }
         if before.shotMatch != shotMatch, before.shotGrades == shotGrades {
             guard let old = before.shotMatch, let next = shotMatch,
                   let field = Self.singleShotMatchContinuousField(from: old, to: next) else {

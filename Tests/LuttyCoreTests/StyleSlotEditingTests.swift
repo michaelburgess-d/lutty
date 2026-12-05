@@ -151,5 +151,9 @@ struct StyleSlotEditingTests {
         both.strength = 0.5
         both.picture.exposure = 0.2
         #expect(StyleStackEditing.slotStrengthEditKey(from: original, to: both) == nil)
+        var withShotMatch = original
+        withShotMatch.strength = 0.5
+        withShotMatch.shotMatch = ShotMatchLayer(parameters: ShotMatchParameters(exposureEV: 0.2))
+        #expect(StyleStackEditing.slotStrengthEditKey(from: original, to: withShotMatch) == nil)
     }
 }

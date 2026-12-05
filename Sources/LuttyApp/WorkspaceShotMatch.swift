@@ -135,9 +135,10 @@ extension Workspace {
         let currentGrade = resolvedGrade(for: refURL)
         let currentHash = GradeEngine.shotMatchGradeHash(
             for: currentGrade,
+            sourceURL: refURL,
             role: .reference,
             referenceMode: .graded,
-            pictureOwner: nil
+            pictureOwner: match.reference.shotSectionID
         )
         return currentHash != recordedHash
     }
@@ -151,6 +152,7 @@ extension Workspace {
         from reference: ShotMatchReferenceSource,
         referenceMode: ShotMatchReference.Mode = .graded,
         options: ShotMatchOptions = ShotMatchOptions(),
+        skinAwareMode: ShotMatchSkinAwareMode = .auto,
         shotSectionID: UUID? = nil,
         openComparison: Bool = true
     ) {
@@ -217,17 +219,22 @@ extension Workspace {
         }
 
         shotMatchRuntime.task = Task { [weak self] in
-            let outcome: Result<ShotMatchResult, Error> = await Task.detached(priority: .userInitiated) {
+            let request = Task.detached(priority: .userInitiated) {
                 let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
                 return await Result {
                     try await matcher.matchWithResult(
                         target: targetInput,
                         reference: referenceInput,
                         referenceMode: referenceMode,
-                        options: options
+                        options: options,
+                        skinAwareMode: skinAwareMode
                     )
                 }
-            }.value
+            }
+            let outcome: Result<ShotMatchResult, Error> = await withTaskCancellationHandler(
+                operation: { await request.value },
+                onCancel: { request.cancel() }
+            )
 
             guard let self, self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
             self.finishSingleShotMatch(
@@ -250,9 +257,10 @@ extension Workspace {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let mode = overrideMode ?? existing.reference.referenceMode
         applyShotMatch(
-            from: .file(url: url, frameTime: existing.reference.frameTime),
+            from: .file(url: url, frameTime: existing.reference.frameTime, shotSectionID: existing.reference.shotSectionID),
             referenceMode: mode,
             options: existing.options,
+            skinAwareMode: existing.options.skinAware ? .on : .off,
             shotSectionID: activeShotMatchScopeSectionID,
             openComparison: isComparingMatchReference
         )
@@ -266,7 +274,8 @@ extension Workspace {
         to reference: ShotMatchReferenceSource,
         targets explicitTargets: Set<URL>? = nil,
         referenceMode: ShotMatchReference.Mode = .graded,
-        options: ShotMatchOptions = ShotMatchOptions()
+        options: ShotMatchOptions = ShotMatchOptions(),
+        skinAwareMode: ShotMatchSkinAwareMode = .auto
     ) {
         guard let resolvedRef = resolveShotMatchReference(reference, defaultTargetURL: selection) else {
             let message = "Could not read reference frame."
@@ -311,58 +320,65 @@ extension Workspace {
 
         let concurrency = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount))
         shotMatchRuntime.task = Task { [weak self] in
-            let batchOutcome: Result<[(url: URL, result: Result<ShotMatchLayer, Error>)], Error> =
-                await Task.detached(priority: .userInitiated) { [weak self] in
-                    let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
-                    var resultsByIndex = [Result<ShotMatchLayer, Error>?](repeating: nil, count: snapshots.count)
-                    var completed = 0
-                    return await Result {
-                        try await withThrowingTaskGroup(of: (Int, Result<ShotMatchLayer, Error>).self) { group in
-                            var nextIndex = 0
-                            func enqueueNext() {
-                                guard nextIndex < snapshots.count else { return }
-                                let index = nextIndex
-                                let entry = snapshots[index]
-                                nextIndex += 1
-                                group.addTask {
-                                    try Task.checkCancellation()
-                                    let input = ShotMatchInput(url: entry.url, grade: entry.grade)
-                                    do {
-                                        let layer = try await matcher.match(
-                                            target: input,
-                                            reference: referenceInput,
-                                            referenceMode: referenceMode,
-                                            options: options
-                                        )
-                                        return (index, .success(layer))
-                                    } catch is CancellationError {
-                                        throw CancellationError()
-                                    } catch {
-                                        return (index, .failure(error))
-                                    }
+            let request = Task.detached(priority: .userInitiated) { [weak self] in
+                let matcher = ShotMatcher(engine: GradeEngine(), useCache: true)
+                var resultsByIndex = [Result<ShotMatchLayer, Error>?](repeating: nil, count: snapshots.count)
+                var completed = 0
+                return await Result {
+                    try await withThrowingTaskGroup(of: (Int, Result<ShotMatchLayer, Error>).self) { group in
+                        var nextIndex = 0
+                        func enqueueNext() {
+                            guard !Task.isCancelled, nextIndex < snapshots.count else { return }
+                            let index = nextIndex
+                            let entry = snapshots[index]
+                            nextIndex += 1
+                            group.addTask {
+                                try Task.checkCancellation()
+                                let input = ShotMatchInput(url: entry.url, grade: entry.grade)
+                                do {
+                                    let layer = try await matcher.match(
+                                        target: input,
+                                        reference: referenceInput,
+                                        referenceMode: referenceMode,
+                                        options: options,
+                                        skinAwareMode: skinAwareMode
+                                    )
+                                    return (index, .success(layer))
+                                } catch is CancellationError {
+                                    throw CancellationError()
+                                } catch {
+                                    return (index, .failure(error))
                                 }
-                            }
-                            for _ in 0..<min(concurrency, snapshots.count) { enqueueNext() }
-                            for try await (index, itemResult) in group {
-                                resultsByIndex[index] = itemResult
-                                completed += 1
-                                let done = completed
-                                await MainActor.run { [weak self] in
-                                    guard let self, self.shotMatchRuntime.requestID == requestID else { return }
-                                    self.shotMatchState.phase = .matchingBatch(completed: done, total: total)
-                                    self.jobs.update(jobID, detail: "\(done) of \(total)", completed: done, total: total)
-                                }
-                                enqueueNext()
                             }
                         }
-                        return snapshots.indices.map { index in
-                            (
-                                url: snapshots[index].url,
-                                result: resultsByIndex[index] ?? .failure(LuttyError.message("Match was not computed."))
-                            )
+                        for _ in 0..<min(concurrency, snapshots.count) { enqueueNext() }
+                        for try await (index, itemResult) in group {
+                            try Task.checkCancellation()
+                            resultsByIndex[index] = itemResult
+                            completed += 1
+                            let done = completed
+                            await MainActor.run { [weak self] in
+                                guard let self, self.shotMatchRuntime.requestID == requestID else { return }
+                                self.shotMatchState.phase = .matchingBatch(completed: done, total: total)
+                                self.jobs.update(jobID, detail: "\(done) of \(total)", completed: done, total: total)
+                            }
+                            enqueueNext()
                         }
                     }
-                }.value
+                    try Task.checkCancellation()
+                    return snapshots.indices.map { index in
+                        (
+                            url: snapshots[index].url,
+                            result: resultsByIndex[index] ?? .failure(LuttyError.message("Match was not computed."))
+                        )
+                    }
+                }
+            }
+            let batchOutcome: Result<[(url: URL, result: Result<ShotMatchLayer, Error>)], Error> =
+                await withTaskCancellationHandler(
+                    operation: { await request.value },
+                    onCancel: { request.cancel() }
+                )
 
             guard let self, self.shotMatchRuntime.requestID == requestID, !Task.isCancelled else { return }
             self.finishBatchShotMatch(
@@ -551,11 +567,12 @@ extension Workspace {
         let existing = matchReferenceSession
         let sameSource = existing?.referenceURL == url &&
             existing?.frameTime == ref.frameTime &&
+            existing?.shotSectionID == ref.shotSectionID &&
             existing?.referenceMode == ref.referenceMode
         matchReferenceSession = MatchReferenceSession(
             referenceURL: url,
             frameTime: ref.frameTime,
-            shotSectionID: nil,
+            shotSectionID: ref.shotSectionID,
             referenceMode: ref.referenceMode,
             displayName: name,
             compareMode: mode,
@@ -635,19 +652,23 @@ extension Workspace {
         let cappedEdge = max(64, Int(maxLongEdge.rounded()))
 
         shotMatchRuntime.previewTask = Task { [weak self] in
+            let request = Task.detached(priority: .userInitiated) {
+                await Result {
+                    try await Self.renderReferencePreviewOffMain(
+                        url: refURL,
+                        grade: refGrade,
+                        frameTime: frameTime,
+                        shotSectionID: shotSectionID,
+                        mode: refMode,
+                        maxLongEdge: cappedEdge
+                    )
+                }
+            }
             let outcome: Result<(preview: CIImage, thumbnail: CGImage?), Error> =
-                await Task.detached(priority: .userInitiated) {
-                    await Result {
-                        try await Self.renderReferencePreviewOffMain(
-                            url: refURL,
-                            grade: refGrade,
-                            frameTime: frameTime,
-                            shotSectionID: shotSectionID,
-                            mode: refMode,
-                            maxLongEdge: cappedEdge
-                        )
-                    }
-                }.value
+                await withTaskCancellationHandler(
+                    operation: { await request.value },
+                    onCancel: { request.cancel() }
+                )
 
             guard let self, self.shotMatchRuntime.previewRequestID == requestID, !Task.isCancelled else { return }
             self.shotMatchRuntime.previewTask = nil
