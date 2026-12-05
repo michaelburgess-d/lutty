@@ -7,7 +7,7 @@ import SwiftUI
 /// while Unify is open; its selector's click follows `TraySelectorRole`.
 ///
 /// On the tabs that show the preview, the clip's transport row ends with the preview's controls
-/// (`PreviewControls`), next to Grab Frame. A still's controls have a row of their own in `WorkspaceStage`.
+/// (`PreviewControls`), next to Grab Frame. A still's controls have a row of their own in `WorkspaceColumnHost`.
 ///
 /// The lanes and the media selector hide and show the same way, from one place: the Timeline and Media toggles at
 /// the left end of the window's status line (`Workspace.statusToggles`). A hidden region takes no room, and the

@@ -2,57 +2,22 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-/// The shared preview canvas: the primary content of every editing tab, Batch and Settings. It sits above the
-/// shared tray (`WorkspaceTray`), which `WorkspaceView` draws once for every tab. Because these tabs use this one
-/// view in the same place, switching between them keeps the Viewer, selection and playhead.
+/// The shared preview canvas: the primary content of every editing tab, Batch, Settings and Help. It sits inside
+/// `WorkspaceColumnHost` above any standalone controls row, the Media photo style shelf, and the shared tray
+/// (`WorkspaceTray`). Because those tabs share this one view in the same place, switching between them keeps the
+/// Viewer, selection and playhead.
 ///
 /// Batch shows the same full preview as the editing tabs: its files are chosen in the tray's media selector, which
-/// grows into a grid with the library filter in its header (`MediaSelector`). Directly below the canvas sit the
-/// preview's controls: in a row drawn here for a still or no media (`PreviewControlsRow`), or at the end of the
-/// tray's transport row for a clip. The Media tab's photo style carousel for stills sits below that row.
-/// `WorkspaceSurface` lists which tabs use the stage.
+/// grows into a grid with the library filter in its header (`MediaSelector`). `WorkspaceSurface` lists which tabs
+/// use the stage.
 @MainActor
 struct WorkspaceStage: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
-    @Environment(\.workspaceStyleShelfHeight) private var styleShelfHeight
-    @Environment(\.workspacePreviewControlsHeight) private var controlsRowHeight
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                // The canvas keeps its place in the hierarchy on every tab, so the Viewer survives tab switches.
-                previewCanvas
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("lutty.stage.preview")
-                if controlsRowHeight > 0 {
-                    // A still or no media has no transport row, so the preview's controls get this row instead and
-                    // keep their place below the preview, at its right.
-                    PreviewControlsRow(workspace: workspace)
-                        .frame(height: controlsRowHeight)
-                        .devLabel("PreviewControlsRow")
-                }
-                if styleShelfHeight > 0 {
-                    // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
-                    PhotoStyleCarousel(workspace: workspace)
-                        .frame(height: styleShelfHeight)
-                        .devLabel("PhotoStyleCarousel")
-                        .accessibilityIdentifier("lutty.stage.styleShelf")
-                }
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
-        }
-        .background {
-            // With nothing selected Batch's canvas shows the empty stage, so nothing on it reports readiness; this
-            // probe does, as Settings' does. With media selected the Viewer's frame finishes the capture.
-            if workspace.page == .batch && workspace.awaitingCapture {
-                SettingsCaptureProbe(workspace: workspace)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(workspace.page == .batch ? "Batch" : "Preview")
-        .accessibilityIdentifier("lutty.stage")
+        previewCanvas
     }
 
     private var previewCanvas: some View {
@@ -151,18 +116,4 @@ struct WorkspaceStage: View {
 
     private static let backdrop = Bundle.main.url(forResource: "ViewerBackdrop", withExtension: "png")
         .flatMap(NSImage.init(contentsOf:))
-}
-
-/// Height of the preview's own controls row (`PreviewLayout.controlsRowHeight`): one transport row for a still or
-/// no media on a tab that shows the preview, and 0 for a clip, whose transport row holds the controls.
-/// `WorkspaceView` sets it from the same layout that sizes the tray.
-private struct WorkspacePreviewControlsKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 0
-}
-
-extension EnvironmentValues {
-    var workspacePreviewControlsHeight: CGFloat {
-        get { self[WorkspacePreviewControlsKey.self] }
-        set { self[WorkspacePreviewControlsKey.self] = newValue }
-    }
 }

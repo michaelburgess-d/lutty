@@ -125,11 +125,8 @@ struct WorkspaceView: View {
             let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
             let layout = regions.measured(in: CGSize(width: columnWidth, height: geometry.size.height))
             ZStack(alignment: .bottomLeading) {
-                tabContent(surface: layout.surface, inspectorWidth: inspectorWidth, showsInspector: layout.showsInspector)
-                    .environment(\.workspaceTrayInset, layout.trayHeight)
-                    .environment(\.workspaceShowsInspector, layout.showsInspector)
-                    .environment(\.workspaceStyleShelfHeight, layout.styleCarouselHeight)
-                    .environment(\.workspacePreviewControlsHeight, layout.controlsRowHeight)
+                tabContent(layout: layout, inspectorWidth: inspectorWidth)
+                    .environment(\.workspaceLayoutContext, WorkspaceLayoutContext(layout: layout))
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 if layout.showsTray {
                     WorkspaceTray(workspace: workspace, layout: layout)
@@ -140,35 +137,28 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder
-    private func tabContent(surface: WorkspaceSurface, inspectorWidth: CGFloat, showsInspector: Bool) -> some View {
-        switch surface {
-        case .page:
-            fullPage(fullPageContent(inspectorWidth: inspectorWidth))
-        case .stage, .storyboard:
-            LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, showsInspector: showsInspector) {
-                // Editing tabs, Batch, Settings and Help share one canvas view, so switching between them keeps the
-                // Viewer.
-                if workspace.page == .unify {
-                    UnifyBrowser(workspace: workspace, unify: workspace.unify)
-                        .devLabel("UnifyBrowser")
-                } else if workspace.page == .record {
-                    RecordStage(workspace: workspace, record: workspace.record)
-                        .devLabel("RecordStage")
-                } else {
-                    WorkspaceStage(workspace: workspace)
-                        .devLabel("WorkspaceStage")
+    private func tabContent(layout: LuttyCore.PreviewLayout, inspectorWidth: CGFloat) -> some View {
+        Group {
+            switch layout.surface {
+            case .page:
+                fullPageContent(inspectorWidth: inspectorWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(LuttyTheme.canvas)
+            case .stage, .storyboard:
+                LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
+                    WorkspaceColumnHost(workspace: workspace, layout: layout)
+                } inspector: {
+                    editorControls
                 }
-            } inspector: {
-                editorControls
             }
-            .background {
-                // Settings and Help keep every control in the inspector. With no media selected nothing on the
-                // canvas reports readiness, so this probe does; with media selected the Viewer's frame finishes it.
-                if (workspace.page == .settings || workspace.page == .help || workspace.page == .record)
-                    && workspace.awaitingCapture {
-                    SettingsCaptureProbe(workspace: workspace)
-                }
+        }
+        .background {
+            // Full pages, Settings, Help, Record and empty Batch have no Viewer frame to signal capture readiness;
+            // this probe reports the window once `awaitingCapture` is true. With media selected on Settings or Batch,
+            // `recordCaptureWindow` requests a Viewer redraw so the rendered frame completes the capture.
+            if workspace.awaitingCapture
+                && (layout.surface == .page || [.settings, .help, .record, .batch].contains(workspace.page)) {
+                SettingsCaptureProbe(workspace: workspace)
             }
         }
     }
@@ -190,15 +180,6 @@ struct WorkspaceView: View {
         default:
             EmptyView()
         }
-    }
-
-    private func fullPage<Content: View>(_ content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(LuttyTheme.canvas)
-            .background {
-                if workspace.awaitingCapture { SettingsCaptureProbe(workspace: workspace) }
-            }
     }
 
     /// The inspector's content for the current tab. Each panel's developer label sits just above it, in the gap
@@ -234,6 +215,63 @@ struct WorkspaceView: View {
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         case .generation, .automation:
             EmptyView()
+        }
+    }
+}
+
+/// The single owner of the left-hand column above the persistent tray for `.stage` and `.storyboard` surfaces:
+/// primary content (`WorkspaceStage`, `UnifyBrowser`, or `RecordStage`), the optional standalone preview controls
+/// row for stills or empty selection, and the Media tab's photo style shelf.
+@MainActor
+struct WorkspaceColumnHost: View {
+    @ObservedObject var workspace: Workspace
+    let layout: LuttyCore.PreviewLayout
+
+    private enum PrimarySlot { case stage, storyboard, record }
+
+    private var slot: PrimarySlot {
+        if layout.surface == .storyboard { return .storyboard }
+        if workspace.page == .record { return .record }
+        return .stage
+    }
+
+    var body: some View {
+        switch slot {
+        case .storyboard:
+            UnifyBrowser(workspace: workspace, unify: workspace.unify)
+                .devLabel("UnifyBrowser")
+        case .record:
+            RecordStage(workspace: workspace, record: workspace.record)
+                .devLabel("RecordStage")
+        case .stage:
+            // Editing tabs, Batch, Settings and Help share one structural branch, so switching between them keeps
+            // WorkspaceStage and Viewer identity alive.
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    WorkspaceStage(workspace: workspace)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("lutty.stage.preview")
+                        .devLabel("WorkspaceStage")
+                    if layout.controlsPlacement == .standaloneRow, layout.controlsRowHeight > 0 {
+                        // A still or no media has no transport row, so the preview's controls get this row instead
+                        // and keep their place below the preview, at its right.
+                        PreviewControlsRow(workspace: workspace)
+                            .frame(height: layout.controlsRowHeight)
+                            .devLabel("PreviewControlsRow")
+                    }
+                    if layout.showsStyleCarousel {
+                        // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
+                        PhotoStyleCarousel(workspace: workspace)
+                            .frame(height: layout.styleCarouselHeight)
+                            .devLabel("PhotoStyleCarousel")
+                            .accessibilityIdentifier("lutty.stage.styleShelf")
+                    }
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(workspace.page == .batch ? "Batch" : "Preview")
+            .accessibilityIdentifier("lutty.stage")
         }
     }
 }
