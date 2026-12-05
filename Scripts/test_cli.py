@@ -4367,6 +4367,413 @@ def composite_cli(cli, root):
     cli.call("view", "page", "media", "--section", "composite", expected=("E_USAGE", 2))
 
 
+def composite_regions_cli(cli, root):
+    import zlib
+
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate the composite_regions_cli fixture."
+
+    def read_png_pixels(path):
+        data = path.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Not a PNG: {path}"
+        pos = 8
+        width = height = bit_depth = color_type = None
+        idat = bytearray()
+        while pos < len(data):
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            kind = data[pos + 4:pos + 8]
+            chunk_data = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if kind == b"IHDR":
+                width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+            elif kind == b"IDAT":
+                idat.extend(chunk_data)
+            elif kind == b"IEND":
+                break
+        assert bit_depth == 8 and color_type in (2, 6), (width, height, bit_depth, color_type)
+        bpp = 4 if color_type == 6 else 3
+        stride = width * bpp
+        raw = zlib.decompress(bytes(idat))
+        out = bytearray(height * stride)
+        in_pos = 0
+        for y in range(height):
+            flt = raw[in_pos]
+            in_pos += 1
+            row = bytearray(raw[in_pos:in_pos + stride])
+            in_pos += stride
+            prev_offset = (y - 1) * stride
+            out_offset = y * stride
+            for i in range(stride):
+                a = out[out_offset + i - bpp] if i >= bpp else 0
+                b = out[prev_offset + i] if y > 0 else 0
+                c = out[prev_offset + i - bpp] if (y > 0 and i >= bpp) else 0
+                val = row[i]
+                if flt == 1:
+                    val = (val + a) & 0xFF
+                elif flt == 2:
+                    val = (val + b) & 0xFF
+                elif flt == 3:
+                    val = (val + ((a + b) >> 1)) & 0xFF
+                elif flt == 4:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    val = (val + pr) & 0xFF
+                out[out_offset + i] = val
+        return width, height, bpp, bytes(out)
+
+    def sample_rgb(img, x, y):
+        width, height, bpp, pixels = img
+        px = min(width - 1, max(0, int(round(x))))
+        py = min(height - 1, max(0, int(round(y))))
+        off = (py * width + px) * bpp
+        return pixels[off], pixels[off + 1], pixels[off + 2]
+
+    # 1. Generate a 2-second 320x180 synthetic multi-panel recording with audio:
+    #    - Bright red screen panel (left): x=10..200, y=10..170
+    #    - Bright green camera panel (top-right): x=212..310, y=10..85
+    #    - Bright blue ignored panel (bottom-right): x=212..310, y=95..170
+    clip = root / "meeting-recording.mp4"
+    filter_expr = (
+        "color=c=0x101014:s=320x180:r=24:d=2.0,"
+        "drawbox=x=10:y=10:w=190:h=160:color=0xEE2222:t=fill,"
+        "drawbox=x=212:y=10:w=98:h=75:color=0x22EE22:t=fill,"
+        "drawbox=x=212:y=95:w=98:h=75:color=0x2244EE:t=fill"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", filter_expr,
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k",
+            "-shortest", str(clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    # 2. composite regions detect --samples 3 --out regions.json
+    detected_out = root / "regions.json"
+    detect_res = cli.call(
+        "composite", "regions", "detect", clip,
+        "--samples", "3",
+        "--out", detected_out,
+        without_workspace=True,
+    )
+    assert detected_out.is_file(), detect_res
+    assert json.loads(detected_out.read_text()) == detect_res, "detect --out JSON must match stdout result"
+    assert detect_res["naturalSize"] == {"width": 320, "height": 180}, detect_res
+    assert detect_res["sampleCount"] == 3 and detect_res["durationSeconds"] > 0, detect_res
+    assert len(detect_res["stretches"]) >= 1, detect_res
+    for stretch in detect_res["stretches"]:
+        assert {"id", "startSeconds", "endSeconds", "regions"} <= set(stretch.keys()), stretch
+        for region in stretch["regions"]:
+            assert {"id", "role", "rect", "pixelSize", "confidence", "isPresenter"} <= set(region.keys()), region
+
+    # Refuses existing --out without --force; succeeds with --force; validates --samples range
+    cli.call("composite", "regions", "detect", clip, "--samples", "2", "--out", detected_out,
+             expected=("E_EXISTS", 1), without_workspace=True)
+    cli.call("composite", "regions", "detect", clip, "--samples", "2", "--out", detected_out, "--force",
+             without_workspace=True)
+    cli.call("composite", "regions", "detect", clip, "--samples", "0", expected=("E_USAGE", 2), without_workspace=True)
+
+    # 3. Deterministic explicit 2-region + 1-ignore regions-manual.json + composite new --recording
+    manual_regions_path = root / "regions-manual.json"
+    manual_regions = {
+        "recordingPath": str(clip),
+        "frameWidth": 320,
+        "frameHeight": 180,
+        "durationSeconds": 2.0,
+        "sampleCount": 3,
+        "stretches": [
+            {
+                "id": "stretch-1",
+                "startSeconds": 0.0,
+                "endSeconds": 2.0,
+                "activeSpeakerRegionID": "cam-main",
+                "regions": [
+                    {
+                        "id": "scr-main",
+                        "role": "screen",
+                        "rect": {"x": 0.05, "y": 0.10, "width": 0.55, "height": 0.80},
+                        "pixelSize": {"width": 176, "height": 144},
+                        "confidence": 0.95,
+                        "label": "Shared Screen",
+                    },
+                    {
+                        "id": "cam-main",
+                        "role": "camera",
+                        "rect": {"x": 0.68, "y": 0.08, "width": 0.28, "height": 0.38},
+                        "pixelSize": {"width": 90, "height": 68},
+                        "confidence": 0.92,
+                        "label": "Camera · Priya",
+                        "isPresenter": True,
+                    },
+                    {
+                        "id": "ign-participant",
+                        "role": "ignore",
+                        "rect": {"x": 0.68, "y": 0.55, "width": 0.28, "height": 0.38},
+                        "pixelSize": {"width": 90, "height": 68},
+                        "confidence": 0.90,
+                        "label": "Other Participant",
+                    },
+                ],
+            }
+        ],
+    }
+    manual_regions_path.write_text(json.dumps(manual_regions, indent=2))
+
+    # Reject combining --recording with --session
+    proj_path = root / "single-rec.composite.json"
+    cli.call(
+        "composite", "new", proj_path,
+        "--recording", clip,
+        "--session", root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    created = cli.call(
+        "composite", "new", proj_path,
+        "--recording", clip,
+        "--regions-file", manual_regions_path,
+        "--preset", "presenter",
+        "--hide-others", "cover",
+        "--width", "320",
+        "--height", "180",
+        "--fps", "24",
+        "--name", "Single Rec Demo",
+        without_workspace=True,
+    )
+    assert Path(created["path"]).is_file(), created
+    assert created["project"]["name"] == "Single Rec Demo", created
+    assert created["project"]["hideIgnoredRegions"] is True, created
+    assert created["privacySuggestionActive"] is False, created
+    assert isinstance(created["resolutionWarnings"], list), created
+    assert len(created["regions"]) == 3, created["regions"]
+
+    # 4. composite regions list
+    listed = cli.call("composite", "regions", "list", proj_path, without_workspace=True)
+    by_id = {item["id"]: item for item in listed["regions"]}
+    assert set(by_id.keys()) == {"screen-1", "camera-1", "ignore-1"}, by_id
+    assert by_id["screen-1"]["role"] == "screen" and by_id["screen-1"]["pixelSize"] == {"width": 176, "height": 144}, by_id
+    assert by_id["camera-1"]["role"] == "camera" and by_id["camera-1"]["isPresenter"] is True, by_id
+    assert by_id["ignore-1"]["role"] == "ignore" and by_id["ignore-1"]["style"] == "cover", by_id
+    assert listed["hideIgnoredRegions"] is True and listed["privacySuggestionActive"] is False, listed
+    assert isinstance(listed["resolutionWarnings"], list), listed
+
+    # 5. composite plan: single non-duplicate audio voice & resolutionWarnings
+    plan_res = cli.call("composite", "plan", proj_path, without_workspace=True)
+    assert len(plan_res["audioVoices"]) == 1, plan_res["audioVoices"]
+    assert "resolutionWarnings" in plan_res and isinstance(plan_res["resolutionWarnings"], list), plan_res
+    assert "privacySuggestionActive" in plan_res and plan_res["privacySuggestionActive"] is False, plan_res
+    assert len(plan_res["scenes"]) >= 2 and plan_res["scenes"][0]["layoutID"] == "title-card", plan_res["scenes"]
+    presenter_scene = plan_res["scenes"][1]
+    assert presenter_scene["layoutID"] == "presenter", presenter_scene
+
+    # 6. composite frame at --time 3.5 (after opening 3s title card): verify green camera & red screen slot centers
+    presenter_png = root / "presenter-frame.png"
+    cli.call("composite", "frame", presenter_png, proj_path, "--time", "3.5", without_workspace=True)
+    pres_img = read_png_pixels(presenter_png)
+    slots_by_role = {slot["role"]: slot["frameTopLeft"] for slot in presenter_scene["slots"]}
+    cam_rect = slots_by_role["camera"]
+    focus_rect = slots_by_role["focus"]
+    cam_rgb = sample_rgb(pres_img, cam_rect["x"] + cam_rect["width"] * 0.5, cam_rect["y"] + cam_rect["height"] * 0.5)
+    focus_rgb = sample_rgb(pres_img, focus_rect["x"] + focus_rect["width"] * 0.7, focus_rect["y"] + focus_rect["height"] * 0.55)
+    assert cam_rgb[1] > cam_rgb[0] + 70 and cam_rgb[1] > cam_rgb[2] + 70, f"expected green camera slot, got {cam_rgb}"
+    assert focus_rgb[0] > focus_rgb[1] + 70 and focus_rgb[0] > focus_rgb[2] + 70, f"expected red screen slot, got {focus_rgb}"
+
+    # 7. composite regions set: invalid rect E_USAGE, geometry update, role conversion to/from ignore, --hide-others blur, --emit-workflow
+    cli.call(
+        "composite", "regions", "set", proj_path, "screen-1",
+        "--x", "0.8", "--width", "0.5",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "regions", "set", proj_path, "screen-1",
+        "--presenter", "true",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    wf_path = root / "regions-workflow.json"
+    edited = cli.call(
+        "composite", "regions", "set", proj_path, "camera-1",
+        "--x", "0.69", "--y", "0.09", "--width", "0.26", "--height", "0.36",
+        "--label", "Presenter Cam",
+        "--hide-others", "blur",
+        "--emit-workflow", wf_path,
+        without_workspace=True,
+    )
+    assert edited["workflowPath"] == str(wf_path) and wf_path.is_file(), edited
+    assert edited["ignoreStyle"] == "blur" and edited["hideIgnoredRegions"] is True, edited
+    wf_valid = cli.call("automation", "validate", wf_path, without_workspace=True)
+    assert wf_valid["version"] == 12 and len(wf_valid["compositeSteps"]) == 1, wf_valid
+
+    # Role conversion: ignore -> camera (with presenter promotion) -> back to ignore
+    promoted = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--role", "camera", "--presenter", "true",
+        without_workspace=True,
+    )
+    prom_by_id = {item["id"]: item for item in promoted["regions"]}
+    assert prom_by_id["ignore-1"]["role"] == "camera" and prom_by_id["ignore-1"]["isPresenter"] is True, prom_by_id
+    assert prom_by_id["camera-1"]["isPresenter"] is False, prom_by_id
+
+    reignored = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--role", "ignore",
+        without_workspace=True,
+    )
+    reig_by_id = {item["id"]: item for item in reignored["regions"]}
+    assert reig_by_id["ignore-1"]["role"] == "ignore", reig_by_id
+    plan_after_conv = cli.call("composite", "plan", proj_path, without_workspace=True)
+    assert len(plan_after_conv["audioVoices"]) == 1, plan_after_conv["audioVoices"]
+
+    # 8. Full-frame screen covering the blue ignored panel: verify --hide-others cover hides blue, while off exposes it
+    cli.call(
+        "composite", "regions", "set", proj_path, "screen-1",
+        "--x", "0", "--y", "0", "--width", "1", "--height", "1",
+        "--preset", "screen-only",
+        "--hide-others", "cover",
+        without_workspace=True,
+    )
+    covered_png = root / "covered-frame.png"
+    cli.call("composite", "frame", covered_png, proj_path, "--time", "3.5", without_workspace=True)
+    cov_img = read_png_pixels(covered_png)
+    # Center of blue ignored panel (x=212..310 -> 261, y=95..170 -> 132)
+    cov_rgb = sample_rgb(cov_img, 261, 132)
+    assert cov_rgb[2] < 90, f"expected blue ignored panel to be covered, got {cov_rgb}"
+
+    off_res = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--hide-others", "off",
+        without_workspace=True,
+    )
+    assert off_res["hideIgnoredRegions"] is False and off_res["privacySuggestionActive"] is True, off_res
+    uncovered_png = root / "uncovered-frame.png"
+    cli.call("composite", "frame", uncovered_png, proj_path, "--time", "3.5", without_workspace=True)
+    uncov_img = read_png_pixels(uncovered_png)
+    uncov_rgb = sample_rgb(uncov_img, 261, 132)
+    assert uncov_rgb[2] > uncov_rgb[0] + 70 and uncov_rgb[2] > uncov_rgb[1] + 50, (
+        f"expected exposed blue ignored panel when hide-others off, got {uncov_rgb}"
+    )
+
+    # 9. R16: Reject combining --regions-file with --samples (E_USAGE) and reject directory target with --force
+    cli.call(
+        "composite", "new", root / "conflict.composite.json",
+        "--recording", clip,
+        "--regions-file", manual_regions_path,
+        "--samples", "4",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    dir_target = root / "dir-as-project"
+    dir_target.mkdir()
+    cli.call(
+        "composite", "new", dir_target,
+        "--recording", clip,
+        "--regions-file", manual_regions_path,
+        "--force",
+        expected=("E_IO", 1),
+        without_workspace=True,
+    )
+
+    # 10. R12 & R13: --preset tidy --hide-others off --emit-workflow preserves hide-others off, and --remove deletes ignore region
+    tidy_wf_path = root / "tidy-off-workflow.json"
+    tidy_off = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--preset", "tidy",
+        "--hide-others", "off",
+        "--emit-workflow", tidy_wf_path,
+        without_workspace=True,
+    )
+    assert tidy_off["hideIgnoredRegions"] is False, tidy_off
+    wf_json = json.loads(tidy_wf_path.read_text())
+    cleanup_steps = [s for s in wf_json["composite"] if s["change"]["kind"] == "cleanupPreset"]
+    assert len(cleanup_steps) == 1 and cleanup_steps[0]["change"].get("hideIgnoredRegionsOverride") is False, cleanup_steps
+
+    # Incompatible --remove + --label returns E_USAGE
+    cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--remove", "--label", "Nope",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    removed_res = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--remove",
+        without_workspace=True,
+    )
+    assert removed_res["removed"] is True, removed_res
+    assert all(item["id"] != "ignore-1" for item in removed_res["regions"]), removed_res["regions"]
+
+    # 11. R7: Smoke-test Scripts/composite_regions.py escaping & Pillow right-edge clamp with apostrophe caption
+    import importlib.util
+    helper_spec = importlib.util.spec_from_file_location(
+        "composite_regions_script",
+        Path(__file__).resolve().parent / "composite_regions.py",
+    )
+    assert helper_spec and helper_spec.loader
+    helper_mod = importlib.util.module_from_spec(helper_spec)
+    helper_spec.loader.exec_module(helper_mod)
+    apostrophe_stretch = {
+        "id": "stretch-1",
+        "startSeconds": 0.0,
+        "endSeconds": 2.0,
+        "regions": [
+            {
+                "id": "cam-1",
+                "role": "camera",
+                "rect": {"x": 0.96, "y": 0.05, "width": 0.04, "height": 0.30},
+                "pixelSize": {"width": 13, "height": 54},
+                "confidence": 0.92,
+                "label": "Camera · O'Brien\nHost",
+                "isPresenter": True,
+            },
+        ],
+    }
+    smoke_png_dt = root / "regions-drawtext-smoke.png"
+    helper_mod.render_annotated_stretch(
+        ffmpeg_bin=shutil.which("ffmpeg"),
+        recording=clip,
+        midpoint_seconds=0.5,
+        frame_width=320,
+        frame_height=180,
+        stretch=apostrophe_stretch,
+        out_png=smoke_png_dt,
+        use_drawtext=helper_mod.ffmpeg_has_drawtext(shutil.which("ffmpeg")),
+    )
+    assert smoke_png_dt.is_file() and smoke_png_dt.stat().st_size > 0
+    smoke_png_pil = root / "regions-pillow-smoke.png"
+    helper_mod.render_annotated_stretch(
+        ffmpeg_bin=shutil.which("ffmpeg"),
+        recording=clip,
+        midpoint_seconds=0.5,
+        frame_width=320,
+        frame_height=180,
+        stretch=apostrophe_stretch,
+        out_png=smoke_png_pil,
+        use_drawtext=False,
+    )
+    assert smoke_png_pil.is_file() and smoke_png_pil.stat().st_size > 0
+    assert "\n" not in helper_mod.region_caption(apostrophe_stretch["regions"][0])
+    assert r"\[" not in helper_mod.escape_drawtext("Camera · O'Brien [Presenter]")
+
+    # 12. Verify Palette destination `.compositeRegions` jumps cleanly to Record > Composite with inspector open
+    pal_hits = cli.call("palette", "search", "composite regions", "--limit", "1", without_workspace=True)
+    assert pal_hits and pal_hits[0]["id"] == "control:compositeRegions" and pal_hits[0]["enabled"], pal_hits
+    pal_state = cli.call(
+        "ui", "action", "palette",
+        "--value", '{"query":"composite regions","run":0}',
+        without_workspace=True,
+    )["state"]
+    assert pal_state["page"] == "record" and pal_state["recordSection"] == "composite", pal_state
+    assert pal_state["paletteDestination"] == "control:compositeRegions" and pal_state["inspector"], pal_state
+
+
 def cull(cli, root):
     import zlib
 
@@ -8460,7 +8867,7 @@ PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
-             cull, record_cli, composite_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
+             cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
              instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization]
 
 
@@ -8496,12 +8903,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform", "depth_effects"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "depth_effects"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "auto_moments", "speed_ramps_conform"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "auto_moments", "speed_ramps_conform", "composite_regions_cli"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

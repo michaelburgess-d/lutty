@@ -168,8 +168,16 @@ extension Workspace {
         page == .record && record.section == .composite
     }
 
+    /// Switches to Record › Composite and opens `url` in Single-Recording Composite region detection (Plan 81).
+    func openInComposite(_ url: URL) {
+        page = .record
+        record.section = .composite
+        record.composite.newFromSingleRecording(url: url)
+    }
+
     /// Dispatches Plan 80 Composite shortcut actions (`1`–`9`, `n`, `b`).
     func performCompositeShortcut(_ action: ShortcutAction) {
+        guard !record.composite.isEditingRegions else { return }
         switch action {
         case .compositeLayout1: record.composite.switchLayout(number: 1)
         case .compositeLayout2: record.composite.switchLayout(number: 2)

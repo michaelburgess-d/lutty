@@ -397,6 +397,9 @@ extension Workspace {
         if destination == .tonalRGB && isEditingShotPicture {
             pictureEditScope = .clip
         }
+        if destination == .compositeRegions {
+            record.section = .composite
+        }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,

@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Single-Recording Composite & Regions** — Carve screen, camera, and ignored regions from one meeting or screen recording across stretches with shared playback, clean-up presets, resolution warnings, and Hide Others masking.
 - **Live Screen Share Preview & ⌘Tab Continuity** — Stream displays, windows, and apps live into Record › Capture slots while keeping previews alive across app switches.
 - **Interactive Layout Studio, Visual Borders & Part Styles** — Click, drag, and resize slots or custom image/text overlays directly on the canvas with magnetic guides, alpha-cutout visual frames, reusable part styles, and saved custom layouts.
 - **Manual Composite** — Combine screen, camera, microphone, audio, and title cards in Record › Composite with synced live preview and export.

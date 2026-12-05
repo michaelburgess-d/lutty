@@ -49,6 +49,15 @@ struct CompositeStage: View {
                     .foregroundStyle(LuttyTheme.primary)
                 Spacer(minLength: 0)
                 Button {
+                    composite.presentNewFromSingleRecordingPanel()
+                } label: {
+                    Image(systemName: "viewfinder.rectangular")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(LuttyButtonStyle())
+                .help("New from One Recording… (carve Screen & Camera regions from one video).")
+                .accessibilityLabel("New from One Recording")
+                Button {
                     composite.presentAddSourcesPanel()
                 } label: {
                     Image(systemName: "plus")
@@ -70,6 +79,8 @@ struct CompositeStage: View {
                         .multilineTextAlignment(.center)
                     Button("Add Sources…", action: composite.presentAddSourcesPanel)
                         .buttonStyle(LuttyButtonStyle(prominent: true))
+                    Button("New from One Recording…", action: composite.presentNewFromSingleRecordingPanel)
+                        .buttonStyle(LuttyButtonStyle())
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -163,6 +174,38 @@ struct CompositeStage: View {
                         .help("Pointer log attached")
                 }
             }
+
+            if source.region != nil {
+                let pxSize = composite.pixelSize(for: source)
+                let warning = composite.resolutionWarning(for: source.id)
+                HStack(spacing: 4) {
+                    if source.region?.isPresenter == true {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.yellow)
+                            .help("Presenter camera region")
+                    }
+                    if let pxSize {
+                        Text("\(pxSize.width)×\(pxSize.height) px")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if let warning {
+                        HStack(spacing: 2) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9))
+                            Text(String(format: "%.1f×", warning.scaleFactor))
+                                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 3))
+                        .help(warning.message)
+                    }
+                }
+            }
         }
         .padding(7)
         .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
@@ -193,7 +236,8 @@ struct CompositeStage: View {
                     .accessibilityIdentifier("lutty.composite.canvas")
 
                 // Direct-manipulation Layout Studio overlay aligned to the letterboxed Metal canvas rect.
-                if !composite.isPlaying {
+                // Hidden while playing or while editing single-recording Regions so gestures never conflict.
+                if !composite.isPlaying && !composite.isEditingRegions {
                     GeometryReader { geo in
                         let scale = min(geo.size.width / logicalW, geo.size.height / logicalH)
                         let fittedSize = CGSize(
@@ -211,7 +255,7 @@ struct CompositeStage: View {
                     }
                 }
 
-                if composite.project.sources.isEmpty && composite.selectedScene?.titleCard == nil {
+                if !composite.isEditingRegions && composite.project.sources.isEmpty && composite.selectedScene?.titleCard == nil {
                     VStack(spacing: 8) {
                         Image(systemName: "rectangle.3.group")
                             .font(.system(size: 32))
@@ -228,7 +272,11 @@ struct CompositeStage: View {
                     .allowsHitTesting(false)
                 }
 
-                if let error = composite.planError ?? composite.playback.loadError {
+                if composite.isEditingRegions {
+                    CompositeRegionsCanvasOverlay(composite: composite)
+                }
+
+                if !composite.isEditingRegions, let error = composite.planError ?? composite.playback.loadError {
                     VStack {
                         Spacer()
                         Label(error, systemImage: "exclamationmark.triangle")

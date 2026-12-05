@@ -3,7 +3,7 @@ import Foundation
 /// One recorded Composite project change stored in a version 12 `AutomationWorkflow`.
 ///
 /// Each step holds one committed Composite setting or scene action (`layout`, `output`, `audio`, `titleCard`,
-/// `layoutStudio`, or `partStyle`) so the App and CLI replay identical deterministic project states.
+/// `layoutStudio`, `partStyle`, `applyRegions`, or `cleanupPreset`) so the App and CLI replay identical deterministic project states.
 public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendable {
     public enum Change: Codable, Equatable, Sendable {
         case layout(layoutID: String, atSeconds: Double?)
@@ -12,6 +12,18 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
         case titleCard(CompositeTitleCard, atSeconds: Double, durationSeconds: Double, shiftTimeline: Bool = false)
         case layoutStudio(CompositeLayout, sceneID: String? = nil)
         case partStyle(targetID: String, style: RecordPartStyle, sceneID: String? = nil)
+        case applyRegions(
+            recordingPath: String,
+            stretches: [CompositeRegionStretch],
+            hideIgnoredRegions: Bool = false,
+            ignoreStyle: CompositeIgnoreRegion.Style = .blur
+        )
+        case cleanupPreset(
+            CompositeCleanupPreset,
+            silenceTrimStart: Double? = nil,
+            silenceTrimEnd: Double? = nil,
+            hideIgnoredRegionsOverride: Bool? = nil
+        )
 
         private enum CodingKeys: String, CodingKey {
             case kind
@@ -26,6 +38,14 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case targetID
             case style
             case sceneID
+            case recordingPath
+            case stretches
+            case hideIgnoredRegions
+            case ignoreStyle
+            case preset
+            case silenceTrimStart
+            case silenceTrimEnd
+            case hideIgnoredRegionsOverride
         }
 
         private enum Kind: String, Codable {
@@ -35,6 +55,8 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             case titleCard
             case layoutStudio
             case partStyle
+            case applyRegions
+            case cleanupPreset
         }
 
         public init(from decoder: Decoder) throws {
@@ -71,6 +93,28 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 let style = try container.decode(RecordPartStyle.self, forKey: .style)
                 let sceneID = try container.decodeIfPresent(String.self, forKey: .sceneID)
                 self = .partStyle(targetID: targetID, style: style, sceneID: sceneID)
+            case .applyRegions:
+                let recordingPath = try container.decode(String.self, forKey: .recordingPath)
+                let stretches = try container.decode([CompositeRegionStretch].self, forKey: .stretches)
+                let hideIgnoredRegions = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegions) ?? false
+                let ignoreStyle = try container.decodeIfPresent(CompositeIgnoreRegion.Style.self, forKey: .ignoreStyle) ?? .blur
+                self = .applyRegions(
+                    recordingPath: recordingPath,
+                    stretches: stretches,
+                    hideIgnoredRegions: hideIgnoredRegions,
+                    ignoreStyle: ignoreStyle
+                )
+            case .cleanupPreset:
+                let preset = try container.decode(CompositeCleanupPreset.self, forKey: .preset)
+                let silenceTrimStart = try container.decodeIfPresent(Double.self, forKey: .silenceTrimStart)
+                let silenceTrimEnd = try container.decodeIfPresent(Double.self, forKey: .silenceTrimEnd)
+                let hideOverride = try container.decodeIfPresent(Bool.self, forKey: .hideIgnoredRegionsOverride)
+                self = .cleanupPreset(
+                    preset,
+                    silenceTrimStart: silenceTrimStart,
+                    silenceTrimEnd: silenceTrimEnd,
+                    hideIgnoredRegionsOverride: hideOverride
+                )
             }
         }
 
@@ -102,6 +146,18 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 try container.encode(targetID, forKey: .targetID)
                 try container.encode(style, forKey: .style)
                 try container.encodeIfPresent(sceneID, forKey: .sceneID)
+            case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+                try container.encode(Kind.applyRegions, forKey: .kind)
+                try container.encode(recordingPath, forKey: .recordingPath)
+                try container.encode(stretches, forKey: .stretches)
+                try container.encode(hideIgnoredRegions, forKey: .hideIgnoredRegions)
+                try container.encode(ignoreStyle, forKey: .ignoreStyle)
+            case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
+                try container.encode(Kind.cleanupPreset, forKey: .kind)
+                try container.encode(preset, forKey: .preset)
+                try container.encodeIfPresent(silenceTrimStart, forKey: .silenceTrimStart)
+                try container.encodeIfPresent(silenceTrimEnd, forKey: .silenceTrimEnd)
+                try container.encodeIfPresent(hideIgnoredRegionsOverride, forKey: .hideIgnoredRegionsOverride)
             }
         }
     }
@@ -191,6 +247,52 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
                 throw LuttyError.message("Composite part style step requires a non-empty target identifier.")
             }
             try style.validate()
+        case let .applyRegions(recordingPath, stretches, _, _):
+            guard !recordingPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw LuttyError.message("Composite applyRegions step requires a non-empty recordingPath.")
+            }
+            for stretch in stretches {
+                guard !stretch.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw LuttyError.message("Composite applyRegions stretch id must not be empty.")
+                }
+                guard stretch.startSeconds.isFinite, stretch.startSeconds >= 0,
+                      stretch.endSeconds.isFinite, stretch.endSeconds > stretch.startSeconds else {
+                    throw LuttyError.message(
+                        "Composite applyRegions stretch '\(stretch.id)' must have finite startSeconds < endSeconds."
+                    )
+                }
+                for region in stretch.regions {
+                    guard !region.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw LuttyError.message("Composite applyRegions region id must not be empty.")
+                    }
+                    guard CompositeProject.isValidNormalizedRect(region.rect) else {
+                        throw LuttyError.message(
+                            "Composite applyRegions region '\(region.id)' rect must be a non-empty normalized rectangle within 0...1."
+                        )
+                    }
+                    guard region.confidence.isFinite, (0.0...1.0).contains(region.confidence) else {
+                        throw LuttyError.message(
+                            "Composite applyRegions region '\(region.id)' confidence must be finite and within 0...1."
+                        )
+                    }
+                }
+            }
+        case let .cleanupPreset(_, silenceTrimStart, silenceTrimEnd, _):
+            if let s = silenceTrimStart {
+                guard s.isFinite, s >= 0 else {
+                    throw LuttyError.message("Composite cleanupPreset silenceTrimStart must be finite and non-negative.")
+                }
+            }
+            if let e = silenceTrimEnd {
+                guard e.isFinite, e > 0 else {
+                    throw LuttyError.message("Composite cleanupPreset silenceTrimEnd must be finite and positive.")
+                }
+            }
+            if let s = silenceTrimStart, let e = silenceTrimEnd {
+                guard s < e else {
+                    throw LuttyError.message("Composite cleanupPreset silenceTrimStart (\(s)) must be less than silenceTrimEnd (\(e)).")
+                }
+            }
         }
     }
 
@@ -319,6 +421,39 @@ public struct AutomationCompositeStep: Codable, Equatable, Identifiable, Sendabl
             updated.scenes[targetIdx].customLayout = styledLayout
             if let existingIdx = updated.customLayouts.firstIndex(where: { $0.id == styledLayout.id }) {
                 updated.customLayouts[existingIdx] = styledLayout
+            }
+            return updated
+
+        case let .applyRegions(recordingPath, stretches, hideIgnoredRegions, ignoreStyle):
+            let existingDuration = project.sources
+                .first(where: { $0.path == recordingPath })?.durationSeconds
+                ?? stretches.map(\.endSeconds).max()
+            let existingHasAudio = project.sources
+                .first(where: { $0.path == recordingPath })?.hasAudio ?? true
+            var rebuilt = CompositeProject.fromSingleRecording(
+                name: project.name,
+                recordingPath: recordingPath,
+                stretches: stretches,
+                durationSeconds: existingDuration,
+                hasAudio: existingHasAudio,
+                hideIgnoredRegions: hideIgnoredRegions,
+                ignoreStyle: ignoreStyle,
+                output: project.output
+            )
+            rebuilt.id = project.id
+            rebuilt.customLayouts = project.customLayouts
+            rebuilt.marks = project.marks
+            rebuilt.redoMarkers = project.redoMarkers
+            rebuilt.sourceSessionDirectory = project.sourceSessionDirectory
+            return rebuilt
+
+        case let .cleanupPreset(preset, silenceTrimStart, silenceTrimEnd, hideIgnoredRegionsOverride):
+            let silenceTrim: (start: Double?, end: Double?)? = (silenceTrimStart != nil || silenceTrimEnd != nil)
+                ? (silenceTrimStart, silenceTrimEnd)
+                : nil
+            var updated = CompositeRegions.applyCleanupPreset(preset, to: project, silenceTrim: silenceTrim)
+            if let hideOverride = hideIgnoredRegionsOverride {
+                updated.hideIgnoredRegions = hideOverride
             }
             return updated
         }

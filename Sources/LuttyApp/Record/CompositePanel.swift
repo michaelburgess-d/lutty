@@ -66,6 +66,13 @@ struct CompositePanel: View {
                         detail: composite.activeLayoutName) {
             layoutsContent
         }
+        LuttyDisclosure("Regions", id: "record.composite.regions", systemImage: "viewfinder.rectangular",
+                        detail: regionsSectionDetail,
+                        busy: composite.isDetectingRegions,
+                        revealed: composite.isEditingRegions) {
+            CompositeRegionsSectionContent(composite: composite)
+        }
+        .paletteTarget(.compositeRegions)
         LuttyDisclosure("Layout Parts", id: "record.composite.layoutParts", systemImage: "square.3.layers.3d",
                         detail: "\(composite.activeEditableLayout.unifiedLayerOrder().count)") {
             RecordLayoutPartsContent(studio: record.compositeStudioAdapter())
@@ -119,6 +126,7 @@ struct CompositePanel: View {
             size: CGSize(width: 128, height: 72),
             focusSourceID: composite.selectedScene?.focusSourceID,
             secondarySourceID: composite.selectedScene?.secondarySourceID,
+            cameraSourceID: composite.selectedScene?.cameraSourceID,
             titleCard: composite.selectedScene?.titleCard
         )
         return Button {
@@ -164,6 +172,17 @@ struct CompositePanel: View {
         let studio = record.compositeStudioAdapter()
         guard let targetID = studio.effectiveInspectorTargetID else { return nil }
         return studio.partName(for: targetID)
+    }
+
+    private var regionsSectionDetail: String? {
+        if composite.isDetectingRegions {
+            return "\(Int((composite.regionDetectionProgress * 100).rounded()))%"
+        }
+        if composite.regionsSectionBadgeCount > 0 {
+            return "⚠ \(composite.regionsSectionBadgeCount)"
+        }
+        let count = composite.project.sources.filter { $0.region != nil }.count + composite.project.ignoreRegions.count
+        return count > 0 ? "\(count)" : nil
     }
 
     private func schematicPreview(for layout: CompositeLayout) -> some View {

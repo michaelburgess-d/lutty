@@ -501,6 +501,9 @@ private struct MediaTile: View {
             MediaVersionsMenu(workspace: workspace, versions: workspace.versions, url: url)
             Divider()
             Button("Quick Look Original", systemImage: "eye") { workspace.toggleQuickLookOriginal(url) }
+            if MediaFormats.isVideo(url) {
+                Button("Open in Composite") { workspace.openInComposite(url) }
+            }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,
                                    targets: selectable ? workspace.editPasteTargets(clicked: url) : [])

@@ -902,6 +902,9 @@ struct MediaSelector: View {
             }
             Button("Make Reel from Selection") { workspace.makeReelFromSelection() }
                 .disabled(workspace.batchSelection.isEmpty)
+            if MediaFormats.isVideo(url) {
+                Button("Open in Composite") { workspace.openInComposite(url) }
+            }
             Divider()
             MediaMarkMenu(current: workspace.workflow.mark(for: url), enabled: workspace.libraryMarksLoaded) { workspace.markMedia($0, urls: [url]) }
             CullGroupMenu(workspace: workspace, cull: cull, url: url)
