@@ -302,10 +302,19 @@ extension LayoutPreferences {
         gridFraction = fraction
     }
 
+    /// Steps the grid height from `displayedHeight` by `steps` increments of `gridFractionStep` of the column.
+    /// Leaves `gridFraction` unchanged when `steps` is zero, when the change is within the 0.001 threshold, or when
+    /// clamping would move `gridFraction` against the requested direction.
     public mutating func stepGridHeight(by steps: Int, from displayedHeight: CGFloat,
                                         columnHeight: CGFloat, maximumHeight: CGFloat) {
-        setGridHeight(displayedHeight + CGFloat(steps) * CGFloat(Self.gridFractionStep) * columnHeight,
-                      columnHeight: columnHeight, maximumHeight: maximumHeight)
+        guard steps != 0 else { return }
+        let targetHeight = displayedHeight + CGFloat(steps) * CGFloat(Self.gridFractionStep) * columnHeight
+        guard let candidate = Self.gridFraction(forHeight: targetHeight, columnHeight: columnHeight,
+                                                maximumHeight: maximumHeight),
+              abs(candidate - gridFraction) > 0.001 else { return }
+        let movesInDirection = (steps > 0 && candidate > gridFraction) || (steps < 0 && candidate < gridFraction)
+        guard movesInDirection else { return }
+        gridFraction = candidate
     }
 
     public mutating func setArrangement(_ arrangement: PreviewArrangement) {

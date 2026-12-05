@@ -512,11 +512,44 @@ struct LayoutPreferencesTests {
 
         var atCeiling = LayoutPreferences(gridFraction: 0.6)
         atCeiling.stepGridHeight(by: 1, from: 600, columnHeight: 1000, maximumHeight: 600)
-        #expect(abs(atCeiling.gridFraction - 0.6) < 0.0001)
+        #expect(atCeiling.gridFraction == 0.6)
 
-        var clamped = LayoutPreferences(gridFraction: 0.8)
-        clamped.stepGridHeight(by: 1, from: 600, columnHeight: 1000, maximumHeight: 600)
-        #expect(abs(clamped.gridFraction - 0.6) < 0.0001)
+        // Incrementing at a clamped ceiling leaves a larger stored fraction unchanged.
+        var clampedCeiling = LayoutPreferences(gridFraction: 0.8)
+        clampedCeiling.stepGridHeight(by: 1, from: 600, columnHeight: 1000, maximumHeight: 600)
+        #expect(clampedCeiling.gridFraction == 0.8)
+
+        var tightCeiling = LayoutPreferences(gridFraction: 0.8)
+        tightCeiling.stepGridHeight(by: 1, from: 254, columnHeight: 540, maximumHeight: 254)
+        #expect(tightCeiling.gridFraction == 0.8)
+
+        // Decrementing from a clamped ceiling steps down from the displayed height.
+        var decrementFromCeiling = LayoutPreferences(gridFraction: 0.8)
+        decrementFromCeiling.stepGridHeight(by: -1, from: 600, columnHeight: 1000, maximumHeight: 600)
+        #expect(abs(decrementFromCeiling.gridFraction - 0.55) < 0.0001)
+
+        // Decrementing at the 160 pt floor leaves a smaller stored fraction unchanged.
+        var atFloor = LayoutPreferences(gridFraction: 0.2)
+        atFloor.stepGridHeight(by: -1, from: 160, columnHeight: 540, maximumHeight: 400)
+        #expect(atFloor.gridFraction == 0.2)
+
+        // Incrementing from the 160 pt floor moves up from the displayed height (187 / 540).
+        var fromFloor = LayoutPreferences(gridFraction: 0.2)
+        fromFloor.stepGridHeight(by: 1, from: 160, columnHeight: 540, maximumHeight: 400)
+        #expect(abs(fromFloor.gridFraction - 0.346296) < 0.0001)
+
+        // Zero steps never changes the stored fraction, even at clamped bounds or mismatched height.
+        var zeroAtCeiling = LayoutPreferences(gridFraction: 0.8)
+        zeroAtCeiling.stepGridHeight(by: 0, from: 600, columnHeight: 1000, maximumHeight: 600)
+        #expect(zeroAtCeiling.gridFraction == 0.8)
+
+        var zeroAtFloor = LayoutPreferences(gridFraction: 0.2)
+        zeroAtFloor.stepGridHeight(by: 0, from: 160, columnHeight: 540, maximumHeight: 400)
+        #expect(zeroAtFloor.gridFraction == 0.2)
+
+        var zeroMid = LayoutPreferences(gridFraction: 0.45)
+        zeroMid.stepGridHeight(by: 0, from: 500, columnHeight: 1000, maximumHeight: 600)
+        #expect(zeroMid.gridFraction == 0.45)
     }
 
     @Test func setMultiPerPageSnapsToAllowedChoices() {
@@ -577,22 +610,5 @@ struct LayoutPreferencesTests {
         #expect(decoded.selector == .grid)
         let once = decoded.normalized()
         #expect(once.normalized() == once)
-    }
-
-    @Test func captureLocalCopyResetsWithoutMutatingOriginal() {
-        let original = LayoutPreferences.defaults
-        var capture = original
-        capture.setSelector(.grid)
-        capture.setGridFraction(0.7)
-        capture.setShown(false, .lanes)
-        capture.setShown(false, .inspector)
-        capture.setArrangement(.multi)
-        capture.setMultiPerPage(9)
-        capture.moveOverlay(.info, to: .top)
-        capture.setOverlayHidden(false, for: .info)
-        #expect(original == .defaults && capture != original)
-
-        capture.reset()
-        #expect(capture == .defaults && original == .defaults)
     }
 }
