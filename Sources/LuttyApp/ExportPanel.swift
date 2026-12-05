@@ -163,6 +163,10 @@ struct AppExportJob: Identifiable {
     var carouselSplitOutputs: [URL] = []
     /// Shared name when this job was enqueued as part of an Export Set.
     var groupName: String? = nil
+    var exportCover: Bool = false
+    var writeCaptionSidecar: Bool = false
+    var coverOutput: URL? = nil
+    var captionSidecarOutput: URL? = nil
 
     var isExportSetGroup: Bool {
         groupID != nil && (groupKind == .exportSet || (groupKind == nil && groupName != nil))
@@ -240,6 +244,7 @@ struct ExportPanel: View {
                 Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
             }
             CarouselSplitControls(workspace: workspace)
+            ReelCoverControls(workspace: workspace)
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
             if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
@@ -312,6 +317,7 @@ struct ExportPanel: View {
             destinationControls
             Toggle("Include Location", isOn: $workspace.exportLocation)
         }
+        PostNotesSection(workspace: workspace)
         LuttyDisclosure("Export", id: "export.deliver", systemImage: "square.and.arrow.up",
                         revealed: tutorials.expected == .export) {
             deliveryActions
@@ -513,13 +519,21 @@ struct ExportPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let last = workspace.workflow.lastExport {
-                Text("Quick Export · \(last.displayTitle) · \(last.destination?.path ?? "Beside source")")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                HStack(spacing: 6) {
+                    Text("Quick Export · \(last.displayTitle) · \(last.destination?.path ?? "Beside source")")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    let lastOutputs = workspace.lastShareableExportOutputs
+                    if !lastOutputs.isEmpty {
+                        Spacer(minLength: 4)
+                        ShareButton(urls: lastOutputs, showsTitle: false)
+                    }
+                }
             }
         }
     }
+
 
     private func presetButton(_ target: ExportTarget) -> some View {
         let selected = workspace.exportTarget == target

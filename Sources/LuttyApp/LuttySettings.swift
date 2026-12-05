@@ -84,6 +84,10 @@ final class LuttySettings: ObservableObject {
         var lookUpPlaceNames: Bool? = nil
         /// The Record tab's last-used setup (plan 82).
         var record: RecordPreferences? = nil
+        /// Optional Photos destination album name (plan 88). Nil uses Recents with add-only permission.
+        var photosDestinationAlbum: String? = nil
+        /// Whether to copy the post caption automatically when an export finishes (plan 88).
+        var copyCaptionAfterExport: Bool? = nil
     }
 
     private let defaults: UserDefaults
@@ -143,6 +147,29 @@ final class LuttySettings: ObservableObject {
         didSet {
             guard !syncingFromStore else { return }
             _ = try? store.set(.bool(lookUpPlaceNames), for: "media.placeNames.enabled")
+            save()
+        }
+    }
+    /// Optional Photos destination album (plan 88). Nil saves to Recents with add-only permission.
+    @Published var photosDestinationAlbum: String? {
+        didSet {
+            let trimmed = photosDestinationAlbum?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = (trimmed?.isEmpty == true) ? nil : trimmed
+            if normalized != photosDestinationAlbum {
+                photosDestinationAlbum = normalized
+                return
+            }
+            guard !syncingFromStore else { return }
+            let val: SettingValue = normalized.map(SettingValue.string) ?? .null
+            _ = try? store.set(val, for: "export.photosAlbum")
+            save()
+        }
+    }
+    /// Automatically copy post caption to clipboard when an export finishes (plan 88). Off by default.
+    @Published var copyCaptionAfterExport: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(copyCaptionAfterExport), for: "export.copyCaptionAfterExport")
             save()
         }
     }
@@ -325,6 +352,8 @@ final class LuttySettings: ObservableObject {
         ffprobePath = store.optionalString(for: "tools.ffprobePath")
         developerMode = store.bool(for: "tools.developerMode")
         lookUpPlaceNames = store.bool(for: "media.placeNames.enabled")
+        photosDestinationAlbum = store.optionalString(for: "export.photosAlbum")
+        copyCaptionAfterExport = store.bool(for: "export.copyCaptionAfterExport")
         record = stored.record ?? RecordPreferences()
         layout = Self.readLayout(from: store)
 
@@ -478,6 +507,8 @@ final class LuttySettings: ObservableObject {
             "appearance.layout.showInspector": .bool(value.inspector),
             "appearance.layout.previewArrangement": .string(value.arrangement.rawValue),
             "appearance.layout.multiPerPage": .int(value.multiPerPage),
+            "appearance.layout.multiStyle": .string(value.multiStyle.rawValue),
+            "appearance.layout.profileGridAspect": .string(value.profileGridAspect.rawValue),
             "appearance.layout.infoOverlayAnchor": .string(info.anchor.rawValue),
             "appearance.layout.infoOverlayHidden": .bool(info.hidden),
         ])
@@ -520,6 +551,10 @@ final class LuttySettings: ObservableObject {
         if developerMode != nextDev { developerMode = nextDev }
         let nextPlaces = store.bool(for: "media.placeNames.enabled")
         if lookUpPlaceNames != nextPlaces { lookUpPlaceNames = nextPlaces }
+        let nextAlbum = store.optionalString(for: "export.photosAlbum")
+        if photosDestinationAlbum != nextAlbum { photosDestinationAlbum = nextAlbum }
+        let nextCopyCaption = store.bool(for: "export.copyCaptionAfterExport")
+        if copyCaptionAfterExport != nextCopyCaption { copyCaptionAfterExport = nextCopyCaption }
         let nextLayout = Self.readLayout(from: store)
         if layout != nextLayout { layout = nextLayout }
 
@@ -582,6 +617,14 @@ final class LuttySettings: ObservableObject {
             result.arrangement = arrangement
         }
         result.multiPerPage = store.int(for: "appearance.layout.multiPerPage")
+        if let raw = store.string(for: "appearance.layout.multiStyle"),
+           let style = MultiPreviewStyle(rawValue: raw) {
+            result.multiStyle = style
+        }
+        if let raw = store.string(for: "appearance.layout.profileGridAspect"),
+           let gridAspect = ProfileGridAspect(rawValue: raw) {
+            result.profileGridAspect = gridAspect
+        }
         let anchor = store.string(for: "appearance.layout.infoOverlayAnchor")
             .flatMap(OverlayAnchor.init(rawValue:)) ?? PreviewOverlay.info.defaultPlacement.anchor
         let hidden = store.bool(for: "appearance.layout.infoOverlayHidden")
@@ -643,7 +686,9 @@ final class LuttySettings: ObservableObject {
                                     collapsedSections: collapsedSections.isEmpty ? nil : collapsedSections,
                                     expandedSections: expandedSections.isEmpty ? nil : expandedSections,
                                     developerMode: developerMode, layout: layout, sectionStateVersion: 1,
-                                    lookUpPlaceNames: lookUpPlaceNames, record: record)
+                                    lookUpPlaceNames: lookUpPlaceNames, record: record,
+                                    photosDestinationAlbum: photosDestinationAlbum,
+                                    copyCaptionAfterExport: copyCaptionAfterExport)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }

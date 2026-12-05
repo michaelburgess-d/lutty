@@ -97,7 +97,7 @@ extension Workspace {
 
     /// Records the current file's displayed frame timestamp and gap state when driven by Multi preview.
     func recordMultiDisplayedFrame(for source: URL, time: CMTime?, inGap: Bool) {
-        guard isVideo, selection == source, multiPreviewEffective else { return }
+        guard isVideo, selection == source, multiPreviewEffective, layout.multiStyle != .profileGrid else { return }
         gapFrame = inGap
         if !inGap, let time, Self.isShotTimelineTime(time) {
             displayedFrameStamp = DisplayedFrameStamp(source: source, playerItemID: nil, time: time)

@@ -177,6 +177,10 @@ private extension ShortcutAction {
         case .revealOutput: ["Finder", "output folder"]
         case .resetUI: ["reset layout", "default layout", "restore panels", "interface"]
         case .toggleSafeZoneGuide: ["safe zone", "instagram", "reel", "story", "overlay", "guide", "grid crop"]
+        case .setReelCover: ["reel cover", "thumbnail", "poster", "instagram", "grid offset"]
+        case .toggleProfileGrid: ["profile grid", "instagram grid", "3:4", "multi preview"]
+        case .copyCaption: ["caption", "alt text", "post notes", "instagram", "clipboard"]
+        case .shareLastExport: ["airdrop", "share", "export", "iphone", "handoff", "photos album"]
         default: []
         }
         return aliases + [rawValue, group.rawValue]

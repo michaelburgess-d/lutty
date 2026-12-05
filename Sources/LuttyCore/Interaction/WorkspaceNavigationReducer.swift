@@ -146,6 +146,7 @@ public enum WorkspaceNavigationAction: Equatable, Sendable {
     case toggleInspector
     case setSafeZoneGuide(SafeZoneGuide)
     case cycleSafeZoneGuide
+    case setProfileGrid(String)
     case setArrangement(PreviewArrangement)
     case multiPage(MultiPageStep, fileCount: Int)
     case resetUI
@@ -361,6 +362,31 @@ public enum WorkspaceNavigationReducer {
 
         case .cycleSafeZoneGuide:
             state.updateLayout { $0.cycleSafeZoneGuide() }
+            return []
+
+        case .setProfileGrid(let value):
+            state.updateLayout { preferences in
+                switch value {
+                case "on":
+                    preferences.setArrangement(.multi)
+                    preferences.setMultiStyle(.profileGrid)
+                case "off":
+                    preferences.setMultiStyle(.compare)
+                case "toggle":
+                    if preferences.arrangement != .multi {
+                        preferences.setArrangement(.multi)
+                        preferences.setMultiStyle(.profileGrid)
+                    } else {
+                        preferences.toggleProfileGrid()
+                    }
+                default:
+                    if let aspect = ProfileGridAspect(rawValue: value) {
+                        preferences.setArrangement(.multi)
+                        preferences.setMultiStyle(.profileGrid)
+                        preferences.setProfileGridAspect(aspect)
+                    }
+                }
+            }
             return []
 
         case .setArrangement(let arrangement):

@@ -150,7 +150,7 @@ enum AutomationCommands {
             }
             let originalGrade = try original.grade(library: library)
             if workflow.hasMomentSteps {
-                let duration = workflow.requiresSourceDuration && video ? try await GradeEngine.videoDuration(source) : nil
+                let duration = (workflow.requiresSourceDuration && video) ? try await GradeEngine.videoDuration(source) : nil
                 let applied = try await prepared.apply(to: originalGrade, moments: moments, source: source,
                                                        sourceDuration: duration, enhanceDeclined: enhanceDeclined,
                                                        referenceGrade: referenceGrade)
@@ -159,11 +159,12 @@ enum AutomationCommands {
                 return Result(decision: decision, gradeChanged: changed, moments: applied.moments,
                               skippedMomentOperations: applied.skippedMomentOperations)
             }
-            let duration = workflow.requiresSourceDuration ? try await GradeEngine.videoInfo(source).duration : nil
+            let duration = (workflow.requiresSourceDuration && video) ? try await GradeEngine.videoInfo(source).duration : nil
             let grade = try await prepared.apply(to: originalGrade, source: source, sourceDuration: duration,
                                                  enhanceDeclined: enhanceDeclined,
                                                  referenceGrade: referenceGrade)
-            let needsChangeCheck = workflow.hasRetouchSteps || workflow.steps.contains { $0.enhance != nil }
+            let needsChangeCheck = workflow.hasRetouchSteps
+                || workflow.steps.contains { $0.enhance != nil || $0.changesReelCover }
             let changed = !needsChangeCheck ||
                 EditHistoryChange(media: source, before: originalGrade, after: grade).inferredScope != nil
             return Result(decision: changed ? try Decision(edited: grade, source: original) : original, gradeChanged: changed,
@@ -340,5 +341,6 @@ extension Decision {
         timeline = grade.timeline == TimelineEdits() && original.timeline == nil ? nil : grade.timeline
         shotGrades = grade.shotGrades.isEmpty && original.shotGrades == nil ? nil : (grade.shotGrades.isEmpty ? nil : grade.shotGrades)
         audio = grade.audio.isNeutral && original.audio == nil ? nil : grade.audio
+        reelCover = grade.reelCover
     }
 }

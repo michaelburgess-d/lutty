@@ -110,6 +110,10 @@ public struct EditHistoryChange: Sendable {
             (perspective.vertical, perspective.horizontal, perspective.focalLength35) = (new.vertical, new.horizontal, new.focalLength35)
             return perspective == new ? "Adjust Perspective" : "Change Framing"
         case .timeline: return "Edit Timeline"
+        case .reelCover:
+            if after.reelCover == nil { return "Clear Reel Cover" }
+            if before.reelCover == nil { return "Set Reel Cover" }
+            return "Adjust Reel Cover"
         case .audio:
             if after.audio.removed != before.audio.removed { return after.audio.removed ? "Delete Audio" : "Restore Audio" }
             return "Adjust Audio"
@@ -226,6 +230,18 @@ public struct EditHistoryMarkChange: Equatable, Sendable {
     }
 }
 
+public struct EditHistoryNoteChange: Equatable, Sendable {
+    public let media: URL
+    public let before: PostNotes
+    public let after: PostNotes
+
+    public init(media: URL, before: PostNotes, after: PostNotes) {
+        self.media = media
+        self.before = before
+        self.after = after
+    }
+}
+
 public struct EditHistoryEntry: Identifiable, Sendable {
     public let id: UUID
     public let sequence: UInt64
@@ -249,6 +265,8 @@ public struct EditHistoryApplication: Sendable {
     public let moments: [URL: ClipMoments]
     /// Updated marks for items whose patches changed their pick/reject mark.
     public let marks: [URL: MediaMark]
+    /// Updated post notes for items whose patches changed caption or alt text.
+    public let notes: [URL: PostNotes]
 }
 
 /// One in-memory journal for global and selective undo. Patches contain only committed edit values.
@@ -285,6 +303,17 @@ public struct EditHistory: Sendable {
     @discardableResult
     public mutating func record(
         _ changes: [EditHistoryMarkChange], label: String, scope: EditScope = .media,
+        coalescingKey: String? = nil, at time: ContinuousClock.Instant = .now
+    ) -> Bool {
+        recordPatches(changes.compactMap(MediaPatch.init), label: label, scope: scope,
+                      coalescingKey: coalescingKey, gesture: nil, updateLabelOnCoalesce: true, at: time)
+    }
+
+    /// Records a committed per-item Post Notes (caption / alt text) change, kept separate from visual `Grade` edits
+    /// so `Reset Edits` preserves captions while note edits remain undoable and redoable.
+    @discardableResult
+    public mutating func record(
+        _ changes: [EditHistoryNoteChange], label: String, scope: EditScope = .media,
         coalescingKey: String? = nil, at time: ContinuousClock.Instant = .now
     ) -> Bool {
         recordPatches(changes.compactMap(MediaPatch.init), label: label, scope: scope,
@@ -364,7 +393,8 @@ public struct EditHistory: Sendable {
         _ direction: EditDirection, scope: EditScope? = nil, through: UUID? = nil,
         current: (URL) -> Grade?,
         currentMoments: (URL) -> ClipMoments? = { _ in nil },
-        currentMark: (URL) -> MediaMark?
+        currentMark: (URL) -> MediaMark?,
+        currentNotes: (URL) -> PostNotes? = { _ in nil }
     ) -> EditHistoryApplication? {
         let candidates = indices(for: direction, scope: scope)
         let selected: [Int]
@@ -379,6 +409,7 @@ public struct EditHistory: Sendable {
         var grades: [URL: Grade] = [:]
         var moments: [URL: ClipMoments] = [:]
         var marks: [URL: MediaMark] = [:]
+        var notes: [URL: PostNotes] = [:]
         // Global undo walks newest first. Conflicting entries must have been undone in that
         // order, so reversing undo order also replays their dependencies first.
         for index in selected {
@@ -401,6 +432,12 @@ public struct EditHistory: Sendable {
                           value == expected else { return nil }
                     marks[patch.media] = direction == .undo ? delta.before : delta.after
                 }
+                if let delta = patch.notes {
+                    let expected = direction == .undo ? delta.after : delta.before
+                    guard let value = notes[patch.media] ?? currentNotes(patch.media),
+                          value == expected else { return nil }
+                    notes[patch.media] = direction == .undo ? delta.before : delta.after
+                }
             }
         }
 
@@ -415,7 +452,7 @@ public struct EditHistory: Sendable {
             }
         }
         return EditHistoryApplication(entries: selected.map { transactions[$0].entry },
-                                      grades: grades, moments: moments, marks: marks)
+                                      grades: grades, moments: moments, marks: marks, notes: notes)
     }
 
     /// Retarget an asset's journal entries after the caller has checked for decision collisions.
@@ -424,7 +461,7 @@ public struct EditHistory: Sendable {
         for index in transactions.indices where transactions[index].entry.media.contains(old) {
             let previous = transactions[index]
             let patches = previous.patches.map { patch in
-                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas, moments: patch.moments, mark: patch.mark) : patch
+                patch.media == old ? MediaPatch(media: replacement, deltas: patch.deltas, moments: patch.moments, mark: patch.mark, notes: patch.notes) : patch
             }
             var entry = previous.entry
             entry.media = patches.map(\.media)
@@ -491,8 +528,17 @@ public struct EditHistory: Sendable {
             default:
                 return nil
             }
-            if !merged.isEmpty || moments != nil || mark != nil {
-                result.append(MediaPatch(media: a.media, deltas: merged, moments: moments, mark: mark))
+            let notes: NoteDelta?
+            switch (a.notes, b.notes) {
+            case (nil, nil):
+                notes = nil
+            case let (first?, second?) where first.after == second.before:
+                notes = first.before == second.after ? nil : NoteDelta(before: first.before, after: second.after)
+            default:
+                return nil
+            }
+            if !merged.isEmpty || moments != nil || mark != nil || notes != nil {
+                result.append(MediaPatch(media: a.media, deltas: merged, moments: moments, mark: mark, notes: notes))
             }
         }
         return result
@@ -533,16 +579,18 @@ private struct MediaPatch: Sendable {
     let deltas: [FieldDelta]
     let moments: MomentsDelta?
     let mark: MarkDelta?
+    let notes: NoteDelta?
 
     var isMarkOnly: Bool {
-        mark != nil && deltas.isEmpty && moments == nil
+        mark != nil && deltas.isEmpty && moments == nil && notes == nil
     }
 
-    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil) {
+    init(media: URL, deltas: [FieldDelta], moments: MomentsDelta?, mark: MarkDelta? = nil, notes: NoteDelta? = nil) {
         self.media = media
         self.deltas = deltas
         self.moments = moments
         self.mark = mark
+        self.notes = notes
     }
 
     init?(_ change: EditHistoryChange) {
@@ -563,10 +611,17 @@ private struct MediaPatch: Sendable {
                   mark: MarkDelta(before: change.before, after: change.after))
     }
 
+    init?(_ change: EditHistoryNoteChange) {
+        guard change.before != change.after else { return nil }
+        self.init(media: change.media, deltas: [], moments: nil, mark: nil,
+                  notes: NoteDelta(before: change.before, after: change.after))
+    }
+
     func conflicts(with other: Self) -> Bool {
         guard media == other.media else { return false }
         if moments != nil, other.moments != nil { return true }
         if mark != nil, other.mark != nil { return true }
+        if notes != nil, other.notes != nil { return true }
         return deltas.contains { ours in
             other.deltas.contains { theirs in
                 ours.field == theirs.field ||
@@ -592,6 +647,11 @@ private struct MarkDelta: Sendable, Equatable {
     let after: MediaMark
 }
 
+private struct NoteDelta: Sendable, Equatable {
+    let before: PostNotes
+    let after: PostNotes
+}
+
 private struct MomentsDelta: Sendable {
     let before: ClipMoments
     let after: ClipMoments
@@ -609,7 +669,7 @@ private struct FieldDelta: Sendable {
 }
 
 private enum Field: CaseIterable, Sendable {
-    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, text, timeline, audio
+    case input, auto, autoBias, match, styles, picture, shotGrades, retouch, crop, text, timeline, audio, reelCover
 
     var scope: EditScope {
         switch self {
@@ -617,7 +677,7 @@ private enum Field: CaseIterable, Sendable {
         case .input, .auto, .autoBias, .match, .styles, .picture, .shotGrades: .styles
         case .crop, .retouch: .picture
         case .text: .text
-        case .timeline: .timeline
+        case .timeline, .reelCover: .timeline
         case .audio: .audio
         }
     }
@@ -639,6 +699,7 @@ private enum Field: CaseIterable, Sendable {
             var timeline = grade.timeline
             timeline.rippleDelete = true
             return .timeline(timeline)
+        case .reelCover: return .reelCover(grade.reelCover)
         }
     }
 }
@@ -656,6 +717,7 @@ private enum Value: Sendable, Equatable {
     case text([TextOverlay])
     case timeline(TimelineEdits)
     case audio(AudioEdits)
+    case reelCover(ReelCover?)
 
     private static func sameLook(_ lhs: Cube?, _ rhs: Cube?) -> Bool {
         switch (lhs, rhs) {
@@ -679,6 +741,7 @@ private enum Value: Sendable, Equatable {
         case let (.text(a), .text(b)): a == b
         case let (.timeline(a), .timeline(b)): a == b
         case let (.audio(a), .audio(b)): a == b
+        case let (.reelCover(a), .reelCover(b)): a == b
         default: false
         }
     }
@@ -717,6 +780,7 @@ private enum Value: Sendable, Equatable {
         case .timeline(var timeline):
             timeline.rippleDelete = grade.timeline.rippleDelete
             grade.timeline = timeline
+        case .reelCover(let cover): grade.reelCover = cover
         }
     }
 }

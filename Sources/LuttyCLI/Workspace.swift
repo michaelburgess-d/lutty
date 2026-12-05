@@ -26,6 +26,7 @@ struct Decision: Codable, Equatable {
     var shotGrades: ShotGrades?
     var moments: ClipMoments?
     var audio: AudioEdits?
+    var reelCover: ReelCover?
 
     /// The default decision for an unedited file. A video takes its camera log tag (Apple Log) once
     /// `CameraTagIngest` has read it, then the bundled-sample names, as the app's viewer does.
@@ -85,6 +86,7 @@ struct Decision: Codable, Equatable {
         grade.timeline = timeline ?? TimelineEdits()
         grade.shotGrades = shotGrades ?? ShotGrades()
         grade.audio = audio ?? AudioEdits()
+        grade.reelCover = reelCover
         return grade
     }
 }
@@ -127,6 +129,10 @@ struct WorkspaceState: Codable {
     var momentsByFile: [String: ClipMoments]?
     var enhanceByFile: [String: EnhanceRecord]?
     var marks: [String: MediaMark]?
+    /// Per-item Instagram caption and alt-text notes (plan 88), independent of visual `decisions`.
+    var postNotes: [String: PostNotes]?
+    /// Custom Profile Grid drag order keyed by folder path (plan 86).
+    var profileGridOrder: [String: [String]]?
     var filter = Filter()
     var view = ViewState()
     var transport = Transport()
@@ -142,6 +148,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, selected, current, looks, customStyles, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
+        case postNotes, profileGridOrder
         case storedLastExport = "lastExport"
     }
 
@@ -322,6 +329,25 @@ struct WorkspaceState: Codable {
         var updated = marks ?? [:]
         for file in files { updated[file] = mark == .unmarked ? nil : mark }
         marks = updated
+    }
+
+    func postNotes(for file: String) -> PostNotes {
+        postNotes?[file] ?? PostNotes()
+    }
+
+    mutating func setPostNotes(_ notes: PostNotes, for file: String) {
+        var updated = postNotes ?? [:]
+        updated[file] = (notes.caption.isEmpty && notes.altText.isEmpty) ? nil : notes
+        postNotes = updated.isEmpty ? nil : updated
+    }
+
+    var profileGridOrderKey: String {
+        folder ?? "__session__"
+    }
+
+    var profileGridFiles: [String] {
+        let urls = multiPreviewFiles.map { URL(fileURLWithPath: $0) }
+        return ProfileGridLayout.ordered(urls, customOrder: profileGridOrder?[profileGridOrderKey]).map(\.path)
     }
 
     var savedPlaceNames: MediaPlaces.SavedNames { MediaPlaces.SavedNames(placeNames) }
@@ -505,6 +531,15 @@ struct WorkspaceState: Codable {
         let layout = MultiPreviewLayout(in: size, fileCount: files.count, perPage: preferences.multiPerPage,
                                         page: (view.multiPage ?? 1) - 1)
         return (layout, Array(files[layout.visibleRange]))
+    }
+
+    func profileGridPreview(in size: CGSize, singleCanvasToolActive: Bool = false) -> (ProfileGridLayout, [String])? {
+        let preferences = view.layoutPreferences
+        guard preferences.multiStyle == .profileGrid,
+              multiPreview(in: size, singleCanvasToolActive: singleCanvasToolActive) != nil else { return nil }
+        let files = profileGridFiles
+        let layout = ProfileGridLayout(in: size, itemCount: files.count, aspect: preferences.profileGridAspect)
+        return (layout, files)
     }
 
     func scope(_ name: String) throws -> [String] {

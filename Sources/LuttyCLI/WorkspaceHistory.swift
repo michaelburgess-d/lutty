@@ -115,7 +115,7 @@ struct WorkspaceHistory: Codable {
     }
 
     fileprivate enum DecisionDomain: String, CaseIterable, Hashable, Codable {
-        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, text, timeline, audio
+        case input, auto, autoBias, styles, picture, shotGrades, shotMatch, retouch, crop, text, timeline, audio, reelCover
 
         static func normalizedTimeline(_ timeline: TimelineEdits?) -> TimelineEdits {
             var value = timeline ?? TimelineEdits()
@@ -150,6 +150,8 @@ struct WorkspaceHistory: Codable {
                 Self.normalizedTimeline(lhs.timeline) == Self.normalizedTimeline(rhs.timeline)
             case .audio:
                 (lhs.audio ?? AudioEdits()) == (rhs.audio ?? AudioEdits())
+            case .reelCover:
+                lhs.reelCover == rhs.reelCover
             }
         }
 
@@ -168,6 +170,7 @@ struct WorkspaceHistory: Codable {
             case .text: .text(before: before.textOverlays, after: after.textOverlays)
             case .timeline: .timeline(before: before.timeline, after: after.timeline)
             case .audio: .audio(before: before.audio, after: after.audio)
+            case .reelCover: .reelCover(before: before.reelCover, after: after.reelCover)
             }
         }
     }
@@ -185,6 +188,7 @@ struct WorkspaceHistory: Codable {
         case text(before: [TextOverlay]?, after: [TextOverlay]?)
         case timeline(before: TimelineEdits?, after: TimelineEdits?)
         case audio(before: AudioEdits?, after: AudioEdits?)
+        case reelCover(before: ReelCover?, after: ReelCover?)
 
         private enum CodingKeys: String, CodingKey {
             case domain, before, after
@@ -204,6 +208,7 @@ struct WorkspaceHistory: Codable {
             case .text: .text
             case .timeline: .timeline
             case .audio: .audio
+            case .reelCover: .reelCover
             }
         }
 
@@ -256,6 +261,8 @@ struct WorkspaceHistory: Codable {
                     DecisionDomain.normalizedTimeline(direction == .undo ? after : before)
             case .audio(let before, let after):
                 (decision.audio ?? AudioEdits()) == ((direction == .undo ? after : before) ?? AudioEdits())
+            case .reelCover(let before, let after):
+                decision.reelCover == (direction == .undo ? after : before)
             }
         }
 
@@ -273,6 +280,7 @@ struct WorkspaceHistory: Codable {
             case .text(let before, let after): decision.textOverlays = direction == .undo ? before : after
             case .timeline(let before, let after): decision.timeline = direction == .undo ? before : after
             case .audio(let before, let after): decision.audio = direction == .undo ? before : after
+            case .reelCover(let before, let after): decision.reelCover = direction == .undo ? before : after
             }
         }
 
@@ -316,6 +324,9 @@ struct WorkspaceHistory: Codable {
             case .audio:
                 self = .audio(before: try container.decodeIfPresent(AudioEdits.self, forKey: .before),
                               after: try container.decodeIfPresent(AudioEdits.self, forKey: .after))
+            case .reelCover:
+                self = .reelCover(before: try container.decodeIfPresent(ReelCover.self, forKey: .before),
+                                  after: try container.decodeIfPresent(ReelCover.self, forKey: .after))
             }
         }
 
@@ -359,6 +370,9 @@ struct WorkspaceHistory: Codable {
             case .audio(let before, let after):
                 try container.encodeIfPresent(before, forKey: .before)
                 try container.encodeIfPresent(after, forKey: .after)
+            case .reelCover(let before, let after):
+                try container.encodeIfPresent(before, forKey: .before)
+                try container.encodeIfPresent(after, forKey: .after)
             }
         }
     }
@@ -376,12 +390,14 @@ struct WorkspaceHistory: Codable {
         let domains: Set<DecisionDomain>
         let touchesMoments: Bool
         let touchesMarks: Bool
+        let touchesNotes: Bool
         let changesTimedText: Bool
         let isFullReset: Bool
 
         func conflicts(with other: Self) -> Bool {
             if touchesMoments && other.touchesMoments { return true }
             if touchesMarks && other.touchesMarks { return true }
+            if touchesNotes && other.touchesNotes { return true }
             if isFullReset && (!other.domains.isEmpty || other.isFullReset) { return true }
             if other.isFullReset && (!domains.isEmpty || isFullReset) { return true }
             if !domains.isDisjoint(with: other.domains) { return true }
@@ -396,7 +412,7 @@ struct WorkspaceHistory: Codable {
     }
 
     enum Field: String, Codable {
-        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark
+        case picture, retouch, crop, text, styles, audio, timeline, shotGrades, shotMatch, moments, mark, reelCover, notes
 
         var scope: EditScope {
             switch self {
@@ -404,8 +420,8 @@ struct WorkspaceHistory: Codable {
             case .retouch, .crop: .picture
             case .text: .text
             case .audio: .audio
-            case .timeline, .moments: .timeline
-            case .mark: .media
+            case .timeline, .moments, .reelCover: .timeline
+            case .mark, .notes: .media
             }
         }
 
@@ -420,7 +436,8 @@ struct WorkspaceHistory: Codable {
             case .timeline: .timeline
             case .shotGrades: .shotGrades
             case .shotMatch: .shotMatch
-            case .moments, .mark: nil
+            case .reelCover: .reelCover
+            case .moments, .mark, .notes: nil
             }
         }
 
@@ -444,6 +461,8 @@ struct WorkspaceHistory: Codable {
             case "grade match apply", "grade match set", "grade match remove": self = .shotMatch
             case "media moments add", "media moments set", "media moments remove": self = .moments
             case "media mark", "media cull auto-pick", "media cull reject-flagged": self = .mark
+            case "edit reel-cover": self = .reelCover
+            case "notes set", "notes clear": self = .notes
             default: return nil
             }
         }
@@ -462,6 +481,8 @@ struct WorkspaceHistory: Codable {
             case .shotMatch: .shotMatch(decision.shotMatch)
             case .moments: .moments(state.moments(for: file))
             case .mark: .mark(state.mark(for: file))
+            case .reelCover: .reelCover(decision.reelCover)
+            case .notes: .notes(state.postNotes(for: file))
             }
         }
     }
@@ -478,6 +499,8 @@ struct WorkspaceHistory: Codable {
         case shotMatch(ShotMatchLayer?)
         case moments(ClipMoments)
         case mark(MediaMark)
+        case reelCover(ReelCover?)
+        case notes(PostNotes)
 
         func apply(to state: inout WorkspaceState, file: String, removeIfDefault: Bool,
                    companionShotGrades: ShotGrades?? = nil) {
@@ -494,11 +517,15 @@ struct WorkspaceHistory: Codable {
                 if let companionShotGrades { decision.shotGrades = companionShotGrades }
             case .shotGrades(let shotGrades): decision.shotGrades = shotGrades
             case .shotMatch(let shotMatch): decision.shotMatch = shotMatch
+            case .reelCover(let reelCover): decision.reelCover = reelCover
             case .moments(let moments):
                 state.setMoments(moments, for: file)
                 return
             case .mark(let mark):
                 state.setMark(mark, files: [file])
+                return
+            case .notes(let notes):
+                state.setPostNotes(notes, for: file)
                 return
             }
             if removeIfDefault,
@@ -748,14 +775,14 @@ struct WorkspaceHistory: Codable {
                     changesTimedText = false
                 }
                 return FileFootprint(domains: domains, touchesMoments: field == .moments,
-                                     touchesMarks: field == .mark,
+                                     touchesMarks: field == .mark, touchesNotes: field == .notes,
                                      changesTimedText: changesTimedText, isFullReset: false)
             case .compound(_, _, let patches, let isFullReset, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return nil }
                 let domains = isFullReset ? Set(DecisionDomain.allCases) : Set(patch.changedDomains)
                 let changesTimedText = patch.deltas.contains(where: \.changesTimedText)
                 return FileFootprint(domains: domains, touchesMoments: patch.changesMoments,
-                                     touchesMarks: false,
+                                     touchesMarks: false, touchesNotes: false,
                                      changesTimedText: changesTimedText, isFullReset: isFullReset)
             }
         }
@@ -976,6 +1003,10 @@ struct WorkspaceHistory: Codable {
                 if let before = before.marks { files.formUnion(before.keys) }
                 if let after = after.marks { files.formUnion(after.keys) }
             }
+            if field == .notes {
+                if let before = before.postNotes { files.formUnion(before.keys) }
+                if let after = after.postNotes { files.formUnion(after.keys) }
+            }
             let patches = files.sorted().compactMap { file -> Patch? in
                 let old = field.value(for: file, in: before)
                 let new = field.value(for: file, in: after)
@@ -1048,7 +1079,7 @@ struct WorkspaceHistory: Codable {
         // A change outside this journal can invalidate the assumptions of a pending redo.
         if after.history?.undone.isEmpty == false,
            decisionsDiffer(before, after) || before.momentsByFile != after.momentsByFile ||
-               before.marks != after.marks || before.looks != after.looks {
+               before.marks != after.marks || before.postNotes != after.postNotes || before.looks != after.looks {
             after.history?.undone.removeAll()
         }
     }

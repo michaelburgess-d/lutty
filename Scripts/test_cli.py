@@ -5547,7 +5547,7 @@ def settings(cli, root):
     privacy = cli.call("settings", "list", "--section", "privacy", without_workspace=True)
     assert privacy["count"] >= 2, privacy
     for entry in privacy["settings"]:
-        assert entry["value"] in (False, "disconnected"), entry
+        assert entry["value"] in (False, "disconnected", None), entry
 
     searched = cli.call("settings", "list", "--search", "tooltip", without_workspace=True)
     assert searched["count"] >= 3 and all("tooltip" in e["key"] for e in searched["settings"]), searched
@@ -7237,13 +7237,287 @@ def media_missing(cli, root):
     assert seeded_jobs["totalCount"] == 5, seeded_jobs
 
 
+def instagram_grid_cover_notes(cli, root):
+    import fcntl
+    import struct
+    import zlib
+
+    def write_png(path, width, height, rgb):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        row = b"\x00" + bytes(rgb) * width
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+    media_dir = root / "media"
+    media_dir.mkdir()
+    photo1 = media_dir / "photo1.png"
+    photo2 = media_dir / "photo2.png"
+    photo3 = media_dir / "photo3.png"
+    write_png(photo1, 120, 150, (210, 110, 60))
+    write_png(photo2, 120, 150, (60, 140, 210))
+    write_png(photo3, 120, 150, (90, 190, 110))
+
+    # Synthesize a tiny 64x114 2-second vertical H.264 clip (red 0..1s, blue 1..2s)
+    reel = media_dir / "reel.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=red:s=64x114:r=15:d=1",
+            "-f", "lavfi", "-i", "color=c=blue:s=64x114:r=15:d=1",
+            "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map", "[v]", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(reel),
+        ],
+        check=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", reel, photo1, photo2, photo3)
+    cli.call("media", "select", reel)
+
+    # 1. Reel cover set / undo / redo / clear + rejections
+    cover_set = cli.call("edit", "reel-cover", "--time", "1.2", "--grid-offset", "0.25")
+    assert abs(cover_set["timeSeconds"] - 1.2) < 1e-6, cover_set
+    assert abs(cover_set["gridOffset"] - 0.25) < 1e-6, cover_set
+    assert len(cover_set["gridCropRect"]) == 4 and cover_set["cleared"] is False, cover_set
+
+    cli.call("history", "undo")
+    after_undo = cli.call("workspace", "status")
+    assert (after_undo["decisions"].get(str(reel.resolve())) or {}).get("reelCover") is None
+
+    cli.call("history", "redo")
+    after_redo = cli.call("workspace", "status")
+    assert abs(after_redo["decisions"][str(reel.resolve())]["reelCover"]["timeSeconds"] - 1.2) < 1e-6
+
+    # Validation rejections: still photo, out-of-range offset, out-of-range time
+    cli.call("edit", "reel-cover", "--time", "0.5", "--file", photo1, expected=("E_MEDIA", 1))
+    cli.call("edit", "reel-cover", "--grid-offset", "2.0", expected=("E_USAGE", 2))
+    cli.call("edit", "reel-cover", "--time", "99.0", expected=("E_USAGE", 2))
+
+    # 2. Post Notes set / lock-free get / reset preservation / clear / undo
+    notes_res = cli.call(
+        "notes", "set",
+        "--caption", "Golden hour reel #sunset #city",
+        "--alt-text", "Vertical street view at dusk",
+    )
+    assert notes_res["caption"] == "Golden hour reel #sunset #city"
+    assert notes_res["altText"] == "Vertical street view at dusk"
+    assert notes_res["isEmpty"] is False
+    assert notes_res["metrics"]["hashtagCount"] == 2
+
+    # Lock-free `notes get` succeeds while workspace.json.lock is held exclusively
+    lock_file = Path(str(cli.workspace) + ".lock")
+    with open(lock_file, "a+b") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            locked_notes = cli.call("notes", "get")
+        finally:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    assert locked_notes["caption"] == notes_res["caption"]
+    assert locked_notes["altText"] == notes_res["altText"]
+
+    # Visual `edit reset` clears reelCover AND preserves postNotes!
+    cli.call("picture", "set", '{"exposure": 0.4}')
+    cli.call("edit", "reset")
+    after_reset_status = cli.call("workspace", "status")
+    assert (after_reset_status["decisions"].get(str(reel.resolve())) or {}).get("reelCover") is None, after_reset_status
+    after_reset = cli.call("notes", "get")
+    assert after_reset["caption"] == "Golden hour reel #sunset #city"
+
+    # Re-set reelCover for export test
+    cli.call("edit", "reel-cover", "--time", "1.2", "--grid-offset", "0.0")
+
+    # 3. Export Reel with --export-cover and --write-caption
+    reel_out = root / "reel-export"
+    exp = cli.call(
+        "export", "run", reel_out,
+        "--preset", "instagram-reel",
+        "--export-cover",
+        "--write-caption",
+    )
+    assert exp["failures"] == 0, exp
+    cover_path = Path(exp["coverOutput"])
+    assert cover_path.is_file() and cover_path.name.endswith("__cover.jpg"), exp
+    cover_probe = json.loads(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(cover_path)],
+        text=True,
+    ))
+    assert cover_probe["streams"][0]["width"] == 1080 and cover_probe["streams"][0]["height"] == 1920, cover_probe
+    # Pixel parity check: compare --export-cover JPEG against `export frame --time 1.2`
+    frame_ref = root / "reel-frame-1.2.png"
+    cli.call("export", "frame", frame_ref, "--time", "1.2")
+    def avg_rgb(img_path):
+        raw = subprocess.check_output(
+            ["ffmpeg", "-v", "error", "-i", str(img_path), "-vf", "scale=32:57", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        )
+        n = len(raw) // 3
+        return (sum(raw[0::3]) / n, sum(raw[1::3]) / n, sum(raw[2::3]) / n)
+    cover_rgb = avg_rgb(cover_path)
+    frame_rgb = avg_rgb(frame_ref)
+    assert cover_rgb[2] > cover_rgb[0] + 40, f"Expected blue cover at 1.2s, got {cover_rgb}"
+    assert all(abs(a - b) <= 12 for a, b in zip(cover_rgb, frame_rgb)), (cover_rgb, frame_rgb)
+
+    sidecar_path = Path(exp["captionSidecar"])
+    assert sidecar_path.is_file(), exp
+    sidecar_text = sidecar_path.read_text(encoding="utf-8")
+    assert "Golden hour reel #sunset #city" in sidecar_text and "Alt text: Vertical street view at dusk" in sidecar_text
+
+    # Reject --export-cover / --write-caption with --enqueue, and --export-cover on still photos
+    cli.call("export", "run", root / "bad-enqueue", "--preset", "instagram-reel", "--export-cover", "--enqueue", expected=("E_USAGE", 2))
+    cli.call("export", "run", root / "bad-caption-enqueue", "--preset", "instagram-reel", "--write-caption", "--enqueue", expected=("E_USAGE", 2))
+    cli.call("media", "select", photo1)
+    cli.call("export", "run", root / "bad-still-cover", "--preset", "instagram-feed", "--export-cover", expected=("E_EXPORT", 1))
+
+    # Empty notes write no sidecar
+    empty_out = root / "empty-notes-export"
+    empty_exp = cli.call("export", "run", empty_out, "--preset", "instagram-feed", "--write-caption")
+    assert empty_exp["failures"] == 0 and "captionSidecar" not in empty_exp
+    assert not list(empty_out.glob("*.txt"))
+
+    # Whitespace-only notes round-trip through CLI without stale state (#1)
+    ws_set = cli.call("notes", "set", "--file", photo3, "--caption", "   ")
+    assert ws_set["caption"] == "   " and ws_set["isEmpty"] is True, ws_set
+    ws_get = cli.call("notes", "get", "--file", photo3)
+    assert ws_get["caption"] == "   " and ws_get["isEmpty"] is True, ws_get
+    cli.call("notes", "clear", "--file", photo3)
+    assert cli.call("notes", "get", "--file", photo3)["caption"] == ""
+
+    # 4. Carousel export, export split, export batch, and multi-output deduplication with --write-caption
+    cli.call("notes", "set", "--file", photo1, "--caption", "Carousel story #set", "--alt-text", "First slide")
+    cli.call("notes", "set", "--file", photo2, "--alt-text", "Second slide")
+
+    # Multi-output preset (high-def-image: TIFF + JPEG) writes only ONE .txt sidecar (#8)
+    cli.call("media", "select", photo1)
+    hdi_out = root / "hdi-export"
+    hdi = cli.call("export", "run", hdi_out, "--preset", "high-def-image", "--write-caption")
+    assert hdi["failures"] == 0, hdi
+    hdi_txts = list(hdi_out.glob("*.txt"))
+    assert len(hdi_txts) == 1, hdi_txts
+
+    # `export split --write-caption` writes caption.txt in split directory (and rejects --enqueue)
+    cli.call("export", "split", root / "bad-split-enqueue", "--slides", "2", "--write-caption", "--enqueue", expected=("E_USAGE", 2))
+    split_out = root / "split-export"
+    split_res = cli.call("export", "split", split_out, "--slides", "2", "--write-caption")
+    assert split_res["failures"] == 0, split_res
+    split_sidecar = Path(split_res["captionSidecar"])
+    assert split_sidecar.is_file() and split_sidecar.name == "caption.txt"
+    assert "Carousel story #set" in split_sidecar.read_text(encoding="utf-8")
+
+    # `export batch --write-caption` writes sidecars for non-empty items (and rejects --enqueue)
+    cli.call("media", "select", photo1, photo2, photo3)
+    cli.call("export", "batch", root / "bad-batch-enqueue", "--scope", "selection", "--preset", "instagram-feed", "--write-caption", "--enqueue", expected=("E_USAGE", 2))
+    batch_out = root / "batch-export"
+    batch_res = cli.call("export", "batch", batch_out, "--scope", "selection", "--preset", "instagram-feed", "--write-caption")
+    assert batch_res["failures"] == 0, batch_res
+    assert len(batch_res["captionSidecars"]) == 2, batch_res
+
+    carousel_out = root / "carousel-export"
+    car = cli.call("export", "carousel", carousel_out, "--scope", "selection", "--write-caption")
+    assert car["failures"] == 0, car
+    car_sidecar = Path(car["captionSidecar"])
+    assert car_sidecar.is_file() and car_sidecar.name == "caption.txt"
+    car_text = car_sidecar.read_text(encoding="utf-8")
+    assert "Carousel story #set" in car_text and "Slide 1: First slide" in car_text and "Slide 2: Second slide" in car_text
+
+    # `debug info` must NOT leak raw postNotes text
+    debug_out = root / "debug-info.json"
+    cli.call("debug", "info", debug_out)
+    debug_raw = debug_out.read_text(encoding="utf-8")
+    assert "Carousel story #set" not in debug_raw
+    assert "Golden hour reel #sunset #city" not in debug_raw
+    assert "Vertical street view at dusk" not in debug_raw
+
+    # `edit reel-cover` after timeline trim rejects --time past trimmed editedDuration (#11)
+    cli.call("media", "select", reel)
+    trim_split = cli.call("timeline", "split", "1.0")
+    cli.call("timeline", "delete", trim_split["segments"][1]["id"])
+    cli.call("edit", "reel-cover", "--time", "1.5", expected=("E_USAGE", 2))
+    trimmed_cover = cli.call("edit", "reel-cover", "--time", "0.6")
+    assert abs(trimmed_cover["timeSeconds"] - 0.6) < 1e-6
+
+    # `workspace relink` migrates postNotes + profileGridOrder and rejects colliding postNotes
+    photo_relink = media_dir / "photo1-relinked.png"
+    write_png(photo_relink, 120, 150, (210, 110, 60))
+    photo_collide = media_dir / "photo-collide.png"
+    write_png(photo_collide, 120, 150, (210, 110, 60))
+    ws_path = Path(cli.workspace)
+    ws_data = json.loads(ws_path.read_text(encoding="utf-8"))
+    ws_data["state"]["profileGridOrder"] = {"__session__": [str(photo1.resolve()), str(photo2.resolve())]}
+    ws_data["state"].setdefault("postNotes", {})[str(photo_collide.resolve())] = {"caption": "Existing notes", "altText": ""}
+    ws_path.write_text(json.dumps(ws_data), encoding="utf-8")
+    # Collision check: photo_collide is outside workspace.files but has postNotes -> relink must fail
+    cli.call("workspace", "relink", photo1, photo_collide, expected=("E_MEDIA", 1))
+    # Valid relink photo1 -> photo_relink migrates postNotes and profileGridOrder
+    cli.call("workspace", "relink", photo1, photo_relink)
+    relinked_notes = cli.call("notes", "get", "--file", photo_relink)
+    assert relinked_notes["caption"] == "Carousel story #set"
+    ws_after_relink = json.loads(ws_path.read_text(encoding="utf-8"))
+    assert str(photo_relink.resolve()) in ws_after_relink["state"]["profileGridOrder"]["__session__"]
+    assert str(photo1.resolve()) not in ws_after_relink["state"]["profileGridOrder"]["__session__"]
+
+    # `notes clear` + `history undo`
+    cli.call("notes", "clear", "--file", photo_relink)
+    assert cli.call("notes", "get", "--file", photo_relink)["isEmpty"] is True
+    cli.call("history", "undo")
+    assert cli.call("notes", "get", "--file", photo_relink)["caption"] == "Carousel story #set"
+
+    # Re-select 3 photos for Profile Grid test below
+    cli.call("media", "select", photo_relink, photo2, photo3)
+
+    # Clear reel cover cleanly
+    cleared = cli.call("edit", "reel-cover", "--file", reel, "--clear")
+    assert cleared["cleared"] is True
+
+    # 5. Profile Grid view preview / layout / ui action / layout-reset
+    cli.call("view", "preview", "multi", "--style", "profile-grid", "--grid-aspect", "4:5")
+    layout = cli.call("view", "layout", "--width", "900", "--height", "700")
+    assert layout["multiStyle"] == "profileGrid", layout
+    assert layout["profileGridAspect"] == "4:5", layout
+    assert layout["profileGridColumns"] == 3, layout
+    assert len(layout["profileGridCells"]) == 3, layout
+    assert len(layout["profileGridFiles"]) == 3, layout
+
+    ui_on = cli.call("ui", "action", "profile-grid", "--value", "3:4")
+    assert ui_on["state"]["multiStyle"] == "profileGrid" and ui_on["state"]["profileGridAspect"] == "3:4"
+    ui_off = cli.call("ui", "action", "profile-grid", "--value", "off")
+    assert ui_off["state"]["multiStyle"] == "compare"
+
+    cli.call("view", "layout-reset")
+    reset_layout = cli.call("view", "layout", "--width", "900", "--height", "700")
+    assert reset_layout["multiStyle"] == "compare" and reset_layout["profileGridAspect"] == "3:4"
+
+    # 6. Settings CLI round-trip for export.photosAlbum and export.copyCaptionAfterExport
+    settings_dir = root / "settings"
+    settings_env = {**os.environ, "LUTTY_SETTINGS_DIR": str(settings_dir)}
+
+    def run_settings(*args):
+        proc = subprocess.run(
+            [str(cli.binary), "--json", *args],
+            capture_output=True, text=True, check=True, env=settings_env,
+        )
+        payload = json.loads(proc.stdout)
+        assert payload["ok"] is True, payload
+        return payload["result"]
+
+    assert run_settings("settings", "get", "export.photosAlbum")["value"] is None
+    assert run_settings("settings", "get", "export.copyCaptionAfterExport")["value"] is False
+    run_settings("settings", "set", "export.photosAlbum", "Lutty Exports")
+    run_settings("settings", "set", "export.copyCaptionAfterExport", "true")
+    assert run_settings("settings", "get", "export.photosAlbum")["value"] == "Lutty Exports"
+    assert run_settings("settings", "get", "export.copyCaptionAfterExport")["value"] is True
+    run_settings("settings", "reset", "export.photosAlbum")
+    run_settings("settings", "reset", "export.copyCaptionAfterExport")
+    assert run_settings("settings", "get", "export.photosAlbum")["value"] is None
+    assert run_settings("settings", "get", "export.copyCaptionAfterExport")["value"] is False
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, manual_moments, automation_moments, auto_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
-             instagram_carousel, adjustment_brushes, updates_cli, media_missing]
+             instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing]
 
 
 def main():
@@ -7278,12 +7552,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli", "export_sets", "auto_moments", "media_missing"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "export_sets", "auto_moments"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "auto_moments"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

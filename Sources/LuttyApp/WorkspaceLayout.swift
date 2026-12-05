@@ -78,6 +78,7 @@ extension Workspace {
     /// Reset Layout: the default layout only. Reset UI (`resetUI`) also collapses the sections.
     func resetLayout() {
         changeLayout { $0.reset() }
+        multiPreview.layoutStyleChanged()
     }
 
     /// The adapter Settings binds its layout rows through.

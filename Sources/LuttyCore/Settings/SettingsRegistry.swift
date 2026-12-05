@@ -140,6 +140,31 @@ public enum SettingsRegistry {
             flags: [.needsRestart]
         ),
 
+        // MARK: - Export
+        SettingDescriptor(
+            key: "export.photosAlbum",
+            section: .export,
+            order: 10,
+            title: "Photos destination album",
+            summary: "Optional Apple Photos album for Save to Photos exports; leave unset to save to Recents without library read access.",
+            searchTerms: ["photos", "album", "export", "icloud", "instagram", "iphone", "handoff", "permission", "privacy"],
+            kind: .optionalString(maxBytes: 120),
+            defaultValue: .null,
+            flags: [.requiresPermission],
+            legacyStorage: .preferencesV1("photosDestinationAlbum")
+        ),
+        SettingDescriptor(
+            key: "export.copyCaptionAfterExport",
+            section: .export,
+            order: 20,
+            title: "Copy caption after export",
+            summary: "Automatically copies the item's Post Notes caption to the clipboard after a successful export.",
+            searchTerms: ["caption", "clipboard", "copy", "export", "instagram", "notes", "handoff"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            legacyStorage: .preferencesV1("copyCaptionAfterExport")
+        ),
+
         // MARK: - Models
         SettingDescriptor(
             key: "cache.analysis.maxMB",
@@ -376,6 +401,35 @@ public enum SettingsRegistry {
             kind: .int(min: 2, max: 9, allowed: [2, 4, 6, 9], unit: nil),
             defaultValue: .int(4),
             legacyStorage: .preferencesV1("layout.multiPerPage")
+        ),
+        SettingDescriptor(
+            key: "appearance.layout.multiStyle",
+            section: .appearance,
+            order: 112,
+            title: "Multi-preview style",
+            summary: "Presentation mode used when Multi preview is active: Compare grid or 3-column Instagram Profile Grid.",
+            searchTerms: ["layout", "multi", "preview", "compare", "profile", "grid", "instagram"],
+            kind: .choice([
+                SettingChoice(value: "compare", title: "Compare"),
+                SettingChoice(value: "profileGrid", title: "Profile Grid"),
+            ]),
+            defaultValue: .string("compare"),
+            legacyStorage: .preferencesV1("layout.multiStyle")
+        ),
+        SettingDescriptor(
+            key: "appearance.layout.profileGridAspect",
+            section: .appearance,
+            order: 114,
+            title: "Profile Grid tile aspect",
+            summary: "Crop aspect ratio used for tiles in the 3-column Profile Grid preview.",
+            searchTerms: ["layout", "profile", "grid", "aspect", "3:4", "4:5", "1:1", "instagram"],
+            kind: .choice([
+                SettingChoice(value: "3:4", title: "3:4"),
+                SettingChoice(value: "4:5", title: "4:5"),
+                SettingChoice(value: "1:1", title: "1:1"),
+            ]),
+            defaultValue: .string("3:4"),
+            legacyStorage: .preferencesV1("layout.profileGridAspect")
         ),
         SettingDescriptor(
             key: "appearance.layout.infoOverlayAnchor",

@@ -27,8 +27,22 @@ struct MultiPreview: View {
     }
 
     var body: some View {
+        Group {
+            if workspace.layout.multiStyle == .profileGrid {
+                ProfileGridView(workspace: workspace)
+            } else {
+                compareGrid
+            }
+        }
+        .background(Color.black)
+        .background(MultiPreviewWindowReader { model.attach(window: $0) })
+        .onAppear { model.viewAppeared() }
+        .onDisappear { model.viewDisappeared() }
+    }
+
+    private var compareGrid: some View {
         let files = workspace.multiPreviewFiles
-        GeometryReader { geometry in
+        return GeometryReader { geometry in
             let grid = MultiPreviewLayout(in: geometry.size, fileCount: files.count,
                                           perPage: workspace.layout.multiPerPage, page: workspace.multiPreviewPage)
             let shown = Array(files[grid.visibleRange])
@@ -65,10 +79,6 @@ struct MultiPreview: View {
                 if workspace.multiPreviewPage != page { workspace.multiPreviewPage = page }
             }
         }
-        .background(Color.black)
-        .background(MultiPreviewWindowReader { model.attach(window: $0) })
-        .onAppear { model.viewAppeared() }
-        .onDisappear { model.viewDisappeared() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Multi preview")
         .accessibilityIdentifier("lutty.stage.multiPreview")

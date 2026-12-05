@@ -196,6 +196,8 @@ struct VideoFrameActions: View {
         Menu {
             Button("Save Frame…", systemImage: "square.and.arrow.down", action: workspace.saveCurrentFrame)
             Button("Copy Frame", systemImage: "document.on.document", action: workspace.copyCurrentFrame)
+            Divider()
+            Button("Set as Reel Cover", systemImage: "pin", action: workspace.setReelCoverToPlayhead)
         } label: {
             Image(systemName: "camera")
                 .font(.system(size: TrayIconButton.glyphSize, weight: .medium))

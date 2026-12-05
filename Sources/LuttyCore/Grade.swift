@@ -233,6 +233,7 @@ public struct Grade: Sendable {
     public var timeline = TimelineEdits()
     public var shotGrades = ShotGrades()
     public var audio = AudioEdits()
+    public var reelCover: ReelCover? = nil
 
     public var effectiveCropRatio: Double? {
         if crop == .custom {

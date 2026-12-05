@@ -57,7 +57,9 @@ extension Workspace {
             isComparingMatchReference: isComparingMatchReference,
             viewerReferenceCompareAllowed: viewerReferenceCompareAllowed,
             shotMatchRunning: shotMatchState.isRunning,
-            canEditActiveShotMatch: canEditActiveShotMatch
+            canEditActiveShotMatch: canEditActiveShotMatch,
+            hasCaption: selection != nil && !currentPostNotes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            hasLastShareableExport: !lastShareableExportOutputs.isEmpty
         )
     }
 
@@ -400,6 +402,10 @@ extension Workspace {
             toggleSmartMaskOverlay()
         case .invertMask:
             toggleSmartMaskInvert()
+        case .setReelCover: setReelCoverToPlayhead()
+        case .toggleProfileGrid: toggleProfileGrid()
+        case .copyCaption: _ = copyCaptionToPasteboard()
+        case .shareLastExport: shareLastExportOutputs()
         }
     }
 
@@ -491,6 +497,9 @@ extension Workspace {
             shotMatchState.isRunning ? "Wait for the current match to finish"
                 : (activeShotMatch?.reference.path?.isEmpty != false ? "Apply a Shot Match first"
                     : "Not available in this view")
+        case .setReelCover: "Needs a selected video"
+        case .copyCaption: selection == nil ? "Needs selected media" : "No caption drafted for this item"
+        case .shareLastExport: "No finished export yet"
         default: selection == nil ? "Needs selected media" : "Not available here"
         }
     }

@@ -388,4 +388,114 @@ extension WorkspaceOperation {
     func parseStrength(_ value: String) throws -> Double {
         try command.number(value, in: 0...1, label: "strength")
     }
+
+    mutating func editReelCover() async throws -> (Any, WorkspaceState?) {
+        let file = try state.item(command["file"])
+        let url = URL(fileURLWithPath: file)
+        guard GradeEngine.isVideo(url) else {
+            throw CLIError.failed("E_MEDIA", "Reel cover requires a video.")
+        }
+        let clearing = command["clear"] != nil
+        if clearing {
+            guard command["time"] == nil && command["grid-offset"] == nil else {
+                throw CLIError.usage("Use --clear without --time or --grid-offset.")
+            }
+            var decision = state.decision(file)
+            let changed = decision.reelCover != nil
+            decision.reelCover = nil
+            if changed { state.decisions[file] = decision }
+            return ([
+                "file": file,
+                "cleared": true,
+                "reelCover": NSNull(),
+            ] as [String: Any], changed ? state : nil)
+        }
+        guard command["time"] != nil || command["grid-offset"] != nil else {
+            throw CLIError.usage("Provide --time, --grid-offset, or --clear.")
+        }
+        var decision = state.decision(file)
+        let grade = try decision.grade(library: state.styleURLs)
+        let info = try await GradeEngine.videoInfo(url)
+        let editedDuration = max(0, grade.timeline.duration(sourceDuration: info.duration))
+        let upperBound = editedDuration > 0 ? editedDuration : info.duration
+
+        let existing = decision.reelCover
+        let timeSeconds: Double
+        if let rawTime = command["time"] {
+            timeSeconds = try command.number(rawTime, in: 0...max(0, upperBound), label: "time")
+        } else {
+            timeSeconds = min(max(0, existing?.timeSeconds ?? state.transport.time), max(0, upperBound))
+        }
+        let gridOffset: Double
+        if let rawOffset = command["grid-offset"] {
+            gridOffset = try command.number(rawOffset, in: -1...1, label: "grid-offset")
+        } else {
+            gridOffset = existing?.gridOffset ?? 0
+        }
+        let sourceTimeSeconds = grade.timeline.sourceTime(at: timeSeconds, sourceDuration: info.duration)
+        let cover = ReelCover(timeSeconds: timeSeconds, sourceTimeSeconds: sourceTimeSeconds, gridOffset: gridOffset)
+        let changed = decision.reelCover != cover
+        decision.reelCover = cover
+        if changed { state.decisions[file] = decision }
+
+        let probe = try? await MediaMetadataReader.readWithFormat(url).1
+        let baseSize: CGSize
+        if let w = probe?.width, let h = probe?.height, w > 0, h > 0 {
+            baseSize = CGSize(width: w, height: h)
+        } else {
+            baseSize = CGSize(width: 1080, height: 1920)
+        }
+        let croppedSize = grade.cropBounds(in: CGRect(origin: .zero, size: baseSize)).size
+        let frameSize = (croppedSize.width > 0 && croppedSize.height > 0) ? croppedSize : baseSize
+        let cropRect = ReelCover.gridCropRect(in: frameSize, aspect: .threeByFour, offset: cover.gridOffset)
+
+        var response: [String: Any] = [
+            "file": file,
+            "cleared": false,
+            "timeSeconds": cover.timeSeconds,
+            "gridOffset": cover.gridOffset,
+            "gridCropRect": [Double(cropRect.minX), Double(cropRect.minY), Double(cropRect.width), Double(cropRect.height)],
+            "reelCover": try json(cover),
+        ]
+        if let sourceTime = cover.sourceTimeSeconds {
+            response["sourceTimeSeconds"] = sourceTime
+        }
+        return (response, changed ? state : nil)
+    }
+
+    mutating func editNotes() throws -> (Any, WorkspaceState?) {
+        let file = try state.item(command["file"])
+        func payload(_ notes: PostNotes) throws -> [String: Any] {
+            [
+                "file": file,
+                "caption": notes.caption,
+                "altText": notes.altText,
+                "isEmpty": notes.isEmpty,
+                "metrics": try json(notes.metrics),
+            ]
+        }
+        switch id {
+        case "notes get":
+            return (try payload(state.postNotes(for: file)), nil)
+        case "notes set":
+            guard command["caption"] != nil || command["alt-text"] != nil else {
+                throw CLIError.usage("Provide --caption or --alt-text.")
+            }
+            let before = state.postNotes(for: file)
+            var next = before
+            if let caption = command["caption"] { next.caption = caption }
+            if let altText = command["alt-text"] { next.altText = altText }
+            let changed = next != before
+            if changed { state.setPostNotes(next, for: file) }
+            return (try payload(state.postNotes(for: file)), changed ? state : nil)
+        case "notes clear":
+            let before = state.postNotes(for: file)
+            let empty = PostNotes()
+            let changed = before != empty
+            if changed { state.setPostNotes(empty, for: file) }
+            return (try payload(empty), changed ? state : nil)
+        default:
+            throw CLIError.usage("Unsupported notes command.")
+        }
+    }
 }

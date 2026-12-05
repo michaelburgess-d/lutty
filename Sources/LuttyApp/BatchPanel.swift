@@ -368,12 +368,15 @@ struct BatchPanel: View {
                         choices: [.init(.files, "Files"), .init(.exportSet, "Export Set"), .init(.carousel, "Carousel")])
         }
         if !guidedBatchExport && workspace.batchExportMode == .carousel {
+            let carouselTargets = (workspace.batchCarouselUseGridOrder && workspace.hasCustomProfileGridOrder)
+                ? ProfileGridLayout.ordered(targets, customOrder: workspace.snapshot.profileGridOrder?[workspace.profileGridOrderKey])
+                : targets
             let previewPlan = CarouselBatchPlan.resolve(
-                sources: targets,
+                sources: carouselTargets,
                 directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
                 options: workspace.batchCarouselOptions
             )
-            BatchCarouselExportControls(workspace: workspace, targets: targets, plan: previewPlan)
+            BatchCarouselExportControls(workspace: workspace, targets: carouselTargets, plan: previewPlan)
             let eligible = previewPlan.slides.count
             let exportTitle = eligible == 0 ? "Export Carousel" : "Export \(eligible) \(eligible == 1 ? "Slide" : "Slides")"
             let exportDetail: String = if count == 0 {

@@ -58,6 +58,8 @@ public enum SettingsMigration {
         var developerMode: Bool?
         var layout: LayoutPreferences?
         var lookUpPlaceNames: Bool?
+        var photosDestinationAlbum: String?
+        var copyCaptionAfterExport: Bool?
     }
 
     /// Maps legacy `CropGuideOverlay` display names (or clean slugs) to canonical `editing.crop.guide` slugs.
@@ -140,6 +142,15 @@ public enum SettingsMigration {
             if let developerMode = stored.developerMode {
                 candidateOverrides["tools.developerMode"] = .bool(developerMode)
             }
+            if let album = stored.photosDestinationAlbum {
+                let trimmed = album.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    candidateOverrides["export.photosAlbum"] = .string(trimmed)
+                }
+            }
+            if let copyCaption = stored.copyCaptionAfterExport {
+                candidateOverrides["export.copyCaptionAfterExport"] = .bool(copyCaption)
+            }
         }
 
         // Layout: from LuttyPreferences.v1.layout, or legacy LuttyPreviewGallery fallback when layout == nil.
@@ -160,6 +171,8 @@ public enum SettingsMigration {
             candidateOverrides["appearance.layout.showInspector"] = .bool(layout.inspector)
             candidateOverrides["appearance.layout.previewArrangement"] = .string(layout.arrangement.rawValue)
             candidateOverrides["appearance.layout.multiPerPage"] = .int(layout.multiPerPage)
+            candidateOverrides["appearance.layout.multiStyle"] = .string(layout.multiStyle.rawValue)
+            candidateOverrides["appearance.layout.profileGridAspect"] = .string(layout.profileGridAspect.rawValue)
             let infoPlacement = layout.placement(for: .info)
             candidateOverrides["appearance.layout.infoOverlayAnchor"] = .string(infoPlacement.anchor.rawValue)
             candidateOverrides["appearance.layout.infoOverlayHidden"] = .bool(infoPlacement.hidden)

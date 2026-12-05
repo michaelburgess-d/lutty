@@ -4,6 +4,13 @@ Preview selected photos and clips as a 3-column Instagram profile grid to judge 
 
 Builds on Multi preview ([plan 56](56-one-preview-area-and-custom-layout.md), [MultiPreview.swift](../Sources/LuttyApp/MultiPreview.swift), [MultiPreviewLayout.swift](../Sources/LuttyCore/MultiPreviewLayout.swift)), Grab Frame ([NEXT-FEATURES.md](../NEXT-FEATURES.md#quick-workflow-additions)) and `LibrarySnapshot` ([LibraryStore.swift](../Sources/LuttyApp/LibraryStore.swift)).
 
+## Status
+
+Milestone 3 implemented and verified headlessly on `ws2/g-instagram-workflow` (live GUI checks open in [OPEN_ISSUES.md](../OPEN_ISSUES.md)):
+- **Core:** `ProfileGridLayout.swift` (`MultiPreviewStyle`, `ProfileGridAspect`, `ProfileGridLayout`), `ReelCover.swift` (`ReelCover`, timeline/cut resolution, `gridCropRect`, `exportCover`), `Grade.reelCover`, `EditHistory` `.reelCover`, `AutomationWorkflow` v13 (`ReelCoverChange`), `LayoutPreferences` (`multiStyle`, `profileGridAspect`), `Shortcuts`, `PaletteIndex`, `SettingsRegistry`, and un-letterboxed `MultiPreviewCell.Request` grid rendering.
+- **App:** `ProfileGridView.swift`, `ReelCoverControls.swift`, `WorkspaceProfileAndNotes.swift`, Compare | Profile Grid switcher in `PreviewOverlays.swift`, `MultiPreview.swift` / `MultiPreviewPlayback.swift`, transport/timeline Set as Reel Cover menus, companion `<stem>__cover.jpg` export in `WorkspaceExport.swift`, and opt-in `Use Profile Grid order` in Batch Carousel.
+- **CLI:** `edit reel-cover`, `export run --export-cover`, `view preview --style|--grid-aspect`, `view layout` Profile Grid fields, and `ui action profile-grid`.
+
 ## Why
 
 Creators rarely post one photo or Reel in isolation. Two recurring problems happen right before export:

@@ -1795,6 +1795,57 @@
       "reason": ""
     },
     {
+      "kind": "shortcutAction",
+      "id": "setReelCover",
+      "where": "Sources/LuttyCore/Shortcuts.swift:165",
+      "cli": [
+        "edit reel-cover"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "toggleProfileGrid",
+      "where": "Sources/LuttyCore/Shortcuts.swift:165",
+      "cli": [
+        "view preview",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "copyCaption",
+      "where": "Sources/LuttyCore/Shortcuts.swift:165",
+      "cli": [
+        "notes get"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "shareLastExport",
+      "where": "Sources/LuttyCore/Shortcuts.swift:165",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Opens macOS NSSharingServicePicker for the last completed export outputs.",
+      "decision": "exempt",
+      "reason": "Native macOS AirDrop/Share sheet interaction; CLI exports return finished file paths directly."
+    },
+    {
       "kind": "uiAction",
       "id": "open-cleanup",
       "where": "Sources/LuttyCLI/UIActions.swift:760",
@@ -2216,6 +2267,20 @@
       "where": "Sources/LuttyCLI/UIActions.swift:1170",
       "cli": [
         "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "profile-grid",
+      "where": "Sources/LuttyCLI/UIActions.swift:1222",
+      "cli": [
+        "ui action",
+        "view preview"
       ],
       "status": "covered",
       "history": "n/a",
@@ -3499,6 +3564,21 @@
       "reason": ""
     },
     {
+      "kind": "automationStep",
+      "id": "reelCover",
+      "where": "Sources/LuttyCore/AutomationWorkflow.swift:548",
+      "cli": [
+        "edit reel-cover",
+        "automation apply",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
       "kind": "editField",
       "id": "Edit.bookmark",
       "where": "Sources/LuttyApp/LibraryStore.swift:15",
@@ -3834,6 +3914,20 @@
       "cli": [
         "grade show",
         "grade input"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "editField",
+      "id": "Edit.reelCover",
+      "where": "Sources/LuttyApp/LibraryStore.swift:37",
+      "cli": [
+        "edit reel-cover",
+        "workspace status"
       ],
       "status": "covered",
       "history": "recorded",
@@ -5122,6 +5216,85 @@
       "missing": "",
       "decision": "none",
       "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "setReelCoverToPlayhead",
+      "where": "Sources/LuttyApp/WorkspaceProfileAndNotes.swift:105",
+      "cli": [
+        "edit reel-cover"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "setReelCoverGridOffset",
+      "where": "Sources/LuttyApp/WorkspaceProfileAndNotes.swift:127",
+      "cli": [
+        "edit reel-cover"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "clearReelCover",
+      "where": "Sources/LuttyApp/WorkspaceProfileAndNotes.swift:145",
+      "cli": [
+        "edit reel-cover"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "setPostNotes",
+      "where": "Sources/LuttyApp/WorkspaceProfileAndNotes.swift:224",
+      "cli": [
+        "notes set"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "clearPostNotes",
+      "where": "Sources/LuttyApp/WorkspaceProfileAndNotes.swift:268",
+      "cli": [
+        "notes clear"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "reorderProfileGrid",
+      "where": "Sources/LuttyApp/WorkspaceProfileAndNotes.swift:48",
+      "cli": [
+        "view layout",
+        "export carousel"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "Interactive drag-to-reorder persists custom tile order per folder; CLI passes explicit order via --files-from.",
+      "decision": "none",
+      "reason": ""
     }
   ],
   "commands": [
@@ -5507,6 +5680,26 @@
     },
     {
       "id": "edit reset",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "edit reel-cover",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "notes get",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "notes set",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "notes clear",
       "inCapabilities": true,
       "inCLIdoc": true
     },

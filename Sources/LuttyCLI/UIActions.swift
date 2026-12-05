@@ -114,6 +114,7 @@ enum WorkspaceInteraction {
     case toggleLanes
     case toggleInspector
     case setSafeZoneGuide(SafeZoneGuide)
+    case profileGrid(String)
     /// Reset UI: the CLI's view layout returns to the defaults, as `view layout-reset`. Sections are app-only.
     case resetUI
     case setArrangement(PreviewArrangement)
@@ -206,6 +207,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let inspector: Bool
     let safeZoneGuide: String
     let previewArrangement: PreviewArrangement
+    let multiStyle: MultiPreviewStyle
+    let profileGridAspect: ProfileGridAspect
     let multiPerPage: Int
     /// The Multi page shown (one-based) and the page count, when Multi shows; Single otherwise.
     let multiPage: Int?
@@ -318,7 +321,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.gallery,
             selector: preferences.selector, lanes: preferences.lanes, inspector: preferences.inspector,
             safeZoneGuide: preferences.safeZoneGuide.rawValue,
-            previewArrangement: preferences.arrangement, multiPerPage: preferences.multiPerPage,
+            previewArrangement: preferences.arrangement,
+            multiStyle: preferences.multiStyle,
+            profileGridAspect: preferences.profileGridAspect,
+            multiPerPage: preferences.multiPerPage,
             multiPage: multi.map { $0.0.page + 1 }, multiPages: multi.map { $0.0.pageCount }, multiFiles: multi.map { $0.1 },
             cleanupSource: cleanupSource, cleanupSourceTime: cleanupSourceTime,
             matchPicker: nav.matchPickerFile != nil && nav.matchPickerFile == state.current,
@@ -374,7 +380,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             viewerReferenceCompareAllowed: nav.cropDraft == nil && !multiActive
                 && state.view.page != "export" && state.view.page != "text" && state.current != nil,
             shotMatchRunning: false,
-            canEditActiveShotMatch: state.current != nil
+            canEditActiveShotMatch: state.current != nil,
+            hasCaption: state.current.map { !state.postNotes(for: $0).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
         )
     }
 
@@ -502,6 +509,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try await applyNavigation(.toggleInspector)
         case .setSafeZoneGuide(let guide):
             try await applyNavigation(.setSafeZoneGuide(guide))
+        case .profileGrid(let value):
+            try await applyNavigation(.setProfileGrid(value))
         case .resetUI:
             try await applyNavigation(.resetUI)
         case .setArrangement(let arrangement):
@@ -741,6 +750,17 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try await applyNavigation(.toggleMatchReference(currentHasShotMatch: currentHasShotMatch))
         case .toggleSafeZoneGuide:
             try await applyNavigation(.cycleSafeZoneGuide)
+        case .toggleProfileGrid:
+            try await applyNavigation(.setProfileGrid("toggle"))
+        case .setReelCover:
+            if let file = state.current, GradeEngine.isVideo(URL(fileURLWithPath: file)) {
+                var decision = state.decision(file)
+                let offset = decision.reelCover?.gridOffset ?? 0
+                decision.reelCover = ReelCover(timeSeconds: max(0, state.transport.time), gridOffset: offset)
+                state.decisions[file] = decision
+            }
+        case .copyCaption, .shareLastExport:
+            break
         case .recordCaptureTab:
             if state.view.page == "record" { state.view.recordSection = "capture" }
         case .recordCompositeTab:
@@ -1047,6 +1067,7 @@ extension AdditionalCommands {
         if action == "reset-edits", command["value"] == nil { return .resetEdits }
         if action == "history", command["value"] == nil { return .showHistory("toggle") }
         if action == "jobs", command["value"] == nil { return .showJobs("toggle") }
+        if action == "profile-grid", command["value"] == nil { return .profileGrid("toggle") }
         if action == "detect-shots", command["value"] == nil { return .detectShots }
         if action == "accept-shot-splits", command["value"] == nil { return .acceptShotSplits }
         guard let value = command["value"] else { throw CLIError.usage("Provide --value JSON for \(action).") }
@@ -1235,6 +1256,12 @@ extension AdditionalCommands {
                 throw CLIError.usage("Safe-zone guide must be off, follow-export-preset, instagram-reel, instagram-story, or instagram-grid-crop.")
             }
             return .setSafeZoneGuide(guide)
+        case "profile-grid":
+            let allowed = ["on", "off", "toggle"] + ProfileGridAspect.allCases.map(\.rawValue)
+            guard let choice = jsonString(data), allowed.contains(choice) else {
+                throw CLIError.usage("Profile grid needs \"on\", \"off\", \"toggle\", \"3:4\", \"4:5\", or \"1:1\".")
+            }
+            return .profileGrid(choice)
         case "set-selector":
             guard let size = jsonString(data).flatMap(SelectorSize.init(rawValue:)) else {
                 throw CLIError.usage("Selector size must be \"hidden\", \"strip\", \"rows\", or \"grid\".")

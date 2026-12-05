@@ -288,7 +288,8 @@ struct ExportJobRowView: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        let shareable = ShareButton.shareableOutputs(finished: job.status == .done, outputs: [job.destination])
+        let rawOutputs = [job.destination] + (job.coverOutput.map { [$0] } ?? [])
+        let shareable = ShareButton.shareableOutputs(finished: job.status == .done, outputs: rawOutputs)
         let hasOutput = !shareable.isEmpty
         VStack(alignment: .leading, spacing: 6) {
             Text(job.destination.lastPathComponent).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
@@ -297,6 +298,16 @@ struct ExportJobRowView: View {
             } ?? job.status.rawValue.capitalized)
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             if job.status == .done {
+                let extras = [
+                    job.coverOutput.map { "Cover: \($0.lastPathComponent)" },
+                    job.captionSidecarOutput.map { "Caption: \($0.lastPathComponent)" },
+                ].compactMap { $0 }
+                if !extras.isEmpty {
+                    Text(extras.joined(separator: " · "))
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(2)
+                }
                 ForEach(job.warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
@@ -338,6 +349,11 @@ struct ExportJobRowView: View {
                 Button("Copy Path", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(job.destination.path, forType: .string)
+                }
+                if !workspace.postNotes(for: job.source).caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("Copy Caption", systemImage: "text.quote") {
+                        _ = workspace.copyCaptionToPasteboard(for: job.source)
+                    }
                 }
             }
         }
