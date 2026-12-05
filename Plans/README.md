@@ -6,7 +6,7 @@ The roadmap groups related features and the five closing passes:
 
 - Plans 22, 53, 54 and 70 turn a folder of clips into finished films. See [Folder to film](#folder-to-film).
 - Plans 13, 71 and 90–93 make everyday editing faster. See [Workflow speed](#workflow-speed).
-- The [UI foundation proposal](ui-foundation-proposal-NEXT.md) records the architecture review. The owner approved it on 5 Dec 2026, and workstream F is implementing it. Slices A, B, G and D are done.
+- The [UI foundation proposal](ui-foundation-proposal-NEXT.md) records the architecture review. The owner approved it on 5 Dec 2026, and workstream F is implementing it. Slices A, B, G, D and C are done.
 - Plans 80–83 add one Record tab with Capture, Composite and Stream subtabs, for recording, multi-source videos, meeting recordings and presenting live into calls. See [The Record tab](#the-record-tab).
 - Plan 94 lists macOS system features to adopt, where each goes, and what is deferred until Lutty is properly signed.
 - Plans 95–99 are closing passes run after the features: CLI parity, settings, UI polish, help and tutorials, and a final robustness, performance and code quality pass. See [Closing passes](#closing-passes).
