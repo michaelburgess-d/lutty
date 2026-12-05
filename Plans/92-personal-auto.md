@@ -2,6 +2,8 @@
 
 Teach Auto your taste. After Auto runs and you nudge the result, **Make This My Auto** saves that nudge as an offset for the camera, and Auto adds it from then on. The aim is that Auto lands where you would have put it, so the minor tweak gets smaller each time.
 
+The app now resolves camera-specific preferences from capture metadata and preserves the applied offset on each grade. Camera-specific CLI registration and tagged-media coverage, live Styles and Settings checks, and suggestions remain open. [Development handoff](development-resume.md)
+
 ## Why
 
 Auto is a neutral correction. Most people then make the same adjustment every time: a little warmer, a little less contrast, shadows up. Today that adjustment is repeated by hand on every item, or saved as a recipe that has to be remembered and applied.

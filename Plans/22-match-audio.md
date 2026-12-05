@@ -2,6 +2,8 @@
 
 Give a set of clips one consistent sound: comparable speech level, quieter ambience, the same rumble filter and noise reduction, and smooth joins. Match Audio measures every clip, solves for per-clip adjustments against a shared baseline, and applies them either as editable audio settings (Batch) or at plan time (Unify).
 
+The shared profiler reads edited PCM, the solver produces resolved adjustments, and the shared audio chain applies the optional high-pass. The batch transaction can preview, revalidate and replay the reviewed values. Batch and CLI entry points, set-level Automation and live listening remain open. [Development handoff](development-resume.md)
+
 ## Why
 
 Clips shot on different days have different levels, wind and engine noise. Unify already normalises loudness, but per segment and to one target, which is the wrong baseline for mixed footage.

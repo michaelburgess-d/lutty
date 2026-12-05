@@ -1,0 +1,27 @@
+# Resume Lutty development on the Mac mini
+
+Use the `v0.7.0` tag as the release baseline and update from `origin/main` before assigning new work. The Mac mini checkout is `~/repo/lutty`. The SSH alias is `mjb.mini`. The verified debug setup is Apple silicon, 12 cores, 24 GiB of memory, CLT 27.2, Apple Swift 6.4.2, and SDK build `26B118`. The release toolchain is still CLT 27.0 with SDK build `26A425`; build and sign release bundles on the Mac that has it.
+
+## Picking up the work
+
+1. Read [AGENTS.md](../AGENTS.md) and the current [open issues](../OPEN_ISSUES.md), then pull `main` with a fast-forward. Leave the primary checkout clean and use a T3 worktree for each independent development batch.
+2. Use the default `.build` folder in each worktree and `LUTTY_NATIVE_DEBUG=1` for debug builds. Coordinate separate builders on the mini, with four jobs per wrapper and tests serial within each suite. Start with two independent build slots and measure elapsed time and load. Keep one coordinator for the integrated suites, merges and releases.
+3. The private handoff archive is in `~/repo/lutty-resume-v0.7.0` on the mini. Verify it with `shasum -a 256 -c SHA256SUMS` from that directory. `HANDOFF.txt` names the exact patch bases. Import archived commits or apply a patch to a separate worktree only when resuming its feature.
+
+## Interface and command line
+
+- Reset UI, scoped Collapse All and Expand All, picture anchoring, the smaller steady rail, and Help beside the shared preview are on main. Start with the live layout, tutorial, VoiceOver and fullscreen checks in [OPEN_ISSUES.md](../OPEN_ISSUES.md#sections-reset-ui-and-help).
+- Moving AI Generation and Workflows into the inspector still awaits design approval. The [UI foundation proposal](ui-foundation-proposal.md) is a separate review and also awaits approval.
+- Crop and geometry CLI edits now have scoped persistent undo and redo. Pick up the remaining dry-run behavior and compound edit history in [CLI parity](95-cli-parity-pass.md). Schedule shared command registration and Workspace dispatch one owner at a time.
+
+## Media and picture
+
+- [Places](53-capture-metadata-and-clip-organisation.md) has a shared place-name core with stub-based tests. Next wire Media grouping and Info, the saved name store and Settings, and CLI listing and explicit resolve. Keep lookup off by default. The CLI sends rounded coordinates only on explicit resolve. Live Apple lookups and saved names after restart need a hands-on check. Stacks and trim ranges are later.
+- [Personal Auto](92-personal-auto.md) has camera-aware preference lookup in the app and retains the offset on each edit. Next register its camera options, connect scoped CLI dispatch, and exercise a camera-tagged fixture. Check Styles and Settings live. Suggestions remain a separate step.
+- [Per-shot picture](30-shot-detection-and-per-shot-grading.md) has the shared frame-owner model and dispatch support. The split-only preview, capture and export agree headlessly. The partial app activation in the private archive is unfinished. Complete its Workspace helpers for history and coalescing, use actor-safe snapped ownership and the exact displayed timestamp, then mount the controls where the existing Picture sliders live. Verify split, freeze, held frame, excluded gaps, Single and Multi, and Automation before enabling the CLI. Shot Auto, styles and transitions come later.
+
+## Audio and recording
+
+- [Match Audio](22-match-audio.md) has the edited-PCM profiler, the solver, high-pass in the shared processing chain, and read-only preview and exact batch transaction support. Next wire Batch and the CLI with one reviewed atomic transaction. For Match to…, keep the reference unchanged. Use the agreed primary-track choice and explicit selection when ambiguous. Define set-level Automation target mapping and missing-target behavior before registering it. Replay stored values without profiling again. Live listening, the speech fallback on real footage and non-unit mid-run preroll still need checks.
+- [Capture](82-record.md) has take manifests, sample-fed writers, recovery and deadline handling. Start a separate camera and microphone adapter using the existing writer feed, an explicit capture-clock to host-clock conversion, and permission checks before configuring inputs. No device adapter draft needs restoring. Follow with ScreenCaptureKit and live sync, then Composite handover and UI/CLI. Real devices, drift and recovery after abrupt process termination remain open.
+- Unify stays with its owning workstream. Coordinate any shared playback, source selection or routing changes before touching its files.

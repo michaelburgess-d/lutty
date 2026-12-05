@@ -1,5 +1,7 @@
 # Lutty feature plans
 
+The [development handoff](development-resume.md) records the v0.7.0 baseline, the Mac mini build setup and the first remaining slices.
+
 The roadmap groups related features and the five closing passes:
 
 - Plans 22, 53, 54 and 70 turn a folder of clips into finished films. See [Folder to film](#folder-to-film).
@@ -69,29 +71,13 @@ In-flight names are from the planning queue. Rational time, exact frame-rate pol
 
 Plans 53, 54, 22 and 70 form one chain: organise a folder, find the good parts, even out the sound, and assemble films. They came from a reference folder of 59 clips (114 minutes over seven shooting days) in which six long clips hold two thirds of the footage.
 
-Suggested order, each step useful without the next:
-
-1. **53 stages 1–2.** Capture-date sort, grouping and filters. Small, and needs nothing else.
-2. **54 stage 0.** The moments probe script on real footage. This decides whether automatic detection is worth building.
-3. **54 stage 1.** Manual moments, the timeline lane and CLI. Useful with no detector.
-4. **22 stage 1.** The primary-audio-track rule, a likely fix to existing Unify output.
-5. **70 stage 1.** Multi-excerpt planning in Unify, testable with hand-added moments.
-6. **53 stages 3–4, 54 stages 2–5, 22 stages 2–4, 70 stages 2–5** as the earlier steps prove out. Plan 53 stage 3 (place names) is independent and can go any time after stage 2.
-
-Steps 1–4 are independent of the waves below and of the Unify thread. Plan 54's detection stages use plan 00's cache and scheduler when they exist and carry a small fallback when they do not.
+Capture-date sort, grouping and filters are available. The moments probe and manual moments are available too. The place-name core and audio matching model are ready for their app and CLI wiring. Next finish place names, then confirm trim ranges and stacks. Automatic moment suggestions can proceed independently. Match Audio still needs its shared track-selection and application rules. Multi-excerpt planning and the rest of Unify's reel work go through the owning thread.
 
 ## Workflow speed
 
 Plans 90–93, 13 and 71 serve one aim: automatic first, then a small tweak, with everything reachable quickly.
 
-Suggested order, smallest and most independent first:
-
-1. **91 · Copy and Paste Edits.** Small, uses the existing recipe path.
-2. **93 stage 1 · Command Palette.** Small, built from the existing action registry.
-3. **90 stage 1 · One-Press Enhance.** Uses only autos that exist today.
-4. **92 stage 1 · Personal Auto.** Explicit save, keyed by input profile.
-5. **13 stages 1–2 · Spot Removal.** The main photo task Lutty lacks.
-6. **71 · Unify Storyboard Tweaks.** After plan 70 stage 1, with the Unify thread.
+Copy and Paste Edits, the command palette, One-Press Enhance, Personal Auto and circular still Heal and Clone are available. Camera-based Personal Auto still needs its tagged CLI coverage and live check. Add palette destinations as features land. Extend Retouch to strokes, video and dust detection. Unify storyboard changes follow the reel work in its owning thread.
 
 Explicit HLG input now works in the shared ingest and delivery path. [Open issues](../OPEN_ISSUES.md) records the remaining HLG checks for Unify and display hardware.
 

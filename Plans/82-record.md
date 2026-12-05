@@ -8,6 +8,8 @@ One **Record** tab holds everything for recording, compositing and presenting, i
 | **Composite** | Arrange sources with layouts, switch between them, add title cards, export | [80](80-composite.md), [81](81-composite-single-recording.md) |
 | **Stream** | Show the live composition on a virtual display for sharing into a call | [83](83-stream.md) |
 
+The Capture take manifest and sample-fed writer have headless coverage for exact offsets, partial recovery, and callback and readiness deadlines. Camera and microphone device adapters, screen capture, permissions, live drift checks and the Record UI remain open. [Development handoff](development-resume.md)
+
 The owner chose this structure on 4 December 2026 and named the tab and the Composite and Stream subtabs. "Capture" is this plan's name for the first subtab and is easy to change.
 
 The three subtabs share **one project**: the sources, the layout, the title cards and the output size. Pick a camera in Capture and it is the Camera source in Composite and Stream. Choose a layout in any of them and the others show it. The subtab bar sits at the top of the tab; a recording or a stream keeps running when you move between subtabs, and a small indicator on the bar shows which are active.

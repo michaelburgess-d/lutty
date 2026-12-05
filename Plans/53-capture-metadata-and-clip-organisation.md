@@ -4,6 +4,8 @@ Read each file's capture date, location, duration, orientation and camera once, 
 
 The native reader, shared metadata cache, Media grouping and filters, Info disclosure, headers and badges are available. CLI `media versions` reports metadata candidates without writing the workspace. Separate local audio and frame comparisons supported all five original candidate pairs, including the four trimmed copies. Those offline comparisons are distinct from the current command's evidence. Saved place names, in-app stacks, confirmed trim ranges, mark actions and Batch or Unify grouping remain open.
 
+The place-name core now shares clustering, saved-name handling and opt-in reverse geocoding between future app and CLI callers. The next slice is app and CLI wiring, with live lookup and restart checks still open. [Development handoff](development-resume.md)
+
 ## Why
 
 The reference case is a folder of 59 phone and drone clips (114 minutes, seven shooting days) copied to the Mac in one go. Today's two sort keys both fail on it:

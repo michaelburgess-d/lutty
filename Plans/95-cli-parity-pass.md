@@ -6,6 +6,8 @@ The initial Picture slice adds standalone show, set and reset commands for the 1
 
 It is the first of five closing passes, run after the feature plans it covers have landed: **95 CLI**, [96 Settings](96-settings-and-configuration-pass.md), [97 UI polish](97-ui-polish-pass.md), [98 Help and tutorials](98-help-and-tutorials-pass.md), [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass.md).
 
+Direct crop and geometry commands now record scoped Picture history. The inventory identified compound edit history, read-only batch dry runs, job controls and Quick Export as the next gaps. [Development handoff](development-resume.md)
+
 ## Why
 
 `AGENTS.md` sets the rule: anything a user commits must be undoable, recorded by Automation, and available from the CLI. The CLI is also how agents verify app behaviour, since they cannot launch the window. Today it has about 114 commands in 21 groups, and coverage is uneven.
