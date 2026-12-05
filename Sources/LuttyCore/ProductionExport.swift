@@ -205,6 +205,8 @@ public enum ProductionExport {
         public let viewingTransform: ViewingTransform
         /// The constant-quality probe's multiplier for a target-size video plan, 1 for typical footage.
         public let contentComplexity: Double?
+        /// Seamless panoramic carousel split geometry when exporting a multi-slide strip.
+        public let carouselSplit: CarouselSplitPlan?
 
         var frameStep: CMTime? {
             regridsFrameRate ? frameRate?.frameDuration : nil
@@ -224,7 +226,7 @@ public enum ProductionExport {
             case fill, matteWidth, matteColor, fillColor
             case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, loudnessTarget, jpegQuality
             case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings, preflight
-            case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity
+            case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity, carouselSplit
         }
 
         public init(from decoder: Decoder) throws {
@@ -262,6 +264,7 @@ public enum ProductionExport {
             stillBitDepth = try container.decodeIfPresent(Int.self, forKey: .stillBitDepth)
             viewingTransform = try container.decodeIfPresent(ViewingTransform.self, forKey: .viewingTransform) ?? .standard
             contentComplexity = try container.decodeIfPresent(Double.self, forKey: .contentComplexity)
+            carouselSplit = try container.decodeIfPresent(CarouselSplitPlan.self, forKey: .carouselSplit)
         }
 
         init(width: Int, height: Int, crop: CGRect, normalizedCrop: CGRect, codec: String, container: String,
@@ -275,7 +278,7 @@ public enum ProductionExport {
              preflight: [PreflightNotice] = [],
              dynamicRange: DynamicRange = .sdr, stillColorSpace: StillColorSpace = .sRGB,
              stillBitDepth: Int? = nil, viewingTransform: ViewingTransform = .standard,
-             contentComplexity: Double? = nil) {
+             contentComplexity: Double? = nil, carouselSplit: CarouselSplitPlan? = nil) {
             self.width = width
             self.height = height
             self.crop = crop
@@ -309,6 +312,7 @@ public enum ProductionExport {
             self.stillBitDepth = stillBitDepth
             self.viewingTransform = viewingTransform
             self.contentComplexity = contentComplexity
+            self.carouselSplit = carouselSplit
         }
 
         /// True when the picture does not cover the whole output: its aspect differs from the frame, or a matte
@@ -452,6 +456,9 @@ public enum ProductionExport {
                                     onStaged: (@Sendable (URL) async -> Void)? = nil,
                                     progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Published {
         let configuration = try Configuration(source: source, preset: preset, settings: settings)
+        guard configuration.carouselSlides == nil else {
+            throw LuttyError.message("Use carousel split export for multi-slide outputs.")
+        }
         let ext = try configuration.checkDestination(destination)
         try checkAspect(aspect)
         guard grade.audio.isValid else { throw LuttyError.message("Audio adjustments are out of range.") }
@@ -641,7 +648,7 @@ public enum ProductionExport {
                 placement = .fit(bounds.insetBy(dx: border, dy: border))
             } else if size == graded.extent.size {
                 placement = .same
-            } else if plan.backend != "imageio", shouldCover(graded.extent.size, in: size, tolerance: coverTolerance) {
+            } else if plan.carouselSplit != nil || (plan.backend != "imageio" && shouldCover(graded.extent.size, in: size, tolerance: coverTolerance)) {
                 placement = .cover
             } else {
                 placement = .fit(bounds)
@@ -828,6 +835,8 @@ extension ProductionExport {
         var viewingTransform = ViewingTransform.standard
         var complexityProbe = true
         var autoFit8MB = false
+        var carouselSlides: Int?
+        var carouselAlign = 0.0
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
@@ -874,7 +883,12 @@ extension ProductionExport {
                 if isVideo { videoCodec = "h264"; videoBitrate = 8_000_000 }
                 else { jpegQuality = 0.9 }
             case "instagram-feed":
-                try Self.checkKeys(settings, allowed: ["autoFit8MB"])
+                try Self.checkKeys(settings, allowed: ["autoFit8MB", "carouselSlides", "carouselAlign"])
+                carouselSlides = try Self.parseCarouselSlides(settings["carouselSlides"])
+                carouselAlign = try Self.parseCarouselAlign(settings["carouselAlign"])
+                if carouselSlides != nil, isVideo {
+                    throw LuttyError.message("Carousel split is available for still images only.")
+                }
                 let wantsAutoFit = try Self.parseAutoFit8MB(settings["autoFit8MB"])
                 if wantsAutoFit, !isVideo, delivery.targetBytes == nil {
                     autoFit8MB = true
@@ -888,7 +902,12 @@ extension ProductionExport {
                 jpegQuality = 0.85
                 acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
             case "instagram-portrait":
-                try Self.checkKeys(settings, allowed: ["autoFit8MB"])
+                try Self.checkKeys(settings, allowed: ["autoFit8MB", "carouselSlides", "carouselAlign"])
+                carouselSlides = try Self.parseCarouselSlides(settings["carouselSlides"])
+                carouselAlign = try Self.parseCarouselAlign(settings["carouselAlign"])
+                if carouselSlides != nil, isVideo {
+                    throw LuttyError.message("Carousel split is available for still images only.")
+                }
                 let wantsAutoFit = try Self.parseAutoFit8MB(settings["autoFit8MB"])
                 if wantsAutoFit, !isVideo, delivery.targetBytes == nil {
                     autoFit8MB = true
@@ -1115,30 +1134,52 @@ extension ProductionExport {
                      sourceIsHDR: Bool = false, estimatedStillBytesOverride: Int64? = nil) throws -> Plan {
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
+            var carouselSplit: CarouselSplitPlan?
             var crop: CGRect
-            var trims = aspect == "set" && targetAspect != nil
-            crop = grade.cropBounds(in: bounds)
-            if aspect == "set", let targetAspect, let variant = grade.cropVariant(matchingAspect: targetAspect) {
-                // A saved crop is normalized to the canvas it was drawn on. If the geometry has changed since,
-                // its shape has drifted from the ratio it was saved for: trim a small drift like any other
-                // crop, and pass over a saved crop that no longer resembles its ratio at all.
-                let saved = framing.pixels(framing.fit(variant))
-                let drift = abs(saved.width / saved.height - targetAspect) / targetAspect
-                if drift <= 0.1 {
-                    crop = saved
-                    trims = drift > 0.005
+            if !isVideo, let slideCount = carouselSlides, let baseSize = fixedSize {
+                let userCrop = grade.cropBounds(in: bounds)
+                guard userCrop.width > 0, userCrop.height > 0 else { throw LuttyError.message("Export crop is empty.") }
+                let split = try CarouselSplitPlan.resolve(
+                    croppedSize: userCrop.size,
+                    slideCount: slideCount,
+                    slideWidth: Int(baseSize.width.rounded()),
+                    slideHeight: Int(baseSize.height.rounded()),
+                    alignment: carouselAlign
+                )
+                carouselSplit = split
+                crop = CGRect(
+                    x: userCrop.minX + split.stripRect.minX,
+                    y: userCrop.minY + split.stripRect.minY,
+                    width: split.stripRect.width,
+                    height: split.stripRect.height
+                )
+            } else {
+                var trims = aspect == "set" && targetAspect != nil
+                crop = grade.cropBounds(in: bounds)
+                if aspect == "set", let targetAspect, let variant = grade.cropVariant(matchingAspect: targetAspect) {
+                    // A saved crop is normalized to the canvas it was drawn on. If the geometry has changed since,
+                    // its shape has drifted from the ratio it was saved for: trim a small drift like any other
+                    // crop, and pass over a saved crop that no longer resembles its ratio at all.
+                    let saved = framing.pixels(framing.fit(variant))
+                    let drift = abs(saved.width / saved.height - targetAspect) / targetAspect
+                    if drift <= 0.1 {
+                        crop = saved
+                        trims = drift > 0.005
+                    }
                 }
-            }
-            if trims, let targetAspect {
-                let width = min(crop.width, crop.height * targetAspect).rounded(.down)
-                let height = min(crop.height, crop.width / targetAspect).rounded(.down)
-                crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
-                              width: width, height: height)
+                if trims, let targetAspect {
+                    let width = min(crop.width, crop.height * targetAspect).rounded(.down)
+                    let height = min(crop.height, crop.width / targetAspect).rounded(.down)
+                    crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
+                                  width: width, height: height)
+                }
             }
             guard crop.width > 0, crop.height > 0 else { throw LuttyError.message("Export crop is empty.") }
 
             var size: CGSize
-            if let fixedSize {
+            if let carouselSplit {
+                size = CGSize(width: carouselSplit.stripWidth, height: carouselSplit.stripHeight)
+            } else if let fixedSize {
                 size = fixedSize
             } else if let targetAspect {
                 let edge = CGFloat(longEdge ?? Int(max(crop.width, crop.height)))
@@ -1205,14 +1246,26 @@ extension ProductionExport {
                     qualityLoss = result.loss
                     warnings += result.warnings
                 } else if !isVideo {
-                    let result = delivery.image(size: size, sourceBytes: sourceBytes, targetBytes: target)
-                    size = CGSize(width: max(1, result.size.width * imageScale), height: max(1, result.size.height * imageScale))
-                    let presetCap = (autoFit8MB || (InstagramPreflight.isInstagramPreset(id) && target <= InstagramPreflight.stillCeilingBytes))
-                        ? (jpegQuality ?? 1.0) : 1.0
-                    stillQuality = min(result.quality, qualityCap, presetCap)
-                    compressionRatio = result.ratio
-                    qualityLoss = result.loss
-                    warnings += result.warnings
+                    if let carouselSplit {
+                        let slideSize = CGSize(width: carouselSplit.slideWidth, height: carouselSplit.slideHeight)
+                        let result = delivery.image(size: slideSize, sourceBytes: sourceBytes, targetBytes: target)
+                        size = CGSize(width: carouselSplit.stripWidth, height: carouselSplit.stripHeight)
+                        let presetCap = (autoFit8MB || (InstagramPreflight.isInstagramPreset(id) && target <= InstagramPreflight.stillCeilingBytes))
+                            ? (jpegQuality ?? 1.0) : 1.0
+                        stillQuality = min(result.quality, qualityCap, presetCap)
+                        compressionRatio = result.ratio
+                        qualityLoss = result.loss
+                        warnings += result.warnings.filter { $0 != "The image may be resized to fit the target." }
+                    } else {
+                        let result = delivery.image(size: size, sourceBytes: sourceBytes, targetBytes: target)
+                        size = CGSize(width: max(1, result.size.width * imageScale), height: max(1, result.size.height * imageScale))
+                        let presetCap = (autoFit8MB || (InstagramPreflight.isInstagramPreset(id) && target <= InstagramPreflight.stillCeilingBytes))
+                            ? (jpegQuality ?? 1.0) : 1.0
+                        stillQuality = min(result.quality, qualityCap, presetCap)
+                        compressionRatio = result.ratio
+                        qualityLoss = result.loss
+                        warnings += result.warnings
+                    }
                 }
             }
             let width: Int
@@ -1283,9 +1336,9 @@ extension ProductionExport {
             let stillFormat = MediaFormats.StillFormat(name: ext) ?? .jpeg
             let keepsAlpha = !isVideo && stillFormat.preservesAlpha
             // Formats that keep transparency leave their padding transparent, so only a matte, which is a
-            // border rather than padding, applies to them.
-            let planFill = fill == .color || (keepsAlpha && fill != .matte) ? nil : fill
-            let planFillColor = planFill == nil && !keepsAlpha ? fillColor : nil
+            // border rather than padding, applies to them. Split carousel strips always fill exact tile bounds.
+            let planFill = carouselSplit != nil ? nil : (fill == .color || (keepsAlpha && fill != .matte) ? nil : fill)
+            let planFillColor = carouselSplit != nil ? nil : (planFill == nil && !keepsAlpha ? fillColor : nil)
             let estimatedStillForPreflight: Int64?
             if isVideo {
                 estimatedStillForPreflight = nil
@@ -1293,16 +1346,18 @@ extension ProductionExport {
                 estimatedStillForPreflight = override
             } else if InstagramPreflight.isInstagramPreset(id) {
                 let metadataBytes = InstagramPreflight.retainedStillMetadataBytes(at: source)
+                let estimateWidth = carouselSplit?.slideWidth ?? width
+                let estimateHeight = carouselSplit?.slideHeight ?? height
                 estimatedStillForPreflight = InstagramPreflight.estimateStillBytes(
-                    width: width,
-                    height: height,
+                    width: estimateWidth,
+                    height: estimateHeight,
                     jpegQuality: stillQuality ?? 0.85,
                     metadataBytes: metadataBytes
                 )
             } else {
                 estimatedStillForPreflight = nil
             }
-            let preflight = InstagramPreflight.evaluate(
+            var preflight = InstagramPreflight.evaluate(
                 preset: id,
                 isVideo: isVideo,
                 width: width,
@@ -1319,10 +1374,22 @@ extension ProductionExport {
                 estimatedStillBytes: estimatedStillForPreflight,
                 targetBytes: delivery.targetBytes
             )
+            if let carouselSplit {
+                if !carouselSplit.warnings.isEmpty {
+                    preflight.removeAll { $0.code == "source-upscale" }
+                    for warning in carouselSplit.warnings {
+                        preflight.append(PreflightNotice(code: "carousel-split-upscale", severity: .warning, message: warning))
+                    }
+                }
+                preflight.removeAll { $0.code == "aspect-framing" }
+            }
             warnings.append(contentsOf: preflight.filter { $0.severity == .warning }.map(\.message))
-            let normalizedCrop = CGRect(x: (crop.minX - canvas.minX) / canvas.width,
-                                        y: (crop.minY - canvas.minY) / canvas.height,
-                                        width: crop.width / canvas.width, height: crop.height / canvas.height)
+            let normalizedCrop = CarouselSplitPlan.clampedUnitRect(
+                x: (crop.minX - canvas.minX) / canvas.width,
+                y: (crop.minY - canvas.minY) / canvas.height,
+                width: crop.width / canvas.width,
+                height: crop.height / canvas.height
+            )
             return Plan(width: width, height: height, crop: crop, normalizedCrop: normalizedCrop,
                         codec: isVideo ? (videoCodec ?? "h264") : stillFormat.rawValue,
                         container: isVideo ? ext : stillFormat.rawValue,
@@ -1347,7 +1414,8 @@ extension ProductionExport {
                         stillColorSpace: stillColorSpace,
                         stillBitDepth: isVideo ? nil : (stillFormat == .tiff ? 16 : stillFormat == .png ? pngBitDepth : 8),
                         viewingTransform: isVideo ? .standard : viewingTransform,
-                        contentComplexity: isVideo && delivery.targetBytes != nil ? contentComplexity : nil)
+                        contentComplexity: isVideo && delivery.targetBytes != nil ? contentComplexity : nil,
+                        carouselSplit: carouselSplit)
         }
 
         private static func evenDimensions(for size: CGSize, maxWidth: Int?, maxHeight: Int?) -> (width: Int, height: Int) {
@@ -1447,6 +1515,24 @@ extension ProductionExport {
             case "off", "false", "0": return false
             default: throw LuttyError.message("autoFit8MB must be on or off.")
             }
+        }
+
+        private static func parseCarouselSlides(_ value: String?) throws -> Int? {
+            guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            let lower = raw.lowercased()
+            if lower == "off" || lower == "0" { return nil }
+            guard let slides = Int(raw), CarouselSplitPlan.slideRange.contains(slides) else {
+                throw LuttyError.message("Carousel split slides must be between 2 and 5.")
+            }
+            return slides
+        }
+
+        private static func parseCarouselAlign(_ value: String?) throws -> Double {
+            guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return 0 }
+            guard let align = Double(raw), align.isFinite, (-1.0...1.0).contains(align) else {
+                throw LuttyError.message("Carousel alignment must be between -1 and 1.")
+            }
+            return align
         }
     }
 }

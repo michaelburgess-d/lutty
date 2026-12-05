@@ -12,18 +12,34 @@ import UniformTypeIdentifiers
 extension Workspace {
     func refreshExportPreview() async {
         let key = exportPreviewKey
-        exportPreviewPlan = nil
-        guard let key, let selection, key.source == selection else { return }
+        guard let key, let selection, key.source == selection else {
+            exportPreviewPlan = nil
+            exportPreviewSource = nil
+            return
+        }
+        if exportPreviewSource != key.source {
+            exportPreviewPlan = nil
+            exportPreviewSource = nil
+        }
         let settings = exportSettings(for: selection)
         let profile = exportTarget
         do {
             let options = try ProductionExport.outputExtensions(source: selection, preset: profile.rawValue, settings: settings)
-            guard let ext = options.first else { return }
+            guard let ext = options.first else {
+                exportPreviewPlan = nil
+                exportPreviewSource = nil
+                return
+            }
             let plan = try await ProductionExport.plan(source: selection, grade: grade,
                 destination: URL(fileURLWithPath: "/preview").appendingPathExtension(ext),
                 preset: profile.rawValue, aspect: exportAspect.rawValue, settings: settings)
-            if !Task.isCancelled, exportPreviewKey == key { exportPreviewPlan = plan }
+            if !Task.isCancelled, exportPreviewKey == key {
+                exportPreviewPlan = plan
+                exportPreviewSource = key.source
+            }
         } catch where !Task.isCancelled {
+            exportPreviewPlan = nil
+            exportPreviewSource = nil
             status = error.localizedDescription
         } catch {}
     }
@@ -42,7 +58,7 @@ extension Workspace {
         if panel.runModal() == .OK { exportDirectory = panel.url }
     }
 
-    private func defaultExportDirectory(for source: URL, batch: Bool) -> URL {
+    func defaultExportDirectory(for source: URL, batch: Bool) -> URL {
         let parent = source.deletingLastPathComponent()
         if source.path.hasPrefix((Bundle.main.resourceURL?.path ?? "\u{0}") + "/") {
             return URL.documentsDirectory.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
@@ -52,6 +68,9 @@ extension Workspace {
 
     func exportUnavailableReason(preset: ExportTarget, scope: AppExportScope) -> String? {
         guard let selection else { return "Select media to export." }
+        if isCarouselSplitActive && preset == exportTarget && scope != .current {
+            return "Carousel split exports the current still photo. Choose Current Media under Media scope."
+        }
         // Selected Media is the one selection, which a plain click no longer fills.
         if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current Media." }
         if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
@@ -109,6 +128,10 @@ extension Workspace {
         case .filtered: sources = visibleMedia
         case .picked: sources = media.filter { workflow.mark(for: $0) == .pick }
         }
+        if isCarouselSplitActive && scope == .current && tutorialSource == nil {
+            return enqueueCarouselSplit(for: selection, preset: exportTarget, location: exportLocation,
+                                        directory: exportDirectory)
+        }
         return enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation,
                               batch: false, tutorialSource: tutorialSource)
     }
@@ -141,13 +164,19 @@ extension Workspace {
                 return
             }
         }
+        if !guided && batchExportMode == .carousel {
+            _ = enqueueBatchCarousel(sources)
+            return
+        }
         enqueueExports(sources, preset: batchTarget, aspect: .keep,
                        location: [.highDefImage, .highDefVideo].contains(batchTarget), batch: true,
                        tutorialBatch: guided)
     }
 
-    private var reservedExportDestinations: [URL] {
-        exportJobs.filter { [.waiting, .rendering].contains($0.status) }.map(\.destination)
+    var reservedExportDestinations: [URL] {
+        exportJobs.filter { [.waiting, .rendering].contains($0.status) }.flatMap { job in
+            job.carouselSplitOutputs.isEmpty ? [job.destination] : job.carouselSplitOutputs
+        }
     }
 
     @discardableResult
@@ -179,9 +208,11 @@ extension Workspace {
         for source in sources {
             do {
                 let directory = overrideDirectory ?? defaultExportDirectory(for: source, batch: batch)
-                let settings = batch
+                var settings = batch
                     ? (preset == .custom ? batchCustomExport.settings(video: GradeEngine.isVideo(source)) : [:])
-                    : (quick?.settings(for: source) ?? exportSettings(for: source))
+                    : (quick?.settings(for: source) ?? exportSettings(for: source, includeCarouselSplit: false))
+                settings.removeValue(forKey: "carouselSlides")
+                settings.removeValue(forKey: "carouselAlign")
                 let formats = try ProductionExport.outputExtensions(source: source, preset: preset.rawValue, settings: settings)
                 guard !formats.isEmpty else {
                     skipped.append("\(source.lastPathComponent) is incompatible with this preset.")
@@ -215,7 +246,8 @@ extension Workspace {
         if !batch && quick == nil {
             workflow.lastExport = QuickExportConfiguration(preset: preset.rawValue, aspect: aspect.rawValue,
                 location: location, settings: firstJob.settings, destination: overrideDirectory,
-                stillSettings: exportSettings(video: false), videoSettings: exportSettings(video: true))
+                stillSettings: exportSettings(video: false, includeCarouselSplit: false),
+                videoSettings: exportSettings(video: true, includeCarouselSplit: false))
         }
         exportJobs += pending
         if let tutorialSource, let job = pending.first(where: { $0.source == tutorialSource }) {
@@ -233,11 +265,11 @@ extension Workspace {
         return true
     }
 
-    func exportSettings(for source: URL) -> [String: String] {
-        exportSettings(video: GradeEngine.isVideo(source))
+    func exportSettings(for source: URL, includeCarouselSplit: Bool = true) -> [String: String] {
+        exportSettings(video: GradeEngine.isVideo(source), includeCarouselSplit: includeCarouselSplit)
     }
 
-    private func exportSettings(video: Bool) -> [String: String] {
+    private func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
         var settings = deliveryBudget.settings(forVideo: video)
         if exportAspect == .keep && exportFill != .color {
             settings["fill"] = exportFill.rawValue
@@ -262,12 +294,18 @@ extension Workspace {
         if isInstagramStillTarget && !video && instagramStillAutoFit && !deliveryBudget.enabled {
             settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
         }
+        if includeCarouselSplit && !video && isCarouselSplitActive {
+            settings["carouselSlides"] = String(carouselSplitSlides)
+            if carouselSplitAlignment != 0 {
+                settings["carouselAlign"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), carouselSplitAlignment)
+            }
+        }
         guard exportTarget == .custom else { return settings }
         settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }
         return settings
     }
 
-    private func scheduleExports() {
+    func scheduleExports() {
         let active = exportJobs.filter { exportTasks[$0.id] != nil }
         var stills = active.filter { !GradeEngine.isVideo($0.source) }.count
         var video = active.contains { GradeEngine.isVideo($0.source) }
@@ -309,16 +347,27 @@ extension Workspace {
                 // Set only when this attempt returned, so a failed or cancelled attempt has none to publish.
                 var warnings: [String] = []
                 let outcome = await ExportJobOutcome.run(destination: job.destination, scratch: storage.scratchParent) {
-                    let result = try await ProductionExport.runVerified(
-                        source: job.source, grade: grade, destination: job.destination, preset: job.preset.rawValue,
-                        aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
-                        onStaged: { [weak self] file in
-                            if !retry.isEmpty { await self?.resumeExportScratch(job.id, at: file) }
-                        }
-                    ) { [weak self] progress in
+                    if !job.carouselSplitOutputs.isEmpty {
+                        let result = try await ProductionExport.runCarouselSplitVerified(
+                            source: job.source, grade: grade, destinations: job.carouselSplitOutputs,
+                            preset: job.preset.rawValue, aspect: job.aspect.rawValue,
+                            includeLocation: job.location, settings: job.settings
+                        ) { [weak self] progress in
                             await self?.reportExportProgress(progress, id: job.id)
                         }
-                    warnings = result.warnings
+                        warnings = result.warnings
+                    } else {
+                        let result = try await ProductionExport.runVerified(
+                            source: job.source, grade: grade, destination: job.destination, preset: job.preset.rawValue,
+                            aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
+                            onStaged: { [weak self] file in
+                                if !retry.isEmpty { await self?.resumeExportScratch(job.id, at: file) }
+                            }
+                        ) { [weak self] progress in
+                                await self?.reportExportProgress(progress, id: job.id)
+                            }
+                        warnings = result.warnings
+                    }
                 }
                 profile?.record("export.end", trace: trace, since: trace, outcome: String(describing: outcome.state))
                 let published = outcome.state == .done ? warnings : []
@@ -328,10 +377,11 @@ extension Workspace {
         exporting = !exportTasks.isEmpty
     }
 
-    private func trackQueuedExports(_ exports: [AppExportJob]) {
+    func trackQueuedExports(_ exports: [AppExportJob]) {
         jobs.queue(exports.map {
-            BackgroundJob(id: $0.id, title: $0.destination.lastPathComponent,
-                          kind: .export, state: .queued, detail: $0.preset.title)
+            let title = (!$0.carouselSplitOutputs.isEmpty ? $0.groupTitle : nil) ?? $0.destination.lastPathComponent
+            return BackgroundJob(id: $0.id, title: title,
+                                 kind: .export, state: .queued, detail: $0.preset.title)
         }) { [weak self] id in
             self?.cancelExport(id)
         }
@@ -363,8 +413,28 @@ extension Workspace {
         guard let index = exportJobs.firstIndex(where: { $0.id == id }),
               [.failed, .cancelled].contains(exportJobs[index].status), exportJobs[index].grade != nil else { return }
         var names = ExportNames(reserving: reservedExportDestinations)
-        let path = names.allocate(exportJobs[index].destination)
-        exportJobs[index].destination = path
+        if !exportJobs[index].carouselSplitOutputs.isEmpty {
+            let previousFolder = exportJobs[index].groupDirectory ?? exportJobs[index].destination.deletingLastPathComponent()
+            let folder = names.allocateDirectory(previousFolder)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                status = error.localizedDescription
+                return
+            }
+            let total = exportJobs[index].carouselSplitOutputs.count
+            let stem = exportJobs[index].source.deletingPathExtension().lastPathComponent + "__" + exportJobs[index].preset.rawValue
+            let outputs = (1...total).map { slideIndex in
+                names.allocateNumbered(in: folder, index: slideIndex, total: total, stem: stem, ext: "jpg")
+            }
+            exportJobs[index].carouselSplitOutputs = outputs
+            exportJobs[index].groupDirectory = folder
+            exportJobs[index].destination = outputs[0]
+        } else {
+            let path = names.allocate(exportJobs[index].destination)
+            exportJobs[index].destination = path
+        }
+        let path = exportJobs[index].destination
         let storage = ExportFailure.Storage(destination: path)
         exportSpaceRetries[id] = storage.pauses(in: pausedExportVolumes)
         exportJobs[index].status = .waiting
@@ -424,9 +494,16 @@ extension Workspace {
             exportJobs[index].error = outcome.detail
             exportJobs[index].remaining = outcome.remaining
             exportJobs[index].warnings = warnings
-            if result == .done,
-               let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                exportJobs[index].actualBytes = Int64(bytes)
+            if result == .done {
+                if !exportJobs[index].carouselSplitOutputs.isEmpty {
+                    let totalBytes = exportJobs[index].carouselSplitOutputs.reduce(Int64(0)) { sum, url in
+                        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                        return sum + Int64(size)
+                    }
+                    exportJobs[index].actualBytes = totalBytes
+                } else if let bytes = try? exportJobs[index].destination.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                    exportJobs[index].actualBytes = Int64(bytes)
+                }
             }
             // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
             if result == .done {
@@ -436,8 +513,10 @@ extension Workspace {
             if let volume = outcome.diskFullVolume {
                 pausedExportVolumes.insert(volume)
             }
+            let displayName = (!exportJobs[index].carouselSplitOutputs.isEmpty ? exportJobs[index].groupTitle : nil)
+                ?? exportJobs[index].destination.lastPathComponent
             status = outcome.detail
-                ?? ([result.rawValue.capitalized, exportJobs[index].destination.lastPathComponent] + warnings)
+                ?? ([result.rawValue.capitalized, displayName] + warnings)
                     .joined(separator: " · ")
         }
         trimExportHistory()
@@ -445,14 +524,27 @@ extension Workspace {
     }
 
     /// Keep the export queue bounded. Waiting and rendering rows always stay; so do the most recent failures that
-    /// left a file somewhere, which are the only record of that location. See `ExportHistoryRetention`.
+    /// left a file somewhere, which are the only record of that location. Grouped jobs are retained or evicted
+    /// atomically by `groupID` so a finished carousel group is never half-evicted. See `ExportHistoryRetention`.
     private func trimExportHistory() {
-        let rows = exportJobs.map {
-            ExportHistoryRetention.Row(active: [.waiting, .rendering].contains($0.status) || exportTasks[$0.id] != nil,
-                                       leftFile: $0.status == .failed && $0.remaining != nil)
+        var units: [(indices: [Int], active: Bool, leftFile: Bool)] = []
+        var groupUnitIndex: [UUID: Int] = [:]
+        for (index, job) in exportJobs.enumerated() {
+            let isActive = [.waiting, .rendering].contains(job.status) || exportTasks[job.id] != nil
+            let hasLeftFile = job.status == .failed && job.remaining != nil
+            if let groupID = job.groupID, let existing = groupUnitIndex[groupID] {
+                units[existing].indices.append(index)
+                units[existing].active = units[existing].active || isActive
+                units[existing].leftFile = units[existing].leftFile || hasLeftFile
+            } else {
+                if let groupID = job.groupID { groupUnitIndex[groupID] = units.count }
+                units.append((indices: [index], active: isActive, leftFile: hasLeftFile))
+            }
         }
-        let kept = ExportHistoryRetention.retained(rows)
-        guard kept.count < exportJobs.count else { return }
-        exportJobs = kept.map { exportJobs[$0] }
+        let rows = units.map { ExportHistoryRetention.Row(active: $0.active, leftFile: $0.leftFile) }
+        let keptUnitIndices = ExportHistoryRetention.retained(rows)
+        guard keptUnitIndices.count < units.count else { return }
+        let keptJobIndices = Set(keptUnitIndices.flatMap { units[$0].indices })
+        exportJobs = exportJobs.indices.filter { keptJobIndices.contains($0) }.map { exportJobs[$0] }
     }
 }

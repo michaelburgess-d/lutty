@@ -271,6 +271,8 @@ struct WorkspaceState: Codable {
         var publicationDestination: String?
         // An explicit retry may probe the paused volumes it needs.
         var spaceRetryVolumes: Set<String>?
+        /// Multi-slide outputs for a panoramic carousel split job. Nil for single-output exports.
+        var carouselSplitOutputs: [String]?
     }
 
     static func path(_ value: String) -> String {

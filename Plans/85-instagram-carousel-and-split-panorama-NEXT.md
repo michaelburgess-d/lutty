@@ -4,6 +4,13 @@ Export a multi-item selection as an ordered, aspect-matched Instagram carousel, 
 
 Builds on Lutty's shared selection ([plan 55](55-selection-batch-and-workflows.md)), existing `ProductionExport.FillMode` matte/color/blur framing in [ProductionExport.swift](../Sources/LuttyCore/ProductionExport.swift), [ExportPanel.swift](../Sources/LuttyApp/ExportPanel.swift) and [BatchPanel.swift](../Sources/LuttyApp/BatchPanel.swift).
 
+## Status
+
+Milestone 2 implemented and verified headlessly on `ws2/g-instagram-workflow` (live GUI visual checks open in [OPEN_ISSUES.md](../OPEN_ISSUES.md)):
+- **Core:** `CarouselExport.swift` (`CarouselFrame`, `CarouselSplitPlan`, `CarouselBatchOptions`, `CarouselBatchPlan`), `ExportNames.swift` (`numberedPrefix`, `allocateNumbered`, `allocateDirectory`), `ProductionExport.swift` (`carouselSplit`, `carouselSlides`/`carouselAlign`, `runCarouselSplitVerified`), and single-pass unified strip rendering in `StillExport.swift` (`renderQuantizedStill`, `writeCarouselSplit`, shared `encodeStillImage`).
+- **App:** `CarouselSplitOverlay.swift` (mounted in `WorkspaceStage.swift`), `CarouselExportControls.swift` (`CarouselSplitControls` in `export.settings`, `BatchCarouselExportControls` in `batch.export`, `CarouselQueueGroupRow` in `export.queue`), and `WorkspaceCarousel.swift` / `WorkspaceExport.swift`.
+- **CLI:** First-class `export split` and `export carousel` (with lock-free `--dry-run`) plus `--carousel-slides`/`--carousel-align` on `export plan`/`run`/`preview` and `--carousel`/`--carousel-frame`/`--number-prefix` on `export batch`.
+
 ## Why
 
 Instagram carousels have two strict visual quirks that make regular batch export tedious:

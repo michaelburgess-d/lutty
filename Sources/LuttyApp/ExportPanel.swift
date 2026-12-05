@@ -148,6 +148,10 @@ struct AppExportJob: Identifiable {
     /// What the finished export reported, such as a measured AAC loudness miss. Only a done row has any; a failed
     /// or cancelled attempt never publishes them.
     var warnings: [String] = []
+    var groupID: UUID? = nil
+    var groupTitle: String? = nil
+    var groupDirectory: URL? = nil
+    var carouselSplitOutputs: [URL] = []
 }
 
 struct ExportPanel: View {
@@ -217,6 +221,7 @@ struct ExportPanel: View {
             if workspace.isInstagramStillTarget && !workspace.isVideo && !workspace.deliveryBudget.enabled {
                 Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
             }
+            CarouselSplitControls(workspace: workspace)
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
             if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
@@ -241,36 +246,38 @@ struct ExportPanel: View {
             }
             TargetSizeControls(budget: $workspace.deliveryBudget, isVideo: workspace.isVideo,
                                plan: workspace.exportPreviewPlan)
-            LuttyPicker("Framing", selection: $workspace.exportAspect,
-                        choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
-            Text(workspace.exportAspect == .keep
-                 ? "Keeps your crop inside the output frame. Fill pads any remaining space."
-                 : "Trims the image to fill the output frame (reusing a saved crop variant if one matches).")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-            if workspace.exportAspect == .keep {
-                LuttyPicker("Fill", selection: $workspace.exportFill,
-                            choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
-                Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
-                    LuttyFormRow("Fill color") {
-                        ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
+            if !workspace.isCarouselSplitActive {
+                LuttyPicker("Framing", selection: $workspace.exportAspect,
+                            choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
+                Text(workspace.exportAspect == .keep
+                     ? "Keeps your crop inside the output frame. Fill pads any remaining space."
+                     : "Trims the image to fill the output frame (reusing a saved crop variant if one matches).")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                if workspace.exportAspect == .keep {
+                    LuttyPicker("Fill", selection: $workspace.exportFill,
+                                choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
+                    Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                    if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
+                        LuttyFormRow("Fill color") {
+                            ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
+                        }
+                        .help("The color around the picture when its shape differs from the output frame.")
                     }
-                    .help("The color around the picture when its shape differs from the output frame.")
-                }
-                if workspace.exportFill == .matte {
-                    VStack(alignment: .leading, spacing: 2) {
-                        LuttySliderHeader(title: "Matte border",
-                                          value: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                        Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
-                            .labelsHidden()
-                            .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                            .sliderReset("Matte border", value: $workspace.exportMatteWidth,
-                                         to: ProductionExport.defaultMatteWidth)
+                    if workspace.exportFill == .matte {
+                        VStack(alignment: .leading, spacing: 2) {
+                            LuttySliderHeader(title: "Matte border",
+                                              value: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                            Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
+                                .labelsHidden()
+                                .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                                .sliderReset("Matte border", value: $workspace.exportMatteWidth,
+                                             to: ProductionExport.defaultMatteWidth)
+                        }
+                        LuttyFormRow("Matte color") {
+                            ColorPicker("Matte color", selection: matteColor, supportsOpacity: false).labelsHidden()
+                        }
+                        .help("The color of the border around the picture.")
                     }
-                    LuttyFormRow("Matte color") {
-                        ColorPicker("Matte color", selection: matteColor, supportsOpacity: false).labelsHidden()
-                    }
-                    .help("The color of the border around the picture.")
                 }
             }
             LuttyPicker("Media scope", selection: Binding(
@@ -294,12 +301,53 @@ struct ExportPanel: View {
             LuttyDisclosure("Export Queue", id: "export.queue", systemImage: "tray.full",
                             detail: "\(workspace.exportJobs.count)") {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(workspace.exportJobs) { job in
-                        exportJobRow(job)
+                    ForEach(exportQueueEntries) { entry in
+                        switch entry {
+                        case .single(let job):
+                            exportJobRow(job)
+                        case let .group(id, title, directory, jobs):
+                            CarouselQueueGroupRow(workspace: workspace, groupID: id, title: title,
+                                                  directory: directory, jobs: jobs)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private enum ExportQueueEntry: Identifiable {
+        case single(AppExportJob)
+        case group(id: UUID, title: String, directory: URL?, jobs: [AppExportJob])
+
+        var id: UUID {
+            switch self {
+            case .single(let job): job.id
+            case let .group(id, _, _, _): id
+            }
+        }
+    }
+
+    private var exportQueueEntries: [ExportQueueEntry] {
+        var entries: [ExportQueueEntry] = []
+        var groupedIndices: [UUID: Int] = [:]
+        for job in workspace.exportJobs {
+            guard let groupID = job.groupID else {
+                entries.append(.single(job))
+                continue
+            }
+            if let existing = groupedIndices[groupID], case let .group(id, title, directory, jobs) = entries[existing] {
+                entries[existing] = .group(id: id, title: title, directory: directory ?? job.groupDirectory, jobs: jobs + [job])
+            } else {
+                groupedIndices[groupID] = entries.count
+                entries.append(.group(
+                    id: groupID,
+                    title: job.groupTitle ?? job.destination.lastPathComponent,
+                    directory: job.groupDirectory,
+                    jobs: [job]
+                ))
+            }
+        }
+        return entries
     }
 
     private var revealsPresets: Bool {

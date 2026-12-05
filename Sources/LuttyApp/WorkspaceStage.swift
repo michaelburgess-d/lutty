@@ -52,8 +52,13 @@ struct WorkspaceStage: View {
                 emptyStage
             }
             if !multi, generationJob == nil, workspace.matchReferenceSession != nil { ViewerReferenceOverlay(workspace: workspace) }
-            if !multi, generationJob == nil, workspace.selection != nil, !workspace.cropEditing, workspace.viewerReferenceComparison == nil {
+            if !multi, generationJob == nil, workspace.selection != nil, !workspace.cropEditing, workspace.viewerReferenceComparison == nil,
+               !(workspace.page == .export && (workspace.isCarouselSplitActive || workspace.exportPreviewPlan?.carouselSplit != nil)) {
                 SafeZoneOverlayView(workspace: workspace)
+            }
+            if !multi, generationJob == nil, workspace.page == .export, workspace.selection != nil, !workspace.cropEditing,
+               workspace.viewerReferenceComparison == nil, workspace.exportPreviewPlan?.carouselSplit != nil {
+                CarouselSplitOverlay(workspace: workspace)
             }
             if workspace.cropEditing { CropOverlay(workspace: workspace) }
             if workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {

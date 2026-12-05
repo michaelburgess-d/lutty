@@ -1,0 +1,313 @@
+import AppKit
+import LuttyCore
+import SwiftUI
+
+/// Panoramic split controls placed inside Export › Output Settings (`export.settings`) for Instagram still presets.
+struct CarouselSplitControls: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        if workspace.isCarouselSplitSupported {
+            VStack(alignment: .leading, spacing: 6) {
+                LuttyPicker(
+                    "Carousel split",
+                    selection: $workspace.carouselSplitSlides,
+                    choices: [
+                        .init(0, "Off"),
+                        .init(2, "2 Slides"),
+                        .init(3, "3 Slides"),
+                        .init(4, "4 Slides"),
+                        .init(5, "5 Slides"),
+                    ]
+                )
+                if !workspace.isCarouselSplitActive {
+                    if let cropped = workspace.carouselSplitCroppedSize, cropped.width > cropped.height * 1.15 {
+                        let suggested = workspace.recommendedCarouselSplitSlides
+                        Text("Suggested for this crop: \(suggested) slides.")
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let split = workspace.currentCarouselSplitPlan {
+                    Text("\(split.slideCount) slides · \(split.slideWidth) × \(split.slideHeight) each")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    if split.overflowAxis != .none {
+                        let axisTitle = split.overflowAxis == .horizontal ? "Horizontal framing" : "Vertical framing"
+                        VStack(alignment: .leading, spacing: 2) {
+                            LuttySliderHeader(
+                                title: axisTitle,
+                                value: workspace.carouselSplitAlignment.formatted(.percent.precision(.fractionLength(0)))
+                            )
+                            Slider(value: alignmentBinding, in: -1...1) { Text(axisTitle) }
+                                .labelsHidden()
+                                .accessibilityValue(workspace.carouselSplitAlignment.formatted(.percent.precision(.fractionLength(0))))
+                                .sliderReset(axisTitle, value: $workspace.carouselSplitAlignment, to: 0.0)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        LuttyIconButton(
+                            title: "All Slides",
+                            systemImage: "rectangle.split.3x1",
+                            detail: "Show all carousel slides equally in the seam preview.",
+                            prominent: workspace.carouselSplitFocusSlide == nil,
+                            showsTitle: true
+                        ) {
+                            workspace.carouselSplitFocusSlide = nil
+                        }
+                        LuttyIconButton(
+                            title: "Previous Slide",
+                            systemImage: "chevron.left",
+                            detail: "Highlight the previous carousel slide."
+                        ) {
+                            workspace.stepCarouselSplitFocus(delta: -1)
+                        }
+                        Text(workspace.carouselSplitFocusSlide.map { "Slide \($0)/\(split.slideCount)" } ?? "All \(split.slideCount)")
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 52, alignment: .center)
+                        LuttyIconButton(
+                            title: "Next Slide",
+                            systemImage: "chevron.right",
+                            detail: "Highlight the next carousel slide."
+                        ) {
+                            workspace.stepCarouselSplitFocus(delta: 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var alignmentBinding: Binding<Double> {
+        Binding {
+            workspace.carouselSplitAlignment
+        } set: { proposed in
+            let snapped = min(1.0, max(-1.0, (proposed * 100).rounded() / 100))
+            if snapped != workspace.carouselSplitAlignment {
+                workspace.carouselSplitAlignment = snapped
+            }
+        }
+    }
+}
+
+/// Multi-item Carousel delivery controls placed inside Batch › Export (`batch.export`) when Mode is Carousel.
+struct BatchCarouselExportControls: View {
+    @ObservedObject var workspace: Workspace
+    let targets: [URL]
+    let plan: CarouselBatchPlan
+
+    var body: some View {
+        let options = workspace.batchCarouselOptions
+        VStack(alignment: .leading, spacing: 6) {
+            LuttyPicker(
+                "Carousel Frame",
+                selection: $workspace.batchCarouselOptions.frame,
+                choices: CarouselFrame.allCases.map { .init($0, $0.title) }
+            )
+            LuttyPicker(
+                "Framing",
+                selection: aspectBinding,
+                choices: [.init(ExportAspect.keep, "Keep Crop"), .init(ExportAspect.set, "Crop to Fit")]
+            )
+            if options.aspect == "keep" {
+                LuttyPicker(
+                    "Fill",
+                    selection: $workspace.batchCarouselOptions.fill,
+                    choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) }
+                )
+                if options.fill == .color {
+                    LuttyFormRow("Fill color") {
+                        ColorPicker("Fill color", selection: fillColorBinding, supportsOpacity: false).labelsHidden()
+                    }
+                }
+                if options.fill == .matte {
+                    VStack(alignment: .leading, spacing: 2) {
+                        LuttySliderHeader(
+                            title: "Matte border",
+                            value: options.matteWidth.formatted(.percent.precision(.fractionLength(0)))
+                        )
+                        Slider(value: matteWidthBinding, in: 0...0.2) { Text("Matte border") }
+                            .labelsHidden()
+                            .accessibilityValue(options.matteWidth.formatted(.percent.precision(.fractionLength(0))))
+                            .sliderReset("Matte border", value: $workspace.batchCarouselOptions.matteWidth,
+                                         to: ProductionExport.defaultMatteWidth)
+                    }
+                    LuttyFormRow("Matte color") {
+                        ColorPicker("Matte color", selection: matteColorBinding, supportsOpacity: false).labelsHidden()
+                    }
+                }
+            }
+            Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)
+            if !plan.skipped.isEmpty {
+                Label(
+                    plan.slides.isEmpty
+                        ? "All \(targets.count) selected \(targets.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title)."
+                        : "\(plan.skipped.count) of \(targets.count) selected \(plan.skipped.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title) and will be skipped.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(plan.preflight) { notice in
+                Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Exports an ordered subfolder with unified \(options.frame.rawValue) framing. Library crops are never modified.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var aspectBinding: Binding<ExportAspect> {
+        Binding {
+            ExportAspect(rawValue: workspace.batchCarouselOptions.aspect) ?? .keep
+        } set: { next in
+            workspace.batchCarouselOptions.aspect = next.rawValue
+        }
+    }
+
+    private var matteWidthBinding: Binding<Double> {
+        Binding {
+            workspace.batchCarouselOptions.matteWidth
+        } set: { proposed in
+            let next = min(0.2, max(0, (proposed * 100).rounded() / 100))
+            if next != workspace.batchCarouselOptions.matteWidth {
+                workspace.batchCarouselOptions.matteWidth = next
+            }
+        }
+    }
+
+    private var fillColorBinding: Binding<Color> {
+        hexBinding(
+            get: { workspace.batchCarouselOptions.fillColor },
+            set: { workspace.batchCarouselOptions.fillColor = $0 },
+            fallback: 0x000000
+        )
+    }
+
+    private var matteColorBinding: Binding<Color> {
+        hexBinding(
+            get: { workspace.batchCarouselOptions.matteColor },
+            set: { workspace.batchCarouselOptions.matteColor = $0 },
+            fallback: 0xffffff
+        )
+    }
+
+    private func hexBinding(get: @escaping () -> String, set: @escaping (String) -> Void, fallback: UInt32) -> Binding<Color> {
+        Binding {
+            let rgb = UInt32(get(), radix: 16) ?? fallback
+            return Color(
+                red: Double((rgb >> 16) & 255) / 255,
+                green: Double((rgb >> 8) & 255) / 255,
+                blue: Double(rgb & 255) / 255
+            )
+        } set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            let channels = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map {
+                Int((min(1, max(0, $0)) * 255).rounded())
+            }
+            let hex = String(format: "%02x%02x%02x", channels[0], channels[1], channels[2])
+            if hex != get() { set(hex) }
+        }
+    }
+}
+
+/// Grouped queue row for multi-slide Carousel and Split Panorama export jobs inside `export.queue`.
+struct CarouselQueueGroupRow: View {
+    @ObservedObject var workspace: Workspace
+    let groupID: UUID
+    let title: String
+    let directory: URL?
+    let jobs: [AppExportJob]
+
+    var body: some View {
+        let totalSlides = jobs.reduce(0) { $0 + max(1, $1.carouselSplitOutputs.count) }
+        let completedSlides = jobs.reduce(0) { total, job in
+            total + (job.status == .done ? max(1, job.carouselSplitOutputs.count) : 0)
+        }
+        let active = jobs.contains { [.waiting, .rendering].contains($0.status) }
+        let failedOrCancelled = jobs.contains { [.failed, .cancelled].contains($0.status) && $0.grade != nil }
+        let allDone = !jobs.isEmpty && jobs.allSatisfy { $0.status == .done }
+        let allOutputs: [URL] = jobs.flatMap { job in
+            job.carouselSplitOutputs.isEmpty ? [job.destination] : job.carouselSplitOutputs
+        }
+        let shareable = ShareButton.shareableOutputs(finished: allDone, outputs: allOutputs)
+        let totalBytes = jobs.compactMap(\.actualBytes).reduce(Int64(0), +)
+        let warnings = Array(Set(jobs.flatMap(\.warnings))).sorted()
+        let firstError = jobs.compactMap(\.error).first
+
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .lineLimit(1)
+                .font(LuttyTheme.bodyFont.weight(.semibold))
+            Text(summaryText(
+                active: active,
+                allDone: allDone,
+                completedSlides: completedSlides,
+                totalSlides: totalSlides,
+                totalBytes: totalBytes,
+                firstError: firstError
+            ))
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            if active, totalSlides > 1 {
+                ProgressView(value: Double(completedSlides), total: Double(totalSlides))
+            }
+            if allDone {
+                ForEach(warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: 8) {
+                if active {
+                    LuttyIconButton(title: "Cancel All", systemImage: "xmark", showsTitle: true) {
+                        workspace.cancelExportGroup(groupID)
+                    }
+                }
+                if failedOrCancelled {
+                    LuttyIconButton(title: "Retry", systemImage: "arrow.clockwise", showsTitle: true) {
+                        workspace.retryExportGroup(groupID)
+                    }
+                }
+                if let directory {
+                    LuttyIconButton(title: "Reveal Folder in Finder", systemImage: "folder", showsTitle: true) {
+                        workspace.revealExportFolder(directory)
+                    }
+                }
+                if !shareable.isEmpty {
+                    ShareButton(urls: shareable)
+                }
+            }
+        }
+        .help(directory?.path ?? allOutputs.first?.path ?? "")
+    }
+
+    private func summaryText(
+        active: Bool,
+        allDone: Bool,
+        completedSlides: Int,
+        totalSlides: Int,
+        totalBytes: Int64,
+        firstError: String?
+    ) -> String {
+        if allDone {
+            let sizeText = totalBytes > 0 ? " · \(totalBytes.formatted(.byteCount(style: .file)))" : ""
+            return "Done · \(totalSlides) \(totalSlides == 1 ? "slide" : "slides")\(sizeText)"
+        }
+        if active {
+            return "Exporting \(completedSlides) of \(totalSlides) slides…"
+        }
+        if let firstError {
+            return firstError
+        }
+        return "\(completedSlides) of \(totalSlides) slides done"
+    }
+}

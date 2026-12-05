@@ -54,10 +54,17 @@ extension WorkspaceOperation {
         let output = WorkspaceState.path(args[0])
         let frameImage: CIImage
         var padding = false
+        var splitSummary: Any?
         if preset.id == "prototype" {
+            let rawSettings = try exportSettings().mapValues { String(describing: $0) }
+            if command["carousel-slides"] != nil || command["carousel-align"] != nil
+                || rawSettings["carouselSlides"] != nil || rawSettings["carouselAlign"] != nil {
+                throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
+            }
             frameImage = render.graded(frame, with: grade)
         } else {
-            let settings = try exportSettings().mapValues { String(describing: $0) }
+            var settings = try exportSettings().mapValues { String(describing: $0) }
+            try applyCarouselSplitOptions(to: &settings)
             let formats = try ProductionExport.outputExtensions(source: file, preset: preset.id, settings: settings)
             guard let ext = formats.first else { throw CLIError.usage("Choose a preset that supports this media.") }
             let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
@@ -65,6 +72,9 @@ extension WorkspaceOperation {
                                                        preset: preset.id, aspect: aspect, settings: settings)
             // A matte borders the picture even when the aspects match.
             padding = plan.padsPicture
+            if let split = plan.carouselSplit {
+                splitSummary = try json(split)
+            }
             var previewGrade = frame.isGap ? Grade() : grade
             previewGrade.textOverlays = grade.textOverlays
             previewGrade.textTokenContext = grade.textTokenContext
@@ -75,6 +85,7 @@ extension WorkspaceOperation {
         try render.write(frameImage, to: output)
         var result = render.stillResult(frameImage, file: output, time: frame.time)
         result["padding"] = padding
+        if let splitSummary { result["carouselSplit"] = splitSummary }
         return result
     }
 
@@ -202,6 +213,14 @@ extension WorkspaceOperation {
 
     mutating func export() async throws -> (Any, WorkspaceState?) {
         if id == "export queue" { return (try json(state.jobs), nil) }
+        if id == "export batch" {
+            if command["carousel"] != nil {
+                return try await exportCarousel()
+            }
+            if command["carousel-frame"] != nil || command["number-prefix"] != nil {
+                throw CLIError.usage("--carousel-frame and --number-prefix require --carousel.")
+            }
+        }
         let automationRun = id == "automation run"
         let quickExport = id == "export quick"
         let batch = id == "export batch" || automationRun
@@ -215,7 +234,7 @@ extension WorkspaceOperation {
         let location: String
         let settings: [String: Any]
         let chosenDirectory: URL?
-        let stringSettings: [String: String]
+        var stringSettings: [String: String]
         if quickExport {
             guard let savedExport = state.lastExport else {
                 throw CLIError.failed("E_EXPORT", "No previous export is saved in this workspace. Run export run first.")
@@ -247,6 +266,11 @@ extension WorkspaceOperation {
             let directoryArgument = automationRun ? args.dropFirst().first : args.first
             chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
             stringSettings = settings.mapValues { String(describing: $0) }
+            if preset.id == "prototype" && (command["carousel-slides"] != nil || command["carousel-align"] != nil
+                || stringSettings["carouselSlides"] != nil || stringSettings["carouselAlign"] != nil) {
+                throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
+            }
+            try applyCarouselSplitOptions(to: &stringSettings)
         }
         let files = try manifestFiles ??
             state.scope(command["scope"] ?? (batch ? "selection" : "current"))
@@ -383,6 +407,22 @@ extension WorkspaceOperation {
             for: tokenFiles, in: state, fallbackOrder: manifestFiles, readOnly: planning
         )
         for item in preparedItems {
+            let splitCount = requestedCarouselSlides(in: item.settings)
+            if let splitCount, !GradeEngine.isVideo(item.input), let ext = item.formats.first {
+                let stem = item.input.deletingPathExtension().lastPathComponent + "__" + preset.id
+                let outputs = (1...splitCount).map { slideIndex in
+                    names.allocateNumbered(in: item.destination, index: slideIndex, total: splitCount,
+                                           stem: stem, ext: ext)
+                }
+                let outputPaths = outputs.map(\.path)
+                jobs.append(.init(file: item.file, output: outputPaths[0], status: "waiting",
+                                  recipe: ExportRecipe(preset: preset.id, aspect: aspect, location: location,
+                                                       settings: item.settings, decision: item.decision,
+                                                       library: libraryPaths,
+                                                       tokenContext: tokenContexts[item.file]),
+                                  carouselSplitOutputs: outputPaths))
+                continue
+            }
             for ext in item.formats {
                 let stem = item.input.deletingPathExtension().lastPathComponent + "__" + preset.id
                 let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
@@ -393,8 +433,12 @@ extension WorkspaceOperation {
                                                        tokenContext: tokenContexts[item.file])))
             }
         }
+        let allOutputs: [String] = jobs.flatMap { job in
+            job.carouselSplitOutputs ?? [job.output]
+        }
         if planning {
             var details: [[String: Any]] = []
+            var singleCarouselSplit: [String: Any]?
             if preset.id != "prototype" {
                 for job in jobs {
                     do {
@@ -403,12 +447,22 @@ extension WorkspaceOperation {
                         let plan = try await ProductionExport.plan(source: URL(fileURLWithPath: job.file),
                             grade: decision.grade(library: library), destination: URL(fileURLWithPath: job.output),
                             preset: preset.id, aspect: aspect, settings: jobSettings)
-                        details.append(["output": job.output, "plan": try json(plan)])
+                        var entry: [String: Any] = ["output": job.output, "plan": try json(plan)]
+                        if let split = plan.carouselSplit {
+                            let splitOutputs = job.carouselSplitOutputs ?? [job.output]
+                            let splitJSON = try carouselSplitSummary(split, outputs: splitOutputs)
+                            entry["outputs"] = splitOutputs
+                            entry["carouselSplit"] = splitJSON
+                            if jobs.count == 1 { singleCarouselSplit = splitJSON }
+                        }
+                        details.append(entry)
                     } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
                 }
             }
-            var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "aspect": aspect,
-                                         "location": location, "settings": settings, "skipped": skipped, "details": details]
+            var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "outputs": allOutputs,
+                                         "aspect": aspect, "location": location, "settings": settings,
+                                         "skipped": skipped, "details": details]
+            if let singleCarouselSplit { result["carouselSplit"] = singleCarouselSplit }
             if let automation {
                 result["workflow"] = AutomationCommands.describe(automation.workflow)
                 result["workflowSkipped"] = workflowSkipped
@@ -424,10 +478,25 @@ extension WorkspaceOperation {
         if preset.id == "prototype" && (!settings.isEmpty || jobs.contains { $0.recipe?.settings.isEmpty == false }) {
             throw CLIError.pending("export.settings")
         }
-        let folders = Set(jobs.map { URL(fileURLWithPath: $0.output).deletingLastPathComponent() })
+        var singleSplitMetadata: (split: [String: Any], warnings: [String])?
+        if jobs.count == 1, let splitJob = jobs.first, let splitOutputs = splitJob.carouselSplitOutputs,
+           let decision = splitJob.recipe?.decision {
+            let plan = try await ProductionExport.plan(
+                source: URL(fileURLWithPath: splitJob.file),
+                grade: decision.grade(library: library),
+                destination: URL(fileURLWithPath: splitJob.output),
+                preset: preset.id,
+                aspect: aspect,
+                settings: splitJob.recipe?.settings ?? stringSettings
+            )
+            if let split = plan.carouselSplit {
+                singleSplitMetadata = (try carouselSplitSummary(split, outputs: splitOutputs), plan.warnings)
+            }
+        }
+        let folders = Set(allOutputs.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
         for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         state.jobs += jobs
-        if !batch && !quickExport && !jobs.isEmpty {
+        if !batch && !quickExport && !jobs.isEmpty && jobs.allSatisfy({ $0.carouselSplitOutputs == nil }) {
             state.lastExport = QuickExportConfiguration(
                 preset: preset.id,
                 aspect: aspect,
@@ -436,7 +505,11 @@ extension WorkspaceOperation {
                 destination: chosenDirectory
             )
         }
-        var result: [String: Any] = ["jobs": try json(jobs), "failures": 0, "skipped": skipped]
+        var result: [String: Any] = ["jobs": try json(jobs), "outputs": allOutputs, "failures": 0, "skipped": skipped]
+        if let singleSplitMetadata {
+            result["carouselSplit"] = singleSplitMetadata.split
+            result["warnings"] = singleSplitMetadata.warnings
+        }
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)
             result["workflowSkipped"] = workflowSkipped
@@ -447,5 +520,460 @@ extension WorkspaceOperation {
             }
         }
         return (result, state)
+    }
+
+    mutating func exportSplit() async throws -> (Any, WorkspaceState?) {
+        let planning = command["dry-run"] != nil
+        guard !planning || command["enqueue"] == nil else {
+            throw CLIError.usage("Choose either --dry-run or --enqueue.")
+        }
+        let preset = try Preset.named(command["preset"] ?? "instagram-feed")
+        guard ["instagram-feed", "instagram-portrait"].contains(preset.id) else {
+            throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
+        }
+        let location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+        var stringSettings = try exportSettings().mapValues { String(describing: $0) }
+        if let slidesArg = command["slides"] {
+            let slides = try command.integer(slidesArg, in: CarouselSplitPlan.slideRange, label: "slides")
+            stringSettings["carouselSlides"] = String(slides)
+        }
+        if let alignArg = command["align"] {
+            let align = try command.number(alignArg, in: -1...1, label: "align")
+            stringSettings["carouselAlign"] = String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), align)
+        }
+
+        let file = try state.item()
+        let input = URL(fileURLWithPath: file)
+        guard GradeEngine.isStill(input) else {
+            throw CLIError.failed("E_EXPORT", "Carousel split is available for still images only.")
+        }
+        let library = state.styleURLs
+        let decision = state.decision(file)
+        var grade = try decision.grade(library: library)
+        let tokenContexts = await TextCommands.tokenContexts(
+            for: (decision.textOverlays ?? []).contains(where: { TextTokens.containsTokens($0.content) }) ? [file] : [],
+            in: state, fallbackOrder: nil, readOnly: planning
+        )
+        grade.textTokenContext = tokenContexts[file]
+
+        let rawCarouselSlides = stringSettings["carouselSlides"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if command["slides"] == nil && (rawCarouselSlides == nil || rawCarouselSlides!.isEmpty) {
+            let image = try GradeEngine().openStill(input, lensCorrection: grade.geometry.rawLensCorrection)
+            let cropped = grade.cropBounds(in: image.extent).size
+            let slideHeight = preset.id == "instagram-portrait" ? 1440 : 1350
+            let recommended = CarouselSplitPlan.recommendedSlideCount(for: cropped, slideWidth: 1080, slideHeight: slideHeight)
+            stringSettings["carouselSlides"] = String(recommended)
+        } else if let raw = rawCarouselSlides,
+                  !(Int(raw).map { CarouselSplitPlan.slideRange.contains($0) } ?? false) {
+            throw CLIError.usage("carouselSlides must be between \(CarouselSplitPlan.slideRange.lowerBound) and \(CarouselSplitPlan.slideRange.upperBound).")
+        }
+
+        let stem = input.deletingPathExtension().lastPathComponent
+        let defaultDir = input.deletingLastPathComponent()
+            .appending(path: "export", directoryHint: .isDirectory)
+            .appending(path: "\(stem)__carousel", directoryHint: .isDirectory)
+        let directory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) } ?? defaultDir
+
+        let plan = try await ProductionExport.plan(
+            source: input,
+            grade: grade,
+            destination: directory.appending(path: "\(stem).jpg"),
+            preset: preset.id,
+            aspect: "keep",
+            settings: stringSettings
+        )
+        guard let split = plan.carouselSplit else {
+            throw CLIError.failed("E_EXPORT", "Could not resolve carousel split geometry.")
+        }
+
+        var names = ExportNames(jobs: state.jobs)
+        let outputs = (1...split.slideCount).map { index in
+            names.allocateNumbered(in: directory, index: index, total: split.slideCount,
+                                   stem: "\(stem)__\(preset.id)", ext: "jpg")
+        }
+        let outputPaths = outputs.map(\.path)
+        let job = WorkspaceState.Job(
+            file: file,
+            output: outputPaths[0],
+            status: "waiting",
+            recipe: ExportRecipe(
+                preset: preset.id,
+                aspect: "keep",
+                location: location,
+                settings: stringSettings,
+                decision: decision,
+                library: library.map(\.path),
+                tokenContext: tokenContexts[file]
+            ),
+            carouselSplitOutputs: outputPaths
+        )
+        let splitJSON = try carouselSplitSummary(split, outputs: outputPaths)
+        if planning {
+            let result: [String: Any] = [
+                "preset": try json(preset),
+                "directory": directory.path,
+                "outputs": outputPaths,
+                "carouselSplit": splitJSON,
+                "plan": try json(plan),
+                "warnings": plan.warnings,
+                "preflight": try json(plan.preflight),
+                "jobs": try json([job]),
+            ]
+            return (result, nil)
+        }
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        state.jobs.append(job)
+        let result: [String: Any] = [
+            "preset": try json(preset),
+            "directory": directory.path,
+            "outputs": outputPaths,
+            "carouselSplit": splitJSON,
+            "warnings": plan.warnings,
+            "preflight": try json(plan.preflight),
+            "jobs": try json([job]),
+            "failures": 0,
+        ]
+        return (result, state)
+    }
+
+    mutating func exportCarousel() async throws -> (Any, WorkspaceState?) {
+        let planning = command["dry-run"] != nil
+        guard !planning || command["enqueue"] == nil else {
+            throw CLIError.usage("Choose either --dry-run or --enqueue.")
+        }
+        let frameArg = command["frame"] ?? command["carousel-frame"]
+        let presetArg = command["preset"]
+        let frame: CarouselFrame
+        if let frameArg {
+            guard let resolved = CarouselFrame(presetOrFrame: frameArg) else {
+                throw CLIError.usage("Carousel frame must be 4:5, 3:4, or 1:1.")
+            }
+            if let presetArg {
+                let matchesPreset = presetArg == resolved.presetID || CarouselFrame(presetOrFrame: presetArg) == resolved
+                guard matchesPreset else {
+                    throw CLIError.usage("Preset \(presetArg) does not match carousel frame \(resolved.rawValue).")
+                }
+            }
+            frame = resolved
+        } else if let presetArg {
+            guard let resolved = CarouselFrame(presetOrFrame: presetArg) else {
+                throw CLIError.usage("Carousel preset must be instagram-feed, instagram-portrait, or pass --frame 1:1.")
+            }
+            frame = resolved
+        } else {
+            frame = .feed4x5
+        }
+
+        let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+        let location = try command.choice(command["location"] ?? "omit", from: ["include", "omit"], label: "location")
+        let numberPrefix = try command.choice(command["number-prefix"] ?? "on", from: ["on", "off"], label: "number-prefix") == "on"
+        var extraSettings = try exportSettings().mapValues { String(describing: $0) }
+        if extraSettings["carouselSlides"] != nil || extraSettings["carouselAlign"] != nil {
+            throw CLIError.usage("Carousel batch export does not accept carouselSlides or carouselAlign; use export split instead.")
+        }
+
+        let settingsFill = extraSettings.removeValue(forKey: "fill")
+        let settingsMatteWidth = extraSettings.removeValue(forKey: "matteWidth")
+        let settingsMatteColor = extraSettings.removeValue(forKey: "matteColor")
+        let settingsFillColor = extraSettings.removeValue(forKey: "fillColor")
+        let settingsAutoFit = extraSettings.removeValue(forKey: "autoFit8MB")
+
+        let fill: ProductionExport.FillMode
+        if let rawFill = command["fill"] ?? settingsFill {
+            guard let parsed = ProductionExport.FillMode(rawValue: rawFill.lowercased()) else {
+                throw CLIError.usage("fill must be color, blur, or matte.")
+            }
+            fill = parsed
+        } else {
+            fill = .matte
+        }
+        let matteWidth: Double
+        if let rawWidth = command["matte-width"] ?? settingsMatteWidth {
+            matteWidth = try command.number(rawWidth, in: 0...0.2, label: "matte-width")
+        } else {
+            matteWidth = ProductionExport.defaultMatteWidth
+        }
+        let matteColor: String
+        if let rawColor = command["matte-color"] ?? settingsMatteColor {
+            matteColor = try parseHexColor(rawColor, label: "matte-color")
+        } else {
+            matteColor = ProductionExport.defaultMatteColor
+        }
+        let fillColor: String
+        if let rawColor = command["fill-color"] ?? settingsFillColor {
+            fillColor = try parseHexColor(rawColor, label: "fill-color")
+        } else {
+            fillColor = "000000"
+        }
+        let autoFit8MB: Bool
+        if let rawAutoFit = settingsAutoFit {
+            switch rawAutoFit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "on", "true", "1": autoFit8MB = true
+            case "off", "false", "0": autoFit8MB = false
+            default: throw CLIError.usage("autoFit8MB must be on or off.")
+            }
+        } else {
+            autoFit8MB = false
+        }
+        let options = CarouselBatchOptions(
+            frame: frame,
+            aspect: aspect,
+            fill: fill,
+            matteWidth: matteWidth,
+            matteColor: matteColor,
+            fillColor: fillColor,
+            numberPrefix: numberPrefix,
+            autoFit8MB: autoFit8MB,
+            includeLocation: location == "include"
+        )
+
+        let files = try manifestFiles ?? state.scope(command["scope"] ?? "selection")
+        if let manifestFiles {
+            let registered = Set(state.files)
+            let outside = manifestFiles.filter { !registered.contains($0) }
+            if !outside.isEmpty { await CameraTagIngest.prepare(outside, state: state) }
+        }
+
+        let hasRecipe = command["recipe"] != nil || command["recipe-file"] != nil
+        let portable = command["workflow-file"]
+        let saved = command["workflow"]
+        guard [portable != nil, saved != nil, hasRecipe].filter({ $0 }).count <= 1 else {
+            throw CLIError.usage("Choose one recipe or workflow for the carousel.")
+        }
+        if command["library"] != nil, saved == nil {
+            throw CLIError.usage("--library needs --workflow.")
+        }
+        guard command["groups"] == nil || hasRecipe else {
+            throw CLIError.usage("--groups requires a recipe.")
+        }
+        let recipeInput = try BatchInput.jsonOption(command, name: "recipe")
+        let recipe = try recipeInput.map { try EditRecipe($0, groups: command["groups"], state: state) }
+        let library = state.styleURLs
+        let libraryPaths = library.map(\.path)
+        let automation = try (saved ?? portable).map { reference in
+            let workflow = try AutomationCommands.resolve(reference, saved: saved != nil, libraryPath: command["library"])
+            return try AutomationCommands.Replay(
+                workflow: workflow,
+                library: library,
+                referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
+            )
+        }
+
+        let chosenDirectory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+        let fallbackDirectory = files.first.map {
+            URL(fileURLWithPath: $0).deletingLastPathComponent().appending(path: "export-carousel", directoryHint: .isDirectory)
+        } ?? URL(fileURLWithPath: WorkspaceState.path("export-carousel"), isDirectory: true)
+        let directory = chosenDirectory ?? fallbackDirectory
+
+        struct PreparedCarouselSource {
+            let file: String
+            let input: URL
+            var decision: Decision
+        }
+
+        var prepared: [PreparedCarouselSource] = []
+        var skippedEntries: [[String: String]] = []
+        var workflowSkipped: [[String: String]] = []
+        var skippedMoments = 0
+
+        for file in files {
+            let input = URL(fileURLWithPath: file)
+            var info = stat()
+            if !MediaFiles.isMedia(input) || stat(file, &info) != 0 || (info.st_mode & S_IFMT) != S_IFREG
+                || !FileManager.default.isReadableFile(atPath: file) {
+                let reason = "The source is unavailable or its format is unsupported."
+                skippedEntries.append(["file": file, "reason": reason])
+                if automation != nil { workflowSkipped.append(["file": file, "error": reason]) }
+                continue
+            }
+            let original = state.decision(file)
+            let decision: Decision
+            if let automation {
+                do {
+                    let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
+                                                             enhanceDeclined: state.enhanceRecord(for: file).declined)
+                    decision = applied.decision
+                    skippedMoments += applied.skippedMomentOperations
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    skippedEntries.append(["file": file, "reason": error.localizedDescription])
+                    workflowSkipped.append(["file": file, "error": error.localizedDescription])
+                    continue
+                }
+            } else {
+                decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
+            }
+            prepared.append(PreparedCarouselSource(file: file, input: input, decision: decision))
+        }
+
+        var audioMatchSummary: [String: Any]?
+        if let automation, automation.workflow.hasAudioMatchSteps, !prepared.isEmpty || files.isEmpty {
+            let eligibleURLs = prepared.map { $0.input.standardizedFileURL }
+            var audioMap: [URL: AudioEdits] = [:]
+            audioMap.reserveCapacity(prepared.count)
+            for item in prepared {
+                audioMap[item.input.standardizedFileURL] = item.decision.audio ?? AudioEdits()
+            }
+            let outcome: AutomationAudioMatchStep.ReplayOutcome
+            do {
+                outcome = try automation.workflow.applyingAudioMatch(to: audioMap, orderedTargets: eligibleURLs)
+            } catch is CancellationError { throw CancellationError() }
+            catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
+            for index in prepared.indices {
+                let url = prepared[index].input.standardizedFileURL
+                let beforeAudio = prepared[index].decision.audio ?? AudioEdits()
+                if let updatedAudio = outcome.updatedAudioEdits[url], updatedAudio != beforeAudio {
+                    prepared[index].decision.audio = updatedAudio
+                }
+            }
+            audioMatchSummary = [
+                "matchedTargets": outcome.matchedTargets.map(\.path),
+                "changedTargets": outcome.changedTargets.map(\.path),
+                "skippedMissingEntries": outcome.skippedMissingEntries.map(\.target.relativePath),
+                "unmatchedTargets": outcome.unmatchedTargets.map(\.path),
+            ]
+        }
+
+        let activeReserved = state.jobs
+            .filter { ["waiting", "rendering", "cancelling", "publishing"].contains($0.status) }
+            .flatMap { job -> [URL] in
+                if let split = job.carouselSplitOutputs, !split.isEmpty {
+                    return split.map { URL(fileURLWithPath: $0) }
+                }
+                return [URL(fileURLWithPath: job.output)]
+            }
+        let carouselPlan = CarouselBatchPlan.resolve(
+            sources: prepared.map(\.input),
+            directory: directory,
+            options: options,
+            reserving: activeReserved,
+            extraSettings: extraSettings
+        )
+        for item in carouselPlan.skipped {
+            skippedEntries.append(["file": item.source.path, "reason": item.reason])
+            if automation != nil {
+                workflowSkipped.append(["file": item.source.path, "error": item.reason])
+            }
+        }
+
+        let decisionByPath = Dictionary(uniqueKeysWithValues: prepared.map { ($0.input.path, $0.decision) })
+        let tokenFiles = carouselPlan.slides.compactMap { slide -> String? in
+            let overlays = decisionByPath[slide.source.path]?.textOverlays ?? []
+            return overlays.contains(where: { TextTokens.containsTokens($0.content) }) ? slide.source.path : nil
+        }
+        let tokenContexts = await TextCommands.tokenContexts(
+            for: tokenFiles, in: state, fallbackOrder: manifestFiles, readOnly: planning
+        )
+
+        var jobs: [WorkspaceState.Job] = []
+        jobs.reserveCapacity(carouselPlan.slides.count)
+        for slide in carouselPlan.slides {
+            let decision = decisionByPath[slide.source.path] ?? state.decision(slide.source.path)
+            jobs.append(WorkspaceState.Job(
+                file: slide.source.path,
+                output: slide.destination.path,
+                status: "waiting",
+                recipe: ExportRecipe(
+                    preset: slide.preset,
+                    aspect: slide.aspect,
+                    location: location,
+                    settings: slide.settings,
+                    decision: decision,
+                    library: libraryPaths,
+                    tokenContext: tokenContexts[slide.source.path]
+                )
+            ))
+        }
+
+        var result: [String: Any] = [
+            "frame": frame.rawValue,
+            "preset": frame.presetID,
+            "directory": directory.path,
+            "jobs": try json(jobs),
+            "outputs": jobs.map(\.output),
+            "skipped": skippedEntries,
+            "warnings": carouselPlan.warnings,
+            "preflight": try json(carouselPlan.preflight),
+        ]
+        if let automation {
+            result["workflow"] = AutomationCommands.describe(automation.workflow)
+            result["workflowSkipped"] = workflowSkipped
+            if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
+            if automation.workflow.hasMomentSteps {
+                result["unsavedMomentSteps"] = automation.workflow.momentStepCount
+                result["skippedMomentOperations"] = skippedMoments
+            }
+        }
+
+        if planning {
+            var details: [[String: Any]] = []
+            for job in jobs {
+                do {
+                    let decision = job.recipe?.decision ?? state.decision(job.file)
+                    let jobSettings = job.recipe?.settings ?? [:]
+                    let plan = try await ProductionExport.plan(
+                        source: URL(fileURLWithPath: job.file),
+                        grade: decision.grade(library: library),
+                        destination: URL(fileURLWithPath: job.output),
+                        preset: job.recipe?.preset ?? frame.presetID,
+                        aspect: job.recipe?.aspect ?? aspect,
+                        settings: jobSettings
+                    )
+                    details.append(["output": job.output, "plan": try json(plan)])
+                } catch {
+                    details.append(["output": job.output, "error": error.localizedDescription])
+                }
+            }
+            result["details"] = details
+            return (result, nil)
+        }
+
+        if !jobs.isEmpty {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            state.jobs += jobs
+        }
+        result["failures"] = 0
+        return (result, jobs.isEmpty ? nil : state)
+    }
+
+    private func applyCarouselSplitOptions(to settings: inout [String: String]) throws {
+        if let slidesArg = command["carousel-slides"] {
+            let trimmed = slidesArg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "off" || trimmed == "0" {
+                settings.removeValue(forKey: "carouselSlides")
+            } else {
+                let slides = try command.integer(slidesArg, in: CarouselSplitPlan.slideRange, label: "carousel-slides")
+                settings["carouselSlides"] = String(slides)
+            }
+        }
+        if let alignArg = command["carousel-align"] {
+            let align = try command.number(alignArg, in: -1...1, label: "carousel-align")
+            settings["carouselAlign"] = String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), align)
+        }
+    }
+
+    private func requestedCarouselSlides(in settings: [String: String]) -> Int? {
+        guard let raw = settings["carouselSlides"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, raw.lowercased() != "off", raw != "0",
+              let count = Int(raw), CarouselSplitPlan.slideRange.contains(count) else { return nil }
+        return count
+    }
+
+    private func carouselSplitSummary(_ split: CarouselSplitPlan, outputs: [String]) throws -> [String: Any] {
+        var dict = (try json(split) as? [String: Any]) ?? [:]
+        dict["stripWidth"] = split.stripWidth
+        dict["stripHeight"] = split.stripHeight
+        dict["outputs"] = outputs
+        return dict
+    }
+
+    private func parseHexColor(_ value: String, label: String) throws -> String {
+        let hex = value.hasPrefix("#") ? String(value.dropFirst()) : value
+        guard hex.utf8.count == 6,
+              hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
+            throw CLIError.usage("\(label) must be a six-digit RGB hex color.")
+        }
+        return hex.lowercased()
     }
 }

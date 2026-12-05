@@ -4997,6 +4997,36 @@
       "missing": "Import from Apple Photos and Save to Apple Photos.",
       "decision": "exempt",
       "reason": "Proposal: Apple Photos import/save relies on the macOS PhotosPicker and app-bound Photos permission per Plan 95 Exemptions expected."
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "enqueueCarouselSplit",
+      "where": "Sources/LuttyApp/WorkspaceCarousel.swift:112",
+      "cli": [
+        "export split",
+        "export run",
+        "export plan",
+        "export preview"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "enqueueBatchCarousel",
+      "where": "Sources/LuttyApp/WorkspaceCarousel.swift:179",
+      "cli": [
+        "export carousel",
+        "export batch"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     }
   ],
   "commands": [
@@ -5897,6 +5927,16 @@
     },
     {
       "id": "export run",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export split",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export carousel",
       "inCapabilities": true,
       "inCLIdoc": true
     },

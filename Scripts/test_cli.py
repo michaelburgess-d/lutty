@@ -6075,6 +6075,369 @@ def updates_cli(cli, root):
 
     cli.call("updates", "show", "v99.0.0", without_workspace=True, expected=("E_USAGE", 2))
 
+def instagram_carousel(cli, root):
+    import fcntl
+    import hashlib
+    import struct
+    import time
+    import zlib
+
+    def write_png(path, width, height, rgb):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        row = b"\x00" + bytes(rgb) * width
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+    def workspace_digest():
+        return hashlib.sha256(cli.workspace.read_bytes()).hexdigest()
+
+    media_dir = root / "carousel-media"
+    media_dir.mkdir()
+    wide_still = media_dir / "pano.png"
+    write_png(wide_still, 192, 80, (120, 150, 190))
+    land_still = media_dir / "land.png"
+    write_png(land_still, 64, 36, (40, 100, 170))
+    port_clip = media_dir / "port.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0xaa5533:s=36x64:r=30:d=1",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(port_clip)],
+        check=True, capture_output=True,
+    )
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", wide_still, land_still, port_clip)
+    cli.call("media", "select", wide_still)
+
+    # 1. export plan with settings JSON and with --carousel-slides / --carousel-align
+    plan_json = cli.call(
+        "export", "plan", root / "plan-split-json",
+        "--preset", "instagram-feed",
+        "--settings", json.dumps({"carouselSlides": "3", "carouselAlign": "0"}),
+    )
+    assert plan_json["carouselSplit"]["slideCount"] == 3
+    assert plan_json["carouselSplit"]["stripWidth"] == 3240
+    assert plan_json["carouselSplit"]["stripHeight"] == 1350
+    assert len(plan_json["carouselSplit"]["outputs"]) == 3
+    assert Path(plan_json["outputs"][0]).name.startswith("01_")
+    assert Path(plan_json["outputs"][2]).name.startswith("03_")
+
+    plan_flags = cli.call(
+        "export", "plan", root / "plan-split-flags",
+        "--preset", "instagram-feed",
+        "--carousel-slides", "3",
+        "--carousel-align", "-0.5",
+    )
+    assert plan_flags["carouselSplit"]["slideCount"] == 3
+    assert abs(plan_flags["carouselSplit"]["alignment"] - (-0.5)) < 1e-6
+
+    # 2. export split --dry-run (zero workspace mutation)
+    before_split_dry = workspace_digest()
+    split_dry = cli.call(
+        "export", "split", root / "split-dry",
+        "--preset", "instagram-feed",
+        "--slides", "3",
+        "--align", "0",
+        "--dry-run",
+    )
+    assert workspace_digest() == before_split_dry, "export split --dry-run mutated workspace"
+    assert not (root / "split-dry").exists()
+    assert split_dry["carouselSplit"]["slideCount"] == 3
+    assert len(split_dry["outputs"]) == 3
+
+    # 3. export split on wide still (4:5 3 slides + 3:4 2 slides)
+    split_feed = cli.call(
+        "export", "split", root / "split-feed",
+        "--preset", "instagram-feed",
+        "--slides", "3",
+    )
+    assert split_feed["failures"] == 0
+    assert len(split_feed["outputs"]) == 3
+    for out in split_feed["outputs"]:
+        p = Path(out)
+        assert p.is_file(), out
+        info = probe(p)
+        assert info["width"] == 1080 and info["height"] == 1350, info
+
+    split_portrait = cli.call(
+        "export", "split", root / "split-portrait",
+        "--preset", "instagram-portrait",
+        "--slides", "2",
+    )
+    assert split_portrait["failures"] == 0
+    assert len(split_portrait["outputs"]) == 2
+    for out in split_portrait["outputs"]:
+        info = probe(Path(out))
+        assert info["width"] == 1080 and info["height"] == 1440, info
+
+    # 4. export preview with --carousel-slides 3 verifies 3240×1350 unified strip
+    preview_strip = root / "strip-preview.png"
+    prev = cli.call("export", "preview", preview_strip, "--preset", "instagram-feed", "--carousel-slides", "3")
+    assert prev["width"] == 3240 and prev["height"] == 1350, prev
+    assert probe(preview_strip)["width"] == 3240 and probe(preview_strip)["height"] == 1350
+
+    # 5. export carousel --dry-run (zero mutation) & live export carousel on mixed still + clip
+    cli.call("media", "select", land_still, port_clip)
+    before_carousel_dry = workspace_digest()
+    carousel_dry = cli.call(
+        "export", "carousel", root / "carousel-dry",
+        "--scope", "selection",
+        "--frame", "4:5",
+        "--aspect", "keep",
+        "--fill", "matte",
+        "--matte-width", "0.06",
+        "--matte-color", "ffffff",
+        "--dry-run",
+    )
+    assert workspace_digest() == before_carousel_dry, "export carousel --dry-run mutated workspace"
+    assert not (root / "carousel-dry").exists()
+    assert carousel_dry["frame"] == "4:5" and carousel_dry["preset"] == "instagram-feed"
+    assert len(carousel_dry["outputs"]) == 2
+    assert Path(carousel_dry["outputs"][0]).name == "01_land.jpg"
+    assert Path(carousel_dry["outputs"][1]).name == "02_port.mp4"
+
+    carousel_4x5 = cli.call(
+        "export", "carousel", root / "carousel-4x5",
+        "--scope", "selection",
+        "--frame", "4:5",
+        "--aspect", "keep",
+        "--fill", "matte",
+        "--matte-width", "0.06",
+        "--matte-color", "ffffff",
+    )
+    assert carousel_4x5["failures"] == 0 and len(carousel_4x5["outputs"]) == 2
+    for out in carousel_4x5["outputs"]:
+        info = probe(Path(out))
+        assert info["width"] == 1080 and info["height"] == 1350, info
+
+    # 1:1 Square -> 1080×1080
+    carousel_1x1 = cli.call(
+        "export", "carousel", root / "carousel-1x1",
+        "--scope", "selection",
+        "--frame", "1:1",
+    )
+    assert carousel_1x1["failures"] == 0 and len(carousel_1x1["outputs"]) == 2
+    for out in carousel_1x1["outputs"]:
+        info = probe(Path(out))
+        assert info["width"] == 1080 and info["height"] == 1080, info
+
+    # 3:4 skips video and triggers 1-item carousel-too-few warning
+    carousel_3x4 = cli.call(
+        "export", "carousel", root / "carousel-3x4",
+        "--scope", "selection",
+        "--frame", "3:4",
+        "--dry-run",
+    )
+    assert len(carousel_3x4["outputs"]) == 1
+    assert len(carousel_3x4["skipped"]) == 1
+    assert any(n["code"] == "carousel-too-few" for n in carousel_3x4["preflight"])
+
+    # 6. export batch --carousel + Automation workflow replay leaving decisions and history untouched
+    workflow_file = root / "carousel-workflow.json"
+    workflow_file.write_text(json.dumps({
+        "version": 1,
+        "id": "00000000-0000-0000-0000-000000000085",
+        "name": "Carousel Exposure Boost",
+        "steps": [{
+            "id": "00000000-0000-0000-0000-000000000086",
+            "title": "Boost Exposure",
+            "dependencyNames": {},
+            "picture": {"exposure": 0.5},
+        }],
+    }))
+    decisions_before = cli.call("workspace", "status")["decisions"]
+    history_before = cli.call("history", "list")
+
+    batch_carousel = cli.call(
+        "export", "batch", root / "batch-carousel",
+        "--scope", "selection",
+        "--carousel",
+        "--carousel-frame", "4:5",
+        "--workflow-file", workflow_file,
+    )
+    assert batch_carousel["failures"] == 0 and len(batch_carousel["outputs"]) == 2
+    assert batch_carousel["workflow"]["name"] == "Carousel Exposure Boost"
+    assert cli.call("workspace", "status")["decisions"] == decisions_before
+    assert cli.call("history", "list") == history_before
+
+    wf_carousel = cli.call(
+        "export", "carousel", root / "wf-carousel",
+        "--scope", "selection",
+        "--frame", "4:5",
+        "--workflow-file", workflow_file,
+    )
+    assert wf_carousel["failures"] == 0 and len(wf_carousel["outputs"]) == 2
+    assert cli.call("workspace", "status")["decisions"] == decisions_before
+    assert cli.call("history", "list") == history_before
+
+    # Pixel-verify that the workflow exposure boost actually brightened the exported carousel still.
+    def center_luma(path, width, height):
+        raw = decode_rgba_pixels(path, width, height)
+        idx = ((height // 2) * width + (width // 2)) * 4
+        return 0.2126 * raw[idx] + 0.7152 * raw[idx + 1] + 0.0722 * raw[idx + 2]
+
+    base_luma = center_luma(Path(carousel_4x5["outputs"][0]), 1080, 1350)
+    boosted_luma = center_luma(Path(wf_carousel["outputs"][0]), 1080, 1350)
+    assert boosted_luma > base_luma + 15.0, (base_luma, boosted_luma)
+
+    # 7. --recipe / --recipe-file non-mutating replay on export carousel
+    recipe_payload = json.dumps({"picture": {"exposure": 0.6}})
+    recipe_file = root / "carousel-recipe.json"
+    recipe_file.write_text(recipe_payload)
+    recipe_inline = cli.call(
+        "export", "carousel", root / "recipe-inline-carousel",
+        "--scope", "selection",
+        "--frame", "4:5",
+        "--recipe", recipe_payload,
+    )
+    assert recipe_inline["failures"] == 0 and len(recipe_inline["outputs"]) == 2
+    assert cli.call("workspace", "status")["decisions"] == decisions_before
+    assert cli.call("history", "list") == history_before
+    assert center_luma(Path(recipe_inline["outputs"][0]), 1080, 1350) > base_luma + 15.0
+
+    recipe_from_file = cli.call(
+        "export", "carousel", root / "recipe-file-carousel",
+        "--scope", "selection",
+        "--frame", "4:5",
+        "--recipe-file", recipe_file,
+    )
+    assert recipe_from_file["failures"] == 0 and len(recipe_from_file["outputs"]) == 2
+    assert cli.call("workspace", "status")["decisions"] == decisions_before
+    assert cli.call("history", "list") == history_before
+    assert center_luma(Path(recipe_from_file["outputs"][0]), 1080, 1350) > base_luma + 15.0
+
+    # 8. export carousel 1:1 + autoFit8MB and explicit CLI flag precedence over --settings
+    square_autofit = cli.call(
+        "export", "carousel", root / "carousel-1x1-autofit",
+        "--scope", "selection",
+        "--frame", "1:1",
+        "--fill", "matte",
+        "--matte-width", "0.06",
+        "--matte-color", "ffffff",
+        "--settings", json.dumps({"autoFit8MB": "on", "fill": "color"}),
+    )
+    assert square_autofit["failures"] == 0 and len(square_autofit["outputs"]) == 2
+    assert not square_autofit["skipped"], square_autofit["skipped"]
+    for out in square_autofit["outputs"]:
+        info = probe(Path(out))
+        assert info["width"] == 1080 and info["height"] == 1080, info
+    # Verify --fill matte beat --settings '{"fill":"color"}': corner pixel must be white matte.
+    sq_still_rgba = decode_rgba_pixels(Path(square_autofit["outputs"][0]), 1080, 1080)
+    corner = (2 * 1080 + 2) * 4
+    assert sq_still_rgba[corner] > 240 and sq_still_rgba[corner + 1] > 240 and sq_still_rgba[corner + 2] > 240, sq_still_rgba[corner:corner + 4]
+
+    # 9. Lock-free export split --dry-run and export carousel --dry-run while holding exclusive flock on workspace.json.lock
+    cli.call("media", "select", wide_still)
+    lock_path = Path(str(cli.workspace) + ".lock")
+    with lock_path.open("a+b") as lock_handle:
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            locked_split = cli.call(
+                "export", "split", root / "locked-split-dry",
+                "--preset", "instagram-feed", "--slides", "3", "--dry-run",
+            )
+            assert locked_split["carouselSplit"]["slideCount"] == 3
+            locked_carousel = cli.call(
+                "export", "carousel", root / "locked-carousel-dry",
+                "--scope", "all", "--frame", "4:5", "--dry-run",
+            )
+            assert len(locked_carousel["outputs"]) == 3
+        finally:
+            fcntl.flock(lock_handle, fcntl.LOCK_UN)
+
+    # 10. export run --carousel-slides 3
+    run_split = cli.call(
+        "export", "run", root / "run-split",
+        "--preset", "instagram-feed",
+        "--carousel-slides", "3",
+    )
+    assert run_split["failures"] == 0 and len(run_split["outputs"]) == 3
+    for out in run_split["outputs"]:
+        info = probe(Path(out))
+        assert info["width"] == 1080 and info["height"] == 1350, info
+
+    # 11. export split --enqueue + export cancel + export retry + export wait (retry stays inside DIRECTORY)
+    def wait_for_worker_idle(timeout=5.0):
+        wlock = Path(str(cli.workspace) + ".export-worker.lock")
+        if not wlock.exists():
+            return
+        deadline = time.monotonic() + timeout
+        while True:
+            with wlock.open("r+b") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("export worker did not release its lock in time")
+                    time.sleep(0.02)
+                else:
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                    return
+
+    wait_for_worker_idle()
+    retry_dir = root / "split-retry-dir"
+    worker_lock_path = Path(str(cli.workspace) + ".export-worker.lock")
+    with worker_lock_path.open("a+b") as worker_handle:
+        fcntl.flock(worker_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            enqueued = cli.call(
+                "export", "split", retry_dir,
+                "--preset", "instagram-feed", "--slides", "3", "--enqueue",
+            )
+            job_id = enqueued["jobs"][0]["id"]
+            cancelled = cli.call("export", "cancel", job_id)
+            assert cancelled["status"] == "cancelled", cancelled
+            assert not list(retry_dir.glob("*.jpg"))
+        finally:
+            fcntl.flock(worker_handle, fcntl.LOCK_UN)
+
+    retried = cli.call("export", "retry", job_id)
+    assert retried["id"] != job_id
+    retried_outputs = retried["carouselSplitOutputs"]
+    assert len(retried_outputs) == 3
+    for out in retried_outputs:
+        assert Path(out).resolve().parent == retry_dir.resolve(), out
+    assert not (root / "split-retry-dir-1").exists()
+    waited = cli.call("export", "wait", retried["id"])
+    assert waited["status"] == "done", waited
+    for out in retried_outputs:
+        info = probe(Path(out))
+        assert info["width"] == 1080 and info["height"] == 1350, info
+    assert not (root / "split-retry-dir-1").exists()
+
+    # 12. Validation rejections: invalid carouselSlides in export split, carouselSlides in export carousel,
+    # and prototype + --carousel-slides in export plan / run / preview.
+    cli.call(
+        "export", "split", root / "bad-split",
+        "--preset", "instagram-feed",
+        "--settings", json.dumps({"carouselSlides": "9"}),
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "carousel", root / "bad-carousel",
+        "--scope", "all",
+        "--settings", json.dumps({"carouselSlides": "3"}),
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "carousel", root / "bad-autofit",
+        "--scope", "all",
+        "--settings", json.dumps({"autoFit8MB": "maybe"}),
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "plan", root / "bad-proto-plan",
+        "--preset", "prototype",
+        "--carousel-slides", "3",
+        expected=("E_USAGE", 2),
+    )
+    cli.call(
+        "export", "preview", root / "bad-proto-preview.png",
+        "--preset", "prototype",
+        "--carousel-slides", "3",
+        expected=("E_USAGE", 2),
+    )
+
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
@@ -6082,7 +6445,7 @@ PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport
              command_palette, manual_moments, automation_moments, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick,
              cull, record_cli, composite_cli, models_store, text_tokens, smart_masks, settings, instagram_workflow,
-             adjustment_brushes, updates_cli]
+             instagram_carousel, adjustment_brushes, updates_cli]
 
 
 def main():
@@ -6117,12 +6480,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "updates_cli"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "updates_cli"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0
