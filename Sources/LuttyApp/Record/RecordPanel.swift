@@ -349,34 +349,72 @@ struct RecordPanel: View {
 
     private var attachments: some View {
         VStack(alignment: .leading, spacing: 10) {
-            fileRow("Background", url: $record.background)
-            fileRow("Content 1", url: $record.content1)
-            fileRow("Content 2", url: $record.content2)
+            fileRow("Background", slot: .background, currentURL: record.background)
+            fileRow("Content 1", slot: .content1, currentURL: record.content1)
+            fileRow("Content 2", slot: .content2, currentURL: record.content2)
+            if let armed = record.armedAttachmentTarget {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LuttyTheme.accent)
+                    Text("Click any thumbnail in Media below to set \(armed.title).")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Cancel") { record.armedAttachmentTarget = nil }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(LuttyButtonStyle())
+                }
+            }
             Toggle("Copy into the session folder", isOn: $record.copyAttachments)
                 .optionTooltip("Copy Into Session", detail: "When the take finishes, copy these files into the "
                                + "session folder, so it works on its own. Otherwise the take refers to them where "
                                + "they are.")
-            note("Existing videos or pictures for the layout’s background and content slots. They are saved with "
-                 + "the take.")
+            note("Existing videos or pictures for the layout’s background and content slots. Pick from the Media "
+                 + "Selector below, drag onto a slot, or choose from Finder.")
         }
         .disabled(record.phase != .idle)
     }
 
-    private func fileRow(_ title: String, url: Binding<URL?>) -> some View {
-        LuttyFormRow(title, field: true) {
+    private func fileRow(_ title: String, slot: RecordAttachmentSlot, currentURL: URL?) -> some View {
+        let isArmed = record.armedAttachmentTarget == slot
+        return LuttyFormRow(title, field: true) {
             HStack(spacing: 4) {
                 Button {
-                    if let chosen = Self.chooseMedia(title: title) { url.wrappedValue = chosen }
+                    if let chosen = Self.chooseMedia(title: title) {
+                        record.setAttachment(chosen, for: slot)
+                    }
                 } label: {
-                    Text(url.wrappedValue?.lastPathComponent ?? "Choose…")
+                    Text(currentURL?.lastPathComponent ?? "Choose…")
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityLabel(title)
-                .accessibilityValue(url.wrappedValue?.lastPathComponent ?? "None")
-                if url.wrappedValue != nil {
+                .accessibilityValue(currentURL?.lastPathComponent ?? "None")
+
+                LuttyIconButton(
+                    title: isArmed ? "Cancel Pick from Media" : "Pick from Media…",
+                    systemImage: "photo.on.rectangle.angled",
+                    detail: isArmed
+                        ? "Stop picking from the Media Selector for \(title)."
+                        : "Pick \(title) by clicking any thumbnail in the Media Selector below.",
+                    prominent: isArmed
+                ) {
+                    if isArmed {
+                        record.armedAttachmentTarget = nil
+                    } else {
+                        record.armedAttachmentTarget = slot
+                        workspace.showLayoutRegion(.selector)
+                    }
+                }
+                .accessibilityIdentifier("lutty.record.attachments.pick.\(slot.rawValue)")
+
+                if currentURL != nil {
                     LuttyIconButton(title: "Remove \(title)", systemImage: "xmark",
-                                    detail: "Leave the \(title.lowercased()) slot empty.") { url.wrappedValue = nil }
+                                    detail: "Leave the \(title.lowercased()) slot empty.") {
+                        record.setAttachment(nil, for: slot)
+                    }
                 }
             }
         }

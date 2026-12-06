@@ -1817,6 +1817,43 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "addSelectionToComposite",
+      "where": "Sources/LuttyCore/Shortcuts.swift:170",
+      "cli": [
+        "composite sources add-selection"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "returnToComposite",
+      "where": "Sources/LuttyCore/Shortcuts.swift:170",
+      "cli": [
+        "view page"
+      ],
+      "status": "partial",
+      "history": "n/a",
+      "missing": "Returns from an editing tab to Record › Composite via the transient round-trip return pill.",
+      "decision": "exempt",
+      "reason": "Transient GUI round-trip breadcrumb pill; CLI navigates directly via view page record --section composite."
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "switchTrayToTakes",
+      "where": "Sources/LuttyCore/Shortcuts.swift:170",
+      "cli": [],
+      "status": "none",
+      "history": "n/a",
+      "missing": "Switches Media Selector scope between Library and Session Takes on Record.",
+      "decision": "exempt",
+      "reason": "GUI-only Media Selector scope toggle between Library and Session Takes; CLI inspects session takes directly via record session show."
+    },
+    {
+      "kind": "shortcutAction",
       "id": "matchToReference",
       "where": "Sources/LuttyCore/Shortcuts.swift:141",
       "cli": [
@@ -5388,7 +5425,8 @@
         "record run",
         "record session show",
         "record session recover",
-        "record screen-preview"
+        "record screen-preview",
+        "record attach"
       ],
       "status": "covered",
       "history": "n/a",
@@ -5404,6 +5442,7 @@
         "composite layouts",
         "composite new",
         "composite source",
+        "composite sources add-selection",
         "composite scene",
         "composite audio",
         "composite output",
@@ -6209,6 +6248,19 @@
       ],
       "status": "covered",
       "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordWorkspace.setAttachment",
+      "where": "Sources/LuttyApp/Record/RecordWorkspace.swift",
+      "cli": [
+        "record attach"
+      ],
+      "status": "covered",
+      "history": "recorded",
       "missing": "",
       "decision": "none",
       "reason": ""
@@ -7401,6 +7453,11 @@
       "inCLIdoc": true
     },
     {
+      "id": "record attach",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "composite layouts",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -7462,6 +7519,11 @@
     },
     {
       "id": "composite source",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "composite sources add-selection",
       "inCapabilities": true,
       "inCLIdoc": true
     },

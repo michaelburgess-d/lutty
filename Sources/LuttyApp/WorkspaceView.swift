@@ -69,6 +69,10 @@ struct WorkspaceView: View {
                 Divider()
                 StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
                            recovery: recovery, exporting: workspace.exporting,
+                           compositeReturnLabel: (workspace.page != .record && workspace.compositeReturn.isActive)
+                               ? (workspace.compositeReturn.returnLabel ?? "Composite") : nil,
+                           onReturnToComposite: workspace.returnToCompositeFromEditor,
+                           onDismissCompositeReturn: workspace.dismissCompositeReturnBanner,
                            toggles: workspace.statusToggles(for: regions),
                            canResetEdits: workspace.selection != nil,
                            resetEdits: workspace.resetCurrentEdits,
@@ -406,12 +410,31 @@ extension Workspace {
     func statusToggles(for regions: LuttyCore.PreviewLayout.Regions) -> [StatusToggle] {
         guard regions.showsRail else { return [] }
         let lanes = regions.preferences.lanes
-        let clip = regions.transport == .clip
+        let supportsLanes = regions.transport.supportsLanes
+        let timelineDetail: String = switch regions.transport {
+        case .clip:
+            lanes ? "Hide the clip's moments, video and audio lanes, so the preview grows."
+                : "Show the clip's moments, video and audio lanes under the transport row."
+        case .composite:
+            lanes ? "Hide the Composite scenes and source tracks timeline."
+                : "Show the Composite scenes and source tracks timeline."
+        case .recordReview:
+            lanes ? "Hide the take's mark and cue strip."
+                : "Show the take's mark and cue strip."
+        case .none:
+            if page == .record {
+                loadedRecord?.section == .stream
+                    ? "Not used while streaming."
+                    : "Not used while setting up Capture."
+            } else {
+                "The moments, video and audio lanes show for a video clip."
+            }
+        case .storyboard:
+            "The moments, video and audio lanes show for a video clip."
+        }
         var toggles = [
-            StatusToggle(id: "timeline", title: "Timeline", shown: lanes, enabled: clip,
-                         detail: clip ? (lanes ? "Hide the clip's moments, video and audio lanes, so the preview grows."
-                                         : "Show the clip's moments, video and audio lanes under the transport row.")
-                             : "The moments, video and audio lanes show for a video clip.",
+            StatusToggle(id: "timeline", title: "Timeline", shown: lanes && supportsLanes, enabled: supportsLanes,
+                         detail: timelineDetail,
                          shortcut: .toggleTimelineLanes) { [weak self] in self?.toggleLayoutRegion(.lanes) },
         ]
         let selectorShown = regions.selector != .hidden
@@ -420,6 +443,12 @@ extension Workspace {
         let mediaNote: String
         if !regions.selectorEligible {
             mediaNote = "Add"
+        } else if regions.selectorCollapsed && regions.selectorRole == .compositeSources {
+            let sourceCount = loadedRecord?.composite.project.sources.count ?? 0
+            mediaNote = "\(sourceCount) in Composite · \(files)"
+        } else if regions.selectorCollapsed && regions.selectorRole == .recordAttachments {
+            let attachedCount = loadedRecord?.attachedURLCount ?? 0
+            mediaNote = attachedCount > 0 ? "\(attachedCount) attached · \(files)" : files
         } else if regions.selectorCollapsed && page == .batch {
             mediaNote = "\(batchSelection.count) selected · \(files)"
         } else if regions.selectorCollapsed && page == .unify {
@@ -454,7 +483,7 @@ extension Workspace {
                     self?.toggleLayoutRegion(.selector)
                 })
         }
-        if !regions.surface.showsStage {
+        if !regions.showsPreviewControls {
             let inspector = regions.preferences.inspector
             toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
                                         detail: inspector ? "Hide this tab's controls, so its content takes the width."
@@ -474,6 +503,9 @@ struct StatusLine: View {
     let status: String
     let recovery: [String]
     let exporting: Bool
+    var compositeReturnLabel: String? = nil
+    var onReturnToComposite: (() -> Void)? = nil
+    var onDismissCompositeReturn: (() -> Void)? = nil
     var toggles: [StatusToggle] = []
     /// Whether Reset Edits can act on a selected media item.
     var canResetEdits = false
@@ -518,8 +550,51 @@ struct StatusLine: View {
             }
             .fixedSize(horizontal: true, vertical: false)
 
-            // Middle: centred export spinner, workspace status and any recovery messages.
-            HStack(alignment: .center, spacing: 6) {
+            // Middle: centred export spinner, workspace status, recovery messages, and optional Back to Composite return pill.
+            HStack(alignment: .center, spacing: 8) {
+                if let returnLabel = compositeReturnLabel, let onReturnToComposite {
+                    HStack(spacing: 4) {
+                        Button {
+                            onReturnToComposite()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.left")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("Back to Composite")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(LuttyTheme.accent)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .optionTooltip(
+                            "Back to Composite",
+                            detail: "Return to Record › Composite with updated edits for \(returnLabel).",
+                            action: .returnToComposite
+                        )
+                        .accessibilityIdentifier("lutty.status.backToComposite")
+
+                        if let onDismissCompositeReturn {
+                            Button {
+                                onDismissCompositeReturn()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .padding(2)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss Back to Composite")
+                            .help("Dismiss Back to Composite banner")
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
+                    .overlay { Capsule().strokeBorder(LuttyTheme.accent.opacity(0.45), lineWidth: 1) }
+                    .fixedSize()
+                }
                 if exporting { ProgressView().controlSize(.small) }
                 if !status.isEmpty || !recovery.isEmpty {
                     VStack(alignment: .center, spacing: 3) {

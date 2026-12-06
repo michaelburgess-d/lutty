@@ -8,12 +8,8 @@ import os
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Record tab's subtabs (plan 82). Capture records; Composite (plan 80) and Stream (plan 83) arrive later.
-enum RecordSection: String, CaseIterable, Identifiable {
-    case capture, composite, stream
-
-    var id: Self { self }
-
+/// UI titles, shortcuts, and descriptions for `LuttyCore.RecordSection` (plan 82).
+extension RecordSection {
     var title: String {
         switch self {
         case .capture: "Capture"
@@ -39,6 +35,23 @@ enum RecordSection: String, CaseIterable, Identifiable {
     }
 }
 
+/// Attachment slot targets for Capture & Stream media assignment (`MediaSelector` `.recordAttachments`).
+enum RecordAttachmentSlot: String, CaseIterable, Equatable, Sendable {
+    case background
+    case content1
+    case content2
+    case overlay
+
+    var title: String {
+        switch self {
+        case .background: "Background"
+        case .content1: "Content 1"
+        case .content2: "Content 2"
+        case .overlay: "Image Overlay"
+        }
+    }
+}
+
 /// Where a recording is. Recording is not an edit, so none of this is undoable.
 enum RecordPhase: Equatable {
     /// Setting up. The camera preview and microphone meter run while the Capture stage is on screen.
@@ -54,6 +67,345 @@ enum RecordPhase: Equatable {
     case finalising
     /// The take's summary and player.
     case review
+
+    /// Pure lifecycle phase kind shared with `PreviewLayout` and `ShortcutContext`.
+    var kind: RecordPhaseKind {
+        switch self {
+        case .idle: .idle
+        case .preparing, .countdown, .starting: .countdown
+        case .recording: .recording
+        case .finalising: .finalising
+        case .review: .review
+        }
+    }
+}
+
+/// Isolated playback controller for `Record › Capture › Review` so 30 Hz playhead updates only
+/// invalidate the Review transport bar and cue strip without re-rendering `RecordWorkspace`.
+@MainActor
+final class RecordReviewPlaybackController: ObservableObject {
+    @Published private(set) var isPlaying = false
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var playbackRate: Double = 1.0
+    @Published private(set) var isLoaded = false
+
+    static let speedSteps: [Double] = [0.5, 1.0, 1.25, 1.5, 2.0]
+
+    private final class TeardownBox: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock()
+        private weak var player: AVPlayer?
+        private var timeObserver: Any?
+        private var endObserver: NSObjectProtocol?
+        private var durationTask: Task<Void, Never>?
+        private var reverseShuttleTask: Task<Void, Never>?
+
+        func store(player: AVPlayer?, timeObserver: Any?, endObserver: NSObjectProtocol?) {
+            lock.lock()
+            self.player = player
+            self.timeObserver = timeObserver
+            self.endObserver = endObserver
+            lock.unlock()
+        }
+
+        func setDurationTask(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = durationTask
+            durationTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+
+        func setReverseShuttleTask(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = reverseShuttleTask
+            reverseShuttleTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+
+        func tearDown() {
+            lock.lock()
+            let existingPlayer = player
+            let existingTimeObserver = timeObserver
+            let existingEndObserver = endObserver
+            let existingTask = durationTask
+            let existingReverseTask = reverseShuttleTask
+            player = nil
+            timeObserver = nil
+            endObserver = nil
+            durationTask = nil
+            reverseShuttleTask = nil
+            lock.unlock()
+
+            existingTask?.cancel()
+            existingReverseTask?.cancel()
+            if let existingEndObserver {
+                NotificationCenter.default.removeObserver(existingEndObserver)
+            }
+            if let existingPlayer, let existingTimeObserver {
+                if Thread.isMainThread {
+                    existingPlayer.removeTimeObserver(existingTimeObserver)
+                } else {
+                    DispatchQueue.main.async {
+                        existingPlayer.removeTimeObserver(existingTimeObserver)
+                    }
+                }
+            }
+        }
+    }
+
+    private weak var player: AVPlayer?
+    private let teardownBox = TeardownBox()
+    private var attachGeneration: UInt64 = 0
+    private var frameDuration: Double = 1.0 / 30.0
+    private var isReverseShuttling = false
+
+    deinit {
+        teardownBox.tearDown()
+    }
+
+    func attach(_ newPlayer: AVPlayer?) {
+        attachGeneration &+= 1
+        let generation = attachGeneration
+        isReverseShuttling = false
+        teardownBox.tearDown()
+        player = newPlayer
+        isPlaying = false
+        currentTime = 0
+        duration = 0
+        playbackRate = 1.0
+        frameDuration = 1.0 / 30.0
+        isLoaded = newPlayer != nil
+
+        guard let newPlayer else { return }
+
+        if let itemDuration = newPlayer.currentItem?.duration,
+           itemDuration.isNumeric, itemDuration.seconds.isFinite, itemDuration.seconds > 0 {
+            duration = itemDuration.seconds
+        }
+
+        let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
+        let timeToken = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self, self.player === newPlayer else { return }
+                let secs = time.seconds
+                if secs.isFinite, secs >= 0 {
+                    self.currentTime = secs
+                }
+                if let itemDur = newPlayer.currentItem?.duration,
+                   itemDur.isNumeric, itemDur.seconds.isFinite, itemDur.seconds > 0,
+                   abs(self.duration - itemDur.seconds) > 0.01 {
+                    self.duration = itemDur.seconds
+                }
+                let playingNow = abs(newPlayer.rate) > 0.001 || self.isReverseShuttling
+                if self.isPlaying != playingNow {
+                    self.isPlaying = playingNow
+                }
+            }
+        }
+
+        let endToken = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: newPlayer.currentItem,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.player === newPlayer else { return }
+                self.stopReverseShuttle()
+                self.isPlaying = false
+                if self.duration > 0 {
+                    self.currentTime = self.duration
+                }
+            }
+        }
+
+        teardownBox.store(player: newPlayer, timeObserver: timeToken, endObserver: endToken)
+
+        if let asset = newPlayer.currentItem?.asset {
+            let task = Task { [weak self] in
+                let loaded = try? await asset.load(.duration)
+                var nominalFPS: Float? = nil
+                if let tracks = try? await asset.loadTracks(withMediaType: .video),
+                   let firstTrack = tracks.first {
+                    nominalFPS = try? await firstTrack.load(.nominalFrameRate)
+                }
+                guard !Task.isCancelled, let self, self.attachGeneration == generation else { return }
+                if let loaded, loaded.isNumeric, loaded.seconds.isFinite, loaded.seconds > 0 {
+                    self.duration = loaded.seconds
+                }
+                if let fps = nominalFPS, fps.isFinite, fps > 0 {
+                    self.frameDuration = 1.0 / Double(fps)
+                }
+            }
+            teardownBox.setDurationTask(task)
+        }
+    }
+
+    func togglePlayback() {
+        if isPlaying { pause() } else { play() }
+    }
+
+    func play() {
+        let targetRate = playbackRate == 0 ? 1.0 : playbackRate
+        applyPlaybackRate(targetRate, startPlayback: true)
+    }
+
+    func pause() {
+        stopReverseShuttle()
+        guard let player else {
+            isPlaying = false
+            return
+        }
+        player.pause()
+        isPlaying = false
+    }
+
+    func stop() {
+        pause()
+        playbackRate = 1.0
+    }
+
+    func seek(to seconds: Double) {
+        guard let player else { return }
+        let upper = duration > 0 ? duration : max(0, seconds)
+        let clamped = seconds.isFinite ? min(max(0, seconds), upper) : 0
+        currentTime = clamped
+        let cmTime = CMTime(seconds: clamped, preferredTimescale: 600)
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func stepFrames(_ delta: Int) {
+        guard let player, delta != 0 else { return }
+        pause()
+        if let item = player.currentItem, (delta > 0 ? item.canStepForward : item.canStepBackward) {
+            item.step(byCount: delta)
+            let secs = player.currentTime().seconds
+            if secs.isFinite, secs >= 0 {
+                currentTime = secs
+            }
+        } else {
+            seek(to: currentTime + Double(delta) * frameDuration)
+        }
+    }
+
+    func setSpeed(_ rate: Double) {
+        guard rate.isFinite, rate != 0 else { return }
+        applyPlaybackRate(rate, startPlayback: isPlaying)
+    }
+
+    func changeSpeed(by steps: Int) {
+        let currentAbs = abs(playbackRate)
+        let closestIndex = Self.speedSteps.enumerated().min {
+            abs($0.element - currentAbs) < abs($1.element - currentAbs)
+        }?.offset ?? 1
+        let nextIndex = min(Self.speedSteps.count - 1, max(0, closestIndex + steps))
+        let sign = playbackRate < 0 ? -1.0 : 1.0
+        setSpeed(sign * Self.speedSteps[nextIndex])
+    }
+
+    func shuttle(direction: Double, fast: Bool) {
+        guard player != nil else { return }
+        let rates = fast ? [4.0, 8.0] : [1.0, 1.5, 2.0, 3.0]
+        let current = isPlaying ? (playbackRate * direction) : 0
+        let nextMagnitude = rates.first { $0 > current + 0.01 } ?? rates[0]
+        let signedRate = direction * nextMagnitude
+        applyPlaybackRate(signedRate, startPlayback: true)
+    }
+
+    private func canPlayNatively(item: AVPlayerItem?, rate: Double) -> Bool {
+        guard let item else { return false }
+        if rate < 0 {
+            if rate < -1.0 { return item.canPlayFastReverse }
+            if rate > -1.0 { return item.canPlaySlowReverse }
+            return item.canPlayReverse
+        } else {
+            if rate > 1.0 { return item.canPlayFastForward }
+            if rate < 1.0 { return item.canPlaySlowForward }
+            return true
+        }
+    }
+
+    private func applyPlaybackRate(_ rate: Double, startPlayback: Bool) {
+        guard let player else {
+            stopReverseShuttle()
+            isPlaying = false
+            return
+        }
+        stopReverseShuttle()
+        if startPlayback {
+            if rate < 0 && currentTime <= 0.02 && duration > 0 {
+                seek(to: duration)
+            } else if rate > 0 && duration > 0 && currentTime >= duration - 0.02 {
+                seek(to: 0)
+            }
+        }
+        if rate < 0 {
+            playbackRate = rate
+            guard startPlayback else { return }
+            if canPlayNatively(item: player.currentItem, rate: rate) {
+                player.rate = Float(rate)
+                let nativeActive = abs(player.rate) > 0.001
+                if nativeActive {
+                    isPlaying = true
+                } else {
+                    startReverseShuttle(rate: rate)
+                }
+            } else {
+                startReverseShuttle(rate: rate)
+            }
+        } else {
+            let effectiveRate = canPlayNatively(item: player.currentItem, rate: rate) ? rate : 1.0
+            playbackRate = effectiveRate
+            guard startPlayback else { return }
+            player.rate = Float(effectiveRate)
+            isPlaying = abs(player.rate) > 0.001
+        }
+    }
+
+    private func stopReverseShuttle() {
+        teardownBox.setReverseShuttleTask(nil)
+        isReverseShuttling = false
+    }
+
+    private func startReverseShuttle(rate: Double) {
+        guard let player else {
+            isPlaying = false
+            return
+        }
+        player.pause()
+        isReverseShuttling = true
+        isPlaying = true
+        let generation = attachGeneration
+        let tolerance = CMTime(seconds: 0.04, preferredTimescale: 600)
+        let task = Task { @MainActor [weak self] in
+            var lastTick = CFAbsoluteTimeGetCurrent()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled,
+                      let self,
+                      self.attachGeneration == generation,
+                      self.isReverseShuttling,
+                      let activePlayer = self.player else {
+                    return
+                }
+                let now = CFAbsoluteTimeGetCurrent()
+                let dt = min(0.1, max(0.0, now - lastTick))
+                lastTick = now
+                let nextTime = self.currentTime + rate * dt
+                if nextTime <= 0 {
+                    self.seek(to: 0)
+                    self.stopReverseShuttle()
+                    self.isPlaying = false
+                    return
+                }
+                self.currentTime = nextTime
+                let cmTime = CMTime(seconds: nextTime, preferredTimescale: 600)
+                activePlayer.seek(to: cmTime, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in }
+            }
+        }
+        teardownBox.setReverseShuttleTask(task)
+    }
 }
 
 /// What the Screen picker chose. Saved as text in `RecordPreferences.screen`.
@@ -308,12 +660,23 @@ final class RecordWorkspace: ObservableObject {
     let composite: CompositeWorkspace
     /// Live Stream virtual display / compositor controller (plan 83).
     let stream: StreamWorkspace
+    /// Isolated playback controller for `Record › Capture › Review` (plan 64).
+    let reviewPlayback = RecordReviewPlaybackController()
+    /// Called whenever Capture transitions into preparing, countdown, starting, or recording so the workspace
+    /// can silence any background library clip playback immediately.
+    var onCaptureStarting: (() -> Void)?
     private var streamCancellables: Set<AnyCancellable> = []
 
     @Published var section = RecordSection.capture {
         didSet {
+            if section != oldValue {
+                armedAttachmentTarget = nil
+            }
             if oldValue == .composite && section != .composite {
                 composite.pause()
+            }
+            if oldValue == .capture && section != .capture {
+                pauseReviewPlayback()
             }
             if !loadingSetup {
                 stream.syncFromRecordState()
@@ -323,11 +686,36 @@ final class RecordWorkspace: ObservableObject {
     }
     @Published private(set) var phase = RecordPhase.idle {
         didSet {
+            if phase != .idle {
+                armedAttachmentTarget = nil
+            }
+            if oldValue == .review && phase != .review {
+                pauseReviewPlayback()
+            }
+            let wasActiveCapture = Self.isCaptureActivePhase(oldValue)
+            let isActiveCapture = Self.isCaptureActivePhase(phase)
+            if isActiveCapture && !wasActiveCapture {
+                composite.pause()
+                pauseReviewPlayback()
+                armedAttachmentTarget = nil
+                onCaptureStarting?()
+            }
             if !loadingSetup {
                 stream.syncFromRecordState()
             }
             refreshMonitors()
         }
+    }
+
+    private static func isCaptureActivePhase(_ phase: RecordPhase) -> Bool {
+        switch phase {
+        case .preparing, .countdown, .starting, .recording: true
+        case .idle, .finalising, .review: false
+        }
+    }
+
+    func pauseReviewPlayback() {
+        reviewPlayback.pause()
     }
 
     // MARK: Setup
@@ -383,6 +771,7 @@ final class RecordWorkspace: ObservableObject {
             if changed, !loadingSetup {
                 recoveryNotice = nil
                 scanUnfinishedTakes()
+                refreshSessionTakes()
             }
         }
     }
@@ -436,6 +825,9 @@ final class RecordWorkspace: ObservableObject {
         let layout: CompositeLayout
         let layoutID: String
         let selectedPartID: String?
+        let background: URL?
+        let content1: URL?
+        let content2: URL?
     }
 
     @Published private(set) var activeLayout: CompositeLayout {
@@ -446,6 +838,9 @@ final class RecordWorkspace: ObservableObject {
         }
     }
     @Published var selectedStudioPartID: String?
+    @Published var armedAttachmentTarget: RecordAttachmentSlot? = nil
+    @Published var highlightedDropSlotRole: CompositeSlotRole? = nil
+    @Published private(set) var sessionTakeMediaURLs: [URL] = []
     @Published var studioSnapEnabled = true
     @Published var studioShowSafeMargins = false
     @Published private(set) var userStyles: [RecordPartStyle] = []
@@ -458,6 +853,11 @@ final class RecordWorkspace: ObservableObject {
     private var layoutUndoStack: [LayoutUndoSnapshot] = []
     private var layoutRedoStack: [LayoutUndoSnapshot] = []
     private var dragBaselineLayout: CompositeLayout?
+    private var overlaySourcePathsByImportedPath: [String: String] = [:]
+    private var slotHighlightGeneration: UInt64 = 0
+    private var sessionTakeDirectoryByFilePath: [String: URL] = [:]
+    private var sessionTakesScanTask: Task<Void, Never>?
+    private var sessionTakesScanGeneration: UInt64 = 0
     private let maxLayoutUndoDepth = 100
 
     // MARK: Recording
@@ -722,10 +1122,144 @@ final class RecordWorkspace: ObservableObject {
 
     func resetAttachments() {
         guard phase == .idle else { return }
+        if background != nil || content1 != nil || content2 != nil {
+            pushLayoutUndoSnapshot(label: "Reset Background and Content", layout: activeLayout)
+        }
         background = nil
         content1 = nil
         content2 = nil
         copyAttachments = false
+        armedAttachmentTarget = nil
+    }
+
+    /// Assigns `url` (or clears when `nil`) to a Capture/Stream attachment slot as one undoable step
+    /// in `HistoryDocument.recordCapture`.
+    func setAttachment(_ url: URL?, for slot: RecordAttachmentSlot, flashSlot: CompositeSlotRole? = nil) {
+        guard phase == .idle else { return }
+        let standardized = url?.standardizedFileURL
+        switch slot {
+        case .background:
+            guard background?.standardizedFileURL != standardized else { return }
+            pushLayoutUndoSnapshot(label: standardized == nil ? "Clear Background" : "Set Background", layout: activeLayout)
+            background = standardized
+            if standardized != nil { flashSlotHighlight(flashSlot ?? .background) }
+        case .content1:
+            guard content1?.standardizedFileURL != standardized else { return }
+            pushLayoutUndoSnapshot(label: standardized == nil ? "Clear Content 1" : "Set Content 1", layout: activeLayout)
+            content1 = standardized
+            if standardized != nil { flashSlotHighlight(flashSlot ?? (hasSelectedScreen ? .secondary : .focus)) }
+        case .content2:
+            guard content2?.standardizedFileURL != standardized else { return }
+            pushLayoutUndoSnapshot(label: standardized == nil ? "Clear Content 2" : "Set Content 2", layout: activeLayout)
+            content2 = standardized
+            if standardized != nil { flashSlotHighlight(flashSlot ?? .secondary) }
+        case .overlay:
+            if let standardized {
+                addImageOverlayAttachment(standardized)
+            }
+        }
+    }
+
+    /// Assigns `url` to Content 1 (or Content 2 if Content 1 is already filled and Content 2 is empty).
+    func setContentAttachment(_ url: URL) {
+        guard phase == .idle else { return }
+        let standardized = url.standardizedFileURL
+        if content1 == nil || content1?.standardizedFileURL == standardized {
+            setAttachment(standardized, for: .content1)
+        } else if content2 == nil {
+            setAttachment(standardized, for: .content2)
+        } else {
+            setAttachment(standardized, for: .content1)
+        }
+    }
+
+    /// Adds `url` as an image overlay custom part on the Capture Layout Studio canvas (undoable).
+    func addImageOverlayAttachment(_ url: URL, at normalizedCenter: CGPoint? = nil) {
+        guard phase == .idle else { return }
+        addImagePart(from: url, at: normalizedCenter)
+    }
+
+    /// Clears any attachment binding (Background, Content 1/2, or matching image overlay) for `url` (undoable).
+    func clearAttachment(for url: URL) {
+        guard phase == .idle else { return }
+        let targetPath = url.standardizedFileURL.path
+        var nextLayout = activeLayout
+        var removedOverlay = false
+        if let parts = nextLayout.customParts {
+            for part in parts {
+                if case let .image(path, _) = part.content,
+                   overlayPathMatches(path, sourcePath: targetPath) {
+                    nextLayout = nextLayout.removingCustomPart(id: part.id)
+                    removedOverlay = true
+                }
+            }
+        }
+        let clearsBG = background?.standardizedFileURL.path == targetPath
+        let clearsC1 = content1?.standardizedFileURL.path == targetPath
+        let clearsC2 = content2?.standardizedFileURL.path == targetPath
+        guard clearsBG || clearsC1 || clearsC2 || removedOverlay else { return }
+
+        pushLayoutUndoSnapshot(label: "Remove Attachment", layout: activeLayout)
+        if clearsBG { background = nil }
+        if clearsC1 { content1 = nil }
+        if clearsC2 { content2 = nil }
+        if removedOverlay {
+            activeLayout = nextLayout
+            composite.syncStudioLayoutFromCapture(nextLayout)
+            persistCaptureActiveLayout()
+        }
+    }
+
+    /// Compact badge for `MediaSelector` tiles when `role == .recordAttachments`.
+    func attachmentBadge(for url: URL) -> String? {
+        let targetPath = url.standardizedFileURL.path
+        if background?.standardizedFileURL.path == targetPath { return "BG" }
+        if content1?.standardizedFileURL.path == targetPath || content2?.standardizedFileURL.path == targetPath {
+            return "Content"
+        }
+        if let parts = activeLayout.customParts {
+            for part in parts {
+                if case let .image(path, _) = part.content,
+                   overlayPathMatches(path, sourcePath: targetPath) {
+                    return "Overlay"
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Count of distinct attached URLs across Background, Content 1/2, and image overlay parts.
+    var attachedURLCount: Int {
+        var paths: Set<String> = []
+        if let bg = background { paths.insert(bg.standardizedFileURL.path) }
+        if let c1 = content1 { paths.insert(c1.standardizedFileURL.path) }
+        if let c2 = content2 { paths.insert(c2.standardizedFileURL.path) }
+        if let parts = activeLayout.customParts {
+            for part in parts {
+                if case let .image(path, _) = part.content {
+                    paths.insert(overlaySourcePathsByImportedPath[path] ?? path)
+                }
+            }
+        }
+        return paths.count
+    }
+
+    private func overlayPathMatches(_ importedPath: String, sourcePath: String) -> Bool {
+        if importedPath == sourcePath { return true }
+        if overlaySourcePathsByImportedPath[importedPath] == sourcePath { return true }
+        let resolved = RecordLayoutAssetStore.resolveAssetURL(importedPath, relativeTo: nil).standardizedFileURL.path
+        return resolved == sourcePath
+    }
+
+    func flashSlotHighlight(_ role: CompositeSlotRole) {
+        slotHighlightGeneration &+= 1
+        let generation = slotHighlightGeneration
+        highlightedDropSlotRole = role
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard let self, self.slotHighlightGeneration == generation else { return }
+            self.highlightedDropSlotRole = nil
+        }
     }
 
     var areFormatsDefault: Bool {
@@ -1022,7 +1556,10 @@ final class RecordWorkspace: ObservableObject {
             label: label,
             layout: layout,
             layoutID: snapshotLayoutID ?? layoutID,
-            selectedPartID: selectedStudioPartID
+            selectedPartID: selectedStudioPartID,
+            background: background,
+            content1: content1,
+            content2: content2
         ))
         if layoutUndoStack.count > maxLayoutUndoDepth {
             layoutUndoStack.removeFirst(layoutUndoStack.count - maxLayoutUndoDepth)
@@ -1074,18 +1611,25 @@ final class RecordWorkspace: ObservableObject {
             label: snapshot.label,
             layout: activeLayout,
             layoutID: layoutID,
-            selectedPartID: selectedStudioPartID
+            selectedPartID: selectedStudioPartID,
+            background: background,
+            content1: content1,
+            content2: content2
         ))
         dragBaselineLayout = nil
         let previousLoading = loadingSetup
         loadingSetup = true
         layoutID = snapshot.layoutID
+        background = snapshot.background
+        content1 = snapshot.content1
+        content2 = snapshot.content2
         loadingSetup = previousLoading
         activeLayout = snapshot.layout
         selectedStudioPartID = snapshot.selectedPartID
         syncLayoutHistoryFlags()
         composite.syncStudioLayoutFromCapture(activeLayout)
         persistCaptureActiveLayout()
+        setupChanged(true)
     }
 
     func redoLayout() {
@@ -1094,18 +1638,25 @@ final class RecordWorkspace: ObservableObject {
             label: snapshot.label,
             layout: activeLayout,
             layoutID: layoutID,
-            selectedPartID: selectedStudioPartID
+            selectedPartID: selectedStudioPartID,
+            background: background,
+            content1: content1,
+            content2: content2
         ))
         dragBaselineLayout = nil
         let previousLoading = loadingSetup
         loadingSetup = true
         layoutID = snapshot.layoutID
+        background = snapshot.background
+        content1 = snapshot.content1
+        content2 = snapshot.content2
         loadingSetup = previousLoading
         activeLayout = snapshot.layout
         selectedStudioPartID = snapshot.selectedPartID
         syncLayoutHistoryFlags()
         composite.syncStudioLayoutFromCapture(activeLayout)
         persistCaptureActiveLayout()
+        setupChanged(true)
     }
 
     func bringToFront(partID: String? = nil) {
@@ -1303,7 +1854,9 @@ final class RecordWorkspace: ObservableObject {
     }
 
     func addImagePart(from url: URL, at normalizedCenter: CGPoint? = nil) {
-        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+        let standardized = url.standardizedFileURL
+        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: standardized) else { return }
+        overlaySourcePathsByImportedPath[importedPath] = standardized.path
         let existingIDs = Set(activeLayout.slots.map(\.id) + (activeLayout.customParts ?? []).map(\.id))
         let newID = Self.uniqueOverlayPartID(prefix: "image", existing: existingIDs)
         let maxZ = activeLayout.slots.map(\.zOrder).max() ?? 0
@@ -1432,7 +1985,10 @@ final class RecordWorkspace: ObservableObject {
             onSetShowSafeMargins: { [weak self] shown in self?.studioShowSafeMargins = shown },
             onAssignSource: nil,
             onSetFocusRegion: nil,
-            sourceSizeForPart: { [weak self] id in self?.captureSourceSize(for: id) }
+            sourceSizeForPart: { [weak self] id in self?.captureSourceSize(for: id) },
+            onDropMediaOnSlot: { [weak self] urls, slot, normPoint in
+                self?.dropCaptureMedia(urls, on: slot, at: normPoint)
+            }
         )
     }
 
@@ -1518,8 +2074,167 @@ final class RecordWorkspace: ObservableObject {
                     scene.focusRegion = region
                 }
             },
-            sourceSizeForPart: { [weak comp] id in comp?.sourceSize(for: id) }
+            sourceSizeForPart: { [weak comp] id in comp?.sourceSize(for: id) },
+            onDropMediaOnSlot: { [weak comp] urls, slot, normPoint in
+                guard let comp, !urls.isEmpty else { return }
+                if let slot {
+                    comp.addSourceURLs(urls, assignFirstToSlotRole: slot.role)
+                } else if urls.count == 1, let only = urls.first, MediaFormats.isStill(only) {
+                    comp.addStudioImagePart(from: only, at: normPoint)
+                } else {
+                    comp.addSourceFilesWithSmartRoles(urls, fitStarterLayout: comp.project.sources.isEmpty)
+                }
+            }
         )
+    }
+
+    /// Applies one or more dropped media files onto Capture's Layout Studio canvas as a single undoable commit.
+    private func dropCaptureMedia(_ urls: [URL], on slot: CompositeSlot?, at normPoint: CGPoint) {
+        guard phase == .idle else { return }
+        let validURLs: [URL] = urls.compactMap { raw in
+            let standardized = raw.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard standardized.isFileURL,
+                  FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir),
+                  !isDir.boolValue,
+                  MediaFormats.isStill(standardized) || MediaFormats.isVideo(standardized) else {
+                return nil
+            }
+            return standardized
+        }
+        guard !validURLs.isEmpty else { return }
+
+        if validURLs.count == 1, let only = validURLs.first {
+            if let slot {
+                switch slot.role {
+                case .background:
+                    setAttachment(only, for: .background, flashSlot: .background)
+                case .focus:
+                    setAttachment(only, for: .content1, flashSlot: .focus)
+                case .secondary:
+                    setAttachment(only, for: hasSelectedScreen ? .content1 : .content2, flashSlot: .secondary)
+                case .camera, .card:
+                    if MediaFormats.isStill(only) {
+                        addImageOverlayAttachment(only, at: normPoint)
+                    } else {
+                        setContentAttachment(only)
+                    }
+                }
+            } else if MediaFormats.isStill(only) {
+                addImageOverlayAttachment(only, at: normPoint)
+            } else {
+                setContentAttachment(only)
+            }
+            return
+        }
+
+        // Batch multi-file drop into ONE undoable snapshot.
+        var nextBackground = background
+        var nextContent1 = content1
+        var nextContent2 = content2
+        var nextLayout = activeLayout
+        var addedOverlayID: String?
+        var flashRole: CompositeSlotRole?
+
+        func appendOverlay(_ url: URL, offsetIndex: Int) {
+            guard MediaFormats.isStill(url),
+                  let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+            overlaySourcePathsByImportedPath[importedPath] = url.path
+            let existingIDs = Set(nextLayout.slots.map(\.id) + (nextLayout.customParts ?? []).map(\.id))
+            let newID = Self.uniqueOverlayPartID(prefix: "image", existing: existingIDs)
+            let maxZ = nextLayout.slots.map(\.zOrder).max() ?? 0
+            let maxPartZ = nextLayout.customParts?.map(\.zOrder).max() ?? maxZ
+            let width = 0.24
+            let height = 0.24
+            let shift = Double(offsetIndex) * 0.03
+            let centerX = Double(normPoint.x) + shift
+            let centerY = Double(normPoint.y) + shift
+            let frame = CompositeLayoutGeometry.clamped(CompositeRect(
+                x: centerX - width * 0.5,
+                y: centerY - height * 0.5,
+                width: width,
+                height: height
+            ))
+            let label = url.deletingPathExtension().lastPathComponent
+            let part = CompositeOverlayPart(
+                id: newID,
+                name: label.isEmpty ? "Image Overlay" : label,
+                content: .image(path: importedPath, fit: .fit),
+                frame: frame,
+                shape: .rectangle,
+                zOrder: max(maxZ, maxPartZ) + 1
+            )
+            nextLayout = nextLayout.addingCustomPart(part)
+            addedOverlayID = newID
+        }
+
+        func assignContent(_ url: URL) {
+            if nextContent1 == nil || nextContent1?.standardizedFileURL == url {
+                nextContent1 = url
+                flashRole = flashRole ?? (hasSelectedScreen ? .secondary : .focus)
+            } else if nextContent2 == nil {
+                nextContent2 = url
+                flashRole = flashRole ?? .secondary
+            } else {
+                nextContent1 = url
+                flashRole = flashRole ?? (hasSelectedScreen ? .secondary : .focus)
+            }
+        }
+
+        var overlayOffset = 0
+        for (index, url) in validURLs.enumerated() {
+            if index == 0, let slot {
+                switch slot.role {
+                case .background:
+                    nextBackground = url
+                    flashRole = .background
+                case .focus:
+                    nextContent1 = url
+                    flashRole = .focus
+                case .secondary:
+                    if hasSelectedScreen {
+                        nextContent1 = url
+                    } else {
+                        nextContent2 = url
+                    }
+                    flashRole = .secondary
+                case .camera, .card:
+                    if MediaFormats.isStill(url) {
+                        appendOverlay(url, offsetIndex: overlayOffset)
+                        overlayOffset += 1
+                    } else {
+                        assignContent(url)
+                    }
+                }
+            } else if MediaFormats.isStill(url) {
+                appendOverlay(url, offsetIndex: overlayOffset)
+                overlayOffset += 1
+            } else {
+                assignContent(url)
+            }
+        }
+
+        let changed = nextBackground != background
+            || nextContent1 != content1
+            || nextContent2 != content2
+            || nextLayout != activeLayout
+        guard changed else { return }
+
+        pushLayoutUndoSnapshot(label: "Attach Dropped Media", layout: activeLayout)
+        background = nextBackground
+        content1 = nextContent1
+        content2 = nextContent2
+        if nextLayout != activeLayout {
+            activeLayout = nextLayout
+            composite.syncStudioLayoutFromCapture(nextLayout)
+            persistCaptureActiveLayout()
+        }
+        if let addedOverlayID {
+            selectedStudioPartID = addedOverlayID
+        }
+        if let flashRole {
+            flashSlotHighlight(flashRole)
+        }
     }
 
     private static func uniqueOverlayPartID(prefix: String, existing: Set<String>) -> String {
@@ -2227,6 +2942,7 @@ final class RecordWorkspace: ObservableObject {
             if screenTargets == nil { refreshScreenTargets() }
             if phase == .idle { refreshPlan() }
             scanUnfinishedTakes()
+            refreshSessionTakes()
         }
         refreshMonitors()
     }
@@ -2807,6 +3523,7 @@ final class RecordWorkspace: ObservableObject {
             self.lastFaultInterruption = nil
             self.selectReviewFile(summary.files.first { $0.kind == .camera && $0.hasVideo } ?? summary.files.first(where: \.hasVideo))
             self.phase = .review
+            self.refreshSessionTakes()
         }
         stopTask = task
         cleanupStorage.setTask(task, forKey: "stop")
@@ -2830,6 +3547,7 @@ final class RecordWorkspace: ObservableObject {
             await activeStop.value
         }
         stream.goOffAirSynchronously()
+        reviewPlayback.pause()
         reviewPlayer?.pause()
         composite.pause()
         globalHotKeys.stop()
@@ -3202,9 +3920,228 @@ final class RecordWorkspace: ObservableObject {
     }
 
     func selectReviewFile(_ file: RecordTakeFile?) {
+        reviewPlayback.attach(nil)
         reviewPlayer?.pause()
         reviewFile = file
-        reviewPlayer = file.map { AVPlayer(url: $0.url) }
+        let nextPlayer = file.map { AVPlayer(url: $0.url) }
+        reviewPlayer = nextPlayer
+        if let nextPlayer {
+            reviewPlayback.attach(nextPlayer)
+        }
+    }
+
+    // MARK: Session Takes Discovery (Plan 64)
+
+    /// Scans `sessionsFolder` off `@MainActor` for finished take media files (`camera.mov`, `screen.mov`, `voice.wav`, etc.)
+    /// ordered newest-first so `MediaSelector`'s `Takes` scope can browse, drag, or reopen recorded takes.
+    func refreshSessionTakes() {
+        sessionTakesScanGeneration &+= 1
+        let generation = sessionTakesScanGeneration
+        sessionTakesScanTask?.cancel()
+        let folder = sessionsFolder
+        let activePath = takeDirectory?.standardizedFileURL.path
+        let task = Task { [weak self] in
+            let discovered: (urls: [URL], takeDirs: [String: URL]) = await Task.detached(priority: .utility) {
+                Self.discoverSessionTakeMedia(in: folder, skippingTakePath: activePath)
+            }.value
+            guard !Task.isCancelled, let self, self.sessionTakesScanGeneration == generation else { return }
+            self.sessionTakesScanTask = nil
+            self.cleanupStorage.setTask(nil, forKey: "sessionTakesScan")
+            if self.sessionTakeMediaURLs != discovered.urls {
+                self.sessionTakeMediaURLs = discovered.urls
+            }
+            self.sessionTakeDirectoryByFilePath = discovered.takeDirs
+        }
+        sessionTakesScanTask = task
+        cleanupStorage.setTask(task, forKey: "sessionTakesScan")
+    }
+
+    func isSessionTakeURL(_ url: URL) -> Bool {
+        sessionTakeDirectoryByFilePath[url.standardizedFileURL.path] != nil
+    }
+
+    func takeDirectory(containing url: URL) -> URL? {
+        sessionTakeDirectoryByFilePath[url.standardizedFileURL.path]
+    }
+
+    /// Reopens a recorded take directory in `Record › Capture › Review`, loading its manifest and stream files.
+    func openTakeInReview(takeDirectory directory: URL) {
+        guard phase == .idle || phase == .review else { return }
+        let standardizedDir = directory.standardizedFileURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let loaded: (session: RecordSession?, fallbackFiles: [URL]) = await Task.detached(priority: .userInitiated) {
+                let session = try? RecordSession.load(fromTakeDirectory: standardizedDir)
+                let fm = FileManager.default
+                let items = (try? fm.contentsOfDirectory(
+                    at: standardizedDir,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                let media = items.filter { url in
+                    let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                    guard isFile else { return false }
+                    return MediaFormats.isVideo(url) || Self.isAudioTakeFile(url)
+                }
+                return (session, media)
+            }.value
+
+            guard self.phase == .idle || self.phase == .review else { return }
+            let summary: RecordTakeSummary
+            if let session = loaded.session {
+                let savedDirectory = self.takeDirectory
+                self.takeDirectory = standardizedDir
+                summary = await self.makeSummary(session: session, problem: nil)
+                self.takeDirectory = savedDirectory
+            } else {
+                let files: [RecordTakeFile] = loaded.fallbackFiles.map { url in
+                    let lower = url.lastPathComponent.lowercased()
+                    let kind: RecordStreamKind = lower.contains("screen") ? .screen
+                        : (lower.contains("voice") || Self.isAudioTakeFile(url) ? .microphone : .camera)
+                    let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+                    return RecordTakeFile(
+                        kind: kind,
+                        fileName: url.lastPathComponent,
+                        url: url,
+                        duration: nil,
+                        bytes: bytes,
+                        status: "Saved",
+                        problem: nil,
+                        hasVideo: MediaFormats.isVideo(url)
+                    )
+                }
+                summary = RecordTakeSummary(
+                    name: standardizedDir.deletingLastPathComponent().lastPathComponent,
+                    takeNumber: RecordTakeNaming.takeNumber(from: standardizedDir.lastPathComponent),
+                    takeDirectory: standardizedDir,
+                    sessionFolder: standardizedDir.deletingLastPathComponent(),
+                    files: files,
+                    duration: 0,
+                    marks: [],
+                    totalCueCount: 0,
+                    layoutCueCount: 0,
+                    redoCueCount: 0,
+                    hasPointerLog: FileManager.default.fileExists(atPath: standardizedDir.appendingPathComponent("pointer.ndjson").path),
+                    layoutName: nil,
+                    attachments: [],
+                    faults: [],
+                    status: "Saved",
+                    problem: nil
+                )
+            }
+            self.reviewError = nil
+            self.review = summary
+            self.section = .capture
+            self.selectReviewFile(summary.files.first { $0.kind == .camera && $0.hasVideo } ?? summary.files.first(where: \.hasVideo) ?? summary.files.first)
+            self.phase = .review
+        }
+    }
+
+    private nonisolated static func isAudioTakeFile(_ url: URL) -> Bool {
+        ["wav", "m4a", "aac", "aif", "aiff", "caf", "mp3", "flac"].contains(url.pathExtension.lowercased())
+    }
+
+    private nonisolated static func discoverSessionTakeMedia(
+        in sessionsFolder: URL,
+        skippingTakePath activeTakePath: String?
+    ) -> (urls: [URL], takeDirs: [String: URL]) {
+        guard !RecordDiskSpace.isVolumeMissing(for: sessionsFolder) else { return ([], [:]) }
+        let fm = FileManager.default
+        guard let sessionDirs = try? fm.contentsOfDirectory(
+            at: sessionsFolder,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ([], [:])
+        }
+
+        struct DiscoveredTake {
+            let takeDir: URL
+            let modified: Date
+            let mediaURLs: [URL]
+        }
+
+        var takes: [DiscoveredTake] = []
+        for sessionDir in sessionDirs {
+            guard let sVals = try? sessionDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  sVals.isDirectory == true, sVals.isSymbolicLink != true else { continue }
+            guard let takeDirs = try? fm.contentsOfDirectory(
+                at: sessionDir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            for takeDir in takeDirs {
+                let standardizedTake = takeDir.standardizedFileURL
+                if let activeTakePath, standardizedTake.path == activeTakePath { continue }
+                guard let tVals = try? standardizedTake.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                      tVals.isDirectory == true, tVals.isSymbolicLink != true else { continue }
+
+                let manifestURL = standardizedTake.appendingPathComponent(RecordSession.manifestFileName, isDirectory: false)
+                var candidateURLs: [URL] = []
+                if fm.fileExists(atPath: manifestURL.path),
+                   let session = try? RecordSession.load(fromTakeDirectory: standardizedTake) {
+                    if session.status == .inProgress { continue }
+                    for stream in session.streams.all {
+                        guard let fileName = stream.fileName else { continue }
+                        let fileURL = standardizedTake.appendingPathComponent(fileName, isDirectory: false).standardizedFileURL
+                        if fm.fileExists(atPath: fileURL.path),
+                           (MediaFormats.isVideo(fileURL) || Self.isAudioTakeFile(fileURL)) {
+                            candidateURLs.append(fileURL)
+                        }
+                    }
+                } else if let contents = try? fm.contentsOfDirectory(
+                    at: standardizedTake,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for fileURL in contents {
+                        let std = fileURL.standardizedFileURL
+                        let isRegular = (try? std.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                        if isRegular, (MediaFormats.isVideo(std) || Self.isAudioTakeFile(std)) {
+                            candidateURLs.append(std)
+                        }
+                    }
+                }
+
+                guard !candidateURLs.isEmpty else { continue }
+                // Order camera, then screen, then voice/other inside each take.
+                candidateURLs.sort { lhs, rhs in
+                    func rank(_ u: URL) -> Int {
+                        let n = u.lastPathComponent.lowercased()
+                        if n.contains("camera") { return 0 }
+                        if n.contains("screen") { return 1 }
+                        if n.contains("voice") { return 2 }
+                        return 3
+                    }
+                    let lr = rank(lhs), rr = rank(rhs)
+                    if lr != rr { return lr < rr }
+                    return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+                }
+                takes.append(DiscoveredTake(
+                    takeDir: standardizedTake,
+                    modified: tVals.contentModificationDate ?? .distantPast,
+                    mediaURLs: candidateURLs
+                ))
+            }
+        }
+
+        takes.sort { lhs, rhs in
+            if lhs.modified != rhs.modified { return lhs.modified > rhs.modified }
+            return lhs.takeDir.path.localizedStandardCompare(rhs.takeDir.path) == .orderedDescending
+        }
+
+        var orderedURLs: [URL] = []
+        var dirByPath: [String: URL] = [:]
+        for take in takes {
+            for url in take.mediaURLs {
+                if dirByPath[url.path] == nil {
+                    dirByPath[url.path] = take.takeDir
+                    orderedURLs.append(url)
+                }
+            }
+        }
+        return (orderedURLs, dirByPath)
     }
 
     /// Keeps the setup and returns to it for the next take, whose number goes up.
@@ -3294,6 +4231,7 @@ final class RecordWorkspace: ObservableObject {
         discardingTake = true
         // Let go of the open file before moving its folder.
         let file = reviewFile
+        reviewPlayback.attach(nil)
         reviewPlayer?.pause()
         reviewPlayer = nil
         Task { [weak self] in
@@ -3320,6 +4258,7 @@ final class RecordWorkspace: ObservableObject {
     }
 
     private func closeReview() {
+        reviewPlayback.attach(nil)
         reviewPlayer?.pause()
         reviewPlayer = nil
         reviewFile = nil
@@ -3330,6 +4269,7 @@ final class RecordWorkspace: ObservableObject {
         phase = .idle
         refreshPlan()
         scanUnfinishedTakes()
+        refreshSessionTakes()
     }
 
     // MARK: Text

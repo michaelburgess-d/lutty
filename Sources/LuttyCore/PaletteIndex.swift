@@ -337,6 +337,9 @@ package extension ShortcutAction {
         case .compositeLayout9: ["scene 9", "mixer layout 9", "preset 9"]
         case .compositeNextFocus: ["cycle speaker", "switch active source", "next camera"]
         case .compositeCutScene: ["switch scene", "cut transition", "live cut"]
+        case .addSelectionToComposite: ["compose selected", "send to composite", "import to composite"]
+        case .returnToComposite: ["return to composite", "composite stage", "back to studio"]
+        case .switchTrayToTakes: ["session takes", "recorded takes", "takes filter"]
         }
         return aliases + [rawValue, group.rawValue]
     }

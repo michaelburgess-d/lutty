@@ -35,19 +35,31 @@ struct WorkspaceStageTests {
         #expect(!WorkspaceSurface.storyboard.keepsPlayback)
     }
 
-    /// Every tab routes the tray: the clip everywhere but Unify, whose transport drives the storyboard, and one
-    /// selector action per tab.
+    /// Every tab routes the tray: the clip on editing/utility tabs, Record-aware transport on Record, the storyboard on
+    /// Unify, and one selector action per tab.
     @Test func everyPageRoutesTheSharedTray() throws {
         for page in WorkspaceSurface.allPages {
             let surface = try #require(WorkspaceSurface(page: page))
             let unify = page == "unify"
             #expect(surface.transport(video: true) == (unify ? .storyboard : .clip), "\(page)")
             #expect(surface.transport(video: false) == (unify ? .storyboard : TrayTransport.none), "\(page)")
-            let role = TraySelectorRole(page: page)
-            #expect(role == (unify ? .storyboardMembership : .choose), "\(page)")
+            let expectedPageTransport: TrayTransport = switch page {
+            case "unify": .storyboard
+            case "record": .none
+            default: .clip
+            }
+            #expect(surface.transport(video: true, page: page) == expectedPageTransport, "\(page)")
+            let expectedRole: TraySelectorRole = switch page {
+            case "unify": .storyboardMembership
+            case "record": .recordAttachments
+            default: .choose
+            }
+            #expect(TraySelectorRole(page: page) == expectedRole, "\(page)")
         }
         #expect(TrayTransport.clip.height == PreviewLayout.videoShelfHeight)
         #expect(TrayTransport.storyboard.height == PreviewLayout.transportHeight)
+        #expect(TrayTransport.composite.height == PreviewLayout.transportHeight + PreviewLayout.compositeLanesHeight)
+        #expect(TrayTransport.recordReview.height == PreviewLayout.transportHeight + PreviewLayout.reviewCueStripHeight)
         #expect(TrayTransport.none.height == 0)
     }
 
@@ -188,7 +200,7 @@ struct WorkspaceStageTests {
             ("audio", .stage, .choose, .clip, .none, false, true),
             ("text", .stage, .choose, .clip, .none, false, true),
             ("export", .stage, .choose, .clip, .none, false, true),
-            ("record", .stage, .choose, .clip, .none, false, true),
+            ("record", .stage, .recordAttachments, .none, .none, false, false),
             ("unify", .storyboard, .storyboardMembership, .storyboard, .storyboard, false, false),
             ("batch", .stage, .choose, .clip, .none, false, true),
             ("generation", .stage, .choose, .clip, .none, false, true),
@@ -265,6 +277,34 @@ struct WorkspaceStageTests {
     }
 
     @Test func resolvedLayoutMatchesLegacyInitializerAcrossAllPages() {
+        func expectMeasuredFieldsMatch(_ resolved: PreviewLayout, _ legacy: PreviewLayout, _ label: String) {
+            #expect(resolved.mode == legacy.mode
+                    && resolved.preferences == legacy.preferences
+                    && resolved.transport == legacy.transport
+                    && resolved.controlsPlacement == legacy.controlsPlacement
+                    && resolved.showsRail == legacy.showsRail
+                    && resolved.showsInspector == legacy.showsInspector
+                    && resolved.canvasHeight == legacy.canvasHeight
+                    && resolved.filmstripHeight == legacy.filmstripHeight
+                    && resolved.styleCarouselHeight == legacy.styleCarouselHeight
+                    && resolved.videoControlsHeight == legacy.videoControlsHeight
+                    && resolved.momentsLaneHeight == legacy.momentsLaneHeight
+                    && resolved.showsMomentsLane == legacy.showsMomentsLane
+                    && resolved.lanesHeight == legacy.lanesHeight
+                    && resolved.showsLanes == legacy.showsLanes
+                    && resolved.selectorCollapsed == legacy.selectorCollapsed
+                    && resolved.showsPreviewControls == legacy.showsPreviewControls
+                    && resolved.controlsRowHeight == legacy.controlsRowHeight
+                    && resolved.pictureAnchor == legacy.pictureAnchor
+                    && resolved.trayTop == legacy.trayTop
+                    && resolved.trayHeight == legacy.trayHeight
+                    && resolved.mediaSelectorTop == legacy.mediaSelectorTop
+                    && resolved.previewControlsTop == legacy.previewControlsTop
+                    && resolved.momentsLaneTop == legacy.momentsLaneTop
+                    && resolved.timelineTop == legacy.timelineTop
+                    && resolved.audioLaneTop == legacy.audioLaneTop, "\(label)")
+        }
+
         let size = CGSize(width: 840, height: 700)
         for page in WorkspaceSurface.allPages {
             let surface = WorkspaceSurface.resolved(page: page)
@@ -280,46 +320,29 @@ struct WorkspaceStageTests {
                                 ))
                                 let legacy = PreviewLayout(
                                     in: size, preferences: preferences,
-                                    transport: surface.transport(video: media == .video),
+                                    transport: surface.transport(video: media == .video, page: page),
                                     mode: mode, hasFilmstrip: true,
                                     hasPhotoStyles: page == "media" && media == .still,
                                     hasMoments: media == .video && hasMoments,
-                                    previewControls: surface.showsStage
+                                    previewControls: surface.showsStage && page != "record"
                                 )
                                 let label = "\(page) \(media) \(mode) \(selector) lanes:\(lanes) moments:\(hasMoments)"
-                                // On Unify with video+moments, `resolved.momentsReady` reflects clip readiness
-                                // independent of surface while `legacy` only receives `transport: .storyboard`.
+                                // On Record, `Inputs(page: "record")` resolves `.stage`, `.recordAttachments`, and
+                                // page-independent `momentsReady` while the page-less legacy init reports `.page`,
+                                // `.choose`, and `!momentsReady`. On Unify with video+moments, `resolved.momentsReady`
+                                // reflects clip readiness while `legacy` only receives `transport: .storyboard`.
                                 // Every measured and visible field still matches across all pages.
-                                if !(page == "unify" && media == .video && hasMoments) {
-                                    #expect(resolved == legacy, "\(label)")
-                                } else {
+                                if page == "record" {
+                                    #expect(resolved.surface == .stage && legacy.surface == .page, "\(label)")
+                                    #expect(resolved.selectorRole == .recordAttachments && legacy.selectorRole == .choose, "\(label)")
+                                    #expect(resolved.momentsReady == (media == .video && hasMoments) && !legacy.momentsReady, "\(label)")
+                                    expectMeasuredFieldsMatch(resolved, legacy, label)
+                                } else if page == "unify" && media == .video && hasMoments {
+                                    #expect(resolved.surface == legacy.surface && resolved.selectorRole == legacy.selectorRole, "\(label)")
                                     #expect(resolved.momentsReady && !legacy.momentsReady, "\(label)")
-                                    #expect(resolved.surface == legacy.surface && resolved.mode == legacy.mode
-                                            && resolved.preferences == legacy.preferences
-                                            && resolved.selectorRole == legacy.selectorRole
-                                            && resolved.transport == legacy.transport
-                                            && resolved.controlsPlacement == legacy.controlsPlacement
-                                            && resolved.showsRail == legacy.showsRail
-                                            && resolved.showsInspector == legacy.showsInspector
-                                            && resolved.canvasHeight == legacy.canvasHeight
-                                            && resolved.filmstripHeight == legacy.filmstripHeight
-                                            && resolved.styleCarouselHeight == legacy.styleCarouselHeight
-                                            && resolved.videoControlsHeight == legacy.videoControlsHeight
-                                            && resolved.momentsLaneHeight == legacy.momentsLaneHeight
-                                            && resolved.showsMomentsLane == legacy.showsMomentsLane
-                                            && resolved.lanesHeight == legacy.lanesHeight
-                                            && resolved.showsLanes == legacy.showsLanes
-                                            && resolved.selectorCollapsed == legacy.selectorCollapsed
-                                            && resolved.showsPreviewControls == legacy.showsPreviewControls
-                                            && resolved.controlsRowHeight == legacy.controlsRowHeight
-                                            && resolved.pictureAnchor == legacy.pictureAnchor
-                                            && resolved.trayTop == legacy.trayTop
-                                            && resolved.trayHeight == legacy.trayHeight
-                                            && resolved.mediaSelectorTop == legacy.mediaSelectorTop
-                                            && resolved.previewControlsTop == legacy.previewControlsTop
-                                            && resolved.momentsLaneTop == legacy.momentsLaneTop
-                                            && resolved.timelineTop == legacy.timelineTop
-                                            && resolved.audioLaneTop == legacy.audioLaneTop, "\(label)")
+                                    expectMeasuredFieldsMatch(resolved, legacy, label)
+                                } else {
+                                    #expect(resolved == legacy, "\(label)")
                                 }
                             }
                         }

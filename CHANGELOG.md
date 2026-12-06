@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Record, Composite & Stream Shared Tray & Timeline** — Unified Record Capture, Review, Composite, and Stream with the shared bottom tray, Plan 62 zoomable Composite timeline, Media Selector role badges, `Library | Takes` scope, drag-to-slot assignment, round-trip `Grade / Trim Source…` editing, unified transport shortcuts, and CLI parity (`view layout`, `composite sources add-selection`, `record attach`).
 - **Photo & Video Export Split and Photo Presets** — Split Export and Batch › Export into Photo and Video views with 18 curated Photo presets (Social, Web, 300 DPI auto-oriented Print, Transparent PNG, Archival TIFF, 10-bit HDR HEIF), DPI and EXIF/GPS privacy controls, mixed-batch routing, and reusable saved export presets.
 - **Visual NLE Timeline** — Zoomable multi-lane timeline with async filmstrip thumbnails, magnetic snapping, active-only effect badges with click-to-jump and ⌥-click bypass, and `timeline inspect` CLI output.
 - **Workflow Graphs & Visual Node Editor** — Switch Workflows or Batch › Workflow between List and an interactive Graph node canvas (`WorkflowNodeCanvas`) with If/Else, Switch, Filter, Merge, and per-branch Export routing, a visual 36-predicate condition builder, snap alignment, drop-on-wire insertion, live Preview Flow wire counts, mini-map, starter templates, dedicated graph Undo/Redo, and full CLI parity (v18).

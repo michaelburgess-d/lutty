@@ -159,7 +159,7 @@ struct LuttyCLI {
             return try await UnifyCommands.run(command, workspace: workspace)
         }
         if command.command.id.hasPrefix("record ") {
-            return try await RecordCommands.run(command)
+            return try await RecordCommands.run(command, workspace: workspace)
         }
         if command.command.id.hasPrefix("settings ") {
             return try SettingsCommands.run(command)

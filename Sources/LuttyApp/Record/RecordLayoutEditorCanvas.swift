@@ -179,12 +179,13 @@ struct RecordLayoutEditorCanvas: View {
     var suppressTabKey: Bool = false
 
     @MainActor
-    private final class InteractionState: ObservableObject {
+    final class InteractionState: ObservableObject {
         @Published var draggingPartID: String?
         @Published var dragStartFrame: CompositeRect?
         @Published var resizingHandle: CompositeResizeHandle?
         @Published var activeSnapGuides: [CompositeSnapGuide] = []
         @Published var isDropTargeted = false
+        @Published var hoveredDropSlotID: String?
         @Published var cornerPopoverPartID: String?
     }
 
@@ -225,12 +226,32 @@ struct RecordLayoutEditorCanvas: View {
                 resizeHandlesOverlay(for: selectedLayer, allLayers: layers)
             }
 
-            // Drop target highlight when dragging image files onto the canvas
+            // Drop target highlight: slot-specific ring & badge when hovering a slot, or canvas outline otherwise
             if interaction.isDropTargeted {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(LuttyTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .background(LuttyTheme.accent.opacity(0.08))
+                if let hoveredID = interaction.hoveredDropSlotID,
+                   let hoveredLayer = layers.first(where: { $0.id == hoveredID && !$0.isHidden }) {
+                    ZStack(alignment: .topLeading) {
+                        RecordSlotShape(shape: hoveredLayer.shape)
+                            .fill(LuttyTheme.accent.opacity(0.14))
+                        RecordSlotShape(shape: hoveredLayer.shape)
+                            .strokeBorder(LuttyTheme.accent, lineWidth: 2.5)
+                        Text("Drop into \(hoveredLayer.name)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(LuttyTheme.accent.opacity(0.94), in: Capsule())
+                            .offset(x: 6, y: 6)
+                    }
+                    .frame(width: max(1, hoveredLayer.rect.width), height: max(1, hoveredLayer.rect.height))
+                    .offset(x: hoveredLayer.rect.minX, y: hoveredLayer.rect.minY)
                     .allowsHitTesting(false)
+                } else {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(LuttyTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .background(LuttyTheme.accent.opacity(0.08))
+                        .allowsHitTesting(false)
+                }
             }
 
             // Scoped keyboard monitor (Tab/⇧Tab, Arrow/⇧+Arrow, Delete, ⌘D, ⌘Z/⇧⌘Z)
@@ -246,14 +267,21 @@ struct RecordLayoutEditorCanvas: View {
             }
         }
         .frame(width: max(1, canvasSize.width), height: max(1, canvasSize.height))
-        .onDrop(of: [.fileURL], isTargeted: $interaction.isDropTargeted) { providers, location in
-            handleImageDrop(providers: providers, location: location)
-        }
+        .onDrop(
+            of: [.fileURL],
+            delegate: RecordCanvasSlotDropDelegate(
+                studio: studio,
+                canvasSize: canvasSize,
+                slots: activeSlots,
+                layers: layers,
+                interaction: interaction
+            )
+        )
     }
 
     // MARK: - Layer Model
 
-    private struct CanvasLayer: Identifiable {
+    struct CanvasLayer: Identifiable {
         let id: String
         let name: String
         let frame: CompositeRect
@@ -912,39 +940,109 @@ struct RecordLayoutEditorCanvas: View {
         }
     }
 
-    // MARK: - Drag & Drop Image Files onto Canvas
+    // MARK: - Drag & Drop Media onto Slots & Canvas
 
-    private func handleImageDrop(providers: [NSItemProvider], location: CGPoint) -> Bool {
-        guard studio.isEditable else { return false }
-        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !matching.isEmpty else { return false }
+    @MainActor
+    private struct RecordCanvasSlotDropDelegate: DropDelegate {
+        let studio: RecordLayoutStudioAdapter
+        let canvasSize: CGSize
+        let slots: [CompositeSlot]
+        let layers: [CanvasLayer]
+        let interaction: InteractionState
 
-        let normPoint = CGPoint(
-            x: canvasSize.width > 0 ? min(1, max(0, location.x / canvasSize.width)) : 0.5,
-            y: canvasSize.height > 0 ? min(1, max(0, location.y / canvasSize.height)) : 0.5
-        )
-        let imageExtensions: Set<String> = ["png", "heic", "heif", "webp", "jpg", "jpeg", "tif", "tiff", "svg", "pdf"]
-        let onAdd = studio.onAddImagePart
+        func validateDrop(info: DropInfo) -> Bool {
+            studio.isEditable && info.hasItemsConforming(to: [.fileURL])
+        }
 
-        for provider in matching {
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let direct = item as? URL {
-                    url = direct
-                } else {
-                    url = nil
+        func dropEntered(info: DropInfo) {
+            guard validateDrop(info: info) else { return }
+            interaction.isDropTargeted = true
+            interaction.hoveredDropSlotID = hitSlotLayer(at: info.location)?.id
+        }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            guard validateDrop(info: info) else {
+                interaction.isDropTargeted = false
+                interaction.hoveredDropSlotID = nil
+                return DropProposal(operation: .forbidden)
+            }
+            interaction.isDropTargeted = true
+            let hitID = hitSlotLayer(at: info.location)?.id
+            if interaction.hoveredDropSlotID != hitID {
+                interaction.hoveredDropSlotID = hitID
+            }
+            return DropProposal(operation: .copy)
+        }
+
+        func dropExited(info: DropInfo) {
+            interaction.isDropTargeted = false
+            interaction.hoveredDropSlotID = nil
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            defer {
+                interaction.isDropTargeted = false
+                interaction.hoveredDropSlotID = nil
+            }
+            guard validateDrop(info: info) else { return false }
+            let providers = info.itemProviders(for: [.fileURL])
+            guard !providers.isEmpty else { return false }
+
+            let location = info.location
+            let normPoint = CGPoint(
+                x: canvasSize.width > 0 ? min(1, max(0, location.x / canvasSize.width)) : 0.5,
+                y: canvasSize.height > 0 ? min(1, max(0, location.y / canvasSize.height)) : 0.5
+            )
+            let targetSlotLayer = hitSlotLayer(at: location)
+            let targetSlot = targetSlotLayer.flatMap { layer in slots.first(where: { $0.id == layer.id }) }
+            let onDropSlot = studio.onDropMediaOnSlot
+            let onAddImage = studio.onAddImagePart
+            let imageExtensions: Set<String> = ["png", "heic", "heif", "webp", "jpg", "jpeg", "tif", "tiff", "svg", "pdf"]
+
+            Task { @MainActor in
+                var urls: [URL] = []
+                for provider in providers {
+                    if let url = await Self.loadFileURL(from: provider) {
+                        urls.append(url)
+                    }
                 }
-                guard let url, url.isFileURL else { return }
-                let ext = url.pathExtension.lowercased()
-                guard imageExtensions.contains(ext) else { return }
-                Task { @MainActor in
-                    onAdd(url, normPoint)
+                guard !urls.isEmpty else { return }
+                if let onDropSlot {
+                    onDropSlot(urls, targetSlot, normPoint)
+                } else {
+                    for url in urls where imageExtensions.contains(url.pathExtension.lowercased()) {
+                        onAddImage(url, normPoint)
+                    }
+                }
+            }
+            return true
+        }
+
+        private func hitSlotLayer(at point: CGPoint) -> CanvasLayer? {
+            // Walk back-to-front reversed so the topmost visible slot wins.
+            for layer in layers.reversed() where !layer.isCustomPart && !layer.isHidden {
+                if layer.rect.contains(point) {
+                    return layer
+                }
+            }
+            return nil
+        }
+
+        private static func loadFileURL(from provider: NSItemProvider) async -> URL? {
+            await withCheckedContinuation { continuation in
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL?
+                    if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let direct = item as? URL {
+                        url = direct
+                    } else {
+                        url = nil
+                    }
+                    continuation.resume(returning: (url?.isFileURL == true) ? url : nil)
                 }
             }
         }
-        return true
     }
 }
 

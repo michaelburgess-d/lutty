@@ -54,6 +54,8 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
     public var cullCompareWithBest: Bool
     public var historyTrayOpen: Bool
     public var jobsTrayOpen: Bool
+    public var recordSection: RecordSection?
+    public var recordPhase: RecordPhaseKind?
 
     public init(
         page: String = "media",
@@ -75,7 +77,9 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         cullMode: Bool = false,
         cullCompareWithBest: Bool = false,
         historyTrayOpen: Bool = false,
-        jobsTrayOpen: Bool = false
+        jobsTrayOpen: Bool = false,
+        recordSection: RecordSection? = nil,
+        recordPhase: RecordPhaseKind? = nil
     ) {
         self.page = page
         self.previewMode = previewMode
@@ -97,6 +101,17 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         self.cullCompareWithBest = cullCompareWithBest
         self.historyTrayOpen = historyTrayOpen
         self.jobsTrayOpen = jobsTrayOpen
+        self.recordSection = recordSection
+        self.recordPhase = recordPhase
+    }
+
+    /// Active Undo/Redo history document for the current page, Record subtab, and Capture phase.
+    public var historyDocument: HistoryDocument {
+        WorkspaceSurface.historyDocument(
+            page: page,
+            recordSection: recordSection,
+            recordPhase: recordPhase
+        )
     }
 
     public mutating func navigate(to destination: String) {
@@ -236,6 +251,9 @@ public enum WorkspaceNavigationReducer {
         switch action {
         case .navigate(let page, let clearTransientPreview):
             state.navigate(to: page)
+            if !WorkspaceSurface.keepsPlayback(for: state.page, recordSection: state.recordSection) {
+                state.playing = false
+            }
             if clearTransientPreview {
                 state.compare = nil
                 state.previewLook = nil
@@ -245,6 +263,9 @@ public enum WorkspaceNavigationReducer {
         case .tabShortcut(let shortcut):
             guard let page = ShortcutContext.shortcutPages[shortcut] else { return [] }
             state.navigate(to: page)
+            if !WorkspaceSurface.keepsPlayback(for: state.page, recordSection: state.recordSection) {
+                state.playing = false
+            }
             state.compare = nil
             state.previewLook = nil
             return []
@@ -419,6 +440,9 @@ public enum WorkspaceNavigationReducer {
             }
             if plan.shouldSwitchPage {
                 state.navigate(to: pageName)
+                if !WorkspaceSurface.keepsPlayback(for: state.page, recordSection: state.recordSection) {
+                    state.playing = false
+                }
             }
             if plan.shouldRevealInspector {
                 state.updateLayout { $0.setShown(true, .inspector) }

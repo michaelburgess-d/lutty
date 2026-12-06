@@ -335,14 +335,33 @@ struct CompositePanel: View {
 
     private var sourcesContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 LuttyIconButton(title: "Add Source…", systemImage: "plus", prominent: true, showsTitle: true) {
                     composite.presentAddSourcesPanel()
+                }
+                LuttyIconButton(
+                    title: "One Recording…",
+                    systemImage: "viewfinder.rectangular",
+                    detail: "New from One Recording… (carve Screen & Camera regions from one video).",
+                    showsTitle: true
+                ) {
+                    composite.presentNewFromSingleRecordingPanel()
                 }
                 Spacer(minLength: 0)
                 if composite.isProbingSources {
                     ProgressView().controlSize(.small)
                 }
+            }
+
+            if !composite.project.sources.isEmpty {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(composite.project.sources) { source in
+                            sourceListRow(source)
+                        }
+                    }
+                }
+                .frame(maxHeight: composite.project.sources.count > 4 ? 210 : .infinity)
             }
 
             if let source = composite.selectedSource {
@@ -376,6 +395,19 @@ struct CompositePanel: View {
                     }
                 }
 
+                let sourceURL = composite.resolvedURL(for: source)
+                if source.role.isVisual && (MediaFormats.isVideo(sourceURL) || MediaFormats.isStill(sourceURL)) {
+                    LuttyIconButton(
+                        title: "Grade / Trim Source…",
+                        systemImage: "slider.horizontal.3",
+                        detail: "Open this source in Styles to tweak exposure, color, crop, or trim, with a quick Back to Composite return button.",
+                        showsTitle: true
+                    ) {
+                        workspace.openSourceInEditorFromComposite(sourceURL)
+                    }
+                    .accessibilityIdentifier("lutty.composite.sources.gradeSource")
+                }
+
                 if source.role.isVisual && !source.isStillImage {
                     let profileChoices: [LuttyChoice<String>] = [LuttyChoice("auto", "Auto (Display)")]
                         + InputProfile.videoProfiles.map { LuttyChoice($0.rawValue, $0.title) }
@@ -397,11 +429,127 @@ struct CompositePanel: View {
                         .foregroundStyle(LuttyTheme.accent)
                 }
             } else {
-                Text("Add or drop camera, screen, slides, background, voice, or music files.")
+                Text("Click or drag camera, screen, slides, background, voice, or music files from the Media Selector below.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private func sourceListRow(_ source: CompositeSource) -> some View {
+        let selected = composite.selectedSource?.id == source.id
+        let isMuted = composite.project.audio.sourceMuted[source.id] ?? source.audioMuted
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: CompositeWorkspace.roleSymbol(source.role))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                Text(CompositeWorkspace.displayLabel(for: source))
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if source.hasAudio || source.role.isAudioOnly {
+                    Button {
+                        composite.setSourceAudioEnabled(id: source.id, enabled: isMuted)
+                    } label: {
+                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(isMuted ? Color.orange : LuttyTheme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isMuted ? "Unmute source audio" : "Mute source audio")
+                    .accessibilityLabel(isMuted ? "Unmute \(CompositeWorkspace.displayLabel(for: source))" : "Mute \(CompositeWorkspace.displayLabel(for: source))")
+                }
+                Button {
+                    composite.removeSource(id: source.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Remove source")
+                .accessibilityLabel("Remove \(CompositeWorkspace.displayLabel(for: source))")
+            }
+
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(CompositeSourceRole.allCases, id: \.self) { role in
+                        Button {
+                            composite.setSourceRole(id: source.id, role: role)
+                        } label: {
+                            if source.role == role {
+                                Label(CompositeWorkspace.roleTitle(role), systemImage: "checkmark")
+                            } else {
+                                Text(CompositeWorkspace.roleTitle(role))
+                            }
+                        }
+                    }
+                } label: {
+                    Text(CompositeWorkspace.roleTitle(source.role))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 4))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Spacer(minLength: 0)
+
+                Text(CompositeWorkspace.offsetText(source.offsetSeconds))
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+
+                if source.pointerLogPath != nil {
+                    Image(systemName: "cursorarrow.motionlines")
+                        .font(.system(size: 10))
+                        .foregroundStyle(LuttyTheme.accent)
+                        .help("Pointer log attached")
+                }
+            }
+
+            if source.region != nil {
+                let pxSize = composite.pixelSize(for: source)
+                let warning = composite.resolutionWarning(for: source.id)
+                HStack(spacing: 4) {
+                    if source.region?.isPresenter == true {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.yellow)
+                            .help("Presenter camera region")
+                    }
+                    if let pxSize {
+                        Text("\(pxSize.width)×\(pxSize.height) px")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if let warning {
+                        HStack(spacing: 2) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9))
+                            Text(String(format: "%.1f×", warning.scaleFactor))
+                                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 3))
+                        .help(warning.message)
+                    }
+                }
+            }
+        }
+        .padding(7)
+        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            composite.selectedSourceID = source.id
         }
     }
 

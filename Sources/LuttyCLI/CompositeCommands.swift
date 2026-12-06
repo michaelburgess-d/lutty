@@ -37,6 +37,8 @@ enum CompositeCommands {
             return try await newProject(command)
         case "composite source":
             return try await mutateSource(command)
+        case "composite sources add-selection":
+            return try await sourcesAddSelection(command, workspace: workspace)
         case "composite scene":
             return try mutateScene(command)
         case "composite audio":
@@ -1971,6 +1973,163 @@ enum CompositeCommands {
             "action": action,
             "project": try json(project),
         ]
+    }
+
+    // MARK: - composite sources add-selection
+
+    private static func sourcesAddSelection(_ command: Invocation, workspace: String?) async throws -> [String: Any] {
+        guard let workspace else {
+            throw CLIError.usage("Provide --workspace FILE before composite sources add-selection.")
+        }
+
+        let positionalPath = command.arguments.first.map(WorkspaceState.path)
+        let optionPath = command["project"].map(WorkspaceState.path)
+        if let positionalPath, let optionPath, positionalPath != optionPath {
+            throw CLIError.usage("Conflicting project paths provided via positional argument and --project.")
+        }
+        let projectPath = positionalPath ?? optionPath
+        let projectURL = projectPath.map { URL(fileURLWithPath: $0) }
+
+        let lock = try await WorkspaceLock.acquire(workspace)
+        var state = try lock.load()
+
+        guard !state.selected.isEmpty else {
+            throw CLIError.usage("No files selected in workspace. Select media with 'media select' first.")
+        }
+
+        func makeFreshProject() -> CompositeProject {
+            CompositeProject(
+                name: "Untitled Composite",
+                sources: [],
+                customLayouts: [],
+                scenes: [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
+            )
+        }
+
+        let fileExisted: Bool
+        let historyBefore: CompositeProject?
+        let previousWorkspaceProject = state.compositeProject
+        var workingProject: CompositeProject
+        if let projectURL {
+            if FileManager.default.fileExists(atPath: projectURL.path) {
+                fileExisted = true
+                let loaded = try loadProject(at: projectURL.path).project
+                historyBefore = loaded
+                workingProject = loaded
+            } else {
+                fileExisted = false
+                historyBefore = nil
+                workingProject = makeFreshProject()
+            }
+        } else {
+            fileExisted = false
+            historyBefore = state.compositeProject
+            workingProject = state.compositeProject ?? makeFreshProject()
+        }
+        let beforeProject = workingProject
+
+        let baseDir: URL? = projectURL.map { effectiveBaseDirectory(for: workingProject, projectURL: $0) }
+        var existingPaths = Set(workingProject.sources.map {
+            $0.resolvedURL(relativeTo: baseDir).standardizedFileURL.path
+        })
+        var existingIDs = Set(workingProject.sources.map(\.id))
+        var addedSources: [CompositeSource] = []
+        var skippedDuplicates: [String] = []
+
+        for rawSelected in state.selected {
+            let resolvedPath = WorkspaceState.path(rawSelected)
+            let url = URL(fileURLWithPath: resolvedPath).standardizedFileURL
+            if existingPaths.contains(url.path) {
+                skippedDuplicates.append(url.path)
+                continue
+            }
+            try requireReadableFile(url.path)
+            let role = CompositeProject.inferSourceRole(for: url, existingSources: workingProject.sources)
+            let sourceID = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
+            existingIDs.insert(sourceID)
+            existingPaths.insert(url.path)
+            let isStill = MediaFormats.isStill(url)
+            let hasAudio = !isStill
+            let label = url.deletingPathExtension().lastPathComponent
+            let source = CompositeSource(
+                id: sourceID,
+                path: url.path,
+                role: role,
+                label: label,
+                offsetSeconds: 0,
+                durationSeconds: nil,
+                isStillImage: isStill,
+                hasAudio: hasAudio
+            )
+            workingProject.sources.append(source)
+            addedSources.append(source)
+            if workingProject.audio.primaryVoiceSourceID == nil && role == .voice {
+                workingProject.audio.primaryVoiceSourceID = sourceID
+            }
+        }
+
+        let fitLayout = command["fit-layout"] != nil || beforeProject.sources.isEmpty
+        if fitLayout && !workingProject.sources.isEmpty {
+            let recommended = CompositeProject.recommendedStarterLayoutID(for: workingProject.sources)
+            if workingProject.scenes.isEmpty {
+                workingProject.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: recommended)]
+            } else {
+                workingProject.scenes[0].layoutID = recommended
+                workingProject.scenes[0].customLayout = nil
+                if recommended != "title-card" {
+                    workingProject.scenes[0].titleCard = nil
+                }
+            }
+        }
+
+        let changed = workingProject != beforeProject || (projectURL != nil && !fileExisted)
+        var historyRecorded = false
+        if changed {
+            let beforeState = state
+            state.compositeProject = workingProject
+            let workspaceBeforeOverride: CompositeProject?? = (projectURL != nil && previousWorkspaceProject != historyBefore)
+                ? .some(previousWorkspaceProject)
+                : nil
+            try WorkspaceHistory.recordCompositeProject(
+                command: command.command.id,
+                label: "Add Selected Media to Composite",
+                before: historyBefore,
+                after: workingProject,
+                projectFilePath: projectURL?.path,
+                workspaceBefore: workspaceBeforeOverride,
+                in: &state
+            )
+            try lock.save(state)
+            if let projectURL {
+                do {
+                    try saveProject(workingProject, to: projectURL)
+                } catch {
+                    try? lock.save(beforeState)
+                    throw error
+                }
+            }
+            historyRecorded = true
+        }
+
+        let layoutID = workingProject.scenes.first?.layoutID ?? "presenter"
+        var response: [String: Any] = [
+            "addedSources": addedSources.map { source -> [String: Any] in
+                [
+                    "id": source.id,
+                    "path": source.path,
+                    "role": source.role.rawValue,
+                    "label": source.label ?? URL(fileURLWithPath: source.path).deletingPathExtension().lastPathComponent,
+                ]
+            },
+            "skippedDuplicates": skippedDuplicates,
+            "sources": try json(workingProject.sources),
+            "layoutID": layoutID,
+            "historyRecorded": historyRecorded,
+        ]
+        if let projectURL {
+            response["projectPath"] = projectURL.path
+        }
+        return response
     }
 
     // MARK: - composite scene

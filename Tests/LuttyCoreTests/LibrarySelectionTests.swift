@@ -5,12 +5,16 @@ import Testing
 @Suite(.fastTest, .timeLimit(.minutes(1)))
 struct LibrarySelectionTests {
     @Test func everyTabButUnifyChoosesInTheTray() {
-        #expect(TraySelectorRole.allCases == [.choose, .storyboardMembership])
+        #expect(TraySelectorRole.allCases == [.choose, .storyboardMembership, .compositeSources, .recordAttachments])
         for page in ["media", "looks", "picture", "audio", "text", "export", "batch", "generation", "automation",
                      "workflows", "settings", "help", "updates"] {
             #expect(TraySelectorRole(page: page) == .choose, "\(page)")
         }
         #expect(TraySelectorRole(page: "unify") == .storyboardMembership)
+        #expect(TraySelectorRole(page: "record") == .recordAttachments)
+        #expect(TraySelectorRole(page: "record", recordSection: .capture) == .recordAttachments)
+        #expect(TraySelectorRole(page: "record", recordSection: .stream) == .recordAttachments)
+        #expect(TraySelectorRole(page: "record", recordSection: .composite) == .compositeSources)
     }
 
     @Test func filterMatchesSearchKindAndMark() {

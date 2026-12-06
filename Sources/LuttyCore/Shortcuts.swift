@@ -166,6 +166,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     case setReelCover, toggleProfileGrid, copyCaption, shareLastExport
     /// Depth Effects (plan 11): pick focus point (`F`) and toggle depth overlay (`D`) in Picture.
     case pickFocusPoint, toggleDepthOverlay
+    /// Plan 64: Record, Composite & Stream shared tray & cross-tab round-trip actions.
+    case addSelectionToComposite, returnToComposite, switchTrayToTakes
 
     public var id: Self { self }
 
@@ -224,7 +226,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
              .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
-             .compositeNextFocus, .compositeCutScene:
+             .compositeNextFocus, .compositeCutScene,
+             .addSelectionToComposite, .returnToComposite, .switchTrayToTakes:
             .record
         }
     }
@@ -383,6 +386,9 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .shareLastExport: "Share Last Export"
         case .pickFocusPoint: "Pick Focus Point"
         case .toggleDepthOverlay: "Toggle Depth Overlay"
+        case .addSelectionToComposite: "Add Selected Media to Composite"
+        case .returnToComposite: "Back to Composite"
+        case .switchTrayToTakes: "Show Session Takes in Media Selector"
         }
     }
 
@@ -426,7 +432,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
              .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .toggleSafeZoneGuide,
-             .toggleProfileGrid, .shareLastExport:
+             .toggleProfileGrid, .shareLastExport,
+             .addSelectionToComposite, .returnToComposite, .switchTrayToTakes:
             .global
         }
     }
