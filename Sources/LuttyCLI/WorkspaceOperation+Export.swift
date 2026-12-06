@@ -57,6 +57,9 @@ extension WorkspaceOperation {
         var splitSummary: Any?
         if preset.id == "prototype" {
             let rawSettings = try exportSettings().mapValues { String(describing: $0) }
+            if command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
+                throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
+            }
             if command["carousel-slides"] != nil || command["carousel-align"] != nil
                 || rawSettings["carouselSlides"] != nil || rawSettings["carouselAlign"] != nil {
                 throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
@@ -66,14 +69,23 @@ extension WorkspaceOperation {
             frameImage = render.graded(frame, with: grade)
         } else {
             var settings = try exportSettings().mapValues { String(describing: $0) }
+            var previewLocation = preset.location
+            try applyPhotoExportOptions(
+                to: &settings,
+                location: &previewLocation,
+                explicitLocation: nil,
+                presetIsUserPreset: preset.isUserPreset
+            )
             try applyCarouselSplitOptions(to: &settings)
             let formats = try ProductionExport.outputExtensions(source: file, preset: preset.id, settings: settings)
             guard let ext = formats.first else { throw CLIError.usage("Choose a preset that supports this media.") }
-            let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
+            let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
             let plan = try await ProductionExport.plan(source: file, grade: grade, destination: URL(fileURLWithPath: output).appendingPathExtension(ext),
                                                        preset: preset.id, aspect: aspect, settings: settings)
-            if preset.id == "poster-frame" && GradeEngine.isVideo(file) {
-                let poster = try await ProductionExport.posterVideoFrameWithSourceTime(source: file, grade: grade, settings: settings)
+            if (preset.id == "poster-frame" || preset.basePreset == "poster-frame") && GradeEngine.isVideo(file) {
+                let poster = try await ProductionExport.posterVideoFrameWithSourceTime(
+                    source: file, grade: grade, preset: preset.id, settings: settings
+                )
                 let posterIsHDR = !poster.isGap && ViewerSurface.isHighDynamicRange(
                     sourceIsTaggedHDR: poster.hasHDRTransfer,
                     input: grade.input
@@ -116,10 +128,20 @@ extension WorkspaceOperation {
 
     func exportPreflight() async throws -> [String: Any] {
         let preset = try Preset.named(command["preset"])
-        let aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
-        _ = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+        let aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+        let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
+        var location = explicitLocation ?? preset.location
+        if preset.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
+            throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
+        }
         let settings = try exportSettings()
-        let stringSettings = settings.mapValues { String(describing: $0) }
+        var stringSettings = settings.mapValues { String(describing: $0) }
+        try applyPhotoExportOptions(
+            to: &stringSettings,
+            location: &location,
+            explicitLocation: explicitLocation,
+            presetIsUserPreset: preset.isUserPreset
+        )
         let chosenDirectory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
         let files = try state.scope(command["scope"] ?? "current")
         var names = ExportNames(jobs: state.jobs)
@@ -160,6 +182,10 @@ extension WorkspaceOperation {
                     reason = "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
                 } else if preset.id == "instagram-portrait" && GradeEngine.isVideo(input) {
                     reason = "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
+                } else if preset.video.isEmpty && GradeEngine.isVideo(input) {
+                    reason = "The export preset \(preset.id) exports photos only."
+                } else if preset.still.isEmpty && !GradeEngine.isVideo(input) {
+                    reason = "The export preset \(preset.id) exports videos only."
                 } else {
                     reason = "The export preset \(preset.id) does not support this media type."
                 }
@@ -175,7 +201,7 @@ extension WorkspaceOperation {
             }
             let decision = state.decision(file)
             for ext in formats {
-                let stem = input.deletingPathExtension().lastPathComponent + "__" + preset.id
+                let stem = input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(preset.id)
                 let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
                 if preset.id == "prototype" {
                     items.append([
@@ -230,10 +256,13 @@ extension WorkspaceOperation {
 
     mutating func export() async throws -> (Any, WorkspaceState?) {
         if id == "export queue" { return (try json(state.jobs), nil) }
+        let requestedPhotoPreset = command["photo-preset"]
+        let requestedVideoPreset = command["video-preset"]
+        let hasMixedBatchPresets = requestedPhotoPreset != nil || requestedVideoPreset != nil
         if id == "export batch" {
             if command["carousel"] != nil {
-                guard command["set"] == nil && command.values("preset").count <= 1 else {
-                    throw CLIError.usage("--carousel cannot be combined with --set or multiple --preset options.")
+                guard !hasMixedBatchPresets && command["set"] == nil && command.values("preset").count <= 1 else {
+                    throw CLIError.usage("--carousel cannot be combined with --set, --photo-preset, --video-preset, or multiple --preset options.")
                 }
                 return try await exportCarousel()
             }
@@ -256,6 +285,11 @@ extension WorkspaceOperation {
         }
         let requestedSet = command["set"]
         let requestedPresets = command.values("preset")
+        if hasMixedBatchPresets {
+            guard requestedSet == nil && requestedPresets.isEmpty else {
+                throw CLIError.usage("--photo-preset and --video-preset cannot be combined with --set or --preset.")
+            }
+        }
         guard requestedSet == nil || requestedPresets.isEmpty else {
             throw CLIError.usage("Use either --set or --preset, not both.")
         }
@@ -269,6 +303,8 @@ extension WorkspaceOperation {
         }
         let quickConfiguration: QuickExportConfiguration?
         let resolvedMembers: [ResolvedMember]
+        var mixedPhotoMember: ResolvedMember? = nil
+        var mixedVideoMember: ResolvedMember? = nil
         let isSetExport: Bool
         let groupName: String?
         let preset: Preset
@@ -297,7 +333,7 @@ extension WorkspaceOperation {
                     } catch {
                         throw CLIError.failed("E_EXPORT", "The saved quick export preset \(member.preset) is unavailable.")
                     }
-                    guard ExportSet.validPresetIDs.contains(memberPreset.id) else {
+                    guard ExportSet.isSupportedPresetID(memberPreset.id) else {
                         throw CLIError.failed("E_EXPORT", "The saved quick export preset \(member.preset) is unavailable.")
                     }
                     guard ["keep", "set"].contains(member.aspect) else {
@@ -370,7 +406,11 @@ extension WorkspaceOperation {
             let overrideAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
             let overrideLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
             settings = try exportSettings()
-            stringSettings = settings.mapValues { String(describing: $0) }
+            var overrideSettings = settings.mapValues { String(describing: $0) }
+            var probeLocation = overrideLocation ?? "omit"
+            try applyPhotoExportOptions(to: &overrideSettings, location: &probeLocation, explicitLocation: overrideLocation)
+            let effectiveLocationOverride = command["strip-gps"] != nil ? "omit" : overrideLocation
+            stringSettings = overrideSettings
             let directoryArgument = automationRun ? args.dropFirst().first : args.first
             chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
             var members: [ResolvedMember] = []
@@ -378,7 +418,7 @@ extension WorkspaceOperation {
             for rawMember in exportSet.members {
                 let memberPreset = try Preset.named(rawMember.preset)
                 let memberAspect = overrideAspect ?? rawMember.aspect
-                let memberLocation = overrideLocation
+                let memberLocation = effectiveLocationOverride
                     ?? (rawMember.resolvedLocation(defaultLocation: memberPreset.location == "include") ? "include" : "omit")
                 var updatedMember = rawMember
                 updatedMember.aspect = memberAspect
@@ -391,6 +431,10 @@ extension WorkspaceOperation {
                     if let video = rawMember.videoSettings {
                         updatedMember.videoSettings = video.merging(stringSettings) { _, override in override }
                     }
+                }
+                if command["strip-gps"] == nil, overrideLocation == "include", memberPreset.isUserPreset,
+                   updatedMember.settings["stripGPS"] == nil {
+                    updatedMember.settings["stripGPS"] = "false"
                 }
                 members.append(ResolvedMember(
                     preset: memberPreset,
@@ -409,6 +453,86 @@ extension WorkspaceOperation {
             preset = first.preset
             aspect = first.aspect
             location = first.location
+        } else if hasMixedBatchPresets {
+            quickConfiguration = nil
+            let explicitAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
+            let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
+            settings = try exportSettings()
+            let baseSettings = settings.mapValues { String(describing: $0) }
+            let directoryArgument = automationRun ? args.dropFirst().first : args.first
+            chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
+            if let rawPhoto = requestedPhotoPreset {
+                let resolved = try Preset.named(rawPhoto)
+                guard !resolved.still.isEmpty else {
+                    throw CLIError.usage("Preset '\(resolved.id)' does not support photo exports.")
+                }
+                if resolved.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
+                    throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
+                }
+                let memberAspect = explicitAspect ?? resolved.aspectMode ?? "keep"
+                var memberLocation = explicitLocation ?? resolved.location
+                var memberSettings = baseSettings
+                try applyPhotoExportOptions(
+                    to: &memberSettings,
+                    location: &memberLocation,
+                    explicitLocation: explicitLocation,
+                    presetIsUserPreset: resolved.isUserPreset
+                )
+                let member = ExportSetMember(
+                    preset: resolved.id,
+                    aspect: memberAspect,
+                    location: memberLocation == "include",
+                    settings: memberSettings
+                )
+                mixedPhotoMember = ResolvedMember(
+                    preset: resolved,
+                    aspect: memberAspect,
+                    location: memberLocation,
+                    settings: memberSettings,
+                    member: member
+                )
+            }
+            if let rawVideo = requestedVideoPreset {
+                let resolved = try Preset.named(rawVideo)
+                guard !resolved.video.isEmpty else {
+                    throw CLIError.usage("Preset '\(resolved.id)' does not support video exports.")
+                }
+                if resolved.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
+                    throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
+                }
+                let memberAspect = explicitAspect ?? resolved.aspectMode ?? "keep"
+                var memberLocation = explicitLocation ?? resolved.location
+                var memberSettings = baseSettings
+                let videoOutputsStill = resolved.id == "poster-frame" || resolved.basePreset == "poster-frame"
+                try applyPhotoExportOptions(
+                    to: &memberSettings,
+                    location: &memberLocation,
+                    explicitLocation: explicitLocation,
+                    presetIsUserPreset: resolved.isUserPreset,
+                    applyStillOnlyFlags: videoOutputsStill
+                )
+                let member = ExportSetMember(
+                    preset: resolved.id,
+                    aspect: memberAspect,
+                    location: memberLocation == "include",
+                    settings: memberSettings
+                )
+                mixedVideoMember = ResolvedMember(
+                    preset: resolved,
+                    aspect: memberAspect,
+                    location: memberLocation,
+                    settings: memberSettings,
+                    member: member
+                )
+            }
+            resolvedMembers = [mixedPhotoMember, mixedVideoMember].compactMap { $0 }
+            let primary = resolvedMembers[0]
+            isSetExport = false
+            groupName = nil
+            preset = primary.preset
+            aspect = primary.aspect
+            location = primary.location
+            stringSettings = primary.settings
         } else if requestedPresets.count > 1 {
             guard command["carousel-slides"] == nil && command["carousel-align"] == nil else {
                 throw CLIError.usage("Carousel split is not supported with export sets or multiple presets.")
@@ -417,31 +541,41 @@ extension WorkspaceOperation {
                 throw CLIError.usage("--export-cover is not supported with export sets or multiple presets.")
             }
             quickConfiguration = nil
-            let effectiveAspect = try command.choice(command["aspect"] ?? "set", from: ["keep", "set"], label: "aspect")
+            let explicitAspect = try command["aspect"].map { try command.choice($0, from: ["keep", "set"], label: "aspect") }
             let overrideLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
             settings = try exportSettings()
-            stringSettings = settings.mapValues { String(describing: $0) }
+            var overrideSettings = settings.mapValues { String(describing: $0) }
+            var probeLocation = overrideLocation ?? "omit"
+            try applyPhotoExportOptions(to: &overrideSettings, location: &probeLocation, explicitLocation: overrideLocation)
+            let effectiveLocationOverride = command["strip-gps"] != nil ? "omit" : overrideLocation
+            stringSettings = overrideSettings
             let directoryArgument = automationRun ? args.dropFirst().first : args.first
             chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
             var members: [ResolvedMember] = []
             members.reserveCapacity(requestedPresets.count)
             for presetID in requestedPresets {
                 let memberPreset = try Preset.named(presetID)
-                guard ExportSet.validPresetIDs.contains(memberPreset.id) else {
+                guard ExportSet.isSupportedPresetID(memberPreset.id) else {
                     throw CLIError.usage("Preset '\(memberPreset.id)' is not supported in export sets.")
                 }
-                let memberLocation = overrideLocation ?? memberPreset.location
+                let memberAspect = explicitAspect ?? memberPreset.aspectMode ?? "set"
+                let memberLocation = effectiveLocationOverride ?? memberPreset.location
+                var memberSettings = stringSettings
+                if command["strip-gps"] == nil, overrideLocation == "include", memberPreset.isUserPreset,
+                   memberSettings["stripGPS"] == nil {
+                    memberSettings["stripGPS"] = "false"
+                }
                 let member = ExportSetMember(
                     preset: memberPreset.id,
-                    aspect: effectiveAspect,
+                    aspect: memberAspect,
                     location: memberLocation == "include",
-                    settings: stringSettings
+                    settings: memberSettings
                 )
                 members.append(ResolvedMember(
                     preset: memberPreset,
-                    aspect: effectiveAspect,
+                    aspect: memberAspect,
                     location: memberLocation,
-                    settings: stringSettings,
+                    settings: memberSettings,
                     member: member
                 ))
             }
@@ -449,17 +583,28 @@ extension WorkspaceOperation {
             isSetExport = true
             groupName = requestedPresets.joined(separator: " + ")
             preset = members[0].preset
-            aspect = effectiveAspect
+            aspect = members[0].aspect
             location = members[0].location
         } else {
             quickConfiguration = nil
             preset = try Preset.named(requestedPresets.first ?? (batch ? "custom" : nil))
-            aspect = try command.choice(command["aspect"] ?? "keep", from: ["keep", "set"], label: "aspect")
-            location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+            aspect = try command.choice(command["aspect"] ?? preset.aspectMode ?? "keep", from: ["keep", "set"], label: "aspect")
+            let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
+            var resolvedLocation = explicitLocation ?? preset.location
+            if preset.id == "prototype", command["dpi"] != nil || command["metadata"] != nil || command["strip-gps"] != nil {
+                throw CLIError.usage("--dpi, --metadata, and --strip-gps require a production export preset.")
+            }
             settings = try exportSettings()
             let directoryArgument = automationRun ? args.dropFirst().first : args.first
             chosenDirectory = directoryArgument.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
             stringSettings = settings.mapValues { String(describing: $0) }
+            try applyPhotoExportOptions(
+                to: &stringSettings,
+                location: &resolvedLocation,
+                explicitLocation: explicitLocation,
+                presetIsUserPreset: preset.isUserPreset
+            )
+            location = resolvedLocation
             if preset.id == "prototype" && (command["carousel-slides"] != nil || command["carousel-align"] != nil
                 || stringSettings["carouselSlides"] != nil || stringSettings["carouselAlign"] != nil) {
                 throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
@@ -558,7 +703,17 @@ extension WorkspaceOperation {
             let destination = chosenDirectory ?? input.deletingLastPathComponent()
                 .appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
             var compatibleOutputs: [PreparedOutput] = []
-            for entry in resolvedMembers {
+            let membersForFile: [ResolvedMember]
+            if hasMixedBatchPresets {
+                if let routed = GradeEngine.isVideo(input) ? mixedVideoMember : mixedPhotoMember {
+                    membersForFile = [routed]
+                } else {
+                    membersForFile = []
+                }
+            } else {
+                membersForFile = resolvedMembers
+            }
+            for entry in membersForFile {
                 let itemSettings = isSetExport
                     ? entry.member.resolvedSettings(for: input)
                     : (quickConfiguration?.settings(for: input) ?? entry.settings)
@@ -701,7 +856,7 @@ extension WorkspaceOperation {
                     let fallbackExt = (GradeEngine.isVideo(item.input)
                         ? outputSpec.entry.preset.video.first
                         : outputSpec.entry.preset.still.first) ?? "out"
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + outputSpec.entry.preset.id
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(fallbackExt)"))
                     jobs.append(.init(
                         file: item.file,
@@ -724,7 +879,7 @@ extension WorkspaceOperation {
                 }
                 let splitCount = requestedCarouselSlides(in: outputSpec.settings)
                 if let splitCount, !GradeEngine.isVideo(item.input), let ext = outputSpec.formats.first {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + outputSpec.entry.preset.id
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(outputSpec.entry.preset.id)
                     let outputs = (1...splitCount).map { slideIndex in
                         names.allocateNumbered(in: item.destination, index: slideIndex, total: splitCount,
                                                stem: stem, ext: ext)
@@ -750,7 +905,7 @@ extension WorkspaceOperation {
                     continue
                 }
                 for ext in outputSpec.formats {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + outputSpec.entry.preset.id
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
                     jobs.append(.init(
                         file: item.file,
@@ -820,8 +975,11 @@ extension WorkspaceOperation {
                 } catch { details.append(["output": job.output, "error": error.localizedDescription]) }
             }
             var result: [String: Any] = ["preset": try json(preset), "jobs": try json(jobs), "outputs": allOutputs,
-                                         "aspect": aspect, "location": location, "settings": settings,
+                                         "aspect": aspect, "location": location,
+                                         "settings": QuickExportValidation.jsonSettings(from: stringSettings),
                                          "skipped": skipped, "details": details]
+            if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
+            if let mixedVideoMember { result["videoPreset"] = try json(mixedVideoMember.preset) }
             if let singleCarouselSplit { result["carouselSplit"] = singleCarouselSplit }
             if let groupName { result["set"] = groupName }
             if let groupPayload { result["group"] = groupPayload }
@@ -886,6 +1044,8 @@ extension WorkspaceOperation {
             }
         }
         var result: [String: Any] = ["jobs": try json(jobs), "outputs": allOutputs, "failures": initialFailures, "skipped": skipped]
+        if let mixedPhotoMember { result["photoPreset"] = try json(mixedPhotoMember.preset) }
+        if let mixedVideoMember { result["videoPreset"] = try json(mixedVideoMember.preset) }
         if let singleSplitMetadata {
             result["carouselSplit"] = singleSplitMetadata.split
             result["warnings"] = singleSplitMetadata.warnings
@@ -916,8 +1076,15 @@ extension WorkspaceOperation {
         guard ["instagram-feed", "instagram-portrait"].contains(preset.id) else {
             throw CLIError.usage("Carousel split requires preset instagram-feed or instagram-portrait.")
         }
-        let location = try command.choice(command["location"] ?? preset.location, from: ["include", "omit"], label: "location")
+        let explicitLocation = try command["location"].map { try command.choice($0, from: ["include", "omit"], label: "location") }
+        var location = explicitLocation ?? preset.location
         var stringSettings = try exportSettings().mapValues { String(describing: $0) }
+        try applyPhotoExportOptions(
+            to: &stringSettings,
+            location: &location,
+            explicitLocation: explicitLocation,
+            presetIsUserPreset: preset.isUserPreset
+        )
         if let slidesArg = command["slides"] {
             let slides = try command.integer(slidesArg, in: CarouselSplitPlan.slideRange, label: "slides")
             stringSettings["carouselSlides"] = String(slides)
@@ -974,7 +1141,7 @@ extension WorkspaceOperation {
         var names = ExportNames(jobs: state.jobs)
         let outputs = (1...split.slideCount).map { index in
             names.allocateNumbered(in: directory, index: index, total: split.slideCount,
-                                   stem: "\(stem)__\(preset.id)", ext: "jpg")
+                                   stem: "\(stem)__\(sanitizedPresetStem(preset.id))", ext: "jpg")
         }
         let outputPaths = outputs.map(\.path)
         let job = WorkspaceState.Job(
@@ -1323,6 +1490,40 @@ extension WorkspaceOperation {
         }
         result["failures"] = 0
         return (result, jobs.isEmpty ? nil : state)
+    }
+
+    private func sanitizedPresetStem(_ presetID: String) -> String {
+        presetID.replacingOccurrences(of: ":", with: "-")
+    }
+
+    private func applyPhotoExportOptions(
+        to settings: inout [String: String],
+        location: inout String,
+        explicitLocation: String?,
+        presetIsUserPreset: Bool = false,
+        applyStillOnlyFlags: Bool = true
+    ) throws {
+        if let rawDPI = command["dpi"] {
+            let dpi = try command.integer(rawDPI, in: 1...2400, label: "dpi")
+            if applyStillOnlyFlags {
+                settings["dpi"] = String(dpi)
+            }
+        }
+        if let rawMetadata = command["metadata"] {
+            let choice = try command.choice(rawMetadata, from: ["include", "omit"], label: "metadata")
+            if applyStillOnlyFlags {
+                settings["includeMetadata"] = choice == "include" ? "true" : "false"
+            }
+        }
+        if command["strip-gps"] != nil {
+            if explicitLocation == "include" {
+                throw CLIError.usage("--strip-gps cannot be combined with --location include.")
+            }
+            location = "omit"
+            settings["stripGPS"] = "true"
+        } else if explicitLocation == "include", presetIsUserPreset, settings["stripGPS"] == nil {
+            settings["stripGPS"] = "false"
+        }
     }
 
     private func applyCarouselSplitOptions(to settings: inout [String: String]) throws {

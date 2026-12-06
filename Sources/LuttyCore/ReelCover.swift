@@ -242,7 +242,8 @@ public struct ReelCover: Equatable, Codable, Sendable {
         }
 
         let engine = GradeEngine()
-        let videoExt = (try? ProductionExport.outputExtensions(source: video, preset: preset, settings: settings).first) ?? "mp4"
+        let coverConfig = try ProductionExport.Configuration(source: video, preset: preset, settings: settings)
+        let videoExt = coverConfig.extensions.first ?? "mp4"
         let plan = try await ProductionExport.plan(
             source: video,
             grade: grade,
@@ -306,7 +307,10 @@ public struct ReelCover: Equatable, Codable, Sendable {
             colorSpace: .sRGB,
             jpegQuality: 0.85,
             grade: decision,
-            includeLocation: includeLocation
+            includeLocation: includeLocation,
+            dpi: plan.dpi ?? coverConfig.dpi,
+            includeMetadata: coverConfig.includeMetadata,
+            stripGPS: plan.stripGPS
         )
         try staging.recordWritten(staged)
         let verified = try staging.verifiedFile(staged)

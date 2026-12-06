@@ -350,6 +350,7 @@ final class Workspace: ObservableObject {
                 shotMatchSelectionChanged()
                 quickLookOriginalSelectionChanged()
                 carouselSplitFocusSlide = nil
+                exportSelectionChanged()
             }
         }
     }
@@ -909,6 +910,7 @@ final class Workspace: ObservableObject {
     struct ExportPreviewKey: Equatable {
         let source: URL
         let target: ExportTarget
+        let userPresetID: String?
         let aspect: ExportAspect
         let fill: ProductionExport.FillMode
         let matteWidth: Double
@@ -918,17 +920,22 @@ final class Workspace: ObservableObject {
         let inputs: ProductionExport.PlanInputs
         let stabilisationRevision: UInt64
         let settings: [String: String]
+        let includeMetadata: Bool
+        let location: Bool
     }
 
     /// Nil away from the Export tab or without a selection.
     var exportPreviewKey: ExportPreviewKey? {
         guard page == .export, let selection else { return nil }
-        return ExportPreviewKey(source: selection, target: exportTarget, aspect: exportAspect, fill: exportFill,
+        return ExportPreviewKey(source: selection, target: exportTarget, userPresetID: selectedUserExportPresetID,
+                                aspect: exportAspect, fill: exportFill,
                                 matteWidth: exportMatteWidth, matteColor: exportMatteColor,
                                 fillColor: exportFillColor, duration: duration,
                                 inputs: ProductionExport.PlanInputs(grade),
                                 stabilisationRevision: stabilisationSession.solutionRevision,
-                                settings: exportSettings(for: selection))
+                                settings: exportSettings(for: selection),
+                                includeMetadata: exportIncludeMetadata,
+                                location: exportLocation)
     }
 
     @Published var status = "Open a folder or drop files to start."
@@ -936,28 +943,82 @@ final class Workspace: ObservableObject {
     @Published var previewLoadFailed = false
     @Published var matroskaOpenFailed = false
     @Published var exporting = false
+    @Published var exportMediaMode: ExportMediaKind = .photo
+    var exportMediaModeManuallyPinned = false
+    var lastAutoFollowedMediaKind: ExportMediaKind? = nil
+    var lastPhotoExportTarget: ExportTarget = .instagramFeed
+    var lastVideoExportTarget: ExportTarget = .instagramReel
+    var isApplyingSavedExportPreset = false
     @Published var exportTarget = ExportTarget.instagramFeed {
         didSet {
-            exportLocation = [.highDefImage, .highDefVideo].contains(exportTarget)
+            if !isApplyingSavedExportPreset {
+                let wasUserPreset = selectedUserExportPresetID != nil
+                if wasUserPreset {
+                    selectedUserExportPresetID = nil
+                }
+                exportLocation = exportTarget.defaultIncludeLocation
+                if wasUserPreset {
+                    exportDPI = nil
+                    exportIncludeMetadata = true
+                }
+            }
+            if oldValue != exportTarget {
+                if exportTarget.isPrintPreset && !isApplyingSavedExportPreset {
+                    printFormatOverride = nil
+                    exportDPI = nil
+                }
+                if exportTarget.supports(.photo) && !exportTarget.supports(.video) {
+                    lastPhotoExportTarget = exportTarget
+                    if !isApplyingSavedExportPreset, exportMediaMode != .photo {
+                        exportMediaMode = .photo
+                    }
+                } else if exportTarget.supports(.video) && !exportTarget.supports(.photo) {
+                    lastVideoExportTarget = exportTarget
+                    if !isApplyingSavedExportPreset, exportMediaMode != .video {
+                        exportMediaMode = .video
+                    }
+                } else if !isApplyingSavedExportPreset {
+                    if exportMediaMode == .photo {
+                        lastPhotoExportTarget = exportTarget
+                    } else {
+                        lastVideoExportTarget = exportTarget
+                    }
+                }
+            }
             // An Automatic loudness target previews the selected preset's default.
             if oldValue != exportTarget, isVideo, grade.audio.normalizeLoudness, grade.audio.loudnessTarget == nil {
                 refreshAudioMix()
             }
         }
     }
-    @Published var exportAspect = ExportAspect.keep
-    @Published var exportFill = ProductionExport.FillMode.color
-    @Published var exportMatteWidth = 0.04
-    @Published var exportMatteColor = "ffffff"
+    @Published var exportAspect = ExportAspect.keep {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportAspect { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var exportFill = ProductionExport.FillMode.color {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportFill { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var exportMatteWidth = 0.04 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportMatteWidth { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var exportMatteColor = "ffffff" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportMatteColor { detachUserExportPresetIfNeeded() } }
+    }
     /// Padding colour for Color fill on JPEG and video. Black keeps a custom JPEG's background as its padding.
-    @Published var exportFillColor = "000000"
+    @Published var exportFillColor = "000000" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportFillColor { detachUserExportPresetIfNeeded() } }
+    }
     @Published var exportDirectory: URL?
-    @Published var deliveryBudget = DeliveryBudget()
+    @Published var deliveryBudget = DeliveryBudget() {
+        didSet { if !isApplyingSavedExportPreset && oldValue != deliveryBudget { detachUserExportPresetIfNeeded() } }
+    }
     /// The one multi-selection. Media, the tray on every tab but Unify, Batch, Copy and Paste Edits, recipes, styles
     /// and workflows all use it; the UI calls it "the selection". A plain click on a tile never changes it.
     @Published var batchSelection: Set<URL> = [] {
         didSet {
-            if oldValue != batchSelection, batchEnhance.running { batchEnhanceMembershipChanged() }
+            if oldValue != batchSelection {
+                if batchEnhance.running { batchEnhanceMembershipChanged() }
+                batchExportSelectionChanged()
+            }
         }
     }
     /// What Batch's Apply section commits to the selection. Choosing a Batch workflow elsewhere shows Workflow.
@@ -984,13 +1045,84 @@ final class Workspace: ObservableObject {
     @Published var carouselSplitAlignment = 0.0
     @Published var carouselSplitFocusSlide: Int? = nil
     @Published var exportScope = AppExportScope.current
-    @Published var exportLocation = false
-    @Published var highDefCodec = "prores"
-    @Published var highDefDynamicRange = DynamicRange.sdr
-    @Published var highDefColorSpace = StillColorSpace.sRGB
-    @Published var instagramReelDynamicRange = DynamicRange.sdr
-    @Published var instagramStillAutoFit = false
-    @Published var customExport = CustomExportSettings(longEdge: "1920")
+    @Published var exportLocation = false {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportLocation { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var exportIncludeMetadata = true {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportIncludeMetadata { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var exportDPI: Int? = nil {
+        didSet { if !isApplyingSavedExportPreset && oldValue != exportDPI { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var printFormatOverride: MediaFormats.StillFormat? = nil {
+        didSet { if !isApplyingSavedExportPreset && oldValue != printFormatOverride { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var printOrientation: String = "auto" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != printOrientation { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var printColorSpace: StillColorSpace = .sRGB {
+        didSet { if !isApplyingSavedExportPreset && oldValue != printColorSpace { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var printBitDepth: Int = 16 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != printBitDepth { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var portfolioFormat: MediaFormats.StillFormat = .jpeg {
+        didSet { if !isApplyingSavedExportPreset && oldValue != portfolioFormat { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var portfolioColorSpace: StillColorSpace = .displayP3 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != portfolioColorSpace { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var pngAlphaBitDepth: Int = 8 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != pngAlphaBitDepth { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var pngAlphaColorSpace: StillColorSpace = .displayP3 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != pngAlphaColorSpace { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var archivalTIFFCompression: String = "lzw" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != archivalTIFFCompression { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var archivalTIFFColorSpace: StillColorSpace = .displayP3 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != archivalTIFFColorSpace { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var hdrHEIFQuality: String = "0.9" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != hdrHEIFQuality { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var hdrHEIFColorSpace: StillColorSpace = .displayP3 {
+        didSet { if !isApplyingSavedExportPreset && oldValue != hdrHEIFColorSpace { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var verticalHDCodec: String = "h264" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != verticalHDCodec { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var verticalHDDynamicRange: DynamicRange = .sdr {
+        didSet { if !isApplyingSavedExportPreset && oldValue != verticalHDDynamicRange { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var userExportPresets: [UserExportPreset] = []
+    @Published var selectedUserExportPresetID: String? = nil
+    @Published var lastDeletedUserExportPreset: UserExportPreset? = nil
+    @Published var batchExportMediaMode: ExportMediaKind = .photo
+    @Published var batchPhotoPresetID: String = ExportTarget.web2048.rawValue
+    @Published var batchVideoPresetID: String = ExportTarget.youtubeHD.rawValue
+    @Published var batchPhotoIncludeMetadata = true
+    @Published var batchPhotoStripGPS = true
+    @Published var batchPhotoDPI: Int? = nil
+    @Published var highDefCodec = "prores" {
+        didSet { if !isApplyingSavedExportPreset && oldValue != highDefCodec { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var highDefDynamicRange = DynamicRange.sdr {
+        didSet { if !isApplyingSavedExportPreset && oldValue != highDefDynamicRange { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var highDefColorSpace = StillColorSpace.sRGB {
+        didSet { if !isApplyingSavedExportPreset && oldValue != highDefColorSpace { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var instagramReelDynamicRange = DynamicRange.sdr {
+        didSet { if !isApplyingSavedExportPreset && oldValue != instagramReelDynamicRange { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var instagramStillAutoFit = false {
+        didSet { if !isApplyingSavedExportPreset && oldValue != instagramStillAutoFit { detachUserExportPresetIfNeeded() } }
+    }
+    @Published var customExport = CustomExportSettings(longEdge: "1920") {
+        didSet { if !isApplyingSavedExportPreset && oldValue != customExport { detachUserExportPresetIfNeeded() } }
+    }
     @Published var exportJobs: [AppExportJob] = []
     @Published var exportSets: [ExportSet] = []
     @Published var selectedExportSetID: UUID?
@@ -1473,6 +1605,7 @@ final class Workspace: ObservableObject {
             }
         }
         loadExportSets()
+        loadUserExportPresets()
     }
 
     var autoFrameTask: Task<Void, Never>?

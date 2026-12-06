@@ -485,7 +485,9 @@ private func sRGBEncode(_ linear: Float) -> Float {
         }
         let master = try plan("high-def-image", ["colorSpace": "display-p3"], source: Self.still, ext: "tiff")
         #expect(master.stillColorSpace == .displayP3 && master.stillBitDepth == 16)
-        #expect(throws: (any Error).self) { try plan("high-def-image", ["colorSpace": "adobe-rgb"], source: Self.still, ext: "tiff") }
+        let adobe = try plan("high-def-image", ["colorSpace": "adobe-rgb"], source: Self.still, ext: "tiff")
+        #expect(adobe.stillColorSpace == .adobeRGB && adobe.stillBitDepth == 16)
+        #expect(throws: (any Error).self) { try plan("high-def-image", ["colorSpace": "cmyk"], source: Self.still, ext: "tiff") }
         #expect(throws: (any Error).self) { try plan("instagram-feed", ["colorSpace": "display-p3"], source: Self.still, ext: "jpg") }
     }
 

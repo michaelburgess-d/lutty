@@ -10,23 +10,32 @@ import VideoToolbox
 
 public enum MediaFormats {
     public enum StillFormat: String, CaseIterable, Codable, Sendable {
-        case jpeg, png, tiff
+        case jpeg, heif, png, tiff
 
-        init?(name: String) {
+        public init?(name: String) {
             switch name.lowercased() {
             case "jpg", "jpeg": self = .jpeg
+            case "heif", "heic": self = .heif
             case "png": self = .png
             case "tif", "tiff": self = .tiff
             default: return nil
             }
         }
 
-        var fileExtension: String { self == .jpeg ? "jpg" : rawValue }
-        var preservesAlpha: Bool { self != .jpeg }
+        public var fileExtension: String {
+            switch self {
+            case .jpeg: "jpg"
+            case .heif: "heic"
+            case .png, .tiff: rawValue
+            }
+        }
+
+        public var preservesAlpha: Bool { self == .png || self == .tiff }
 
         var type: UTType {
             switch self {
             case .jpeg: .jpeg
+            case .heif: .heic
             case .png: .png
             case .tiff: .tiff
             }
@@ -45,15 +54,20 @@ public enum MediaFormats {
         case proRes = "prores-422"
         case proResHQ = "prores-422-hq"
 
-        init?(name: String) {
-            switch name.lowercased() {
-            case "h265": self = .hevc
-            case "prores", "prores422": self = .proRes
-            case "prores422hq", "prores422-hq": self = .proResHQ
+        public init?(setting: String) {
+            switch setting.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "h264": self = .h264
+            case "hevc", "h265": self = .hevc
+            case "hevc-10bit", "h265-10bit": self = .hevc10
+            case "prores", "prores-422", "prores422": self = .proRes
+            case "prores-422-hq", "prores422hq", "prores422-hq": self = .proResHQ
             default:
-                guard let codec = Self(rawValue: name.lowercased()) else { return nil }
-                self = codec
+                return nil
             }
+        }
+
+        init?(name: String) {
+            self.init(setting: name)
         }
 
         var isProRes: Bool { self == .proRes || self == .proResHQ }

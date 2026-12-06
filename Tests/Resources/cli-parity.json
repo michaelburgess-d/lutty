@@ -7197,6 +7197,21 @@
       "inCLIdoc": true
     },
     {
+      "id": "export presets save",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export presets rename",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "export presets remove",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "export sets list",
       "inCapabilities": true,
       "inCLIdoc": true

@@ -1169,10 +1169,15 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             )
         }
         let presets = Preset.all.map { preset in
-            PaletteCatalog.PresetDescriptor(
+            var keywords = [preset.category, preset.container] + preset.mediaKinds
+            if preset.isUserPreset {
+                keywords += ["saved", "custom"]
+            }
+            return PaletteCatalog.PresetDescriptor(
                 idPrefix: "exportPreset",
                 id: preset.id,
                 title: preset.title,
+                keywords: keywords,
                 suggestedAction: "Export",
                 disabledReason: "Use export run with a destination"
             )

@@ -2,7 +2,7 @@ import AppKit
 import LuttyCore
 import SwiftUI
 
-struct CustomExportSettings {
+struct CustomExportSettings: Equatable {
     var longEdge = ""
     var aspect = "original"
     var imageFormat = MediaFormats.StillFormat.jpeg
@@ -13,6 +13,9 @@ struct CustomExportSettings {
     var jpegBackground = "000000"
     var stillColorSpace = StillColorSpace.sRGB
     var pngSixteenBit = false
+    var heifHDR10 = false
+    var tiffSixteenBit = true
+    var dpi: Int? = nil
     var viewing = ViewingTransform.standard
     var videoDynamicRange = DynamicRange.sdr
 
@@ -47,13 +50,66 @@ struct CustomExportSettings {
             fields["format"] = output.rawValue
             if stillColorSpace != .sRGB { fields["colorSpace"] = stillColorSpace.rawValue }
             if viewing != .standard { fields["viewing"] = viewing.rawValue }
-            if output == .png && pngSixteenBit { fields["bitDepth"] = "16" }
+            if let dpi { fields["dpi"] = String(dpi) }
+            if output == .png && !targetSize && pngSixteenBit { fields["bitDepth"] = "16" }
+            if output == .tiff {
+                fields["bitDepth"] = tiffSixteenBit ? "16" : "8"
+            }
+            if output == .heif {
+                if heifHDR10 {
+                    fields["hdr"] = "true"
+                    fields["bitDepth"] = "10"
+                    fields["colorSpace"] = StillColorSpace.displayP3.rawValue
+                }
+                if !targetSize { fields["quality"] = jpegQuality }
+            }
             if output == .jpeg {
                 fields["jpegBackground"] = jpegBackground
                 if !targetSize { fields["quality"] = jpegQuality }
             }
         }
         return fields
+    }
+
+    mutating func apply(from settings: [String: String], video: Bool) {
+        longEdge = settings["longEdge"] ?? ""
+        aspect = settings["aspect"] ?? "original"
+        if video {
+            if let rawCodec = settings["codec"], let codec = MediaFormats.VideoCodec(setting: rawCodec) {
+                videoCodec = codec
+            } else {
+                videoCodec = .h264
+            }
+            if let rawContainer = settings["container"], let container = MediaFormats.VideoContainer(rawValue: rawContainer.lowercased()) {
+                videoContainer = container
+            } else {
+                videoContainer = usesProRes ? .mov : .mp4
+            }
+            if let rawBps = settings["bitrate"], let bps = Double(rawBps), bps > 0 {
+                let mbps = bps / 1_000_000
+                videoBitrate = ProductionExport.formatPOSIXDecimal(mbps, maxFractionDigits: 2)
+            } else if let rawKbps = settings["bitrateKbps"], let kbps = Double(rawKbps), kbps > 0 {
+                let mbps = kbps / 1000
+                videoBitrate = ProductionExport.formatPOSIXDecimal(mbps, maxFractionDigits: 2)
+            } else {
+                videoBitrate = "8"
+            }
+            videoDynamicRange = settings["dynamicRange"].flatMap { DynamicRange(rawValue: $0.lowercased()) } ?? .sdr
+        } else {
+            imageFormat = settings["format"].flatMap(MediaFormats.StillFormat.init(name:)) ?? .jpeg
+            jpegQuality = settings["quality"] ?? settings["jpegQuality"] ?? "0.9"
+            jpegBackground = settings["jpegBackground"] ?? "000000"
+            stillColorSpace = settings["colorSpace"].flatMap { try? StillColorSpace(setting: $0) } ?? .sRGB
+            viewing = settings["viewing"].flatMap { ViewingTransform(rawValue: $0.lowercased()) } ?? .standard
+            dpi = settings["dpi"].flatMap(Int.init)
+            let depth = settings["bitDepth"]
+            pngSixteenBit = imageFormat == .png && depth == "16"
+            tiffSixteenBit = imageFormat == .tiff ? (depth != "8") : true
+            heifHDR10 = imageFormat == .heif && ProductionExport.parseBoolSetting(settings["hdr"] ?? "") == true
+            if heifHDR10 {
+                stillColorSpace = .displayP3
+            }
+        }
     }
 }
 
@@ -74,21 +130,52 @@ struct CustomExportControls: View {
                 .help("Fills transparent pixels and any padding in a JPEG.")
                 if !targetSize { numberField("JPEG quality (0–1)", value: $settings.jpegQuality) }
             }
+            if settings.imageFormat == .heif {
+                Toggle("10-bit HDR HEIF", isOn: Binding(
+                    get: { settings.heifHDR10 },
+                    set: { enabled in
+                        settings.heifHDR10 = enabled
+                        if enabled {
+                            settings.stillColorSpace = .displayP3
+                        }
+                    }
+                ))
+                if settings.heifHDR10 {
+                    Text("Preserves 10-bit HDR highlight headroom for Apple Photos and EDR displays (Display P3 HLG).")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !targetSize { numberField("HEIF quality (0–1)", value: $settings.jpegQuality) }
+            }
             if settings.imageFormat == .png {
                 Text(targetSize ? "PNG uses lossless encoding. Turn off Fit to Target Size to export PNG."
                                 : "Lossless PNG preserves transparency.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 if !targetSize { Toggle("16-bit PNG", isOn: $settings.pngSixteenBit) }
             }
-            LuttyPicker("Color space", selection: $settings.stillColorSpace,
-                        choices: StillColorSpace.allCases.map { .init($0, $0.title) })
+            if settings.imageFormat == .tiff {
+                if targetSize {
+                    Text("Fit to Target Size writes JPEG.")
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                } else {
+                    Toggle("16-bit TIFF", isOn: $settings.tiffSixteenBit)
+                }
+            }
+            let isHDRHEIF = settings.imageFormat == .heif && settings.heifHDR10
+            LuttyPicker(
+                "Color space",
+                selection: Binding(
+                    get: { isHDRHEIF ? .displayP3 : settings.stillColorSpace },
+                    set: { settings.stillColorSpace = isHDRHEIF ? .displayP3 : $0 }
+                ),
+                choices: isHDRHEIF
+                    ? [.init(.displayP3, StillColorSpace.displayP3.title)]
+                    : StillColorSpace.allCases.map { .init($0, $0.title) }
+            )
+            LuttyPicker("DPI", selection: $settings.dpi, choices: Self.dpiChoices)
             LuttyPicker("Viewing", selection: $settings.viewing,
                         choices: ViewingTransform.allCases.map { .init($0, $0.title) })
                 .help("BT.1886 bakes in the darker shadows of a reference monitor.")
-            if targetSize && settings.imageFormat == .tiff {
-                Text("Fit to Target Size writes JPEG.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-            }
         }
         if showsVideo {
             if !targetSize {
@@ -121,6 +208,14 @@ struct CustomExportControls: View {
         LuttyPicker("Frame", selection: $settings.aspect, choices: [.init("original", "Original")] +
                     FrameCrop.allCases.filter { $0.ratio != nil }.map { .init($0.rawValue, $0.rawValue) })
     }
+
+    private static let dpiChoices: [LuttyChoice<Int?>] = [
+        .init(nil, "Default"),
+        .init(72, "72 DPI"),
+        .init(150, "150 DPI"),
+        .init(300, "300 DPI"),
+        .init(600, "600 DPI"),
+    ]
 
     private func numberField(_ title: String, value: Binding<String>, prompt: String? = nil) -> some View {
         LuttyFormRow(title, field: true) {

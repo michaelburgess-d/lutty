@@ -173,6 +173,9 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("export sets ") {
             return try ExportSetCommands.run(command)
         }
+        if command.command.id.hasPrefix("export presets ") {
+            return try ExportPresetCommands.run(command)
+        }
         switch command.command.id {
         case "text presets":
             return TextPreset.allCases.map { ["id": $0.rawValue, "name": $0.title, "kind": $0.kind.rawValue] }
@@ -238,8 +241,8 @@ struct LuttyCLI {
             let workflow = try AutomationCommands.resolve(command.arguments[0], saved: command["saved"] != nil,
                                                            libraryPath: command["library"])
             return AutomationCommands.describe(workflow)
-        case "export presets": return try json(Preset.all)
-        case "export preset": return try json(Preset.named(command.arguments[0]))
+        case "export presets": return try ExportPresetCommands.list(command)
+        case "export preset": return try ExportPresetCommands.show(command)
         case "tutorial list", "tutorial show", "tutorial verify": return try TutorialCommands.run(command)
         case "updates list", "updates show": return try UpdatesCommands.run(command)
         case "ui screenshot": return try await Screenshot.capture(command)

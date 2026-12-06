@@ -57,7 +57,14 @@ public struct ExportSetMember: Codable, Equatable, Hashable, Identifiable, Senda
 
     /// Default location metadata policy for a canonical preset ID.
     public static func defaultLocation(forPreset preset: String) -> Bool {
-        preset == "high-def-image" || preset == "high-def-video"
+        if let definition = ExportPresetCatalog.definition(for: preset) {
+            return definition.defaultIncludeLocation
+        }
+        if preset.hasPrefix(UserExportPreset.idPrefix),
+           let saved = UserExportPresetStore.shared.preset(id: preset) {
+            return saved.includeLocation
+        }
+        return false
     }
 }
 
@@ -67,20 +74,21 @@ public struct ExportSet: Codable, Equatable, Hashable, Identifiable, Sendable {
     public static let maxMemberCount = 20
     public static let validAspects: Set<String> = ["keep", "set"]
 
-    public static let validPresetIDs: Set<String> = [
-        "instagram-feed",
-        "instagram-portrait",
-        "instagram-reel",
-        "instagram-story",
-        "youtube-1080p",
-        "youtube-4k",
-        "whatsapp",
-        "whatsapp-480p",
-        "high-def-image",
-        "high-def-video",
-        "poster-frame",
-        "custom",
-    ]
+    public static let validPresetIDs: Set<String> = Set(
+        ExportPresetCatalog.all
+            .filter { $0.category != .utility }
+            .map(\.id)
+    )
+
+    /// Returns whether `id` is a supported built-in or currently saved `user:` preset ID (never `"prototype"`).
+    public static func isSupportedPresetID(_ id: String, store: UserExportPresetStore = .shared) -> Bool {
+        guard id != "prototype" else { return false }
+        if validPresetIDs.contains(id) { return true }
+        if id.hasPrefix(UserExportPreset.idPrefix) {
+            return store.preset(id: id) != nil
+        }
+        return false
+    }
 
     public var id: UUID
     public var name: String
@@ -182,7 +190,7 @@ public struct ExportSet: Codable, Equatable, Hashable, Identifiable, Sendable {
             if member.preset == "prototype" {
                 throw LuttyError.message("Preset 'prototype' is not supported in export sets.")
             }
-            guard Self.validPresetIDs.contains(member.preset) else {
+            guard Self.isSupportedPresetID(member.preset) else {
                 throw LuttyError.message("Unknown export preset '\(member.preset)'.")
             }
             guard Self.validAspects.contains(member.aspect) else {
@@ -224,31 +232,23 @@ public struct ExportSet: Codable, Equatable, Hashable, Identifiable, Sendable {
             if member.preset == "prototype" {
                 throw LuttyError.message("Preset 'prototype' is not supported in export sets.")
             }
-            if !Self.validPresetIDs.contains(member.preset) {
+            if !Self.isSupportedPresetID(member.preset) {
                 hasUnknownPreset = true
             }
         }
         return (ExportSet(id: id, name: trimmed, members: members, isBuiltIn: isBuiltIn), hasUnknownPreset)
     }
 
-    /// Human-readable title for a canonical export preset ID.
+    /// Human-readable title for a canonical export preset ID or saved `user:` preset ID.
     public static func presetTitle(for id: String) -> String {
-        switch id {
-        case "prototype": "Prototype"
-        case "instagram-feed": "Instagram Feed (4:5)"
-        case "instagram-portrait": "Instagram Feed (3:4)"
-        case "instagram-reel": "Instagram Reel"
-        case "instagram-story": "Instagram Story"
-        case "youtube-1080p": "YouTube 1080p"
-        case "youtube-4k": "YouTube 4K"
-        case "whatsapp": "WhatsApp"
-        case "whatsapp-480p": "WhatsApp 480p"
-        case "high-def-image": "High-def image"
-        case "high-def-video": "High-def video"
-        case "poster-frame": "Poster Frame"
-        case "custom": "Custom"
-        default: id
+        if let definition = ExportPresetCatalog.definition(for: id) {
+            return definition.title
         }
+        if id.hasPrefix(UserExportPreset.idPrefix),
+           let saved = UserExportPresetStore.shared.preset(id: id) {
+            return saved.name
+        }
+        return id
     }
 }
 

@@ -192,6 +192,7 @@ public enum QuickExportValidation {
         "bitDepth",
         "targetBytes",
         "audioKbps",
+        "dpi",
     ]
 
     private static let doubleSettingKeys: Set<String> = [
@@ -282,7 +283,7 @@ public enum QuickExportValidation {
         if let members = configuration.exportSetMembers {
             var seenIDs: Set<UUID> = []
             for member in members {
-                guard ExportSet.validPresetIDs.contains(member.preset) else {
+                guard ExportSet.validPresetIDs.contains(member.preset) || UserExportPreset.isValidID(member.preset) else {
                     throw QuickExportValidationError.invalidPreset(member.preset)
                 }
                 guard validAspects.contains(member.aspect) else {

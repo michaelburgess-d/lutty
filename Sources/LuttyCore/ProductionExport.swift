@@ -200,10 +200,20 @@ public enum ProductionExport {
         public let dynamicRange: DynamicRange
         /// The embedded profile of a still.
         public let stillColorSpace: StillColorSpace
-        /// Bits per channel of a still: 8 for JPEG, 8 or 16 for PNG, 16 for TIFF. Nil for video.
+        /// Bits per channel of a still: 8 for JPEG, 8 or 16 for PNG/TIFF, 8 or 10 for HEIF. Nil for video.
         public let stillBitDepth: Int?
         /// How working values are shown in a still.
         public let viewingTransform: ViewingTransform
+        /// Target DPI density written into still metadata when non-nil.
+        public let dpi: Int?
+        /// Whether EXIF, camera TIFF, and IPTC metadata are retained on still export.
+        public let includeMetadata: Bool
+        /// Whether GPS location tags are stripped even if `includeLocation` is requested.
+        public let stripGPS: Bool
+        /// Explicit ImageIO TIFF compression value (`1` none, `5` LZW, `8` Deflate) when exporting TIFF.
+        public let tiffCompression: Int?
+        /// Whether a 10-bit HEIF still preserves extended HDR highlight headroom.
+        public let stillHDR: Bool
         /// The constant-quality probe's multiplier for a target-size video plan, 1 for typical footage.
         public let contentComplexity: Double?
         /// Seamless panoramic carousel split geometry when exporting a multi-slide strip.
@@ -227,7 +237,9 @@ public enum ProductionExport {
             case fill, matteWidth, matteColor, fillColor
             case framesPerSecond, frameRate, duration, videoBitrate, audioBitrate, audioMode, loudnessTarget, jpegQuality
             case estimatedBytes, targetBytes, compressionRatio, qualityLoss, warnings, preflight
-            case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform, contentComplexity, carouselSplit
+            case dynamicRange, stillColorSpace, stillBitDepth, viewingTransform
+            case dpi, includeMetadata, stripGPS, tiffCompression, stillHDR
+            case contentComplexity, carouselSplit
         }
 
         public init(from decoder: Decoder) throws {
@@ -264,6 +276,11 @@ public enum ProductionExport {
             stillColorSpace = try container.decodeIfPresent(StillColorSpace.self, forKey: .stillColorSpace) ?? .sRGB
             stillBitDepth = try container.decodeIfPresent(Int.self, forKey: .stillBitDepth)
             viewingTransform = try container.decodeIfPresent(ViewingTransform.self, forKey: .viewingTransform) ?? .standard
+            dpi = try container.decodeIfPresent(Int.self, forKey: .dpi)
+            includeMetadata = try container.decodeIfPresent(Bool.self, forKey: .includeMetadata) ?? true
+            stripGPS = try container.decodeIfPresent(Bool.self, forKey: .stripGPS) ?? false
+            tiffCompression = try container.decodeIfPresent(Int.self, forKey: .tiffCompression)
+            stillHDR = try container.decodeIfPresent(Bool.self, forKey: .stillHDR) ?? false
             contentComplexity = try container.decodeIfPresent(Double.self, forKey: .contentComplexity)
             carouselSplit = try container.decodeIfPresent(CarouselSplitPlan.self, forKey: .carouselSplit)
         }
@@ -279,6 +296,8 @@ public enum ProductionExport {
              preflight: [PreflightNotice] = [],
              dynamicRange: DynamicRange = .sdr, stillColorSpace: StillColorSpace = .sRGB,
              stillBitDepth: Int? = nil, viewingTransform: ViewingTransform = .standard,
+             dpi: Int? = nil, includeMetadata: Bool = true, stripGPS: Bool = false,
+             tiffCompression: Int? = nil, stillHDR: Bool = false,
              contentComplexity: Double? = nil, carouselSplit: CarouselSplitPlan? = nil) {
             self.width = width
             self.height = height
@@ -312,6 +331,11 @@ public enum ProductionExport {
             self.stillColorSpace = stillColorSpace
             self.stillBitDepth = stillBitDepth
             self.viewingTransform = viewingTransform
+            self.dpi = dpi
+            self.includeMetadata = includeMetadata
+            self.stripGPS = stripGPS
+            self.tiffCompression = tiffCompression
+            self.stillHDR = stillHDR
             self.contentComplexity = contentComplexity
             self.carouselSplit = carouselSplit
         }
@@ -327,13 +351,22 @@ public enum ProductionExport {
         }
     }
 
-    /// The loudness target Automatic uses for `preset`: Social for YouTube, Instagram and WhatsApp,
+    /// The loudness target Automatic uses for `preset`: Social for YouTube, Instagram, Vertical HD and WhatsApp,
     /// Podcast for masters, Custom and the prototype.
     public static func defaultLoudnessTarget(forPreset preset: String) -> AudioEdits.LoudnessTarget {
-        switch preset {
-        case "instagram-feed", "instagram-story", "instagram-reel", "youtube-1080p", "youtube-4k",
-             "whatsapp", "whatsapp-480p": .social
-        default: .podcast
+        let effectivePreset: String
+        if preset.hasPrefix(UserExportPreset.idPrefix),
+           let saved = UserExportPresetStore.shared.preset(id: preset) {
+            effectivePreset = saved.basePreset
+        } else {
+            effectivePreset = preset
+        }
+        switch effectivePreset {
+        case "instagram-feed", "instagram-story", "instagram-reel", "vertical-hd",
+             "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p":
+            return .social
+        default:
+            return .podcast
         }
     }
 
@@ -398,8 +431,67 @@ public enum ProductionExport {
 
     /// Validates `settings` against `preset` without requiring a source media file on disk.
     public static func validateSettings(_ settings: [String: String], forPreset preset: String) throws {
+        try validateSettings(settings, forPreset: preset, mediaKind: nil)
+    }
+
+    /// Validates `settings` against `preset`, optionally scoped to a specific media kind.
+    public static func validateSettings(
+        _ settings: [String: String],
+        forPreset preset: String,
+        mediaKind: ExportMediaKind?
+    ) throws {
+        if preset.hasPrefix(UserExportPreset.idPrefix) {
+            try UserExportPresetStore.shared.checkReadable()
+            guard let saved = UserExportPresetStore.shared.preset(id: preset) else {
+                throw LuttyError.message("Unknown export preset \(preset).")
+            }
+            if let mediaKind, saved.mediaKind != mediaKind {
+                throw LuttyError.message("Export preset '\(saved.name)' is for \(saved.mediaKind.title.lowercased()) exports only.")
+            }
+            let effectiveKind = mediaKind ?? saved.mediaKind
+            let source = effectiveKind == .video
+                ? URL(fileURLWithPath: "/validate.mp4")
+                : URL(fileURLWithPath: "/validate.png")
+            _ = try Configuration(source: source, preset: preset, settings: settings)
+            return
+        }
+        if let mediaKind {
+            let source = mediaKind == .video
+                ? URL(fileURLWithPath: "/validate.mp4")
+                : URL(fileURLWithPath: "/validate.png")
+            _ = try Configuration(source: source, preset: preset, settings: settings)
+            return
+        }
+        if let definition = ExportPresetCatalog.definition(for: preset) {
+            if definition.supportedKinds.contains(.photo) {
+                _ = try Configuration(source: URL(fileURLWithPath: "/validate.png"), preset: preset, settings: settings)
+            }
+            if definition.supportedKinds.contains(.video) {
+                _ = try Configuration(source: URL(fileURLWithPath: "/validate.mp4"), preset: preset, settings: settings)
+            }
+            return
+        }
         _ = try Configuration(source: URL(fileURLWithPath: "/validate.png"), preset: preset, settings: settings)
-        _ = try Configuration(source: URL(fileURLWithPath: "/validate.mp4"), preset: preset, settings: settings)
+    }
+
+    /// Parses a canonical boolean export setting (`true`/`on`/`yes`/`1`, `false`/`off`/`no`/`0`).
+    public static func parseBoolSetting(_ value: String) -> Bool? {
+        switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "on", "yes", "1": return true
+        case "false", "off", "no", "0": return false
+        default: return nil
+        }
+    }
+
+    /// Formats a decimal using `en_US_POSIX` with no grouping separator so export settings never depend on locale.
+    public static func formatPOSIXDecimal(_ value: Double, maxFractionDigits: Int = 2) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = max(0, maxFractionDigits)
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
     }
 
     /// Resolves the edited video frame used by `poster-frame` export and preview, loading
@@ -407,18 +499,20 @@ public enum ProductionExport {
     public static func posterVideoFrame(
         source: URL,
         grade: Grade,
+        preset: String = "poster-frame",
         settings: [String: String] = [:]
     ) async throws -> (image: CIImage, time: Double, isGap: Bool, pictureOwner: UUID?) {
-        let frame = try await posterVideoFrameWithSourceTime(source: source, grade: grade, settings: settings)
+        let frame = try await posterVideoFrameWithSourceTime(source: source, grade: grade, preset: preset, settings: settings)
         return (frame.image, frame.time, frame.isGap, frame.pictureOwner)
     }
 
     package static func posterVideoFrameWithSourceTime(
         source: URL,
         grade: Grade,
+        preset: String = "poster-frame",
         settings: [String: String] = [:]
     ) async throws -> (image: CIImage, time: Double, sourceTime: CMTime?, isGap: Bool, pictureOwner: UUID?, hasHDRTransfer: Bool) {
-        let configuration = try Configuration(source: source, preset: "poster-frame", settings: settings)
+        let configuration = try Configuration(source: source, preset: preset, settings: settings)
         guard configuration.isVideoSource else {
             throw LuttyError.message("Select a video frame.")
         }
@@ -894,9 +988,10 @@ public enum ProductionExport {
                             boundaryPlans: audioCalibration.boundaryPlans, tracks: video.audio)
                     }
                 }
+                let effectiveVideoLocation = includeLocation && !plan.stripGPS
                 let write = try await video.write(
                     to: encodeDestination, in: folder, configuration: configuration, plan: plan,
-                    grade: exportGrade, engine: engine, loudness: loudness, includeLocation: includeLocation,
+                    grade: exportGrade, engine: engine, loudness: loudness, includeLocation: effectiveVideoLocation,
                     audioCalibration: &audioCalibration, progress: progress)
                 warnings = smartMaskWarnings + write.warnings
                 if let tools {
@@ -904,7 +999,7 @@ public enum ProductionExport {
                     _ = try folder.verifiedFile(encodeDestination)
                     try folder.requireUnused(staging)
                     try await MatroskaMedia.remux(encodeDestination, to: staging, plan: plan, audioTracks: write.audioTracks,
-                                                  includeLocation: includeLocation, tools: tools) {
+                                                  includeLocation: effectiveVideoLocation, tools: tools) {
                         try folder.recordWritten(staging)
                     }
                     try folder.discard(encodeDestination)
@@ -976,9 +1071,10 @@ public enum ProductionExport {
                 let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
                 guard attempt < 5 else {
-                    throw LuttyError.message("JPEG data and source metadata could not fit into the target size.")
+                    let label = (ext == "heic" || ext == "heif") ? "HEIF" : "JPEG"
+                    throw LuttyError.message("\(label) data and source metadata could not fit into the target size.")
                 }
-                qualityCap = max(0.55, (plan.jpegQuality ?? 0.9) - 0.09)
+                qualityCap = max(0.45, (plan.jpegQuality ?? 0.9) - 0.09)
                 if attempt > 0 || Double(actual) > 1.8 * Double(target) {
                     imageScale *= min(0.88, sqrt(Double(target) / Double(actual) * 0.80))
                 }
@@ -1003,9 +1099,10 @@ public enum ProductionExport {
                 let actual = try folder.verifiedFile(staging).size
                 guard actual > target else { break }
                 guard attempt < 5 else {
-                    throw LuttyError.message("JPEG data and source metadata could not fit into the target size.")
+                    let label = (ext == "heic" || ext == "heif") ? "HEIF" : "JPEG"
+                    throw LuttyError.message("\(label) data and source metadata could not fit into the target size.")
                 }
-                qualityCap = max(0.55, (plan.jpegQuality ?? 0.9) - 0.09)
+                qualityCap = max(0.45, (plan.jpegQuality ?? 0.9) - 0.09)
                 if attempt > 0 || Double(actual) > 1.8 * Double(target) {
                     imageScale *= min(0.88, sqrt(Double(target) / Double(actual) * 0.80))
                 }
@@ -1289,6 +1386,11 @@ public enum ProductionExport {
 
 extension ProductionExport {
     struct Configuration {
+        enum PrintOrientation: String {
+            case auto, landscape, portrait
+        }
+
+        let requestedID: String
         let id: String
         let isVideoSource: Bool
         var outputsVideo: Bool { isVideoSource && id != "poster-frame" }
@@ -1296,7 +1398,10 @@ extension ProductionExport {
         private(set) var delivery: DeliveryBudget.Request
         private let source: URL
         var fixedSize: CGSize?
+        var autoOrientFixedSize = false
+        var printOrientation = PrintOrientation.auto
         var longEdge: Int?
+        var maxLongEdge: Int?
         var targetAspect: Double?
         var posterTime: Double?
         var videoCodec: String?
@@ -1312,6 +1417,13 @@ extension ProductionExport {
         var dynamicRange = DynamicRange.sdr
         var stillColorSpace = StillColorSpace.sRGB
         var pngBitDepth = 8
+        var tiffBitDepth = 16
+        var heifBitDepth = 8
+        var tiffCompression: Int?
+        var stillHDR = false
+        var dpi: Int?
+        var includeMetadata = true
+        var stripGPS = false
         var viewingTransform = ViewingTransform.standard
         var complexityProbe = true
         var autoFit8MB = false
@@ -1321,14 +1433,32 @@ extension ProductionExport {
 
         init(source: URL, preset: String, settings: [String: String]) throws {
             self.source = source
-            var settings = settings
-            delivery = try DeliveryBudget.Request(reading: &settings)
-            id = preset
+            requestedID = preset
             isVideoSource = GradeEngine.isVideo(source)
             guard isVideoSource || GradeEngine.isStill(source) else {
                 throw LuttyError.message("Unsupported export source format.")
             }
             let isVideo = isVideoSource
+            var settings = settings
+            var userSavedPreset: UserExportPreset?
+            if preset.hasPrefix(UserExportPreset.idPrefix) {
+                try UserExportPresetStore.shared.checkReadable()
+                guard let saved = UserExportPresetStore.shared.preset(id: preset) else {
+                    throw LuttyError.message("Unknown export preset \(preset).")
+                }
+                userSavedPreset = saved
+                var merged = saved.settings
+                for (key, value) in settings {
+                    merged[key] = value
+                }
+                settings = merged
+                id = saved.basePreset
+                includeMetadata = saved.includeMetadata
+                stripGPS = !saved.includeLocation
+            } else {
+                id = preset
+            }
+            delivery = try DeliveryBudget.Request(reading: &settings)
             if id != "prototype" {
                 if let rawFill = settings.removeValue(forKey: "fill") {
                     guard let mode = FillMode(rawValue: rawFill.lowercased()) else {
@@ -1355,11 +1485,24 @@ extension ProductionExport {
                     fillColor = try Self.hexColor(rawColor, label: "Fill color")
                 }
                 if let rawAutoTrack = settings.removeValue(forKey: "autoTrackMasks") {
-                    guard ["on", "off", "true", "false"].contains(rawAutoTrack.lowercased()) else {
-                        throw LuttyError.message("autoTrackMasks must be on or off.")
-                    }
-                    autoTrackMasks = ["on", "true"].contains(rawAutoTrack.lowercased())
+                    autoTrackMasks = try Self.parseBoolFlag(rawAutoTrack, label: "autoTrackMasks")
                 }
+                if let rawDPI = settings.removeValue(forKey: "dpi") {
+                    guard let value = Int(rawDPI), (1...2400).contains(value) else {
+                        throw LuttyError.message("DPI must be an integer between 1 and 2400.")
+                    }
+                    dpi = value
+                }
+                if let rawMeta = settings.removeValue(forKey: "includeMetadata") {
+                    includeMetadata = try Self.parseBoolFlag(rawMeta, label: "includeMetadata")
+                }
+                if let rawStripGPS = settings.removeValue(forKey: "stripGPS") {
+                    stripGPS = try Self.parseBoolFlag(rawStripGPS, label: "stripGPS")
+                }
+            }
+            if let userSavedPreset, userSavedPreset.mediaKind != (isVideo ? .video : .photo) {
+                extensions = []
+                return
             }
             switch id {
             case "prototype":
@@ -1404,6 +1547,16 @@ extension ProductionExport {
                 extensions = isVideo ? [] : ["jpg"]
                 fixedSize = CGSize(width: 1080, height: 1440)
                 jpegQuality = 0.85
+            case "instagram-square":
+                try Self.checkKeys(settings, allowed: ["autoFit8MB"])
+                let wantsAutoFit = try Self.parseAutoFit8MB(settings["autoFit8MB"])
+                if wantsAutoFit, !isVideo, delivery.targetBytes == nil {
+                    autoFit8MB = true
+                    delivery = delivery.withTargetBytes(InstagramPreflight.stillAutoFitTargetBytes)
+                }
+                extensions = isVideo ? [] : ["jpg"]
+                fixedSize = CGSize(width: 1080, height: 1080)
+                jpegQuality = 0.85
             case "instagram-reel":
                 try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
                 extensions = isVideo ? ["mp4"] : []
@@ -1435,6 +1588,23 @@ extension ProductionExport {
                 audioBitrate = 160_000
                 jpegQuality = 0.85
                 acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30]
+            case "vertical-hd":
+                try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
+                extensions = isVideo ? ["mp4"] : []
+                fixedSize = CGSize(width: 1080, height: 1920)
+                dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
+                let defaultCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue : "h264"
+                let codec = try Self.codec(settings["codec"] ?? defaultCodec)
+                guard [.h264, .hevc, .hevc10].contains(codec) else {
+                    throw LuttyError.message("Vertical HD uses h264, hevc, or hevc-10bit.")
+                }
+                guard dynamicRange == .sdr || codec == .hevc10 else {
+                    throw LuttyError.message("HLG Vertical HD export requires hevc-10bit.")
+                }
+                videoCodec = codec.rawValue
+                videoBitrate = dynamicRange == .hlg ? 16_000_000 : 12_000_000
+                audioBitrate = 160_000
+                acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30, .rate50, .ntsc59_94, .rate60]
             case "youtube-1080p", "youtube-4k":
                 try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
                 extensions = isVideo ? ["mp4"] : []
@@ -1462,17 +1632,134 @@ extension ProductionExport {
                 try Self.checkKeys(settings, allowed: [])
                 let compact = id == "whatsapp-480p"
                 extensions = isVideo ? ["mp4"] : (compact ? [] : ["jpg"])
-                longEdge = compact ? nil : 1280
-                videoCodec = "h264"
-                videoBitrate = compact ? 1_000_000 : 2_500_000
-                audioBitrate = compact ? 64_000 : 96_000
-                jpegQuality = 0.75
-                if compact { acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30] }
+                if isVideo {
+                    longEdge = compact ? nil : 1280
+                    videoCodec = "h264"
+                    videoBitrate = compact ? 1_000_000 : 2_500_000
+                    audioBitrate = compact ? 64_000 : 96_000
+                    if compact { acceptedRates = [.ntsc23_976, .rate24, .rate25, .ntsc29_97, .rate30] }
+                } else if !compact {
+                    maxLongEdge = 1600
+                    jpegQuality = 0.82
+                }
+            case "social-wide":
+                try Self.checkKeys(settings, allowed: ["quality", "jpegQuality"])
+                extensions = isVideo ? [] : ["jpg"]
+                maxLongEdge = 2048
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.88, range: 0.1...1.0, label: "Social JPEG quality")
+            case "web-2048":
+                try Self.checkKeys(settings, allowed: ["quality", "jpegQuality"])
+                extensions = isVideo ? [] : ["jpg"]
+                maxLongEdge = 2048
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.88, range: 0.1...1.0, label: "Web JPEG quality")
+                dpi = dpi ?? 72
+            case "web-email":
+                try Self.checkKeys(settings, allowed: ["quality", "jpegQuality"])
+                extensions = isVideo ? [] : ["jpg"]
+                maxLongEdge = 1280
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.85, range: 0.1...1.0, label: "Email JPEG quality")
+                dpi = dpi ?? 72
+                if !isVideo, delivery.targetBytes == nil {
+                    delivery = delivery.withTargetBytes(500_000)
+                }
+            case "portfolio-4k":
+                try Self.checkKeys(settings, allowed: ["colorSpace", "quality", "jpegQuality", "format"])
+                maxLongEdge = 3840
+                stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? StillColorSpace.displayP3.rawValue)
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.92, range: 0.1...1.0, label: "Portfolio quality")
+                if let rawFormat = settings["format"] {
+                    explicitStillFormat = true
+                    guard let selected = MediaFormats.StillFormat(name: rawFormat),
+                          selected == .jpeg || selected == .heif else {
+                        throw LuttyError.message("Portfolio 4K format must be JPEG or HEIF.")
+                    }
+                    extensions = isVideo ? [] : [selected.fileExtension]
+                } else {
+                    extensions = isVideo ? [] : ["jpg"]
+                }
+            case "png-alpha":
+                try Self.checkKeys(settings, allowed: ["longEdge", "bitDepth", "colorSpace"])
+                guard delivery.targetBytes == nil else {
+                    throw LuttyError.message("PNG export is lossless. Choose JPEG or HEIF for a target-size image export.")
+                }
+                extensions = isVideo ? [] : ["png"]
+                longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
+                stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? StillColorSpace.displayP3.rawValue)
+                if let depth = settings["bitDepth"] {
+                    guard depth == "8" || depth == "16" else {
+                        throw LuttyError.message("PNG bit depth must be 8 or 16.")
+                    }
+                    pngBitDepth = Int(depth) ?? 8
+                }
+            case "print-4x6", "print-5x7", "print-8x10", "print-a4":
+                try Self.checkKeys(settings, allowed: ["colorSpace", "orientation", "format", "bitDepth",
+                                                       "quality", "jpegQuality", "compression"])
+                autoOrientFixedSize = true
+                dpi = dpi ?? 300
+                stillColorSpace = try StillColorSpace(setting: settings["colorSpace"])
+                printOrientation = try Self.parseOrientation(settings["orientation"])
+                switch id {
+                case "print-4x6": fixedSize = CGSize(width: 1800, height: 1200)
+                case "print-5x7": fixedSize = CGSize(width: 2100, height: 1500)
+                case "print-8x10": fixedSize = CGSize(width: 3000, height: 2400)
+                default: fixedSize = CGSize(width: 3508, height: 2480)
+                }
+                let defaultFormat: MediaFormats.StillFormat = (id == "print-8x10" || id == "print-a4") ? .tiff : .jpeg
+                if let rawFormat = settings["format"] {
+                    explicitStillFormat = true
+                    guard let selected = MediaFormats.StillFormat(name: rawFormat),
+                          selected == .jpeg || selected == .tiff else {
+                        throw LuttyError.message("Print format must be JPEG or TIFF.")
+                    }
+                    extensions = isVideo ? [] : [selected.fileExtension]
+                } else {
+                    extensions = isVideo ? [] : [defaultFormat.fileExtension]
+                }
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.95, range: 0.1...1.0, label: "Print JPEG quality")
+                if let depth = settings["bitDepth"] {
+                    guard depth == "8" || depth == "16" else {
+                        throw LuttyError.message("Print bit depth must be 8 or 16.")
+                    }
+                    guard depth == "8" || isVideo || extensions == ["tiff"] else {
+                        throw LuttyError.message("16-bit print output requires TIFF.")
+                    }
+                    tiffBitDepth = Int(depth) ?? 16
+                }
+                if let rawCompression = settings["compression"] {
+                    tiffCompression = try Self.parseTIFFCompression(rawCompression)
+                }
             case "high-def-image":
                 try Self.checkKeys(settings, allowed: ["colorSpace", "viewing"])
                 extensions = isVideo ? [] : ["tiff", "jpg"]
                 jpegQuality = 0.95
                 stillColorSpace = try StillColorSpace(setting: settings["colorSpace"])
+                viewingTransform = try Self.viewing(settings["viewing"])
+                tiffCompression = 8
+            case "archival-tiff":
+                try Self.checkKeys(settings, allowed: ["bitDepth", "colorSpace", "compression", "viewing"])
+                guard delivery.targetBytes == nil else {
+                    throw LuttyError.message("Archival TIFF is lossless. Choose JPEG or HEIF for a target-size image export.")
+                }
+                extensions = isVideo ? [] : ["tiff"]
+                stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? StillColorSpace.displayP3.rawValue)
+                viewingTransform = try Self.viewing(settings["viewing"])
+                if let depth = settings["bitDepth"] {
+                    guard depth == "8" || depth == "16" else {
+                        throw LuttyError.message("Archival TIFF bit depth must be 8 or 16.")
+                    }
+                    tiffBitDepth = Int(depth) ?? 16
+                }
+                tiffCompression = try Self.parseTIFFCompression(settings["compression"] ?? "lzw")
+            case "hdr-heif":
+                try Self.checkKeys(settings, allowed: ["colorSpace", "quality", "jpegQuality", "viewing"])
+                extensions = isVideo ? [] : ["heic"]
+                heifBitDepth = 10
+                stillHDR = true
+                stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? StillColorSpace.displayP3.rawValue)
+                guard stillColorSpace == .displayP3 else {
+                    throw LuttyError.message("HDR HEIF export requires Display P3 color space.")
+                }
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.9, range: 0.1...1.0, label: "HEIF quality")
                 viewingTransform = try Self.viewing(settings["viewing"])
             case "high-def-video":
                 try Self.checkKeys(settings, allowed: ["codec", "dynamicRange"])
@@ -1504,104 +1791,152 @@ extension ProductionExport {
                 } else {
                     extensions = ["jpg"]
                 }
-                guard settings["quality"] == nil || settings["jpegQuality"] == nil else {
-                    throw LuttyError.message("Choose one poster frame JPEG quality setting.")
-                }
-                let quality = settings["quality"] ?? settings["jpegQuality"] ?? "0.9"
-                guard let value = Double(quality), value.isFinite, (0.1...1.0).contains(value) else {
-                    throw LuttyError.message("Poster frame JPEG quality must be between 0.1 and 1.")
-                }
-                jpegQuality = value
+                jpegQuality = try Self.parseStillQuality(settings, default: 0.9, range: 0.1...1.0, label: "Poster frame JPEG quality")
                 jpegBackground = "000000"
+            case "custom-photo":
+                try Self.checkKeys(settings, allowed: ["format", "longEdge", "aspect", "quality", "jpegQuality",
+                                                       "jpegBackground", "colorSpace", "bitDepth", "hdr",
+                                                       "compression", "viewing"])
+                longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
+                targetAspect = try Self.aspectRatio(settings["aspect"])
+                extensions = []
+                try configureCustomStill(settings: settings, isVideo: isVideo)
+            case "custom-video":
+                try Self.checkKeys(settings, allowed: ["codec", "container", "longEdge", "aspect",
+                                                       "bitrate", "bitrateKbps", "dynamicRange"])
+                longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
+                targetAspect = try Self.aspectRatio(settings["aspect"])
+                extensions = []
+                try configureCustomVideo(settings: settings, isVideo: isVideo)
             case "custom":
                 // Batch settings can name both still and video options for mixed media.
                 try Self.checkKeys(settings, allowed: ["codec", "container", "format", "longEdge", "aspect", "quality",
                                                         "jpegQuality", "jpegBackground", "bitrate", "bitrateKbps",
-                                                        "dynamicRange", "colorSpace", "bitDepth", "viewing"])
+                                                        "dynamicRange", "colorSpace", "bitDepth", "hdr",
+                                                        "compression", "viewing"])
                 longEdge = try Self.integer(settings, "longEdge", range: 1...Int(Int32.max))
                 targetAspect = try Self.aspectRatio(settings["aspect"])
+                extensions = []
                 if isVideo {
-                    dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
-                    let defaultCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
-                        : (delivery.targetBytes == nil ? "h264" : "hevc")
-                    let codec = try Self.codec(settings["codec"] ?? defaultCodec)
-                    guard dynamicRange == .sdr || codec.isTenBit else {
-                        throw LuttyError.message("HLG export needs hevc-10bit or ProRes.")
-                    }
-                    let selectedContainer = settings["container"]?.lowercased() ?? (codec.isProRes ? "mov" : "mp4")
-                    guard let container = MediaFormats.VideoContainer(rawValue: selectedContainer) else {
-                        throw LuttyError.message("Custom video container must be MP4, MOV, or MKV.")
-                    }
-                    guard codec.supports(container) else {
-                        throw LuttyError.message("ProRes requires a MOV container.")
-                    }
-                    guard !codec.isProRes || delivery.targetBytes == nil else {
-                        throw LuttyError.message("Choose H.264 or HEVC for a target-size video export.")
-                    }
-                    let bps = try Self.integer(settings, "bitrate", range: 1...Int(Int32.max))
-                    let kbps = try Self.integer(settings, "bitrateKbps", range: 1...Int(Int32.max) / 1000)
-                    guard bps == nil || kbps == nil else {
-                        throw LuttyError.message("Choose one custom bitrate setting.")
-                    }
-                    guard !codec.isProRes || (bps == nil && kbps == nil) else {
-                        throw LuttyError.message("Custom ProRes uses the bitrate of its selected profile.")
-                    }
-                    videoCodec = codec.rawValue
-                    videoBitrate = bps ?? kbps.map { $0 * 1000 }
-                    if !codec.isProRes {
-                        videoBitrate = videoBitrate ?? 8_000_000
-                        audioBitrate = 160_000
-                    }
-                    extensions = [container.rawValue]
-                    explicitVideoContainer = settings["container"] != nil
+                    try configureCustomVideo(settings: settings, isVideo: true)
                 } else {
-                    if let format = settings["format"] {
-                        explicitStillFormat = true
-                        guard let selected = MediaFormats.StillFormat(name: format) else {
-                            throw LuttyError.message("Custom still format must be JPEG, PNG, or TIFF.")
-                        }
-                        guard selected != .png || delivery.targetBytes == nil else {
-                            throw LuttyError.message("PNG export is lossless. Choose JPEG for a target-size image export.")
-                        }
-                        extensions = [selected.fileExtension]
-                    } else {
-                        extensions = ["jpg"]
-                    }
-                    guard settings["quality"] == nil || settings["jpegQuality"] == nil else {
-                        throw LuttyError.message("Choose one custom JPEG quality setting.")
-                    }
-                    let quality = settings["quality"] ?? settings["jpegQuality"] ?? "0.9"
-                    guard let value = Double(quality), (0...1).contains(value) else {
-                        throw LuttyError.message("Custom JPEG quality must be between 0 and 1.")
-                    }
-                    jpegQuality = value
-                    jpegBackground = try Self.hexColor(settings["jpegBackground"] ?? "000000", label: "JPEG background")
-                    stillColorSpace = try StillColorSpace(setting: settings["colorSpace"])
-                    viewingTransform = try Self.viewing(settings["viewing"])
-                    if let depth = settings["bitDepth"] {
-                        guard depth == "8" || depth == "16" else {
-                            throw LuttyError.message("Still bit depth must be 8 or 16.")
-                        }
-                        guard depth == "8" || extensions == ["png"] || extensions == ["tiff"] else {
-                            throw LuttyError.message("16-bit output needs PNG or TIFF.")
-                        }
-                        pngBitDepth = Int(depth) ?? 8
-                    }
+                    try configureCustomStill(settings: settings, isVideo: false)
                 }
             default:
                 throw LuttyError.message("Unknown export preset \(preset).")
             }
             if let fixedSize { targetAspect = fixedSize.width / fixedSize.height }
-            if delivery.targetBytes != nil, !extensions.isEmpty, id != "custom" || !outputsVideo {
+            if delivery.targetBytes != nil, !extensions.isEmpty,
+               !["custom", "custom-video"].contains(id) || !outputsVideo {
                 // Social and messaging formats retain H.264 for compatibility; masters and Custom use HEVC.
                 if outputsVideo {
                     videoCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
-                        : ["instagram-feed", "instagram-story", "instagram-reel", "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
+                        : ["instagram-feed", "instagram-story", "instagram-reel", "vertical-hd",
+                           "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p"]
                             .contains(id) ? "h264" : "hevc"
                     extensions = ["mp4"]
-                } else {
+                } else if extensions != ["heic"] {
                     extensions = ["jpg"]
                 }
+            }
+        }
+
+        private mutating func configureCustomVideo(settings: [String: String], isVideo: Bool) throws {
+            dynamicRange = try DynamicRange(setting: settings["dynamicRange"])
+            let defaultCodec = dynamicRange == .hlg ? MediaFormats.VideoCodec.hevc10.rawValue
+                : (delivery.targetBytes == nil ? "h264" : "hevc")
+            let codec = try Self.codec(settings["codec"] ?? defaultCodec)
+            guard dynamicRange == .sdr || codec.isTenBit else {
+                throw LuttyError.message("HLG export needs hevc-10bit or ProRes.")
+            }
+            let selectedContainer = settings["container"]?.lowercased() ?? (codec.isProRes ? "mov" : "mp4")
+            guard let container = MediaFormats.VideoContainer(rawValue: selectedContainer) else {
+                throw LuttyError.message("Custom video container must be MP4, MOV, or MKV.")
+            }
+            guard codec.supports(container) else {
+                throw LuttyError.message("ProRes requires a MOV container.")
+            }
+            guard !codec.isProRes || delivery.targetBytes == nil else {
+                throw LuttyError.message("Choose H.264 or HEVC for a target-size video export.")
+            }
+            let bps = try Self.integer(settings, "bitrate", range: 1...Int(Int32.max))
+            let kbps = try Self.integer(settings, "bitrateKbps", range: 1...Int(Int32.max) / 1000)
+            guard bps == nil || kbps == nil else {
+                throw LuttyError.message("Choose one custom bitrate setting.")
+            }
+            guard !codec.isProRes || (bps == nil && kbps == nil) else {
+                throw LuttyError.message("Custom ProRes uses the bitrate of its selected profile.")
+            }
+            videoCodec = codec.rawValue
+            videoBitrate = bps ?? kbps.map { $0 * 1000 }
+            if !codec.isProRes {
+                videoBitrate = videoBitrate ?? 8_000_000
+                audioBitrate = 160_000
+            }
+            extensions = isVideo ? [container.rawValue] : []
+            explicitVideoContainer = settings["container"] != nil
+        }
+
+        private mutating func configureCustomStill(settings: [String: String], isVideo: Bool) throws {
+            let selectedFormat: MediaFormats.StillFormat
+            if let format = settings["format"] {
+                explicitStillFormat = true
+                guard let parsed = MediaFormats.StillFormat(name: format) else {
+                    throw LuttyError.message("Custom still format must be JPEG, HEIF, PNG, or TIFF.")
+                }
+                guard parsed != .png || delivery.targetBytes == nil else {
+                    throw LuttyError.message("PNG export is lossless. Choose JPEG or HEIF for a target-size image export.")
+                }
+                selectedFormat = parsed
+            } else {
+                selectedFormat = .jpeg
+            }
+            extensions = isVideo ? [] : [selectedFormat.fileExtension]
+            jpegQuality = try Self.parseStillQuality(settings, default: 0.9, range: 0...1, label: "Custom JPEG quality")
+            jpegBackground = try Self.hexColor(settings["jpegBackground"] ?? "000000", label: "JPEG background")
+            viewingTransform = try Self.viewing(settings["viewing"])
+            if let rawHDR = settings["hdr"] {
+                let wantsHDR = try Self.parseBoolFlag(rawHDR, label: "hdr")
+                if wantsHDR {
+                    guard selectedFormat == .heif else {
+                        throw LuttyError.message("HDR still export requires HEIF format.")
+                    }
+                    stillHDR = true
+                    heifBitDepth = 10
+                }
+            }
+            stillColorSpace = try StillColorSpace(setting: settings["colorSpace"] ?? (stillHDR ? StillColorSpace.displayP3.rawValue : nil))
+            if stillHDR {
+                guard stillColorSpace == .displayP3 else {
+                    throw LuttyError.message("HDR HEIF export requires Display P3 color space.")
+                }
+            }
+            if let depth = settings["bitDepth"] {
+                switch depth {
+                case "8":
+                    guard !stillHDR else {
+                        throw LuttyError.message("HDR HEIF requires 10-bit depth.")
+                    }
+                    pngBitDepth = 8
+                    tiffBitDepth = 8
+                    heifBitDepth = 8
+                case "10":
+                    guard selectedFormat == .heif else {
+                        throw LuttyError.message("10-bit still output needs HEIF.")
+                    }
+                    heifBitDepth = 10
+                case "16":
+                    guard selectedFormat == .png || selectedFormat == .tiff else {
+                        throw LuttyError.message("16-bit output needs PNG or TIFF.")
+                    }
+                    pngBitDepth = 16
+                    tiffBitDepth = 16
+                default:
+                    throw LuttyError.message("Still bit depth must be 8, 10, or 16.")
+                }
+            }
+            if let rawCompression = settings["compression"] {
+                tiffCompression = try Self.parseTIFFCompression(rawCompression)
             }
         }
 
@@ -1613,13 +1948,21 @@ extension ProductionExport {
         func checkDestination(_ url: URL) throws -> String {
             let ext = url.pathExtension.lowercased()
             let normalized = Self.normalizedExtension(ext)
-            let customTIFF = id == "custom" && !outputsVideo && extensions == ["jpg"] && normalized == "tiff"
+            let customStill = (id == "custom" || id == "custom-photo") && !outputsVideo && !extensions.isEmpty
                 && !explicitStillFormat && delivery.targetBytes == nil
+                && ["jpg", "heic", "png", "tiff"].contains(normalized)
+            let printAlt = ["print-4x6", "print-5x7", "print-8x10", "print-a4"].contains(id)
+                && !outputsVideo && !extensions.isEmpty
+                && !explicitStillFormat && delivery.targetBytes == nil
+                && ["jpg", "tiff"].contains(normalized)
+            let portfolioHEIC = id == "portfolio-4k" && !outputsVideo && !extensions.isEmpty
+                && !explicitStillFormat && ["jpg", "heic"].contains(normalized)
             let hevcMP4 = id == "high-def-video" && videoCodec == "hevc-10bit" && normalized == "mp4" && outputsVideo
             let budgetMOV = delivery.targetBytes != nil && outputsVideo && extensions.contains("mp4") && normalized == "mov"
                 && !explicitVideoContainer
-            guard url.isFileURL, extensions.contains(normalized) || customTIFF || hevcMP4 || budgetMOV else {
-                throw LuttyError.message("This destination format is unavailable for \(id) and the source media type.")
+            guard url.isFileURL,
+                  extensions.contains(normalized) || customStill || printAlt || portfolioHEIC || hevcMP4 || budgetMOV else {
+                throw LuttyError.message("This destination format is unavailable for \(requestedID) and the source media type.")
             }
             if normalized == "mkv" { _ = try FFmpegTools() }
             return ext
@@ -1649,9 +1992,21 @@ extension ProductionExport {
             let isVideo = outputsVideo
             let framing = grade.framing(in: bounds)
             let canvas = framing.canvas
+            var resolvedFixedSize = fixedSize
+            var effectiveTargetAspect = targetAspect
+            if !isVideo, autoOrientFixedSize, let base = fixedSize {
+                let baseCrop = grade.cropBounds(in: bounds)
+                let long = max(base.width, base.height)
+                let short = min(base.width, base.height)
+                let portrait = printOrientation == .portrait
+                    || (printOrientation == .auto && baseCrop.height > baseCrop.width)
+                let oriented = portrait ? CGSize(width: short, height: long) : CGSize(width: long, height: short)
+                resolvedFixedSize = oriented
+                effectiveTargetAspect = oriented.width / oriented.height
+            }
             var carouselSplit: CarouselSplitPlan?
             var crop: CGRect
-            if !isVideo, let slideCount = carouselSlides, let baseSize = fixedSize {
+            if !isVideo, let slideCount = carouselSlides, let baseSize = resolvedFixedSize {
                 let userCrop = grade.cropBounds(in: bounds)
                 guard userCrop.width > 0, userCrop.height > 0 else { throw LuttyError.message("Export crop is empty.") }
                 let split = try CarouselSplitPlan.resolve(
@@ -1669,22 +2024,22 @@ extension ProductionExport {
                     height: split.stripRect.height
                 )
             } else {
-                var trims = aspect == "set" && targetAspect != nil
+                var trims = aspect == "set" && effectiveTargetAspect != nil
                 crop = grade.cropBounds(in: bounds)
-                if aspect == "set", let targetAspect, let variant = grade.cropVariant(matchingAspect: targetAspect) {
+                if aspect == "set", let effectiveTargetAspect, let variant = grade.cropVariant(matchingAspect: effectiveTargetAspect) {
                     // A saved crop is normalized to the canvas it was drawn on. If the geometry has changed since,
                     // its shape has drifted from the ratio it was saved for: trim a small drift like any other
                     // crop, and pass over a saved crop that no longer resembles its ratio at all.
                     let saved = framing.pixels(framing.fit(variant))
-                    let drift = abs(saved.width / saved.height - targetAspect) / targetAspect
+                    let drift = abs(saved.width / saved.height - effectiveTargetAspect) / effectiveTargetAspect
                     if drift <= 0.1 {
                         crop = saved
                         trims = drift > 0.005
                     }
                 }
-                if trims, let targetAspect {
-                    let width = min(crop.width, crop.height * targetAspect).rounded(.down)
-                    let height = min(crop.height, crop.width / targetAspect).rounded(.down)
+                if trims, let effectiveTargetAspect {
+                    let width = min(crop.width, crop.height * effectiveTargetAspect).rounded(.down)
+                    let height = min(crop.height, crop.width / effectiveTargetAspect).rounded(.down)
                     crop = CGRect(x: (crop.midX - width / 2).rounded(.down), y: (crop.midY - height / 2).rounded(.down),
                                   width: width, height: height)
                 }
@@ -1694,17 +2049,19 @@ extension ProductionExport {
             var size: CGSize
             if let carouselSplit {
                 size = CGSize(width: carouselSplit.stripWidth, height: carouselSplit.stripHeight)
-            } else if let fixedSize {
-                size = fixedSize
-            } else if let targetAspect {
+            } else if let resolvedFixedSize {
+                size = resolvedFixedSize
+            } else if let effectiveTargetAspect {
                 let edge = CGFloat(longEdge ?? Int(max(crop.width, crop.height)))
-                size = CGSize(width: edge * min(1, targetAspect), height: edge * min(1, 1 / targetAspect))
+                size = CGSize(width: edge * min(1, effectiveTargetAspect), height: edge * min(1, 1 / effectiveTargetAspect))
             } else {
                 let scale: CGFloat
                 if isVideo && id == "prototype" {
                     scale = min(1, 1920 / crop.width, 1080 / crop.height)
                 } else if id == "whatsapp-480p" {
                     scale = min(1, 854 / max(crop.width, crop.height), 480 / min(crop.width, crop.height))
+                } else if let maxLongEdge {
+                    scale = min(1, CGFloat(maxLongEdge) / max(crop.width, crop.height))
                 } else if let longEdge {
                     let ratio = CGFloat(longEdge) / max(crop.width, crop.height)
                     scale = ratio
@@ -1776,7 +2133,7 @@ extension ProductionExport {
                     } else {
                         let result = delivery.image(size: size, sourceBytes: sourceBytes, targetBytes: target)
                         size = CGSize(width: max(1, result.size.width * imageScale), height: max(1, result.size.height * imageScale))
-                        let presetCap = (autoFit8MB || (InstagramPreflight.isInstagramPreset(id) && target <= InstagramPreflight.stillCeilingBytes))
+                        let presetCap = (autoFit8MB || id == "web-email" || (InstagramPreflight.isInstagramPreset(id) && target <= InstagramPreflight.stillCeilingBytes))
                             ? (jpegQuality ?? 1.0) : 1.0
                         stillQuality = min(result.quality, qualityCap, presetCap)
                         compressionRatio = result.ratio
@@ -1798,12 +2155,12 @@ extension ProductionExport {
                                       width: CGFloat(width), height: CGFloat(height))
                     }
                 } else {
-                    let maxWidth: Int? = if let fixedSize { Int(fixedSize.width.rounded(.down)) / 2 * 2 }
+                    let maxWidth: Int? = if let resolvedFixedSize { Int(resolvedFixedSize.width.rounded(.down)) / 2 * 2 }
                         else if id == "whatsapp-480p" { crop.width >= crop.height ? 854 : 480 }
                         else if id == "prototype" { 1920 }
                         else if let longEdge, crop.width >= crop.height { max(2, longEdge / 2 * 2) }
                         else { nil }
-                    let maxHeight: Int? = if let fixedSize { Int(fixedSize.height.rounded(.down)) / 2 * 2 }
+                    let maxHeight: Int? = if let resolvedFixedSize { Int(resolvedFixedSize.height.rounded(.down)) / 2 * 2 }
                         else if id == "whatsapp-480p" { crop.height > crop.width ? 854 : 480 }
                         else if id == "prototype" { 1080 }
                         else if let longEdge, crop.height > crop.width { max(2, longEdge / 2 * 2) }
@@ -1896,7 +2253,7 @@ extension ProductionExport {
             } else if let override = estimatedStillBytesOverride {
                 estimatedStillForPreflight = override
             } else if InstagramPreflight.isInstagramPreset(id) {
-                let metadataBytes = InstagramPreflight.retainedStillMetadataBytes(at: source)
+                let metadataBytes = includeMetadata ? InstagramPreflight.retainedStillMetadataBytes(at: source) : 0
                 let estimateWidth = carouselSplit?.slideWidth ?? width
                 let estimateHeight = carouselSplit?.slideHeight ?? height
                 estimatedStillForPreflight = InstagramPreflight.estimateStillBytes(
@@ -1935,12 +2292,31 @@ extension ProductionExport {
                 preflight.removeAll { $0.code == "aspect-framing" }
             }
             warnings.append(contentsOf: preflight.filter { $0.severity == .warning }.map(\.message))
+            let resolvedStillBitDepth: Int? = if isVideo {
+                nil
+            } else {
+                switch stillFormat {
+                case .jpeg: 8
+                case .png: pngBitDepth
+                case .tiff: tiffBitDepth
+                case .heif: stillHDR ? 10 : heifBitDepth
+                }
+            }
+            let planJPEGBackground: String? = if isVideo {
+                nil
+            } else if stillFormat == .jpeg {
+                jpegBackground ?? "000000"
+            } else if stillFormat == .heif {
+                jpegBackground
+            } else {
+                nil
+            }
             return Plan(width: width, height: height, crop: crop, normalizedCrop: normalizedCrop,
                         codec: isVideo ? (videoCodec ?? "h264") : stillFormat.rawValue,
                         container: isVideo ? ext : stillFormat.rawValue,
                         backend: isVideo ? (ext == "mkv" ? "ffmpeg" : "avfoundation") : "imageio",
                         preservesAlpha: !isVideo && stillFormat.preservesAlpha,
-                        jpegBackground: !isVideo && stillFormat == .jpeg ? (jpegBackground ?? "000000") : nil,
+                        jpegBackground: planJPEGBackground,
                         fill: planFill, matteWidth: planFill == .matte ? (matteWidth ?? ProductionExport.defaultMatteWidth) : nil,
                         matteColor: planFill == .matte ? (matteColor ?? ProductionExport.defaultMatteColor) : nil,
                         fillColor: planFillColor,
@@ -1949,16 +2325,21 @@ extension ProductionExport {
                         audioBitrate: aac, audioMode: audioMode,
                         loudnessTarget: isVideo && audioMode != .none && grade.audio.normalizeLoudness
                             && !grade.audio.silencesTrack
-                            ? grade.audio.resolvingLoudnessTarget(ProductionExport.defaultLoudnessTarget(forPreset: id))
+                            ? grade.audio.resolvingLoudnessTarget(ProductionExport.defaultLoudnessTarget(forPreset: requestedID))
                                 .loudnessTarget : nil,
-                        jpegQuality: !isVideo && stillFormat == .jpeg ? stillQuality : nil,
+                        jpegQuality: !isVideo && (stillFormat == .jpeg || stillFormat == .heif) ? stillQuality : nil,
                         estimatedBytes: estimatedBytes, targetBytes: delivery.targetBytes,
                         compressionRatio: compressionRatio, qualityLoss: qualityLoss, warnings: warnings,
                         preflight: preflight,
                         dynamicRange: isVideo ? dynamicRange : .sdr,
                         stillColorSpace: stillColorSpace,
-                        stillBitDepth: isVideo ? nil : (stillFormat == .tiff ? 16 : stillFormat == .png ? pngBitDepth : 8),
+                        stillBitDepth: resolvedStillBitDepth,
                         viewingTransform: isVideo ? .standard : viewingTransform,
+                        dpi: isVideo ? nil : dpi,
+                        includeMetadata: isVideo ? true : includeMetadata,
+                        stripGPS: stripGPS,
+                        tiffCompression: !isVideo && stillFormat == .tiff ? (tiffCompression ?? 8) : nil,
+                        stillHDR: !isVideo && stillFormat == .heif && stillHDR,
                         contentComplexity: isVideo && delivery.targetBytes != nil ? contentComplexity : nil,
                         carouselSplit: carouselSplit)
         }
@@ -2053,13 +2434,55 @@ extension ProductionExport {
             return codec
         }
 
+        private static func parseBoolFlag(_ value: String, label: String) throws -> Bool {
+            guard let parsed = ProductionExport.parseBoolSetting(value) else {
+                throw LuttyError.message("\(label) must be on or off.")
+            }
+            return parsed
+        }
+
+        private static func parseOrientation(_ value: String?) throws -> PrintOrientation {
+            guard let value else { return .auto }
+            guard let orientation = PrintOrientation(rawValue: value.lowercased()) else {
+                throw LuttyError.message("Print orientation must be auto, landscape, or portrait.")
+            }
+            return orientation
+        }
+
+        private static func parseTIFFCompression(_ value: String) throws -> Int {
+            switch value.lowercased() {
+            case "lzw": return 5
+            case "none": return 1
+            case "deflate", "zip": return 8
+            default:
+                throw LuttyError.message("TIFF compression must be lzw, none, or deflate.")
+            }
+        }
+
+        private static func parseStillQuality(
+            _ settings: [String: String],
+            default defaultValue: Double,
+            range: ClosedRange<Double>,
+            label: String
+        ) throws -> Double {
+            guard settings["quality"] == nil || settings["jpegQuality"] == nil else {
+                throw LuttyError.message("Choose one \(label.lowercased()) setting.")
+            }
+            guard let raw = settings["quality"] ?? settings["jpegQuality"] else {
+                return defaultValue
+            }
+            guard let value = Double(raw), value.isFinite, range.contains(value) else {
+                throw LuttyError.message("\(label) must be between \(range.lowerBound) and \(range.upperBound).")
+            }
+            return value
+        }
+
         private static func parseAutoFit8MB(_ value: String?) throws -> Bool {
             guard let value else { return false }
-            switch value.lowercased() {
-            case "on", "true", "1": return true
-            case "off", "false", "0": return false
-            default: throw LuttyError.message("autoFit8MB must be on or off.")
+            guard let parsed = ProductionExport.parseBoolSetting(value) else {
+                throw LuttyError.message("autoFit8MB must be on or off.")
             }
+            return parsed
         }
 
         private static func parseCarouselSlides(_ value: String?) throws -> Int? {

@@ -222,15 +222,23 @@ extension WorkspaceOperation {
             let placement = preferences.placement(for: overlay)
             return (overlay.rawValue, ["anchor": placement.anchor.rawValue, "hidden": placement.hidden] as [String: Any])
         })
-        let explicitPreset = try command["preset"].map { try Preset.named($0).id }
-        let safeZonePreset = explicitPreset ?? (preferences.safeZoneGuide == .followExportPreset ? state.lastExport?.preset : nil)
+        let explicitPreset = try command["preset"].map { try Preset.named($0) }
+        let safeZonePreset = explicitPreset?.id ?? (preferences.safeZoneGuide == .followExportPreset ? state.lastExport?.preset : nil)
+        let safeZoneBasePreset: String?
+        if let explicitPreset {
+            safeZoneBasePreset = explicitPreset.basePreset ?? explicitPreset.id
+        } else if let safeZonePreset, safeZonePreset.hasPrefix(UserExportPreset.idPrefix) {
+            safeZoneBasePreset = UserExportPresetStore.shared.preset(id: safeZonePreset)?.basePreset
+        } else {
+            safeZoneBasePreset = safeZonePreset
+        }
         let resolvedSafeZone = preferences.safeZoneGuide.resolved(forExportPreset: safeZonePreset)
         layout["safeZoneGuide"] = preferences.safeZoneGuide.rawValue
         layout["safeZoneResolved"] = resolvedSafeZone.rawValue
         layout["safeZoneActive"] = resolvedSafeZone != .off
         layout["showReelGridCrop"] = preferences.showReelGridCrop
         if resolvedSafeZone != .off {
-            let referenceFrame: CGRect = switch safeZonePreset {
+            let referenceFrame: CGRect = switch safeZoneBasePreset {
             case "instagram-feed": CGRect(x: 0, y: 0, width: 1080, height: 1350)
             case "instagram-portrait": CGRect(x: 0, y: 0, width: 1080, height: 1440)
             default: CGRect(x: 0, y: 0, width: 1080, height: 1920)

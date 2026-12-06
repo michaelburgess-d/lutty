@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Photo & Video Export Split and Photo Presets** — Split Export and Batch › Export into Photo and Video views with 18 curated Photo presets (Social, Web, 300 DPI auto-oriented Print, Transparent PNG, Archival TIFF, 10-bit HDR HEIF), DPI and EXIF/GPS privacy controls, mixed-batch routing, and reusable saved export presets.
 - **Live Stream & Virtual Display** — Go On Air in Record › Stream onto a dedicated `Lutty Stream` virtual display (or secondary display / output window fallback) with live layout switching, preview-only safe-area guides, Connect to… steps, and optional simultaneous raw recording.
 - **Default Brush Settings & Streamlined Styles Inspector** — Configure default mask brush size, hardness, and feather in Settings › Editing › Brushes, and edit layers, masks, and adjustments from a unified single-context Styles inspector.
 - **Single-Recording Composite & Regions** — Carve screen, camera, and ignored regions from one meeting or screen recording across stretches with shared playback, clean-up presets, resolution warnings, and Hide Others masking.

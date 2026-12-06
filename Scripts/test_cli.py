@@ -41,7 +41,8 @@ class CLI:
                            LUTTY_ANALYSIS_CACHE_DIR=str(self.workspace.parent / "analysis"),
                            LUTTY_AUTO_BIAS_DIR=str(self.workspace.parent / "auto-bias"),
                            LUTTY_SETTINGS_DIR=str(self.workspace.parent / "settings"),
-                           LUTTY_EXPORT_SETS_DIR=str(self.workspace.parent / "export-sets"))
+                           LUTTY_EXPORT_SETS_DIR=str(self.workspace.parent / "export-sets"),
+                           LUTTY_EXPORT_PRESETS_PATH=str(self.workspace.parent / "ExportPresets.json"))
         if env_overrides:
             environment.update(env_overrides)
         process = subprocess.run([*prefix, *map(str, args)], input=stdin, capture_output=True, text=True, timeout=90, env=environment)
@@ -9316,11 +9317,564 @@ def stream_cli(cli, root):
     assert jumped["stream"] is not None, jumped
 
 
+def photo_export_presets(cli, root):
+    presets_env = {"LUTTY_EXPORT_PRESETS_PATH": str(root / "ExportPresets.json")}
+
+    # 1. Preset catalog queries: --kind photo, --kind video, --kind all (and default)
+    photo_presets = cli.call("export", "presets", "--kind", "photo", without_workspace=True, env_overrides=presets_env)
+    video_presets = cli.call("export", "presets", "--kind", "video", without_workspace=True, env_overrides=presets_env)
+    all_presets = cli.call("export", "presets", "--kind", "all", without_workspace=True, env_overrides=presets_env)
+    default_presets = cli.call("export", "presets", without_workspace=True, env_overrides=presets_env)
+    assert all_presets == default_presets
+
+    expected_photo_ids = [
+        "instagram-feed", "instagram-portrait", "instagram-square", "instagram-story",
+        "whatsapp", "social-wide", "web-2048", "web-email", "portfolio-4k", "png-alpha",
+        "print-4x6", "print-5x7", "print-8x10", "print-a4",
+        "high-def-image", "archival-tiff", "hdr-heif", "custom-photo",
+    ]
+    expected_video_ids = [
+        "instagram-reel", "instagram-story", "instagram-feed", "vertical-hd",
+        "youtube-1080p", "youtube-4k", "whatsapp", "whatsapp-480p",
+        "high-def-video", "poster-frame", "custom-video",
+    ]
+    assert [p["id"] for p in photo_presets] == expected_photo_ids, [p["id"] for p in photo_presets]
+    assert [p["id"] for p in video_presets] == expected_video_ids, [p["id"] for p in video_presets]
+    all_by_id = {p["id"]: p for p in all_presets}
+    assert set(expected_photo_ids) | set(expected_video_ids) | {"prototype", "custom"} <= set(all_by_id.keys())
+
+    # Check Plan 59 metadata fields and legacy fields
+    p8x10 = all_by_id["print-8x10"]
+    assert p8x10["category"] == "print" and p8x10["mediaKinds"] == ["photo"]
+    assert p8x10["container"] == "tiff / jpg" and p8x10["dpi"] == 300
+    assert p8x10["dimensions"]["width"] == 3000 and p8x10["dimensions"]["height"] == 2400
+    assert p8x10["dimensions"]["autoOrient"] is True and p8x10["isUserPreset"] is False
+    assert p8x10["width"] == 3000 and p8x10["height"] == 2400 and p8x10["still"] == ["tiff", "jpg"] and p8x10["video"] == []
+
+    vhd = all_by_id["vertical-hd"]
+    assert vhd["category"] == "social" and vhd["mediaKinds"] == ["video"]
+    assert vhd["container"] == "mp4" and vhd["width"] == 1080 and vhd["height"] == 1920 and 60 in vhd["fps"]
+    assert all_by_id["instagram-feed"]["mediaKinds"] == ["photo", "video"]
+    assert all_by_id["custom"]["mediaKinds"] == ["photo", "video"]
+    assert all_by_id["prototype"]["category"] == "utility"
+    cli.call("export", "presets", "--kind", "audio", without_workspace=True, expected=("E_USAGE", 2), env_overrides=presets_env)
+
+    # 2. Synthesize test fixtures via CoreGraphics / ImageIO in one fast pass
+    media_dir = root / "media"
+    media_dir.mkdir()
+    landscape_jpg = media_dir / "landscape_gps.jpg"
+    portrait_png = media_dir / "portrait.png"
+    alpha_png = media_dir / "alpha.png"
+    noisy_jpg = media_dir / "noisy.jpg"
+
+    synth_script = """
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+let outLandscape = URL(fileURLWithPath: CommandLine.arguments[1])
+let outPortrait = URL(fileURLWithPath: CommandLine.arguments[2])
+let outAlpha = URL(fileURLWithPath: CommandLine.arguments[3])
+let outNoisy = URL(fileURLWithPath: CommandLine.arguments[4])
+let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+
+func makeImage(w: Int, h: Int, pixel: (Int, Int) -> (UInt8, UInt8, UInt8, UInt8)) -> CGImage {
+    var rgba = [UInt8](repeating: 0, count: w * h * 4)
+    for y in 0..<h {
+        for x in 0..<w {
+            let (r, g, b, a) = pixel(x, y)
+            let idx = (y * w + x) * 4
+            rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = a
+        }
+    }
+    let provider = CGDataProvider(data: Data(rgba) as CFData)!
+    return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                   space: srgb, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+}
+
+func write(_ image: CGImage, to url: URL, type: UTType, props: [CFString: Any]? = nil) {
+    let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, image, props as CFDictionary?)
+    guard CGImageDestinationFinalize(dest) else { exit(1) }
+}
+
+// 120x80 landscape JPEG with EXIF DateTimeOriginal, TIFF Make/Model, and GPS
+let landscape = makeImage(w: 120, h: 80) { x, y in
+    (UInt8((x * 2) % 256), UInt8((y * 3) % 256), 140, 255)
+}
+let metaProps: [CFString: Any] = [
+    kCGImageDestinationLossyCompressionQuality: 0.92,
+    kCGImagePropertyTIFFDictionary: [
+        kCGImagePropertyTIFFMake: "LuttyCam",
+        kCGImagePropertyTIFFModel: "Lutty M1",
+    ],
+    kCGImagePropertyExifDictionary: [
+        kCGImagePropertyExifDateTimeOriginal: "2026:12:05 10:30:00",
+    ],
+    kCGImagePropertyGPSDictionary: [
+        kCGImagePropertyGPSLatitudeRef: "N",
+        kCGImagePropertyGPSLatitude: 37.7749,
+        kCGImagePropertyGPSLongitudeRef: "W",
+        kCGImagePropertyGPSLongitude: 122.4194,
+    ],
+]
+write(landscape, to: outLandscape, type: .jpeg, props: metaProps)
+
+// 48x64 portrait PNG
+let portrait = makeImage(w: 48, h: 64) { x, y in
+    (120, UInt8((x * 5) % 256), UInt8((y * 3) % 256), 255)
+}
+write(portrait, to: outPortrait, type: .png)
+
+// 64x48 PNG with transparent border
+let alpha = makeImage(w: 64, h: 48) { x, y in
+    if x < 16 || x >= 48 || y < 12 || y >= 36 { return (0, 0, 0, 0) }
+    return (200, 120, 60, 255)
+}
+write(alpha, to: outAlpha, type: .png)
+
+// 1600x1200 high-frequency deterministic noise JPEG so web-email exercises <= 500 KB budget
+var state: UInt64 = 0x1234_5678_9abc_def0
+let nw = 1600, nh = 1200
+var nrgba = [UInt8](repeating: 255, count: nw * nh * 4)
+for i in 0..<(nw * nh) {
+    state = state &* 6364136223846793005 &+ 1442695040888963407
+    let v = state >> 32
+    nrgba[i * 4] = UInt8(v & 0xff)
+    nrgba[i * 4 + 1] = UInt8((v >> 8) & 0xff)
+    nrgba[i * 4 + 2] = UInt8((v >> 16) & 0xff)
+    nrgba[i * 4 + 3] = 255
+}
+let nProvider = CGDataProvider(data: Data(nrgba) as CFData)!
+let noisy = CGImage(width: nw, height: nh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: nw * 4,
+                    space: srgb, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: nProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+write(noisy, to: outNoisy, type: .jpeg, props: [kCGImageDestinationLossyCompressionQuality: 0.98])
+"""
+    synth = subprocess.run(
+        ["swift", "-", str(landscape_jpg), str(portrait_png), str(alpha_png), str(noisy_jpg)],
+        input=synth_script, text=True, capture_output=True, timeout=60,
+    )
+    assert synth.returncode == 0, synth.stderr
+
+    # Synthetic 1s 60fps clip
+    clip = media_dir / "clip60.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x3366aa:s=128x72:r=60:d=1",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)],
+        check=True, capture_output=True, timeout=30,
+    )
+
+    def inspect_images(paths):
+        inspect_script = """
+import Foundation
+import ImageIO
+
+var out: [String: [String: Any]] = [:]
+for path in CommandLine.arguments.dropFirst() {
+    let url = URL(fileURLWithPath: path)
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] else {
+        out[path] = ["error": "unreadable"]
+        continue
+    }
+    var info: [String: Any] = [:]
+    if let w = props[kCGImagePropertyPixelWidth as String] { info["width"] = w }
+    if let h = props[kCGImagePropertyPixelHeight as String] { info["height"] = h }
+    if let dw = props[kCGImagePropertyDPIWidth as String] { info["dpiWidth"] = dw }
+    if let dh = props[kCGImagePropertyDPIHeight as String] { info["dpiHeight"] = dh }
+    if let d = props[kCGImagePropertyDepth as String] { info["depth"] = d }
+    info["hasAlpha"] = (props[kCGImagePropertyHasAlpha as String] as? Bool) ?? false
+    info["hasGPS"] = (props[kCGImagePropertyGPSDictionary as String] as? [String: Any])?.isEmpty == false
+    if let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+        if let model = tiff[kCGImagePropertyTIFFModel as String] { info["model"] = model }
+    }
+    if let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+        if let dto = exif[kCGImagePropertyExifDateTimeOriginal as String] { info["dateTimeOriginal"] = dto }
+    }
+    out[path] = info
+}
+let data = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
+FileHandle.standardOutput.write(data)
+"""
+        proc = subprocess.run(
+            ["swift", "-", *[str(p) for p in paths]],
+            input=inspect_script, text=True, capture_output=True, timeout=60,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    cli.call("workspace", "init", env_overrides=presets_env)
+    cli.call("media", "add", landscape_jpg, portrait_png, alpha_png, noisy_jpg, clip, env_overrides=presets_env)
+
+    # 3. print-8x10 auto-orientation (landscape 3000x2400 vs portrait 2400x3000) & 300 DPI TIFF
+    cli.call("media", "select", landscape_jpg, env_overrides=presets_env)
+    plan_land = cli.call("export", "plan", root / "p-land", "--preset", "print-8x10", "--aspect", "set", env_overrides=presets_env)
+    assert plan_land["details"][0]["plan"]["width"] == 3000 and plan_land["details"][0]["plan"]["height"] == 2400, plan_land
+    assert plan_land["details"][0]["plan"]["dpi"] == 300, plan_land
+    run_land = cli.call("export", "run", root / "out-print-8x10-land", "--preset", "print-8x10", "--aspect", "set", env_overrides=presets_env)
+    assert run_land["failures"] == 0 and len(run_land["jobs"]) == 1, run_land
+    out_8x10_land = Path(run_land["jobs"][0]["output"])
+    assert out_8x10_land.suffix == ".tiff" and out_8x10_land.is_file()
+
+    cli.call("media", "select", portrait_png, env_overrides=presets_env)
+    plan_port = cli.call("export", "plan", root / "p-port", "--preset", "print-8x10", "--aspect", "set", env_overrides=presets_env)
+    assert plan_port["details"][0]["plan"]["width"] == 2400 and plan_port["details"][0]["plan"]["height"] == 3000, plan_port
+    run_port = cli.call("export", "run", root / "out-print-8x10-port", "--preset", "print-8x10", "--aspect", "set", env_overrides=presets_env)
+    assert run_port["failures"] == 0, run_port
+    out_8x10_port = Path(run_port["jobs"][0]["output"])
+
+    # 4. print-4x6 JPEG with --dpi 150 override, plus --strip-gps vs --metadata omit
+    cli.call("media", "select", landscape_jpg, env_overrides=presets_env)
+    cli.call("export", "plan", root / "bad-gps", "--preset", "print-4x6", "--location", "include", "--strip-gps",
+             expected=("E_USAGE", 2), env_overrides=presets_env)
+    cli.call("export", "plan", root / "bad-dpi", "--preset", "print-4x6", "--dpi", "3000",
+             expected=("E_USAGE", 2), env_overrides=presets_env)
+
+    run_4x6 = cli.call("export", "run", root / "out-print-4x6", "--preset", "print-4x6", "--dpi", "150", "--strip-gps", env_overrides=presets_env)
+    assert run_4x6["failures"] == 0, run_4x6
+    out_4x6 = Path(run_4x6["jobs"][0]["output"])
+    assert out_4x6.suffix == ".jpg"
+
+    run_with_gps = cli.call("export", "run", root / "out-with-gps", "--preset", "print-4x6", "--location", "include", env_overrides=presets_env)
+    assert run_with_gps["failures"] == 0, run_with_gps
+    out_with_gps = Path(run_with_gps["jobs"][0]["output"])
+
+    run_no_meta = cli.call("export", "run", root / "out-no-meta", "--preset", "print-4x6", "--dpi", "200", "--metadata", "omit", env_overrides=presets_env)
+    assert run_no_meta["failures"] == 0, run_no_meta
+    out_no_meta = Path(run_no_meta["jobs"][0]["output"])
+
+    # 5. png-alpha preserves transparency
+    cli.call("media", "select", alpha_png, env_overrides=presets_env)
+    run_alpha = cli.call("export", "run", root / "out-alpha", "--preset", "png-alpha", env_overrides=presets_env)
+    assert run_alpha["failures"] == 0, run_alpha
+    out_alpha = Path(run_alpha["jobs"][0]["output"])
+    assert out_alpha.suffix == ".png"
+
+    # 6. web-email <= 500_000 bytes on noisy 1600x1200 JPEG
+    cli.call("media", "select", noisy_jpg, env_overrides=presets_env)
+    run_email = cli.call("export", "run", root / "out-email", "--preset", "web-email", env_overrides=presets_env)
+    assert run_email["failures"] == 0, run_email
+    out_email = Path(run_email["jobs"][0]["output"])
+    assert out_email.suffix == ".jpg" and out_email.stat().st_size <= 500_000, out_email.stat().st_size
+
+    # 7. hdr-heif exports valid .heic
+    cli.call("media", "select", landscape_jpg, env_overrides=presets_env)
+    run_heif = cli.call("export", "run", root / "out-heif", "--preset", "hdr-heif", env_overrides=presets_env)
+    assert run_heif["failures"] == 0, run_heif
+    out_heif = Path(run_heif["jobs"][0]["output"])
+    assert out_heif.suffix == ".heic" and out_heif.is_file() and out_heif.stat().st_size > 0
+    sips_heif = subprocess.check_output(["sips", "-g", "format", str(out_heif)], text=True, timeout=20)
+    assert "heic" in sips_heif.lower(), sips_heif
+
+    # 8. Legacy --preset custom alias works on still and video
+    run_custom_still = cli.call("export", "run", root / "out-custom-still", "--preset", "custom", env_overrides=presets_env)
+    assert run_custom_still["failures"] == 0 and Path(run_custom_still["jobs"][0]["output"]).suffix == ".jpg"
+    cli.call("media", "select", clip, env_overrides=presets_env)
+    run_custom_video = cli.call("export", "run", root / "out-custom-video", "--preset", "custom", env_overrides=presets_env)
+    assert run_custom_video["failures"] == 0 and Path(run_custom_video["jobs"][0]["output"]).suffix == ".mp4"
+
+    # 9. vertical-hd on synthetic 60fps clip
+    plan_vhd = cli.call("export", "plan", root / "p-vhd", "--preset", "vertical-hd", "--aspect", "set", env_overrides=presets_env)
+    assert plan_vhd["details"][0]["plan"]["width"] == 1080 and plan_vhd["details"][0]["plan"]["height"] == 1920, plan_vhd
+    assert plan_vhd["details"][0]["plan"]["codec"] == "h264", plan_vhd
+    run_vhd = cli.call("export", "run", root / "out-vhd", "--preset", "vertical-hd", "--aspect", "set", env_overrides=presets_env)
+    assert run_vhd["failures"] == 0, run_vhd
+    out_vhd = Path(run_vhd["jobs"][0]["output"])
+    vhd_probe = probe(out_vhd)
+    assert vhd_probe["width"] == 1080 and vhd_probe["height"] == 1920 and vhd_probe["codec_name"] == "h264", vhd_probe
+
+    # Verify photo-only / video-only preflight messages
+    preflight_photo_on_clip = cli.call("export", "preflight", "--preset", "print-8x10", env_overrides=presets_env)
+    assert preflight_photo_on_clip["blockedCount"] == 1
+    assert "exports photos only" in preflight_photo_on_clip["items"][0]["error"], preflight_photo_on_clip
+
+    # 10. Mixed batch: --photo-preset + --video-preset on 1 still + 1 video
+    cli.call("media", "select", landscape_jpg, clip, env_overrides=presets_env)
+    mixed_dry = cli.call(
+        "export", "batch", root / "mixed-dry", "--scope", "selection",
+        "--photo-preset", "web-2048", "--video-preset", "youtube-1080p", "--dry-run",
+        env_overrides=presets_env,
+    )
+    assert len(mixed_dry["jobs"]) == 2 and mixed_dry["skipped"] == [], mixed_dry
+    assert {Path(j["output"]).suffix for j in mixed_dry["jobs"]} == {".jpg", ".mp4"}, mixed_dry
+
+    mixed_run = cli.call(
+        "export", "batch", root / "mixed-out", "--scope", "selection",
+        "--photo-preset", "web-2048", "--video-preset", "youtube-1080p",
+        env_overrides=presets_env,
+    )
+    assert mixed_run["failures"] == 0 and len(mixed_run["jobs"]) == 2 and mixed_run["skipped"] == [], mixed_run
+    assert all(j["status"] == "done" for j in mixed_run["jobs"]), mixed_run
+    assert {Path(j["output"]).suffix for j in mixed_run["jobs"]} == {".jpg", ".mp4"}, mixed_run
+
+    # Partial mixed batch: only --photo-preset skips video cleanly
+    photo_only_batch = cli.call(
+        "export", "batch", root / "photo-only-batch", "--scope", "selection",
+        "--photo-preset", "web-2048", "--dry-run",
+        env_overrides=presets_env,
+    )
+    assert len(photo_only_batch["jobs"]) == 1 and photo_only_batch["skipped"] == [str(clip)], photo_only_batch
+    cli.call("export", "batch", root / "bad-mix", "--scope", "selection",
+             "--photo-preset", "youtube-1080p", expected=("E_USAGE", 2), env_overrides=presets_env)
+    cli.call("export", "batch", root / "bad-mix", "--scope", "selection",
+             "--video-preset", "print-4x6", expected=("E_USAGE", 2), env_overrides=presets_env)
+    cli.call("export", "batch", root / "bad-mix", "--scope", "selection",
+             "--photo-preset", "web-2048", "--preset", "custom", expected=("E_USAGE", 2), env_overrides=presets_env)
+
+    # 11. User presets end-to-end: save, list, show, export run, rename, remove
+    saved_user = cli.call(
+        "export", "presets", "save", "My Lab Print",
+        "--kind", "photo", "--base-preset", "print-4x6",
+        "--dpi", "600", "--strip-gps", "--aspect", "set",
+        without_workspace=True, env_overrides=presets_env,
+    )
+    assert saved_user["id"] == "user:my-lab-print" and saved_user["title"] == "My Lab Print", saved_user
+    assert saved_user["isUserPreset"] is True and saved_user["basePreset"] == "print-4x6", saved_user
+    assert saved_user["dpi"] == 600 and saved_user["location"] == "omit", saved_user
+
+    listed_with_user = cli.call("export", "presets", "--kind", "photo", without_workspace=True, env_overrides=presets_env)
+    assert any(p["id"] == "user:my-lab-print" and p["isUserPreset"] is True for p in listed_with_user), listed_with_user
+
+    shown_user = cli.call("export", "preset", "user:my-lab-print", without_workspace=True, env_overrides=presets_env)
+    assert shown_user["id"] == "user:my-lab-print" and shown_user["dpi"] == 600, shown_user
+
+    cli.call("media", "select", landscape_jpg, env_overrides=presets_env)
+    run_user = cli.call("export", "run", root / "out-user-preset", "--preset", "user:my-lab-print", env_overrides=presets_env)
+    assert run_user["failures"] == 0 and len(run_user["jobs"]) == 1, run_user
+    out_user = Path(run_user["jobs"][0]["output"])
+    assert out_user.suffix == ".jpg" and ":" not in out_user.name, out_user.name
+    assert "user-my-lab-print" in out_user.name, out_user.name
+
+    renamed_user = cli.call("export", "presets", "rename", "user:my-lab-print", "Lab Glossy",
+                            without_workspace=True, env_overrides=presets_env)
+    assert renamed_user["id"] == "user:my-lab-print" and renamed_user["title"] == "Lab Glossy", renamed_user
+
+    removed_user = cli.call("export", "presets", "remove", "Lab Glossy",
+                            without_workspace=True, env_overrides=presets_env)
+    assert removed_user["removed"]["id"] == "user:my-lab-print", removed_user
+    listed_after_remove = cli.call("export", "presets", "--kind", "photo", without_workspace=True, env_overrides=presets_env)
+    assert all(p["id"] != "user:my-lab-print" for p in listed_after_remove)
+
+    # 12. Inspect all exported stills via ImageIO in a single pass
+    meta = inspect_images([out_8x10_land, out_8x10_port, out_4x6, out_with_gps, out_no_meta, out_alpha, out_email, out_heif, out_user])
+
+    m_land = meta[str(out_8x10_land)]
+    assert m_land["width"] == 3000 and m_land["height"] == 2400, m_land
+    assert round(m_land["dpiWidth"]) == 300 and round(m_land["dpiHeight"]) == 300, m_land
+
+    m_port = meta[str(out_8x10_port)]
+    assert m_port["width"] == 2400 and m_port["height"] == 3000, m_port
+    assert round(m_port["dpiWidth"]) == 300 and round(m_port["dpiHeight"]) == 300, m_port
+
+    m_4x6 = meta[str(out_4x6)]
+    assert round(m_4x6["dpiWidth"]) == 150 and round(m_4x6["dpiHeight"]) == 150, m_4x6
+    assert m_4x6["hasGPS"] is False, m_4x6
+    assert m_4x6.get("model") == "Lutty M1" and m_4x6.get("dateTimeOriginal") == "2026:12:05 10:30:00", m_4x6
+
+    m_gps = meta[str(out_with_gps)]
+    assert m_gps["hasGPS"] is True, m_gps
+
+    m_no_meta = meta[str(out_no_meta)]
+    assert round(m_no_meta["dpiWidth"]) == 200 and round(m_no_meta["dpiHeight"]) == 200, m_no_meta
+    assert m_no_meta["hasGPS"] is False and "model" not in m_no_meta and "dateTimeOriginal" not in m_no_meta, m_no_meta
+
+    m_alpha = meta[str(out_alpha)]
+    assert m_alpha["hasAlpha"] is True and m_alpha["width"] == 64 and m_alpha["height"] == 48, m_alpha
+
+    m_email = meta[str(out_email)]
+    assert max(m_email["width"], m_email["height"]) <= 1280, m_email
+
+    m_heif = meta[str(out_heif)]
+    assert m_heif["width"] == 120 and m_heif["height"] == 80, m_heif
+
+    m_user = meta[str(out_user)]
+    assert m_user["width"] == 1800 and m_user["height"] == 1200, m_user
+    assert round(m_user["dpiWidth"]) == 600 and round(m_user["dpiHeight"]) == 600, m_user
+    assert m_user["hasGPS"] is False, m_user
+
+    # 13. Stage 5 expanded CLI coverage: error paths, export quick, preview, split, automation, sets, mixed user batch, corrupt/v2 store
+    sets_env = {**presets_env, "LUTTY_EXPORT_SETS_DIR": str(root / "export-sets")}
+
+    # export presets save error paths
+    cli.call("export", "presets", "save", "Bad Proto", "--kind", "photo", "--base-preset", "prototype",
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "presets", "save", "Bad Chain", "--kind", "photo", "--base-preset", "user:something",
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "presets", "save", "Bad GPS", "--kind", "photo", "--base-preset", "web-2048",
+             "--strip-gps", "--location", "include",
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "presets", "save", "Bad Strip Setting", "--kind", "photo", "--base-preset", "web-2048",
+             "--settings", '{"stripGPS":"true"}',
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "presets", "save", "Bad Meta Setting", "--kind", "photo", "--base-preset", "web-2048",
+             "--settings", '{"includeMetadata":"false"}',
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "presets", "save", "Bad HDR Space", "--kind", "photo", "--base-preset", "hdr-heif",
+             "--settings", '{"colorSpace":"srgb"}',
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "presets", "save", "Bad Print 16", "--kind", "photo", "--base-preset", "print-4x6",
+             "--settings", '{"bitDepth":"16"}',
+             without_workspace=True, expected=("E_USAGE", 2), env_overrides=sets_env)
+
+    # prototype rejects photo flags
+    cli.call("media", "select", landscape_jpg, env_overrides=sets_env)
+    cli.call("export", "plan", root / "proto-bad-dpi", "--preset", "prototype", "--dpi", "300",
+             expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "plan", root / "proto-bad-meta", "--preset", "prototype", "--metadata", "omit",
+             expected=("E_USAGE", 2), env_overrides=sets_env)
+    cli.call("export", "plan", root / "proto-bad-gps", "--preset", "prototype", "--strip-gps",
+             expected=("E_USAGE", 2), env_overrides=sets_env)
+
+    # export plan returns merged typed settings (matching export quick --dry-run)
+    merged_plan = cli.call("export", "plan", root / "plan-merged", "--preset", "web-2048",
+                           "--dpi", "150", "--metadata", "omit", "--strip-gps", env_overrides=sets_env)
+    assert merged_plan["settings"].get("dpi") == 150, merged_plan["settings"]
+    assert merged_plan["settings"].get("includeMetadata") == "false", merged_plan["settings"]
+    assert merged_plan["settings"].get("stripGPS") == "true", merged_plan["settings"]
+
+    # Create fresh photo, video, and poster-frame user presets for quick, preview, sets, and mixed batch
+    user_photo = cli.call(
+        "export", "presets", "save", "Client Web 150",
+        "--kind", "photo", "--base-preset", "web-2048",
+        "--dpi", "150", "--metadata", "omit", "--strip-gps",
+        without_workspace=True, env_overrides=sets_env,
+    )
+    user_video = cli.call(
+        "export", "presets", "save", "Client ProRes",
+        "--kind", "video", "--base-preset", "custom-video",
+        "--settings", '{"codec":"prores-422"}', "--strip-gps",
+        without_workspace=True, env_overrides=sets_env,
+    )
+    assert user_video["video"] == ["mov"] and user_video["container"] == "mov", user_video
+
+    user_poster = cli.call(
+        "export", "presets", "save", "Poster PNG Half",
+        "--kind", "video", "--base-preset", "poster-frame",
+        "--settings", '{"format":"png","time":0.5}',
+        without_workspace=True, env_overrides=sets_env,
+    )
+    assert user_poster["video"] == ["png"] and user_poster["container"] == "png", user_poster
+
+    user_portrait_print = cli.call(
+        "export", "presets", "save", "Portrait 4x6",
+        "--kind", "photo", "--base-preset", "print-4x6",
+        "--settings", '{"orientation":"portrait"}',
+        without_workspace=True, env_overrides=sets_env,
+    )
+    assert user_portrait_print["width"] == 1200 and user_portrait_print["height"] == 1800, user_portrait_print
+    assert user_portrait_print["dimensions"]["autoOrient"] is False, user_portrait_print
+
+    # export quick repeats --dpi / --strip-gps / --metadata omit AND user: preset
+    cli.call("media", "select", landscape_jpg, env_overrides=sets_env)
+    run_for_quick = cli.call("export", "run", root / "quick-target", "--preset", user_photo["id"],
+                             "--dpi", "240", "--metadata", "omit", "--strip-gps", env_overrides=sets_env)
+    assert run_for_quick["failures"] == 0, run_for_quick
+    quick_dry = cli.call("export", "quick", "--dry-run", env_overrides=sets_env)
+    assert quick_dry["preset"]["id"] == user_photo["id"], quick_dry
+    assert quick_dry["settings"].get("dpi") == 240, quick_dry["settings"]
+    quick_run = cli.call("export", "quick", env_overrides=sets_env)
+    assert quick_run["failures"] == 0, quick_run
+    out_quick = Path(quick_run["jobs"][0]["output"])
+
+    # export preview --preset print-8x10 on portrait still and --preset user:<poster-preset> on video
+    cli.call("media", "select", portrait_png, env_overrides=sets_env)
+    prev_print = cli.call("export", "preview", root / "prev-print.png", "--preset", "print-8x10", "--aspect", "set",
+                          env_overrides=sets_env)
+    assert prev_print["width"] == 2400 and prev_print["height"] == 3000, prev_print
+    cli.call("media", "select", clip, env_overrides=sets_env)
+    prev_poster_path = root / "prev-poster.png"
+    prev_poster = cli.call("export", "preview", prev_poster_path, "--preset", user_poster["id"],
+                           env_overrides=sets_env)
+    assert prev_poster_path.is_file() and abs((prev_poster.get("time") or 0) - 0.5) < 0.1, prev_poster
+
+    # export split with --dpi / --metadata omit / --strip-gps
+    cli.call("media", "select", landscape_jpg, env_overrides=sets_env)
+    split_run = cli.call("export", "split", root / "out-split", "--preset", "instagram-feed", "--slides", "2",
+                         "--dpi", "150", "--metadata", "omit", "--strip-gps", env_overrides=sets_env)
+    assert split_run["failures"] == 0 and len(split_run["outputs"]) == 2, split_run
+    out_split_0 = Path(split_run["outputs"][0])
+
+    # automation run with --dpi / --metadata omit / --strip-gps
+    wf_file = root / "simple.luttyworkflow"
+    wf_file.write_text(json.dumps({
+        "version": 11,
+        "id": str(uuid4()),
+        "name": "Export Photo Workflow",
+        "steps": [{
+            "id": str(uuid4()),
+            "title": "Exposure",
+            "dependencyNames": {},
+            "picture": {"exposure": 0.1},
+        }],
+    }), encoding="utf-8")
+    cli.call("media", "select", landscape_jpg, env_overrides=sets_env)
+    auto_run = cli.call("automation", "run", wf_file, root / "out-auto", "--scope", "selection",
+                        "--preset", "web-2048", "--dpi", "180", "--metadata", "omit", "--strip-gps",
+                        env_overrides=sets_env)
+    assert auto_run["failures"] == 0 and len(auto_run["jobs"]) == 1, auto_run
+    out_auto = Path(auto_run["jobs"][0]["output"])
+
+    # export sets save with a user: preset and running --set + repeatable --preset with user: preset
+    saved_set = cli.call("export", "sets", "save", "User Client Pack",
+                         "--preset", user_photo["id"], "--preset", "instagram-feed",
+                         without_workspace=True, env_overrides=sets_env)
+    assert [m["preset"] for m in saved_set["members"]] == [user_photo["id"], "instagram-feed"], saved_set
+    cli.call("media", "select", landscape_jpg, env_overrides=sets_env)
+    set_run = cli.call("export", "run", root / "out-user-set", "--set", "User Client Pack", env_overrides=sets_env)
+    assert set_run["failures"] == 0 and len(set_run["jobs"]) == 2, set_run
+    assert all(":" not in Path(j["output"]).name for j in set_run["jobs"]), set_run
+
+    multi_run = cli.call("export", "run", root / "out-multi-user",
+                         "--preset", user_photo["id"], "--preset", "web-2048", env_overrides=sets_env)
+    assert multi_run["failures"] == 0 and len(multi_run["jobs"]) == 2, multi_run
+
+    # Mixed batch with --photo-preset user:... --video-preset user:... (+ --dpi/--metadata/--strip-gps)
+    cli.call("media", "select", landscape_jpg, clip, env_overrides=sets_env)
+    mixed_user_dry = cli.call(
+        "export", "batch", root / "mixed-user-dry", "--scope", "selection",
+        "--photo-preset", user_photo["id"], "--video-preset", user_video["id"],
+        "--dpi", "200", "--metadata", "omit", "--strip-gps", "--dry-run",
+        env_overrides=sets_env,
+    )
+    assert len(mixed_user_dry["jobs"]) == 2 and mixed_user_dry["skipped"] == [], mixed_user_dry
+    video_job_dry = next(j for j in mixed_user_dry["jobs"] if j["file"] == str(clip))
+    photo_job_dry = next(j for j in mixed_user_dry["jobs"] if j["file"] == str(landscape_jpg))
+    assert "dpi" not in (video_job_dry["recipe"].get("settings") or {}), video_job_dry
+    assert "includeMetadata" not in (video_job_dry["recipe"].get("settings") or {}), video_job_dry
+    assert (video_job_dry["recipe"].get("settings") or {}).get("stripGPS") == "true", video_job_dry
+    assert (photo_job_dry["recipe"].get("settings") or {}).get("dpi") == "200", photo_job_dry
+
+    # Inspect quick, split, and automation exported still metadata
+    extra_meta = inspect_images([out_quick, out_split_0, out_auto])
+    assert round(extra_meta[str(out_quick)]["dpiWidth"]) == 240 and extra_meta[str(out_quick)]["hasGPS"] is False
+    assert "model" not in extra_meta[str(out_quick)]
+    assert round(extra_meta[str(out_split_0)]["dpiWidth"]) == 150 and extra_meta[str(out_split_0)]["hasGPS"] is False
+    assert "model" not in extra_meta[str(out_split_0)]
+    assert round(extra_meta[str(out_auto)]["dpiWidth"]) == 180 and extra_meta[str(out_auto)]["hasGPS"] is False
+    assert "model" not in extra_meta[str(out_auto)]
+
+    # E_EXPORT on corrupt JSON and v2 ExportPresets.json via both ID and display name lookup
+    corrupt_path = root / "corrupt-presets.json"
+    corrupt_path.write_text("{corrupt", encoding="utf-8")
+    corrupt_env = {"LUTTY_EXPORT_PRESETS_PATH": str(corrupt_path)}
+    cli.call("export", "preset", "user:anything", without_workspace=True, expected=("E_EXPORT", 1), env_overrides=corrupt_env)
+    cli.call("export", "preset", "My Display Name", without_workspace=True, expected=("E_EXPORT", 1), env_overrides=corrupt_env)
+
+    v2_path = root / "v2-presets.json"
+    v2_path.write_text('{"version":2,"presets":[]}', encoding="utf-8")
+    v2_env = {"LUTTY_EXPORT_PRESETS_PATH": str(v2_path)}
+    cli.call("export", "preset", "user:anything", without_workspace=True, expected=("E_EXPORT", 1), env_overrides=v2_env)
+    cli.call("export", "preset", "My Display Name", without_workspace=True, expected=("E_EXPORT", 1), env_overrides=v2_env)
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
-             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
+             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets, photo_export_presets,
              cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
              instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes]
 
@@ -9357,12 +9911,12 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_quick", "export_sets", "photo_export_presets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes"}
     no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "depth_effects", "retouch_brushes"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)
-    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "auto_moments", "speed_ramps_conform", "composite_regions_cli"} for name, _ in cases)
+    needs_ffmpeg = options.suite == "full" or any(name in {"media_versions", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "export_sets", "photo_export_presets", "auto_moments", "speed_ramps_conform", "composite_regions_cli"} for name, _ in cases)
     if (needs_ffprobe and not shutil.which("ffprobe")) or (needs_ffmpeg and not shutil.which("ffmpeg")):
         parser.error("Install ffprobe and FFmpeg to inspect outputs and generate the required fixtures.")
     failures = pending = 0

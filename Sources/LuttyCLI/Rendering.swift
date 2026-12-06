@@ -369,48 +369,156 @@ struct Preset: Codable {
     let audioKbps: Int?
     let location: String
     let status: String
+    let category: String
+    let mediaKinds: [String]
+    let container: String
+    let dpi: Int?
+    let dimensions: ExportPresetDimensions
+    let isUserPreset: Bool
+    let basePreset: String?
+    let aspectMode: String?
+    let includeMetadata: Bool?
+    let settings: [String: String]?
 
-    init(_ id: String, _ title: String, still: [String] = [], video: [String] = [],
-         width: Int? = nil, height: Int? = nil, aspect: String = "original", fps: [Int]? = nil,
-         audioKbps: Int? = nil, location: String = "omit", status: String = "ready") {
-        self.id = id
-        self.title = title
-        self.still = still
-        self.video = video
-        self.width = width
-        self.height = height
-        self.aspect = aspect
-        self.fps = fps
-        self.audioKbps = audioKbps
-        self.location = location
-        self.status = status
+    init(definition: ExportPresetDefinition) {
+        self.id = definition.id
+        self.title = definition.title
+        self.still = definition.stillExtensions
+        self.video = definition.videoExtensions
+        self.width = definition.dimensions.width
+        self.height = definition.dimensions.height
+        self.aspect = definition.aspect
+        self.fps = definition.fps
+        self.audioKbps = definition.audioKbps
+        self.location = definition.defaultIncludeLocation ? "include" : "omit"
+        self.status = "ready"
+        self.category = definition.category.rawValue
+        self.mediaKinds = definition.supportedKinds.map(\.rawValue)
+        self.container = definition.container
+        self.dpi = definition.dpi
+        self.dimensions = definition.dimensions
+        self.isUserPreset = false
+        self.basePreset = nil
+        self.aspectMode = nil
+        self.includeMetadata = nil
+        self.settings = nil
     }
 
-    static let all: [Preset] = [
-        .init("prototype", "Prototype", still: ["jpg"], video: ["mp4"], status: "ready"),
-        .init("instagram-feed", "Instagram Feed (4:5)", still: ["jpg"], video: ["mp4"], width: 1080, height: 1350,
-              aspect: "4:5", fps: [30], audioKbps: 160),
-        .init("instagram-portrait", "Instagram Feed (3:4)", still: ["jpg"], video: [], width: 1080, height: 1440,
-              aspect: "3:4"),
-        .init("instagram-reel", "Instagram Reel", still: [], video: ["mp4"], width: 1080, height: 1920,
-              aspect: "9:16", fps: [24, 25, 30, 50, 60], audioKbps: 160),
-        .init("instagram-story", "Instagram Story", still: ["jpg"], video: ["mp4"], width: 1080,
-              height: 1920, aspect: "9:16", fps: [30], audioKbps: 160),
-        .init("youtube-1080p", "YouTube 1080p", video: ["mp4"], width: 1920, height: 1080,
-              aspect: "16:9", fps: [24, 25, 30], audioKbps: 320),
-        .init("youtube-4k", "YouTube 4K", video: ["mp4"], width: 3840, height: 2160,
-              aspect: "16:9", fps: [24, 25, 30, 50, 60], audioKbps: 320),
-        .init("whatsapp", "WhatsApp", still: ["jpg"], video: ["mp4"], audioKbps: 96),
-        .init("whatsapp-480p", "WhatsApp 480p", video: ["mp4"], width: 854, height: 480, fps: [24, 25, 30], audioKbps: 64),
-        .init("high-def-image", "High-def image", still: ["tiff", "jpg"], location: "include"),
-        .init("high-def-video", "High-def video", video: ["mov"], location: "include"),
-        .init("poster-frame", "Poster Frame", still: ["jpg"], video: ["jpg"]),
-        .init("custom", "Custom", still: ["jpg"], video: ["mp4"]),
-    ]
+    init(userPreset: UserExportPreset) {
+        let base = ExportPresetCatalog.definition(for: userPreset.basePreset)
+        let resolvedStill: [String]
+        let resolvedVideo: [String]
+        let resolvedContainer: String
+        if userPreset.mediaKind == .photo {
+            let probeSource = URL(fileURLWithPath: "/preset-probe.png")
+            let probed = (try? ProductionExport.outputExtensions(
+                source: probeSource, preset: userPreset.basePreset, settings: userPreset.settings
+            )) ?? []
+            let fallback = base?.stillExtensions ?? []
+            resolvedStill = !probed.isEmpty ? probed : (fallback.isEmpty ? ["jpg"] : fallback)
+            resolvedVideo = []
+            resolvedContainer = resolvedStill.joined(separator: " / ")
+        } else {
+            let probeSource = URL(fileURLWithPath: "/preset-probe.mp4")
+            let probed = (try? ProductionExport.outputExtensions(
+                source: probeSource, preset: userPreset.basePreset, settings: userPreset.settings
+            )) ?? []
+            let fallback = base?.videoExtensions ?? []
+            resolvedStill = []
+            resolvedVideo = !probed.isEmpty ? probed : (fallback.isEmpty ? ["mp4"] : fallback)
+            resolvedContainer = resolvedVideo.joined(separator: " / ")
+        }
+        let resolvedDimensions: ExportPresetDimensions
+        if let longEdge = userPreset.settings["longEdge"].flatMap(Int.init) {
+            resolvedDimensions = ExportPresetDimensions(
+                width: nil,
+                height: nil,
+                longEdge: longEdge,
+                autoOrient: false,
+                label: "\(longEdge) px long edge"
+            )
+        } else if let baseDims = base?.dimensions,
+                  base?.category == .print,
+                  let w = baseDims.width, let h = baseDims.height,
+                  let rawOrientation = userPreset.settings["orientation"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  rawOrientation == "portrait" || rawOrientation == "landscape" {
+            let longSide = max(w, h)
+            let shortSide = min(w, h)
+            let orientedW = rawOrientation == "portrait" ? shortSide : longSide
+            let orientedH = rawOrientation == "portrait" ? longSide : shortSide
+            resolvedDimensions = ExportPresetDimensions(
+                width: orientedW,
+                height: orientedH,
+                longEdge: nil,
+                autoOrient: false,
+                label: "\(orientedW) × \(orientedH) (\(rawOrientation))"
+            )
+        } else if let baseDims = base?.dimensions {
+            resolvedDimensions = baseDims
+        } else {
+            resolvedDimensions = ExportPresetDimensions(label: "User configurable")
+        }
 
-    static func named(_ id: String?) throws -> Preset {
+        self.id = userPreset.id
+        self.title = userPreset.name
+        self.still = resolvedStill
+        self.video = resolvedVideo
+        self.width = resolvedDimensions.width
+        self.height = resolvedDimensions.height
+        self.aspect = userPreset.settings["aspect"] ?? base?.aspect ?? userPreset.aspect
+        self.fps = userPreset.mediaKind == .video ? base?.fps : nil
+        self.audioKbps = userPreset.mediaKind == .video ? base?.audioKbps : nil
+        self.location = userPreset.includeLocation ? "include" : "omit"
+        self.status = "ready"
+        self.category = ExportPresetCategory.custom.rawValue
+        self.mediaKinds = [userPreset.mediaKind.rawValue]
+        self.container = resolvedContainer
+        self.dpi = userPreset.settings["dpi"].flatMap(Int.init) ?? base?.dpi
+        self.dimensions = resolvedDimensions
+        self.isUserPreset = true
+        self.basePreset = userPreset.basePreset
+        self.aspectMode = userPreset.aspect
+        self.includeMetadata = userPreset.includeMetadata
+        self.settings = userPreset.settings.isEmpty ? nil : userPreset.settings
+    }
+
+    static var all: [Preset] {
+        list(kind: nil)
+    }
+
+    static func list(kind: String?, store: UserExportPresetStore = .shared) -> [Preset] {
+        switch kind {
+        case "photo":
+            return ExportPresetCatalog.presets(for: .photo).map(Preset.init(definition:))
+                + store.allPresets(kind: .photo).map(Preset.init(userPreset:))
+        case "video":
+            return ExportPresetCatalog.presets(for: .video).map(Preset.init(definition:))
+                + store.allPresets(kind: .video).map(Preset.init(userPreset:))
+        default:
+            return ExportPresetCatalog.all.map(Preset.init(definition:))
+                + store.allPresets().map(Preset.init(userPreset:))
+        }
+    }
+
+    static func named(_ id: String?, store: UserExportPresetStore = .shared) throws -> Preset {
         let id = id ?? "prototype"
-        guard let preset = all.first(where: { $0.id == id }) else { throw CLIError.usage("Unknown preset \(id).") }
-        return preset
+        if let definition = ExportPresetCatalog.definition(for: id) {
+            return Preset(definition: definition)
+        }
+        do {
+            try store.checkReadable()
+        } catch {
+            throw CLIError.failed("E_EXPORT", error.localizedDescription)
+        }
+        if id.hasPrefix(UserExportPreset.idPrefix) {
+            guard let saved = store.preset(id: id) else {
+                throw CLIError.usage("Unknown preset \(id).")
+            }
+            return Preset(userPreset: saved)
+        }
+        if let saved = store.preset(idOrName: id) {
+            return Preset(userPreset: saved)
+        }
+        throw CLIError.usage("Unknown preset \(id).")
     }
 }

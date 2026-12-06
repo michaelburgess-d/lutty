@@ -54,11 +54,14 @@ enum ExportSetCommands {
         guard !presetIDs.isEmpty else {
             throw CLIError.usage("Provide at least one --preset.")
         }
+        var resolvedPresets: [Preset] = []
+        resolvedPresets.reserveCapacity(presetIDs.count)
         for presetID in presetIDs {
-            _ = try Preset.named(presetID)
-            guard ExportSet.validPresetIDs.contains(presetID) else {
-                throw CLIError.usage("Preset '\(presetID)' is not supported in export sets.")
+            let resolved = try Preset.named(presetID)
+            guard ExportSet.isSupportedPresetID(resolved.id) else {
+                throw CLIError.usage("Preset '\(resolved.id)' is not supported in export sets.")
             }
+            resolvedPresets.append(resolved)
         }
         let aspect = try command.choice(command["aspect"] ?? "set", from: ["keep", "set"], label: "aspect")
         let location: Bool?
@@ -73,16 +76,19 @@ enum ExportSetCommands {
         } else {
             settings = [:]
         }
-        for presetID in presetIDs {
+        for resolved in resolvedPresets {
             do {
-                try ProductionExport.validateSettings(settings, forPreset: presetID)
+                let kind: ExportMediaKind? = resolved.isUserPreset
+                    ? resolved.mediaKinds.first.flatMap(ExportMediaKind.init(rawValue:))
+                    : nil
+                try ProductionExport.validateSettings(settings, forPreset: resolved.id, mediaKind: kind)
             } catch let error as LuttyError {
-                throw CLIError.usage("\(presetID): \(error.localizedDescription)")
+                throw CLIError.usage("\(resolved.id): \(error.localizedDescription)")
             }
         }
 
-        let members = presetIDs.map { presetID in
-            ExportSetMember(preset: presetID, aspect: aspect, location: location, settings: settings)
+        let members = resolvedPresets.map { resolved in
+            ExportSetMember(preset: resolved.id, aspect: aspect, location: location, settings: settings)
         }
         let saved: ExportSet
         do {
@@ -95,7 +101,7 @@ enum ExportSetCommands {
         return describe(saved)
     }
 
-    private static func parseScalarSettings(_ rawJSON: String) throws -> [String: String] {
+    static func parseScalarSettings(_ rawJSON: String) throws -> [String: String] {
         guard let object = (try? JSONSerialization.jsonObject(with: Data(rawJSON.utf8))) as? [String: Any] else {
             throw CLIError.usage("--settings takes a JSON object.")
         }

@@ -39,7 +39,7 @@ public enum InstagramPreflight {
 
     public static func isInstagramPreset(_ id: String) -> Bool {
         switch id {
-        case "instagram-feed", "instagram-portrait", "instagram-reel", "instagram-story":
+        case "instagram-feed", "instagram-portrait", "instagram-square", "instagram-reel", "instagram-story":
             true
         default:
             false

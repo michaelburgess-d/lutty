@@ -160,16 +160,27 @@ extension Workspace {
                 decision.textTokenContext = textTokenContext(for: source)
             }
             for member in set.members {
-                guard let target = ExportTarget(rawValue: member.preset),
+                let savedUserPreset = member.preset.hasPrefix(UserExportPreset.idPrefix)
+                    ? UserExportPresetStore.shared.preset(id: member.preset)
+                    : nil
+                let target: ExportTarget?
+                if let savedUserPreset {
+                    target = ExportTarget(rawValue: savedUserPreset.basePreset)
+                        ?? (savedUserPreset.mediaKind == .video ? .customVideo : .customPhoto)
+                } else {
+                    target = ExportTarget(rawValue: member.preset)
+                }
+                guard let target,
                       let aspect = ExportAspect(rawValue: member.aspect) else {
                     skipped.append("\(source.lastPathComponent) · Unknown preset \(member.preset).")
                     continue
                 }
+                let presetTitle = savedUserPreset?.name ?? target.title
                 do {
-                    let settings = member.resolvedSettings(for: source)
+                    var settings = member.resolvedSettings(for: source)
                     let formats = try ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings)
                     guard !formats.isEmpty else {
-                        skipped.append("\(source.lastPathComponent) is incompatible with \(target.title).")
+                        skipped.append("\(source.lastPathComponent) is incompatible with \(presetTitle).")
                         continue
                     }
                     if !preparedFolders.contains(directory) {
@@ -180,8 +191,12 @@ extension Workspace {
                         ? ExportSetMember.defaultLocation(forPreset: member.preset)
                         : (quick?.location ?? exportLocation)
                     let includeLocation = member.resolvedLocation(defaultLocation: defaultLocation)
+                    if savedUserPreset != nil, settings["stripGPS"] == nil {
+                        settings["stripGPS"] = includeLocation ? "false" : "true"
+                    }
+                    let slug = Self.exportPresetFilenameSlug(member.preset)
                     for ext in formats {
-                        let stem = source.deletingPathExtension().lastPathComponent + "__" + member.preset
+                        let stem = source.deletingPathExtension().lastPathComponent + "__" + slug
                         let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                         pending.append(AppExportJob(
                             source: source,
@@ -193,11 +208,13 @@ extension Workspace {
                             settings: settings,
                             groupID: groupID,
                             groupKind: .exportSet,
-                            groupName: groupName
+                            groupName: groupName,
+                            userPresetID: savedUserPreset?.id,
+                            userPresetTitle: savedUserPreset?.name
                         ))
                     }
                 } catch {
-                    skipped.append("\(source.lastPathComponent) · \(target.title) · \(error.localizedDescription)")
+                    skipped.append("\(source.lastPathComponent) · \(presetTitle) · \(error.localizedDescription)")
                 }
             }
         }

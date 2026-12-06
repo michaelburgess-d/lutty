@@ -35,6 +35,7 @@ struct ReelCoverControls: View {
         let time: Double
         let gradeFingerprint: Data
         let isReelTarget: Bool
+        let exportPresetID: String
         let exportAspect: ExportAspect
         let exportSettings: [String: String]
     }
@@ -50,7 +51,8 @@ struct ReelCoverControls: View {
             let resolved = workspace.currentReelCoverResolved
             let displayTime = resolved?.editedSeconds ?? 0
             let gridOffset = cover?.gridOffset ?? 0
-            let isReelTarget = workspace.exportTarget == .instagramReel
+            let isReelTarget = workspace.activeExportBaseTarget == .instagramReel
+            let exportPresetID = workspace.activeExportPresetID
             let exportSettings = isReelTarget ? workspace.exportSettings(for: source, includeCarouselSplit: false) : [:]
             var gradeForKey = workspace.resolvedGrade(for: source)
             let _ = {
@@ -66,6 +68,7 @@ struct ReelCoverControls: View {
                 time: (displayTime * 100).rounded() / 100,
                 gradeFingerprint: workspace.nonReelCoverGradeFingerprint(for: source, grade: gradeForKey),
                 isReelTarget: isReelTarget,
+                exportPresetID: exportPresetID,
                 exportAspect: isReelTarget ? workspace.exportAspect : .keep,
                 exportSettings: exportSettings
             )
@@ -241,6 +244,7 @@ struct ReelCoverControls: View {
         }
         let capturedGrade = grade
         let isReelTarget = decodeKey.isReelTarget
+        let exportPresetID = decodeKey.exportPresetID
         let exportAspect = decodeKey.exportAspect.rawValue
         let exportSettings = decodeKey.exportSettings
         preview.failed = false
@@ -254,7 +258,7 @@ struct ReelCoverControls: View {
                     source: source,
                     grade: capturedGrade,
                     destination: URL(fileURLWithPath: "/preview.mp4"),
-                    preset: ExportTarget.instagramReel.rawValue,
+                    preset: exportPresetID,
                     aspect: exportAspect,
                     settings: exportSettings
                 ) else {

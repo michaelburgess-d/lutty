@@ -1,5 +1,7 @@
 # Photo and Video Export Split and Photo Export Presets
 
+> **Status (Workstream 3A, Dec 2026):** Stages 1–3 implemented and verified headlessly (Core catalog, DPI/EXIF/GPS privacy, 4 color spaces, 10-bit HDR HEIF, Print auto-orientation, `UserExportPresetStore`, App Photo|Video Export & mixed Batch UI, CLI commands & parity); live GUI checks remain open in [Open issues](../OPEN_ISSUES.md#workstream-3a-photo--video-export-split-and-photo-presets-plan-59).
+
 Split **Export** and **Batch › Export** cleanly into **Photo** and **Video** export views, and dramatically expand **Photo** with a rich, curated library of ready-to-deliver photo presets (Social, Web & Portfolio, Print at 300 DPI, HDR/HEIF, Transparent PNG, and Archival TIFF Masters), plus user-saved presets.
 
 Owner request, 5 December 2026 (hands-on testing of `v0.8.0`). Coordinates directly with [plan 87](87-instagram-presets-and-preflight-NEXT.md) (`instagram-feed`, `instagram-portrait`, `instagram-reel`, `instagram-story`), [ExportPanel.swift](../Sources/LuttyApp/ExportPanel.swift), [BatchPanel.swift](../Sources/LuttyApp/BatchPanel.swift), [CustomExportControls.swift](../Sources/LuttyApp/CustomExportControls.swift), [ProductionExport.swift](../Sources/LuttyCore/ProductionExport.swift), [StillExport.swift](../Sources/LuttyCore/StillExport.swift) and [Rendering.swift](../Sources/LuttyCLI/Rendering.swift).

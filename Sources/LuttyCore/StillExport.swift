@@ -48,12 +48,30 @@ extension ProductionExport {
                               pictureUnavailable: pictureUnavailable, pictureOwner: pictureOwner,
                               sourceTime: sourceTime, sourceIsHDR: sourceIsHDR)
         let space = plan.stillColorSpace
+        let viewed = plan.viewingTransform.apply(to: rendered)
+        if format == .heif, plan.stillHDR {
+            let mapped = StillGamutMapping.applyHDR(viewed, to: .displayP3)
+            guard let outputSpace = CGColorSpace(name: CGColorSpace.displayP3_HLG) else {
+                throw LuttyError.message("HDR HEIF color space is unavailable.")
+            }
+            guard let picture = engine.context.createCGImage(mapped, from: mapped.extent,
+                                                             format: .RGBA16,
+                                                             colorSpace: outputSpace) else {
+                throw LuttyError.message("Could not create the export image.")
+            }
+            return picture
+        }
         // Viewing transform, then gamut mapping into the output space, then dither for 8-bit output.
-        let mapped = StillGamutMapping.apply(plan.viewingTransform.apply(to: rendered), to: space)
-        let sixteenBit = format == .tiff || (format == .png && plan.stillBitDepth == 16)
-        let quantized = sixteenBit ? mapped : ExportDither.apply8Bit(mapped, in: space.cgColorSpace, seed: 0)
+        let mapped = StillGamutMapping.apply(viewed, to: space)
+        let highBitDepth: Bool = switch format {
+        case .tiff: (plan.stillBitDepth ?? 16) == 16
+        case .png: plan.stillBitDepth == 16
+        case .heif: plan.stillBitDepth == 10
+        case .jpeg: false
+        }
+        let quantized = highBitDepth ? mapped : ExportDither.apply8Bit(mapped, in: space.cgColorSpace, seed: 0)
         guard let picture = engine.context.createCGImage(quantized, from: quantized.extent,
-                                                         format: sixteenBit ? .RGBA16 : .RGBA8,
+                                                         format: highBitDepth ? .RGBA16 : .RGBA8,
                                                          colorSpace: space.cgColorSpace) else {
             throw LuttyError.message("Could not create the export image.")
         }
@@ -63,46 +81,85 @@ extension ProductionExport {
     static func encodeStillImage(_ picture: CGImage, from source: URL, to destination: URL,
                                  width: Int, height: Int, format: MediaFormats.StillFormat,
                                  colorSpace: StillColorSpace, jpegQuality: Double?,
-                                 grade: Grade, includeLocation: Bool) throws {
+                                 grade: Grade, includeLocation: Bool,
+                                 dpi: Int? = nil, includeMetadata: Bool = true,
+                                 stripGPS: Bool = false, tiffCompression: Int? = nil,
+                                 stillHDR: Bool = false) throws {
         guard let encoder = CGImageDestinationCreateWithURL(destination as CFURL,
                                                             format.type.identifier as CFString, 1, nil) else {
             throw LuttyError.message("Could not create the export image.")
         }
 
-        let input: [String: Any] = GradeEngine.isVideo(source) ? [:]
+        let effectiveLocation = includeLocation && !stripGPS
+        let input: [String: Any] = (!includeMetadata || GradeEngine.isVideo(source)) ? [:]
             : (CGImageSourceCreateWithURL(source as CFURL, nil)
                 .flatMap { CGImageSourceCopyPropertiesAtIndex($0, CGImageSourceGetPrimaryImageIndex($0), nil) as? [String: Any] } ?? [:])
         var metadata: [String: Any] = [kCGImagePropertyOrientation as String: 1]
-        let exifKey = kCGImagePropertyExifDictionary as String
-        if var exif = input[exifKey] as? [String: Any] {
-            exif[kCGImagePropertyExifPixelXDimension as String] = width
-            exif[kCGImagePropertyExifPixelYDimension as String] = height
-            exif[kCGImagePropertyExifMakerNote as String] = nil
-            // EXIF 1 is sRGB; 0xFFFF (uncalibrated) defers to the embedded Display P3 profile.
-            exif[kCGImagePropertyExifColorSpace as String] = colorSpace == .sRGB ? 1 : 0xFFFF
-            metadata[exifKey] = exif
-        }
-        if includeLocation {
-            let gps = kCGImagePropertyGPSDictionary as String
-            metadata[gps] = input[gps]
-        }
         let tiffKey = kCGImagePropertyTIFFDictionary as String
-        let sourceTIFF = input[tiffKey] as? [String: Any] ?? [:]
-        let cameraTags = [kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFDateTime,
-                          kCGImagePropertyTIFFArtist, kCGImagePropertyTIFFCopyright].map { $0 as String }
-        var tiffProperties = sourceTIFF.filter { cameraTags.contains($0.key) }
+        var tiffProperties: [String: Any] = [:]
+
+        if includeMetadata {
+            let exifKey = kCGImagePropertyExifDictionary as String
+            if var exif = input[exifKey] as? [String: Any] {
+                exif[kCGImagePropertyExifPixelXDimension as String] = width
+                exif[kCGImagePropertyExifPixelYDimension as String] = height
+                exif[kCGImagePropertyExifMakerNote as String] = nil
+                // EXIF 1 is sRGB; 0xFFFF (uncalibrated) defers to the embedded wide-gamut / HDR ICC profile.
+                exif[kCGImagePropertyExifColorSpace as String] = (!stillHDR && colorSpace == .sRGB) ? 1 : 0xFFFF
+                metadata[exifKey] = exif
+            }
+            if effectiveLocation {
+                let gps = kCGImagePropertyGPSDictionary as String
+                metadata[gps] = input[gps]
+            }
+            let sourceTIFF = input[tiffKey] as? [String: Any] ?? [:]
+            let cameraTags = [kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFDateTime,
+                              kCGImagePropertyTIFFArtist, kCGImagePropertyTIFFCopyright].map { $0 as String }
+            tiffProperties = sourceTIFF.filter { cameraTags.contains($0.key) }
+
+            let iptcKey = kCGImagePropertyIPTCDictionary as String
+            let keywordsKey = kCGImagePropertyIPTCKeywords as String
+            let iptc = input[iptcKey] as? [String: Any]
+            let keywords = iptc?[keywordsKey] as? [String] ?? []
+            metadata[iptcKey] = [keywordsKey: keywords + [gradeKeyword(grade)]]
+        }
+
         if format == .tiff {
-            tiffProperties[kCGImagePropertyTIFFCompression as String] = 8
-        } else if format == .jpeg {
+            tiffProperties[kCGImagePropertyTIFFCompression as String] = tiffCompression ?? 8
+        } else if format == .jpeg || format == .heif {
             metadata[kCGImageDestinationLossyCompressionQuality as String] = jpegQuality
         }
-        metadata[tiffKey] = tiffProperties
 
-        let iptcKey = kCGImagePropertyIPTCDictionary as String
-        let keywordsKey = kCGImagePropertyIPTCKeywords as String
-        let iptc = input[iptcKey] as? [String: Any]
-        let keywords = iptc?[keywordsKey] as? [String] ?? []
-        metadata[iptcKey] = [keywordsKey: keywords + [gradeKeyword(grade)]]
+        if let dpi, dpi > 0 {
+            metadata[kCGImagePropertyDPIWidth as String] = dpi
+            metadata[kCGImagePropertyDPIHeight as String] = dpi
+            switch format {
+            case .jpeg:
+                metadata[kCGImagePropertyJFIFDictionary as String] = [
+                    kCGImagePropertyJFIFDensityUnit as String: 1,
+                    kCGImagePropertyJFIFXDensity as String: dpi,
+                    kCGImagePropertyJFIFYDensity as String: dpi,
+                ]
+                tiffProperties[kCGImagePropertyTIFFXResolution as String] = dpi
+                tiffProperties[kCGImagePropertyTIFFYResolution as String] = dpi
+                tiffProperties[kCGImagePropertyTIFFResolutionUnit as String] = 2
+            case .tiff, .heif:
+                tiffProperties[kCGImagePropertyTIFFXResolution as String] = dpi
+                tiffProperties[kCGImagePropertyTIFFYResolution as String] = dpi
+                tiffProperties[kCGImagePropertyTIFFResolutionUnit as String] = 2
+            case .png:
+                let pixelsPerMeter = Int((Double(dpi) / 0.0254).rounded())
+                metadata[kCGImagePropertyPNGDictionary as String] = [
+                    kCGImagePropertyPNGXPixelsPerMeter as String: pixelsPerMeter,
+                    kCGImagePropertyPNGYPixelsPerMeter as String: pixelsPerMeter,
+                ]
+            }
+        }
+
+        if !tiffProperties.isEmpty {
+            metadata[tiffKey] = tiffProperties
+        }
+
         CGImageDestinationAddImage(encoder, picture, metadata as CFDictionary)
         errno = 0
         guard !CGImageDestinationFinalize(encoder) else { return }
@@ -130,7 +187,10 @@ extension ProductionExport {
                                                sourceIsHDR: sourceIsHDR)
         try encodeStillImage(picture, from: source, to: destination, width: plan.width, height: plan.height,
                              format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
-                             grade: grade, includeLocation: includeLocation)
+                             grade: grade, includeLocation: includeLocation,
+                             dpi: plan.dpi, includeMetadata: plan.includeMetadata,
+                             stripGPS: plan.stripGPS, tiffCompression: plan.tiffCompression,
+                             stillHDR: plan.stillHDR)
     }
 
     /// Renders a unified `(N * slideWidth) × slideHeight` strip once (applying styles, vignette, glow, grain,
@@ -156,7 +216,10 @@ extension ProductionExport {
             }
             try encodeStillImage(tile, from: source, to: destination, width: split.slideWidth, height: split.slideHeight,
                                  format: format, colorSpace: plan.stillColorSpace, jpegQuality: plan.jpegQuality,
-                                 grade: grade, includeLocation: includeLocation)
+                                 grade: grade, includeLocation: includeLocation,
+                                 dpi: plan.dpi, includeMetadata: plan.includeMetadata,
+                                 stripGPS: plan.stripGPS, tiffCompression: plan.tiffCompression,
+                                 stillHDR: plan.stillHDR)
         }
     }
 
@@ -261,7 +324,10 @@ extension ProductionExport {
                 try autoreleasepool {
                     try encodeStillImage(tile, from: source, to: staged, width: split.slideWidth, height: split.slideHeight,
                                          format: format, colorSpace: initialPlan.stillColorSpace, jpegQuality: quality,
-                                         grade: preparedGrade, includeLocation: includeLocation)
+                                         grade: preparedGrade, includeLocation: includeLocation,
+                                         dpi: initialPlan.dpi, includeMetadata: initialPlan.includeMetadata,
+                                         stripGPS: initialPlan.stripGPS, tiffCompression: initialPlan.tiffCompression,
+                                         stillHDR: initialPlan.stillHDR)
                 }
                 try folder.recordWritten(staged)
             }
