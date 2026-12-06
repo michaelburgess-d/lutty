@@ -15,6 +15,8 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         workspace?.cancelFolderAnalyze(stopWatcher: true)
+        // Destroy any active Stream virtual display and output window before teardown.
+        RecordWorkspace.loaded?.stream.goOffAirSynchronously()
         // Delete the confirmed Unify draft and release this instance's draft folder.
         UnifyWorkspace.loaded?.releaseDrafts()
         LuttyProfiler.active?.finish()
@@ -22,7 +24,10 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !deciding else { return .terminateLater }
-        guard let workspace else { return .terminateNow }
+        guard let workspace else {
+            RecordWorkspace.loaded?.stream.goOffAirSynchronously()
+            return .terminateNow
+        }
         // A recording asks first, then finishes its files before the other quit checks run (plan 82).
         if let record = RecordWorkspace.loaded, record.blocksQuit {
             deciding = true
@@ -58,7 +63,10 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         }
         guard workspace.hasPendingExports else {
             let hasActiveModels = workspace.modelsLoaded && workspace.models.hasActiveDownloads
-            guard workspace.hasDirtyLibrary || hasActiveModels || workspace.saveEnabled else { return .terminateNow }
+            guard workspace.hasDirtyLibrary || hasActiveModels || workspace.saveEnabled else {
+                RecordWorkspace.loaded?.stream.goOffAirSynchronously()
+                return .terminateNow
+            }
             deciding = true
             Task { @MainActor in
                 await finishQuit(sender, workspace: workspace)
@@ -115,6 +123,7 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
         if workspace.saveEnabled {
             await LibraryStore.shared.checkpointAndClose()
         }
+        RecordWorkspace.loaded?.stream.goOffAirSynchronously()
         deciding = false
         sender.reply(toApplicationShouldTerminate: true)
     }

@@ -45,10 +45,7 @@ struct RecordPanel: View {
         case .composite:
             CompositePanel(workspace: workspace, record: record, composite: record.composite)
         case .stream:
-            LuttyDisclosure("Stream", id: "record.stream", systemImage: "dot.radiowaves.left.and.right") {
-                note("Stream will show your composition on a virtual display of a size you choose, to share into a "
-                     + "video call. Nothing leaves your Mac except what you share.")
-            }
+            StreamPanel(workspace: workspace, record: record, stream: record.stream)
         }
     }
 

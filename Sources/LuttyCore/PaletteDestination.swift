@@ -15,8 +15,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     case folderEnhance, folderAnalyze, mediaFilter, mediaSort, mediaGroup, mediaMoments
     // Export
     case exportPresets, exportSets, exportSettings, exportQueue
-    // Record & Composite
-    case compositeRegions
+    // Record, Composite & Stream
+    case compositeRegions, recordStream
     // Batch
     case batchApply, batchExport
     // AI Generation & Workflows
@@ -40,7 +40,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
             "media"
         case .exportPresets, .exportSets, .exportSettings, .exportQueue:
             "export"
-        case .compositeRegions:
+        case .compositeRegions, .recordStream:
             "record"
         case .batchApply, .batchExport:
             "batch"
@@ -106,6 +106,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .exportSettings: "Output Settings"
         case .exportQueue: "Export Queue"
         case .compositeRegions: "Composite Regions"
+        case .recordStream: "Stream"
         case .batchApply: "Batch Apply"
         case .batchExport: "Batch Export"
         case .generationJobs: "AI Generation Jobs"
@@ -125,7 +126,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
             hasFolder ? nil : "Open a folder first"
         case .mediaFilter, .mediaSort, .mediaGroup, .mediaMoments, .safeZoneGuide,
              .exportPresets, .exportSets, .exportSettings, .exportQueue,
-             .compositeRegions,
+             .compositeRegions, .recordStream,
              .batchApply, .batchExport,
              .generationJobs, .workflowSteps, .workflowLastRun,
              .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
@@ -191,6 +192,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .exportSettings: ["framing", "fill", "destination", "target size"]
         case .exportQueue: ["active exports", "export progress", "jobs"]
         case .compositeRegions: ["regions", "single recording", "zoom", "teams", "meet", "hide others", "presenter"]
+        case .recordStream: ["stream", "virtual display", "on air", "zoom", "teams", "meet", "slack", "video call", "present", "broadcast"]
         case .batchApply: ["apply edits", "batch enhance", "apply recipe"]
         case .batchExport: ["export selection", "carousel export", "batch preset"]
         case .generationJobs: ["ai", "jobs", "outputs", "generated"]

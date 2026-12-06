@@ -233,7 +233,7 @@ struct PaletteIndexTests {
 
         // Always-available inspector controls remain enabled without a media selection.
         for alwaysOn in [PaletteDestination.mediaFilter, .safeZoneGuide, .exportPresets, .exportSets,
-                         .exportSettings, .exportQueue, .compositeRegions, .batchApply, .batchExport] {
+                         .exportSettings, .exportQueue, .compositeRegions, .recordStream, .batchApply, .batchExport] {
             #expect(alwaysOn.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == nil)
         }
 
@@ -257,6 +257,8 @@ struct PaletteIndexTests {
         #expect(index.search("single recording").first?.id == "control:compositeRegions")
         #expect(index.search("hide others").first?.id == "control:compositeRegions")
         #expect(PaletteDestination.compositeRegions.pageName == "record")
+        #expect(index.search("virtual display").first?.id == "control:recordStream")
+        #expect(PaletteDestination.recordStream.pageName == "record")
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {

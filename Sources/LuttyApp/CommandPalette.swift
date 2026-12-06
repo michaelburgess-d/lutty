@@ -402,6 +402,9 @@ extension Workspace {
         if destination == .compositeRegions {
             record.section = .composite
         }
+        if destination == .recordStream {
+            record.section = .stream
+        }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,

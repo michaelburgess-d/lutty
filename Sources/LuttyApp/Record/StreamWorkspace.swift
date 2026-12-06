@@ -1,0 +1,965 @@
+import AppKit
+import Combine
+import CoreGraphics
+import CoreVideo
+import Foundation
+import LuttyCore
+import os
+import SwiftUI
+
+/// State and orchestration controller for `Record › Stream` (Plan 83).
+///
+/// Owns the isolated `LiveCompositor`, pure-Swift `StreamDisplayBackend` (`CGVirtualDisplay`
+/// runtime + display discovery), `StreamOutputRouter` fallback chain, `StreamOutputWindowController`,
+/// `StreamPointerGuard`, and Stream-mode `RecordGlobalHotKeys`. Keeps frame rendering strictly off
+/// `@MainActor` while providing reactive UI state for `StreamStage` and `StreamPanel`.
+@MainActor
+final class StreamWorkspace: ObservableObject {
+    private final class TeardownBox: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock()
+        private var elapsedTask: Task<Void, Never>?
+
+        func setElapsedTask(_ task: Task<Void, Never>?) {
+            lock.lock()
+            let previous = elapsedTask
+            elapsedTask = task
+            lock.unlock()
+            previous?.cancel()
+        }
+
+        func tearDown() {
+            lock.lock()
+            let task = elapsedTask
+            elapsedTask = nil
+            lock.unlock()
+            task?.cancel()
+        }
+    }
+
+    weak var record: RecordWorkspace?
+
+    let compositor = LiveCompositor()
+    let outputWindowController = StreamOutputWindowController()
+    let pointerGuard = StreamPointerGuard()
+
+    private let displayBackend: StreamDisplayBackend
+    private let outputRouter = StreamOutputRouter()
+    private let streamHotKeys = RecordGlobalHotKeys()
+    private let teardownBox = TeardownBox()
+
+    // MARK: - Published UI State (discrete changes only — never per-frame)
+
+    @Published private(set) var isOnAir = false
+    @Published private(set) var activeRoute: StreamOutputRoute?
+    @Published private(set) var displaySize: StreamDisplaySize = .fullHD
+    @Published var selectedPreset: StreamDisplayPreset = .fullHD {
+        didSet {
+            guard !loadingPreferences, selectedPreset != oldValue else { return }
+            handlePresetSelectionChanged(selectedPreset)
+        }
+    }
+    @Published var customWidthText: String = "1920"
+    @Published var customHeightText: String = "1080"
+    @Published private(set) var customSizeError: String?
+    @Published private(set) var frameRate: StreamFrameRate = .fps30
+    @Published var outputModePreference: StreamOutputModePreference = .automatic {
+        didSet {
+            guard !loadingPreferences, outputModePreference != oldValue else { return }
+            persistStreamPreferences()
+        }
+    }
+    @Published var preferredRealDisplayID: CGDirectDisplayID?
+    @Published var showSafeArea: Bool = false {
+        didSet {
+            guard !loadingPreferences, showSafeArea != oldValue else { return }
+            persistStreamPreferences()
+        }
+    }
+    @Published var pointerGuardEnabled: Bool = true {
+        didSet {
+            guard !loadingPreferences, pointerGuardEnabled != oldValue else { return }
+            syncPointerGuard()
+            persistStreamPreferences()
+        }
+    }
+    @Published var recordToo: Bool = false {
+        didSet {
+            guard !loadingPreferences, recordToo != oldValue else { return }
+            persistStreamPreferences()
+        }
+    }
+    @Published var selectedConnectApp: StreamConnectApp = .zoom {
+        didSet {
+            guard !loadingPreferences, selectedConnectApp != oldValue else { return }
+            persistStreamPreferences()
+        }
+    }
+    @Published private(set) var pendingOnAirResize: StreamDisplaySize?
+    @Published private(set) var pendingOnAirFrameRate: StreamFrameRate?
+    @Published private(set) var availableRealDisplays: [StreamDisplayTargetInfo] = []
+    @Published private(set) var virtualDisplaySupported: Bool = false
+    @Published private(set) var fallbackNotice: String?
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var onAirElapsedSeconds: Int = 0
+    @Published private(set) var activeContentIndex: Int?
+    @Published private(set) var isContentPlaying: Bool = false
+    @Published private(set) var focusedRole: CompositeSlotRole = .focus
+    @Published private(set) var lastCueFeedback: String?
+
+    private var loadingPreferences = true
+    private var syncingCompositeOutput = false
+    private var startedRecordingWithStream = false
+    private var streamStageVisible = false
+    private var tapsAttached = false
+    private var appliedCueProfile: RecordGlobalCueProfile?
+    private var settingsCancellables: Set<AnyCancellable> = []
+
+    init(record: RecordWorkspace?) {
+        self.record = record
+        self.displayBackend = StreamDisplayBackend(
+            windowController: outputWindowController,
+            surfaceHub: compositor.outputHub
+        )
+
+        loadStreamPreferences()
+        virtualDisplaySupported = displayBackend.isVirtualDisplaySupported
+        availableRealDisplays = displayBackend.availableRealDisplays(excluding: [])
+        if preferredRealDisplayID == nil {
+            preferredRealDisplayID = secondaryRealDisplays.first?.displayID
+        }
+
+        displayBackend.setCallbacks(
+            onVirtualDisplayTerminated: { [weak self] displayID in
+                self?.handleVirtualDisplayTerminatedExternally(displayID: displayID)
+            },
+            onOutputWindowUserClosed: { [weak self] in
+                self?.handleOutputWindowClosedByUser()
+            }
+        )
+
+        compositor.setOnContentPlaybackEnded { [weak self] in
+            self?.isContentPlaying = false
+        }
+
+        LuttySettings.shared.$record
+            .map(\.globalCues)
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.syncStreamHotKeys()
+            }
+            .store(in: &settingsCancellables)
+
+        loadingPreferences = false
+        syncCompositorConfiguration()
+    }
+
+    deinit {
+        teardownBox.tearDown()
+        compositor.stop()
+    }
+
+    // MARK: - Derived State
+
+    var onAirElapsedText: String {
+        RecordWorkspace.timeText(TimeInterval(onAirElapsedSeconds))
+    }
+
+    var secondaryRealDisplays: [StreamDisplayTargetInfo] {
+        availableRealDisplays.filter { !$0.isMain && !$0.isVirtual }
+    }
+
+    var hasPendingDisplayChange: Bool {
+        pendingOnAirResize != nil || pendingOnAirFrameRate != nil
+    }
+
+    var currentShareTargetName: String {
+        switch activeRoute {
+        case let .virtualDisplay(_, name, _, _):
+            return name
+        case let .realDisplay(_, name, _):
+            return name
+        case .outputWindow:
+            return StreamFormatConfiguration.defaultWindowTitle
+        case nil:
+            return outputModePreference == .outputWindow
+                ? StreamFormatConfiguration.defaultWindowTitle
+                : StreamFormatConfiguration.defaultDisplayName
+        }
+    }
+
+    var activeConnectGuide: StreamConnectGuide {
+        StreamConnectGuide.guide(for: selectedConnectApp, shareTargetName: currentShareTargetName)
+    }
+
+    var activeOutputDisplaySize: StreamDisplaySize {
+        activeRoute?.outputSize ?? displaySize
+    }
+
+    var statusSummary: String {
+        if isOnAir {
+            let routeLabel = activeRoute?.summary ?? "\(displaySize.formatted) · \(frameRate.title)"
+            return "\(routeLabel) · \(onAirElapsedText)"
+        }
+        return "Ready · \(displaySize.formatted) · \(frameRate.title)"
+    }
+
+    // MARK: - Display Discovery & Stage Visibility
+
+    func refreshAvailableDisplays() {
+        virtualDisplaySupported = displayBackend.isVirtualDisplaySupported
+        availableRealDisplays = displayBackend.availableRealDisplays(excluding: StreamVirtualDisplayExclusion.activeDisplayIDs)
+        if let preferred = preferredRealDisplayID,
+           !secondaryRealDisplays.contains(where: { $0.displayID == preferred }) {
+            preferredRealDisplayID = secondaryRealDisplays.first?.displayID
+        } else if preferredRealDisplayID == nil {
+            preferredRealDisplayID = secondaryRealDisplays.first?.displayID
+        }
+    }
+
+    func setStreamStageVisible(_ visible: Bool) {
+        guard streamStageVisible != visible else { return }
+        streamStageVisible = visible
+        if visible {
+            refreshAvailableDisplays()
+        }
+        syncCompositorLifecycle()
+        record?.refreshMonitors()
+    }
+
+    func syncFromRecordState() {
+        if let activeContentIndex {
+            let url = activeContentIndex == 0 ? record?.content1 : record?.content2
+            if url == nil {
+                self.activeContentIndex = nil
+                self.isContentPlaying = false
+            }
+        }
+        if record?.cameraID == nil {
+            compositor.clearCameraFrame()
+        }
+        if record?.screen == RecordScreenSelection.none || record == nil {
+            compositor.clearScreenFrame()
+        }
+        syncCompositorConfiguration()
+        syncCompositorLifecycle()
+        syncStreamHotKeys()
+    }
+
+    func syncInitialOutputWithComposite() {
+        syncOutputToComposite()
+    }
+
+    func syncFromCompositeOutput(_ output: CompositeOutputSettings) {
+        guard !isOnAir, !syncingCompositeOutput else { return }
+        var changed = false
+        if let valid = try? StreamDisplaySize.validated(width: output.width, height: output.height),
+           valid != displaySize {
+            displaySize = valid
+            let prevLoading = loadingPreferences
+            loadingPreferences = true
+            selectedPreset = valid.matchedPreset
+            loadingPreferences = prevLoading
+            customWidthText = "\(valid.width)"
+            customHeightText = "\(valid.height)"
+            customSizeError = nil
+            changed = true
+        }
+        let mappedRate: StreamFrameRate? = switch output.frameRate {
+        case .rate30: .fps30
+        case .rate60: .fps60
+        default: nil
+        }
+        if let mappedRate, mappedRate != frameRate {
+            frameRate = mappedRate
+            changed = true
+        }
+        if changed {
+            syncCompositorConfiguration()
+            record?.refreshMonitors()
+            persistStreamPreferences()
+        }
+    }
+
+    // MARK: - On Air / Off Air Lifecycle
+
+    func toggleOnAir() {
+        if isOnAir {
+            goOffAir()
+        } else {
+            goOnAir()
+        }
+    }
+
+    func goOnAir() {
+        guard !isOnAir else { return }
+        errorMessage = nil
+        fallbackNotice = nil
+        pendingOnAirResize = nil
+        pendingOnAirFrameRate = nil
+
+        refreshAvailableDisplays()
+        syncCompositorConfiguration()
+
+        do {
+            let outcome = try outputRouter.startOutput(
+                configuration: currentFormatConfiguration(),
+                provider: displayBackend
+            )
+            activeRoute = outcome.route
+            fallbackNotice = outcome.fallbackNotice
+            isOnAir = true
+            onAirElapsedSeconds = 0
+            lastCueFeedback = nil
+
+            syncCompositorConfiguration()
+            syncPointerGuard()
+            compositor.start(renderToOutputWindow: true)
+            attachPreviewTaps()
+            startElapsedTicker()
+
+            record?.refreshScreenTargets()
+            record?.refreshMonitors()
+            syncStreamHotKeys()
+
+            if recordToo, let record {
+                if record.phase == .review {
+                    record.recordAnotherTake()
+                }
+                if record.canRecord {
+                    startedRecordingWithStream = true
+                    record.startRecordingForStream()
+                } else {
+                    startedRecordingWithStream = false
+                    let reason = record.recordUnavailableReason ?? "Recording couldn't start."
+                    let note = "Record too couldn't start: \(reason)"
+                    fallbackNotice = fallbackNotice.map { "\($0) \(note)" } ?? note
+                }
+            } else {
+                startedRecordingWithStream = false
+            }
+
+            AccessibilityNotification.Announcement("Stream is On Air on \(currentShareTargetName).").post()
+        } catch {
+            errorMessage = error.localizedDescription
+            isOnAir = false
+            activeRoute = nil
+            compositor.setOutputWindowActive(false)
+            pointerGuard.deactivate()
+            streamHotKeys.stop()
+            appliedCueProfile = nil
+        }
+    }
+
+    func goOffAir() {
+        let shouldStopRecording = startedRecordingWithStream
+        tearDownOutput(stopCompositorCompletely: !streamStageVisible)
+
+        if shouldStopRecording, let record {
+            Task { @MainActor [weak record] in
+                await record?.stopOrCancelRecordingForStream()
+            }
+        }
+
+        record?.refreshScreenTargets()
+        record?.refreshMonitors()
+        AccessibilityNotification.Announcement("Stream is Off Air.").post()
+    }
+
+    /// Synchronous idempotent teardown called on application termination (`applicationWillTerminate` / `finishForQuit`)
+    /// so Lutty never leaves a phantom virtual display or output window behind.
+    func goOffAirSynchronously() {
+        guard isOnAir || activeRoute != nil || compositor.isRunning || outputWindowController.isOpen else {
+            return
+        }
+        tearDownOutput(stopCompositorCompletely: true)
+    }
+
+    private func tearDownOutput(stopCompositorCompletely: Bool) {
+        let previousRoute = activeRoute
+        isOnAir = false
+        activeRoute = nil
+        pendingOnAirResize = nil
+        pendingOnAirFrameRate = nil
+        startedRecordingWithStream = false
+        onAirElapsedSeconds = 0
+        lastCueFeedback = nil
+
+        teardownBox.setElapsedTask(nil)
+        pointerGuard.deactivate()
+        streamHotKeys.stop()
+        appliedCueProfile = nil
+
+        if stopCompositorCompletely {
+            detachPreviewTaps()
+            compositor.stop()
+        } else {
+            compositor.setOutputWindowActive(false)
+        }
+
+        outputRouter.stopOutput(route: previousRoute, provider: displayBackend)
+        refreshAvailableDisplays()
+    }
+
+    private func handleVirtualDisplayTerminatedExternally(displayID: CGDirectDisplayID) {
+        guard isOnAir, activeRoute?.displayID == displayID else { return }
+        goOffAir()
+        fallbackNotice = "The virtual display was closed by macOS, so Stream went Off Air."
+    }
+
+    private func handleOutputWindowClosedByUser() {
+        guard isOnAir, case .outputWindow = activeRoute else { return }
+        goOffAir()
+        fallbackNotice = "The Lutty Output window was closed, so Stream went Off Air."
+    }
+
+    // MARK: - Size & Frame Rate Controls
+
+    private func handlePresetSelectionChanged(_ preset: StreamDisplayPreset) {
+        customSizeError = nil
+        guard let fixed = preset.fixedSize else {
+            // Custom selected: keep current numbers in the text fields for editing.
+            persistStreamPreferences()
+            return
+        }
+        customWidthText = "\(fixed.width)"
+        customHeightText = "\(fixed.height)"
+        requestDisplaySize(fixed)
+    }
+
+    func applyCustomDimensions() {
+        let trimmedW = customWidthText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedH = customHeightText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let w = Int(trimmedW), let h = Int(trimmedH) else {
+            customSizeError = "Enter whole even numbers for width and height."
+            return
+        }
+        do {
+            let validated = try StreamDisplaySize.validated(width: w, height: h)
+            customSizeError = nil
+            let prevLoading = loadingPreferences
+            loadingPreferences = true
+            selectedPreset = validated.matchedPreset
+            loadingPreferences = prevLoading
+            customWidthText = "\(validated.width)"
+            customHeightText = "\(validated.height)"
+            requestDisplaySize(validated)
+        } catch {
+            customSizeError = error.localizedDescription
+        }
+    }
+
+    func requestDisplaySize(_ size: StreamDisplaySize) {
+        customSizeError = nil
+        if size == displaySize {
+            pendingOnAirResize = nil
+            return
+        }
+        if isOnAir {
+            pendingOnAirResize = size
+        } else {
+            displaySize = size
+            let prevLoading = loadingPreferences
+            loadingPreferences = true
+            selectedPreset = size.matchedPreset
+            loadingPreferences = prevLoading
+            customWidthText = "\(size.width)"
+            customHeightText = "\(size.height)"
+            syncOutputToComposite()
+            syncCompositorConfiguration()
+            record?.refreshMonitors()
+            persistStreamPreferences()
+        }
+    }
+
+    func requestFrameRate(_ rate: StreamFrameRate) {
+        if rate == frameRate {
+            pendingOnAirFrameRate = nil
+            return
+        }
+        if isOnAir {
+            pendingOnAirFrameRate = rate
+        } else {
+            frameRate = rate
+            syncOutputToComposite()
+            syncCompositorConfiguration()
+            record?.refreshMonitors()
+            persistStreamPreferences()
+        }
+    }
+
+    func confirmPendingDisplayChange() {
+        guard isOnAir else {
+            cancelPendingDisplayChange()
+            return
+        }
+        let nextSize = pendingOnAirResize ?? displaySize
+        let nextRate = pendingOnAirFrameRate ?? frameRate
+
+        displaySize = nextSize
+        frameRate = nextRate
+        let prevLoading = loadingPreferences
+        loadingPreferences = true
+        selectedPreset = nextSize.matchedPreset
+        loadingPreferences = prevLoading
+        customWidthText = "\(nextSize.width)"
+        customHeightText = "\(nextSize.height)"
+        customSizeError = nil
+        pendingOnAirResize = nil
+        pendingOnAirFrameRate = nil
+        errorMessage = nil
+
+        do {
+            pointerGuard.deactivate()
+            let outcome = try outputRouter.recreateForSizeChange(
+                currentRoute: activeRoute,
+                updatedConfiguration: currentFormatConfiguration(),
+                provider: displayBackend
+            )
+            activeRoute = outcome.route
+            fallbackNotice = outcome.fallbackNotice
+            syncPointerGuard()
+            syncOutputToComposite()
+            syncCompositorConfiguration()
+            persistStreamPreferences()
+            record?.refreshScreenTargets()
+            record?.refreshMonitors()
+        } catch {
+            errorMessage = error.localizedDescription
+            goOffAir()
+        }
+    }
+
+    func cancelPendingDisplayChange() {
+        pendingOnAirResize = nil
+        pendingOnAirFrameRate = nil
+        customSizeError = nil
+        let prevLoading = loadingPreferences
+        loadingPreferences = true
+        selectedPreset = displaySize.matchedPreset
+        loadingPreferences = prevLoading
+        customWidthText = "\(displaySize.width)"
+        customHeightText = "\(displaySize.height)"
+    }
+
+    // MARK: - Live Switching & Cues
+
+    func selectLayout(number: Int) {
+        guard let option = RecordWorkspace.layoutOptions.first(where: { $0.number == number }) else { return }
+        selectLayout(id: option.id)
+    }
+
+    func selectLayout(id: String) {
+        guard let record else { return }
+        if record.layoutID != id {
+            record.layoutID = id
+        } else {
+            syncCompositorConfiguration()
+        }
+        if let option = RecordWorkspace.layoutOptions.first(where: { $0.id == id }) {
+            lastCueFeedback = "\(option.number). \(option.name)"
+            if record.phase == .recording {
+                record.recordCueFromStream(.layout(number: option.number), label: lastCueFeedback ?? option.name)
+            }
+        }
+    }
+
+    func cycleFocus() {
+        let candidates = focusCycleRoles()
+        if let currentIndex = candidates.firstIndex(of: focusedRole), !candidates.isEmpty {
+            focusedRole = candidates[(currentIndex + 1) % candidates.count]
+        } else {
+            focusedRole = candidates.first ?? .focus
+        }
+        lastCueFeedback = "Focus: \(Self.roleTitle(focusedRole))"
+        syncCompositorConfiguration()
+        if record?.phase == .recording {
+            record?.recordCueFromStream(.focusNext, label: "Next Focus")
+        }
+    }
+
+    func toggleContentPlayback(index: Int) {
+        let targetURL: URL? = index == 0 ? record?.content1 : record?.content2
+        guard targetURL != nil else { return }
+
+        if activeContentIndex == index {
+            if let targetURL, MediaFormats.isVideo(targetURL) {
+                let wasPlaying = isContentPlaying
+                isContentPlaying.toggle()
+                if !wasPlaying && isContentPlaying && record?.phase == .recording {
+                    record?.recordCueFromStream(.contentStart(index: index), label: "Content \(index + 1)")
+                }
+            } else {
+                activeContentIndex = nil
+                isContentPlaying = false
+            }
+        } else {
+            activeContentIndex = index
+            if let targetURL, MediaFormats.isVideo(targetURL) {
+                isContentPlaying = true
+            } else {
+                isContentPlaying = false
+            }
+            if record?.phase == .recording {
+                record?.recordCueFromStream(.contentStart(index: index), label: "Content \(index + 1)")
+            }
+        }
+        lastCueFeedback = "Content \(index + 1)"
+        syncCompositorConfiguration()
+    }
+
+    func stopContentPlayback() {
+        isContentPlaying = false
+        syncCompositorConfiguration()
+    }
+
+    func applyCue(_ action: RecordCueAction) {
+        switch action {
+        case .layout1: selectLayout(number: 1)
+        case .layout2: selectLayout(number: 2)
+        case .layout3: selectLayout(number: 3)
+        case .layout4: selectLayout(number: 4)
+        case .layout5: selectLayout(number: 5)
+        case .layout6: selectLayout(number: 6)
+        case .layout7: selectLayout(number: 7)
+        case .layout8: selectLayout(number: 8)
+        case .layout9: selectLayout(number: 9)
+        case .nextFocus:
+            cycleFocus()
+        case .startContent1:
+            toggleContentPlayback(index: 0)
+        case .startContent2:
+            toggleContentPlayback(index: 1)
+        case .mark:
+            lastCueFeedback = "Mark"
+            if record?.phase == .recording {
+                record?.addMark()
+            }
+        case .redoFromHere:
+            lastCueFeedback = "Redo"
+            if record?.phase == .recording {
+                record?.recordCueFromStream(.redoFromHere, label: "Redo")
+            }
+        case .stop:
+            if isOnAir {
+                goOffAir()
+            } else if record?.phase == .recording {
+                Task { @MainActor [weak record] in
+                    await record?.stopRecording()
+                }
+            }
+        }
+    }
+
+    /// Mirrors a global recording cue onto the live Stream composition without double-logging the cue to `coordinator`.
+    func applyVisualCueFromRecording(_ action: RecordCueAction) {
+        switch action {
+        case .layout1: selectLayoutWithoutCue(number: 1)
+        case .layout2: selectLayoutWithoutCue(number: 2)
+        case .layout3: selectLayoutWithoutCue(number: 3)
+        case .layout4: selectLayoutWithoutCue(number: 4)
+        case .layout5: selectLayoutWithoutCue(number: 5)
+        case .layout6: selectLayoutWithoutCue(number: 6)
+        case .layout7: selectLayoutWithoutCue(number: 7)
+        case .layout8: selectLayoutWithoutCue(number: 8)
+        case .layout9: selectLayoutWithoutCue(number: 9)
+        case .nextFocus:
+            let candidates = focusCycleRoles()
+            if let currentIndex = candidates.firstIndex(of: focusedRole), !candidates.isEmpty {
+                focusedRole = candidates[(currentIndex + 1) % candidates.count]
+            } else {
+                focusedRole = candidates.first ?? .focus
+            }
+            lastCueFeedback = "Focus: \(Self.roleTitle(focusedRole))"
+            syncCompositorConfiguration()
+        case .startContent1:
+            toggleContentWithoutCue(index: 0)
+        case .startContent2:
+            toggleContentWithoutCue(index: 1)
+        case .mark:
+            lastCueFeedback = "Mark"
+        case .redoFromHere:
+            lastCueFeedback = "Redo"
+        case .stop:
+            if isOnAir {
+                goOffAir()
+            }
+        }
+    }
+
+    private func selectLayoutWithoutCue(number: Int) {
+        guard let option = RecordWorkspace.layoutOptions.first(where: { $0.number == number }),
+              let record else { return }
+        if record.layoutID != option.id {
+            record.layoutID = option.id
+        } else {
+            syncCompositorConfiguration()
+        }
+        lastCueFeedback = "\(option.number). \(option.name)"
+    }
+
+    private func toggleContentWithoutCue(index: Int) {
+        let targetURL: URL? = index == 0 ? record?.content1 : record?.content2
+        guard let targetURL else { return }
+        if activeContentIndex == index {
+            if MediaFormats.isVideo(targetURL) {
+                isContentPlaying.toggle()
+            } else {
+                activeContentIndex = nil
+                isContentPlaying = false
+            }
+        } else {
+            activeContentIndex = index
+            isContentPlaying = MediaFormats.isVideo(targetURL)
+        }
+        lastCueFeedback = "Content \(index + 1)"
+        syncCompositorConfiguration()
+    }
+
+    // MARK: - Live Frame Tap Management
+
+    /// Attaches live `RecordCameraPreview` and `RecordScreenPreview` taps into `LiveCompositor`
+    /// whenever Stream preview or On Air is active.
+    func attachPreviewTaps() {
+        guard let record else { return }
+        guard isOnAir || streamStageVisible else {
+            detachPreviewTaps()
+            return
+        }
+        let comp = compositor
+        record.cameraPreview.setFrameTap { pixelBuffer in
+            comp.ingestCameraPixelBuffer(pixelBuffer)
+        }
+        record.screenPreview.setFrameTap { pixelBuffer in
+            comp.ingestScreenPixelBuffer(pixelBuffer)
+        }
+        tapsAttached = true
+    }
+
+    func detachPreviewTaps() {
+        guard tapsAttached else { return }
+        tapsAttached = false
+        record?.cameraPreview.setFrameTap(nil)
+        record?.screenPreview.setFrameTap(nil)
+    }
+
+    /// Synchronous capture-thread entry point forwarding live recorded frames into `LiveCompositor`
+    /// while simultaneous `"Record too"` owns camera/screen capture hardware.
+    nonisolated func ingestRecordedVideoFrame(kind: RecordStreamKind, box: RecordVideoFrameTapBox) {
+        switch kind {
+        case .camera:
+            compositor.ingestCameraPixelBuffer(box.pixelBuffer)
+        case .screen:
+            compositor.ingestScreenPixelBuffer(box.pixelBuffer)
+        case .microphone:
+            break
+        }
+    }
+
+    // MARK: - Internal Synchronization
+
+    private func syncCompositorLifecycle() {
+        let shouldRun = isOnAir || (streamStageVisible && record?.section == .stream)
+        if shouldRun {
+            syncCompositorConfiguration()
+            compositor.start(renderToOutputWindow: isOnAir)
+            attachPreviewTaps()
+        } else {
+            detachPreviewTaps()
+            compositor.stop()
+        }
+    }
+
+    func syncCompositorConfiguration() {
+        let layout = record?.activeLayout ?? CompositeLayout.builtIn[0]
+        let hasScreen = record.map { $0.screen == .picker ? $0.pickerScreenFilter != nil : $0.screen != .none } ?? false
+        let primaryContent: URL?
+        let secondaryContent: URL?
+        if activeContentIndex == 1 {
+            primaryContent = record?.content2
+            secondaryContent = record?.content1
+        } else {
+            primaryContent = record?.content1 ?? record?.content2
+            secondaryContent = record?.content1 != nil ? record?.content2 : nil
+        }
+
+        let tokenContext = TextTokenContext(
+            fileName: record?.name ?? StreamFormatConfiguration.defaultDisplayName,
+            captureDate: Date(),
+            camera: record?.selectedCamera?.name,
+            title: record?.name ?? StreamFormatConfiguration.defaultDisplayName
+        )
+
+        let effectiveCanvasSize = activeRoute?.outputSize ?? displaySize
+        let configuration = LiveCompositor.RenderConfiguration(
+            layout: layout,
+            canvasSize: effectiveCanvasSize,
+            frameRate: frameRate,
+            focusRegions: [:],
+            focusedRole: focusedRole,
+            hasSelectedScreen: hasScreen,
+            backgroundURL: record?.background,
+            contentURL: primaryContent,
+            secondaryContentURL: secondaryContent,
+            isContentPlaying: isContentPlaying,
+            tokenContext: tokenContext
+        )
+        compositor.updateConfiguration(configuration)
+    }
+
+    private func syncPointerGuard() {
+        if isOnAir,
+           pointerGuardEnabled,
+           case let .virtualDisplay(displayID, _, _, _) = activeRoute {
+            pointerGuard.activate(displayID: displayID)
+        } else {
+            pointerGuard.deactivate()
+        }
+    }
+
+    private func syncStreamHotKeys() {
+        // When Record is actively recording, RecordWorkspace owns global cue hotkeys and forwards cues here.
+        guard isOnAir, record?.phase != .recording else {
+            streamHotKeys.stop()
+            appliedCueProfile = nil
+            return
+        }
+        let profile = LuttySettings.shared.record.globalCues ?? RecordGlobalCueProfile()
+        if profile.enabled {
+            if !streamHotKeys.isActive || appliedCueProfile != profile {
+                streamHotKeys.stop()
+                streamHotKeys.start(profile: profile) { [weak self] action in
+                    self?.applyCue(action)
+                }
+                appliedCueProfile = profile
+            }
+        } else {
+            streamHotKeys.stop()
+            appliedCueProfile = nil
+        }
+    }
+
+    private func startElapsedTicker() {
+        let startDate = Date()
+        let task = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.isOnAir else { return }
+                let nextSeconds = max(0, Int(Date().timeIntervalSince(startDate)))
+                if nextSeconds != self.onAirElapsedSeconds {
+                    self.onAirElapsedSeconds = nextSeconds
+                }
+            }
+        }
+        teardownBox.setElapsedTask(task)
+    }
+
+    private func syncOutputToComposite() {
+        guard let composite = record?.composite else { return }
+        syncingCompositeOutput = true
+        defer { syncingCompositeOutput = false }
+        composite.syncOutputFromStream(
+            width: displaySize.width,
+            height: displaySize.height,
+            frameRate: frameRate == .fps60 ? .rate60 : .rate30
+        )
+    }
+
+    private func currentFormatConfiguration() -> StreamFormatConfiguration {
+        StreamFormatConfiguration(
+            size: displaySize,
+            frameRate: frameRate,
+            outputModePreference: outputModePreference,
+            preferredRealDisplayID: preferredRealDisplayID,
+            showSafeArea: showSafeArea,
+            pointerGuardEnabled: pointerGuardEnabled,
+            recordToo: recordToo,
+            connectApp: selectedConnectApp
+        )
+    }
+
+    private func focusCycleRoles() -> [CompositeSlotRole] {
+        let slots = (record?.activeLayout ?? CompositeLayout.builtIn[0]).slots.filter { !$0.isHidden }
+        let ordered: [CompositeSlotRole] = [.focus, .secondary, .camera]
+        let present = ordered.filter { role in
+            slots.contains { $0.role == role }
+        }
+        return present.isEmpty ? [.focus] : present
+    }
+
+    private static func roleTitle(_ role: CompositeSlotRole) -> String {
+        switch role {
+        case .focus: "Focus"
+        case .secondary: "Secondary"
+        case .camera: "Camera"
+        case .background: "Background"
+        case .card: "Title Card"
+        }
+    }
+
+    // MARK: - Preferences
+
+    private func loadStreamPreferences() {
+        let saved = LuttySettings.shared.record
+
+        if let w = saved.streamWidth, let h = saved.streamHeight,
+           let validated = try? StreamDisplaySize.validated(width: w, height: h) {
+            displaySize = validated
+        } else if let presetRaw = saved.streamPreset,
+                  let preset = StreamDisplayPreset(rawValue: presetRaw),
+                  let fixed = preset.fixedSize {
+            displaySize = fixed
+        } else if let output = record?.composite.project.output,
+                  let valid = try? StreamDisplaySize.validated(width: output.width, height: output.height) {
+            displaySize = valid
+        } else {
+            displaySize = .fullHD
+        }
+
+        if let presetRaw = saved.streamPreset, let preset = StreamDisplayPreset(rawValue: presetRaw) {
+            selectedPreset = preset == .custom ? .custom : displaySize.matchedPreset
+        } else {
+            selectedPreset = displaySize.matchedPreset
+        }
+
+        customWidthText = "\(displaySize.width)"
+        customHeightText = "\(displaySize.height)"
+
+        if let rate = saved.streamFrameRate, let parsed = StreamFrameRate(rawValue: rate) {
+            frameRate = parsed
+        } else {
+            frameRate = .fps30
+        }
+
+        if let modeRaw = saved.streamOutputMode, let mode = StreamOutputModePreference(rawValue: modeRaw) {
+            outputModePreference = mode
+        } else {
+            outputModePreference = .automatic
+        }
+
+        showSafeArea = saved.streamShowSafeArea ?? false
+        pointerGuardEnabled = saved.streamPointerGuard ?? true
+        recordToo = saved.streamRecordToo ?? false
+
+        if let appRaw = saved.streamConnectApp, let app = StreamConnectApp(rawValue: appRaw) {
+            selectedConnectApp = app
+        } else {
+            selectedConnectApp = .zoom
+        }
+    }
+
+    private func persistStreamPreferences() {
+        guard !loadingPreferences else { return }
+        var prefs = LuttySettings.shared.record
+        prefs.streamPreset = selectedPreset.rawValue
+        prefs.streamWidth = displaySize.width
+        prefs.streamHeight = displaySize.height
+        prefs.streamFrameRate = frameRate.rawValue
+        prefs.streamOutputMode = outputModePreference.rawValue
+        prefs.streamShowSafeArea = showSafeArea
+        prefs.streamPointerGuard = pointerGuardEnabled
+        prefs.streamRecordToo = recordToo
+        prefs.streamConnectApp = selectedConnectApp.rawValue
+        LuttySettings.shared.record = prefs
+    }
+}
