@@ -1,5 +1,7 @@
 # Stream
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [64](64-record-tray-media-and-timeline-integration-UI-NEXT.md) as UX-246–249, 290, 291. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 **Stream** is the third subtab of the [Record](82-record.md) tab. It puts the live composition on a **virtual display**: a screen that exists only inside the Mac, at a size you choose. In Zoom, Teams, Slack, Google Meet or any other app, you share that screen, and the audience sees exactly the frame you designed.
 
 ## Decision

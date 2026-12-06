@@ -1,5 +1,7 @@
 # Photo and Video Export Split and Photo Export Presets
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [74](74-export-and-batch-UI-NEXT.md) as UX-096–107, 215, 250, 286. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 > **Status (Workstream 3A, Dec 2026):** Stages 1–3 implemented and verified headlessly (Core catalog, DPI/EXIF/GPS privacy, 4 color spaces, 10-bit HDR HEIF, Print auto-orientation, `UserExportPresetStore`, App Photo|Video Export & mixed Batch UI, CLI commands & parity); live GUI checks remain open in [Open issues](../OPEN_ISSUES.md#workstream-3a-photo--video-export-split-and-photo-presets-plan-59).
 
 Split **Export** and **Batch › Export** cleanly into **Photo** and **Video** export views, and dramatically expand **Photo** with a rich, curated library of ready-to-deliver photo presets (Social, Web & Portfolio, Print at 300 DPI, HDR/HEIF, Transparent PNG, and Archival TIFF Masters), plus user-saved presets.

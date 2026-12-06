@@ -1,5 +1,7 @@
 # Instagram Export Presets and Preflight
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [74](74-export-and-batch-UI-NEXT.md) as UX-251. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Separate **Instagram Reel** from **Instagram Story**, add the native **Instagram Feed 3:4** (`1080 × 1440`) portrait preset alongside 4:5, and run local preflight checks in `ProductionExport.Plan` for file size, colour space, duration, aspect ratio and audio loudness before export starts.
 
 Builds on [ProductionExport.swift](../Sources/LuttyCore/ProductionExport.swift), [TargetSizeExport.swift](../Sources/LuttyCore/TargetSizeExport.swift), [ExportPanel.swift](../Sources/LuttyApp/ExportPanel.swift) and [AudioEdits.swift](../Sources/LuttyCore/AudioEdits.swift).

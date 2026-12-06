@@ -1,5 +1,7 @@
 # macOS Platform APIs
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [65](65-ux-foundations-UI-NEXT.md), [66](66-transport-and-preview-UI-NEXT.md), [58](58-status-tray-media-chrome-and-missing-samples-UI-NEXT.md) as UX-207, 252, 254. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 A catalogue of macOS system features Lutty does not use yet and should, with where each one goes. Most are adopted inside another plan; this document is the single list, holds the items that have no other home, and records what is deferred and why.
 
 The owner asked for this on 4 December 2026, with one rule: **defer anything that needs proper signing.**
@@ -14,7 +16,7 @@ None of these frameworks is imported by Lutty today. That was checked against th
 
 - **Check at run time.** Lutty targets macOS 14. Anything newer is used only behind an availability check.
 - **Always have a fallback.** A missing or failing system feature degrades to the existing behaviour, never to an error.
-- **Say when data leaves the Mac.** Anything that uses the network is off by default and listed in Settings › Privacy ([plan 96](96-settings-and-configuration-pass-NEXT.md)).
+- **Say when data leaves the Mac.** Anything that uses the network is off by default and listed in Settings › Privacy ([plan 96](96-settings-and-configuration-pass-UI-NEXT.md)).
 - **Ask for a permission only when the feature is used,** with a plain explanation first.
 - **No private interfaces** beyond the one already accepted for the virtual display in [plan 83](83-stream-NEXT.md).
 
@@ -32,9 +34,9 @@ None of these frameworks is imported by Lutty today. That was checked against th
 | Core Audio process taps | Record sound from one chosen app | [82](82-record.md) | Whole-system audio |
 | Continuity Camera | Desk View as an overhead content camera; system video effects | [82](82-record.md) | Ordinary camera list |
 | MapKit snapshots | A map of where clips were shot as a title-card background | [80](80-composite-NEXT.md), [70](70-unify-auto-edit-and-parts.md) | Colour or picture background |
-| TipKit | Timely tips that introduce a feature once | [98](98-help-and-tutorials-pass-NEXT.md) | Tooltips and tutorials only |
+| TipKit | Timely tips that introduce a feature once | [98](98-help-and-tutorials-pass-UI-NEXT.md) | Tooltips and tutorials only |
 | MetricKit and signposts | Hang and crash diagnostics; Instruments traces | [99](99-robustness-performance-and-code-quality-pass-NEXT.md) | The existing profiler log |
-| Haptics, Dock progress, notifications | Small feedback for snaps and long jobs | [97](97-ui-polish-pass-NEXT.md) | None needed |
+| Haptics, Dock progress, notifications | Small feedback for snaps and long jobs | [97](97-ui-polish-pass-LATER.md) | None needed |
 
 ### Adopted here
 

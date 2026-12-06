@@ -1,5 +1,7 @@
 # Record Live Screen Share Fixes and Interactive Layout Studio
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [64](64-record-tray-media-and-timeline-integration-UI-NEXT.md) as UX-111–113. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Fix **screen-sharing live preview & compositing** and **preview continuity when Alt/Cmd-Tabbing away from Lutty** (with a clear macOS TCC permission workflow and test protocol), and upgrade the **Record** layout canvas across Capture, Composite, and Stream into an **interactive Layout Studio**: click-select, drag, resize, layer-reorder, rich right-click context menu, custom alpha-cutout visual borders / image & font layers, and a dedicated **Styles** panel.
 
 Owner request, 5 December 2026 (hands-on testing of `v0.8.0`). Builds directly on [plan 82](82-record.md), [plan 80](80-composite-NEXT.md), [plan 83](83-stream-NEXT.md), [RecordStage.swift](../Sources/LuttyApp/Record/RecordStage.swift), [RecordWorkspace.swift](../Sources/LuttyApp/Record/RecordWorkspace.swift), [RecordScreenSharingPicker.swift](../Sources/LuttyApp/Record/RecordScreenSharingPicker.swift) and [CompositeLayout.swift](../Sources/LuttyCore/Composite/CompositeLayout.swift).

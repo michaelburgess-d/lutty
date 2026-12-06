@@ -1,5 +1,7 @@
 # Mac to iPhone Handoff, Photos Album and Captions
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [74](74-export-and-batch-UI-NEXT.md) as UX-251. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Make getting finished edits from Lutty on macOS onto an iPhone for posting to Instagram fast and frictionless for **every** account type (Personal, Creator and Business), with zero cloud servers or Meta API keys: native **Share…** (AirDrop), an optional dedicated **Apple Photos album** on Save to Photos, and per-item **Caption & Alt Text** notes with one-click **Copy Caption** (synced to iPhone via Universal Clipboard).
 
 Completes the **Share** item from [NEXT-FEATURES.md](../NEXT-FEATURES.md#next-workflow-additions) and extends [PhotosWorkspace.swift](../Sources/LuttyApp/PhotosWorkspace.swift), [ExportPanel.swift](../Sources/LuttyApp/ExportPanel.swift) and [LibraryStore.swift](../Sources/LuttyApp/LibraryStore.swift).

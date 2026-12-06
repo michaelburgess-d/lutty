@@ -1,0 +1,78 @@
+# UI capture
+
+Screenshots of every Lutty tab, mode, section, popover and menu, taken in the background. The capture doesn't take focus from the person using the Mac and doesn't need Screen Recording permission. Use it for UX reviews, docs and before/after comparisons.
+
+```sh
+Scripts/ui-capture/lutty_ui.py tour                       # full tour of /Volumes/Shared/lutty/Lutty.app
+Scripts/ui-capture/lutty_ui.py tour --app dist/Lutty.app --out /path/to/out
+```
+
+The output defaults to `.build/ui-capture/capture/`:
+
+| Path | Contents |
+|---|---|
+| `MANIFEST.md`, `manifest.json` | one row per state: what it is, its screenshot and the menus recorded there |
+| `shots/` | each state at 2x: the main window plus any popovers or sheets |
+| `crops/` | full-resolution crops of the inspector column and of the tray, so small text stays readable |
+| `ax/` | the accessibility tree for each state, with every control's tooltip (`h=`), value (`v=`) and frame |
+| `menus/` | every context and pull-down menu, as text, with `[disabled]`, `[✓]` and shortcuts; `main-menu-bar.txt` |
+
+Every shot is the normal window size, about the shape of the display. States ending `--expanded-pN` open every section and nested sub-section, then page through the inspector.
+
+The tour covers:
+- two passes, one with a video that has audio and one with a RAW photo;
+- each pass visits every rail tab, every header section switch (Media | AI…) and every in-panel mode (Browse | Cull…);
+- each of those is captured collapsed, then expanded and paged;
+- every menu in the inspector;
+- then the tray: transport, timeline, selector and status bar menus, the Filter, Enhance, Segment Speed, Audio, History and Jobs popovers, the selector sizes, three selected files, Multi preview, Expand Preview, the hidden timeline and selector, Full Screen Preview and Reset UI;
+- then `complex`, which applies real edits through the UI and captures every tab in that state:
+  - a style tile, a brushed style layer and an adjustment brush painted on the preview, with sliders moved;
+  - a crop with crop editing and retouch strokes;
+  - titles;
+  - timeline cuts, speed, a freeze frame and moments;
+  - an EQ preset;
+  - picks and rejects, multi-selection, Multi preview, Cull, Batch and History.
+
+  Each edit step logs `ok` or `MISS`, so a UI change that breaks a step shows up straight away.
+
+Run part of the tour with `--passes`, for example `--passes complex`. `--append` adds to an existing `--out`, and `--photo-tabs media,looks` limits the photo pass.
+
+## Driving it by hand
+
+```sh
+Scripts/ui-capture/lutty_ui.py launch                     # hidden instance, own home folder
+Scripts/ui-capture/lutty_ui.py list 'lutty\.rail\.'      # find controls (regex over the AX label)
+Scripts/ui-capture/lutty_ui.py press 'lutty.rail.audio'
+Scripts/ui-capture/lutty_ui.py menu '\|Timeline Sections\|'
+Scripts/ui-capture/lutty_ui.py snap audio-tab
+Scripts/ui-capture/lutty_ui.py stop
+```
+
+To make edits from your own scripts, `import lutty_ui` and use a `Session`:
+- `press`, `perform` (custom AX actions such as `Select: …`), `menu` and `pick(menu_regex, "Sub > Item")`; `pick` chooses a menu item without the menu showing, and a trailing `*` matches a title prefix;
+- `nudge(slider_regex, steps)`, since SwiftUI sliders only take AXIncrement and AXDecrement;
+- `click_in` and `drag_in(element_regex, [(fx, fy), …])`, which send synthetic mouse events to that instance only, for brushes, rulers and canvases. Your real mouse isn't involved.
+
+An AX label reads `role|title|description|identifier|h=help|v=value|@x,y wxh`. Most Lutty controls have a `lutty.*` identifier, which makes the most stable match.
+
+## How it works
+
+`lutty_ui.py` launches a second Lutty with `open -n -g -j`. `LuttyUICapture.m` is injected into it through `DYLD_INSERT_LIBRARIES`. The instance uses `CFFIXED_USER_HOME=.build/ui-capture/home`, so it never touches your library, settings or defaults, and it opens with the bundled examples.
+
+The injected library:
+- **Captures:** the app screenshots its own windows. Doing so needs no TCC permission.
+- **Parks the window:** it sits at desktop level, behind every normal window, with only a 1-point sliver touching the left edge of the main display. A window on no display stops drawing video and Metal layers, which is why `LUTTY_UI_CAPTURE_PARK=offscreen` gives blank previews.
+- **Never activates:** `NSApplication`/`NSRunningApplication` activation calls do nothing.
+- **Never shows a menu:** a menu that opens grabs the keyboard and mouse even in a background app. `NSMenu` context menus, `NSPopUpButtonCell` menus and SwiftUI pull-down menus (`NSCocoaMenuImpl popUpMenu:…`) are written to text and dismissed before they display. If `raw/snap.log` shows `WARNING: a real menu began tracking`, a new pop-up path needs an interceptor.
+- **Never starts a device:** camera and microphone report "not determined", so Record never switches on a device or raises a prompt. `LUTTY_UI_CAPTURE_ALLOW_DEVICES=1` turns this off.
+- **Accepts first clicks:** every view accepts the first mouse. Otherwise AppKit would swallow each synthetic click in the never-active window as an activation click.
+- **Takes commands:** commands arrive in `raw/cmd` (`snap`, `scroll`, `frame`, `unhide`, `escape`, `closepopovers`, `mainmenu`, `windows`, `pick`, `click`, `drag`, `key`). Every command logs `done <command>` to `raw/snap.log`.
+
+`lutty-ax.swift` drives the UI through Accessibility actions (`AXPress`, `AXShowMenu` and custom actions such as `Select: …`). These don't activate the app.
+
+## Requirements and limits
+
+- **Permissions:** the app that runs the script, such as Terminal or T3 Code, needs Accessibility permission. It doesn't need Screen Recording.
+- **Hardened runtime:** a Lutty.app signed with the hardened runtime ignores `DYLD_INSERT_LIBRARIES`. Ad-hoc release builds and dev builds aren't hardened.
+- **Unsafe controls:** the tour presses only controls that are safe to press. It never presses anything that opens an Open/Save panel, starts a recording, export or generation, or asks for a permission. Those would surface on the user's screen or change files. If you extend the tour, keep to that rule.
+- **Tooltips:** hover tooltips aren't captured as images, but their text appears in `ax/` as `h=`.

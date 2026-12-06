@@ -1,5 +1,7 @@
 # Unify Storyboard Tweaks
 
+> **UX overhaul follow-ons (6 Dec 2026):** [Plan 68](68-unify-tab-UI-NEXT.md) UX-044 hands double-click on a storyboard card to this plan's tweak editor. UX-244 drops the third "Both" view in favour of a two-way `Storyboard | Timeline` switch. The Unify thread signs off.
+
 After Unify makes a cut, adjust it without starting again: slide or trim one segment, swap an excerpt for another moment from the same clip, lock a segment so replanning leaves it alone, remove one, or change one transition. The Unify project is saved, so the work survives quitting.
 
 > The Unify generator is owned by a separate thread (`AGENTS.md`, `UNIFY-RESUME.md`). This plan is a proposal for that thread to schedule.

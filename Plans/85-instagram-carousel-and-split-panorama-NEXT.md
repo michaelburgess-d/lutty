@@ -1,5 +1,7 @@
 # Instagram Carousel Export and Split Panoramas
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [74](74-export-and-batch-UI-NEXT.md) as UX-251. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Export a multi-item selection as an ordered, aspect-matched Instagram carousel, and slice a single wide still into 2–5 seamless 4:5 or 3:4 carousel slides with one shared grade.
 
 Builds on Lutty's shared selection ([plan 55](55-selection-batch-and-workflows.md)), existing `ProductionExport.FillMode` matte/color/blur framing in [ProductionExport.swift](../Sources/LuttyCore/ProductionExport.swift), [ExportPanel.swift](../Sources/LuttyApp/ExportPanel.swift) and [BatchPanel.swift](../Sources/LuttyApp/BatchPanel.swift).

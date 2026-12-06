@@ -2,7 +2,7 @@
 
 The last pass, run when the planned features are in. It makes the application dependable under bad input and bad luck, measurably fast against stated budgets, and maintainable: smaller files, no warnings, a test suite that finishes, and no known hazards left in the code.
 
-It follows [95 CLI parity](95-cli-parity-pass.md), [96 Settings](96-settings-and-configuration-pass-NEXT.md), [97 UI polish](97-ui-polish-pass-NEXT.md) and [98 Help and tutorials](98-help-and-tutorials-pass-NEXT.md).
+It follows [95 CLI parity](95-cli-parity-pass.md), [96 Settings](96-settings-and-configuration-pass-UI-NEXT.md), [97 UI polish](97-ui-polish-pass-LATER.md) and [98 Help and tutorials](98-help-and-tutorials-pass-UI-NEXT.md).
 
 ## Why last, and what must not wait
 

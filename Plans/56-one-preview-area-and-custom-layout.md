@@ -1,5 +1,7 @@
 # One Preview Area and a Custom Layout
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [57](57-sections-reset-and-layout-fixes-UI-NEXT.md), [66](66-transport-and-preview-UI-NEXT.md) as UX-288, 032. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Give Lutty one left-hand preview area that every tab shares, one media selector that can shrink, hide or grow into a grid, and a layout the user can arrange and that Lutty remembers. Move every setting into the right-hand inspector, as on every other tab.
 
 Branch: `feature/lutty-more`, from `f48e1f2` on `feature/multi-asset-overhaul` ([plan 55](55-selection-batch-and-workflows.md)).

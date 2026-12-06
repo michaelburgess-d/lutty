@@ -1,5 +1,7 @@
 # Capture Metadata, Grouping and Clip Versions
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [67](67-media-library-and-culling-UI-NEXT.md) as UX-095. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns. O-16 makes the Media UI default for folders `Sort by: Capture Date`, `Group by: Day` ([plan 67](67-media-library-and-culling-UI-NEXT.md) UX-095). `lutty-cli media list` keeps its default sort. Unify's shared Captured and Day browser headers are UX-211 in [plan 68](68-unify-tab-UI-NEXT.md).
+
 Read each file's capture date, location, duration, orientation and camera once, then sort, group and filter by them in Media, Batch and Unify. On top of that index, stack re-saved and trimmed copies of the same recording, and flag clips that are too short or accidental. This is the organising layer under [54 · Moments](54-moments-NEXT.md) and [70 · Unify Auto Edit and Parts](70-unify-auto-edit-and-parts.md).
 
 The native reader, shared metadata cache, Media grouping and filters, Info disclosure, headers, badges, and Stage 3 place-name integration (saved-name store in `LibrarySnapshot.placeNames`, **Settings › Editing › Place Names**, Media `Group: Place`, Day/Event place subtitles and tooltips, Info `Place` row and inline prompts, saved-place search, and CLI `media places [--resolve] [--clear]`) are implemented.

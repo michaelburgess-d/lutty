@@ -1,5 +1,7 @@
 # Keyframed Adjustments Over Time
 
+> **UX overhaul follow-ons (6 Dec 2026):** [Plan 62](62-visual-nle-timeline-UI-NEXT.md) UX-081 retires double-click-to-delete on timeline shots (double-click never destroys; UXP-12). Keyframe interactions must not assume it.
+
 Animate Picture sliders, style layer strength and masks, text overlays, and audio gain smoothly over video timelines using rational frame-accurate keyframes and easing presets. Keyframes live right next to every supported slider via a compact diamond toggle, surface on the timeline with both collapsed lane markers and an expandable Keyframe Lane, and evaluate identically in live preview, audio playback, frame grabs, and video export.
 
 ## Experience

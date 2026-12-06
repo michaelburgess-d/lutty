@@ -1,5 +1,7 @@
 # Instagram Profile Grid and Reel Cover Preview
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [74](74-export-and-batch-UI-NEXT.md) as UX-251. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Preview selected photos and clips as a 3-column Instagram profile grid to judge visual flow and colour cohesion before exporting, and pick a dedicated **Reel Cover** frame per video clip with both 9:16 and 3:4 profile-grid framing checks.
 
 Builds on Multi preview ([plan 56](56-one-preview-area-and-custom-layout.md), [MultiPreview.swift](../Sources/LuttyApp/MultiPreview.swift), [MultiPreviewLayout.swift](../Sources/LuttyCore/MultiPreviewLayout.swift)), Grab Frame ([NEXT-FEATURES.md](../NEXT-FEATURES.md#quick-workflow-additions)) and `LibrarySnapshot` ([LibraryStore.swift](../Sources/LuttyApp/LibraryStore.swift)).

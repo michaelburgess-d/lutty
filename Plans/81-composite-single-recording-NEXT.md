@@ -1,5 +1,7 @@
 # Composite from a Single Recording
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [64](64-record-tray-media-and-timeline-integration-UI-NEXT.md) as UX-246–249. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Take one pre-composited recording, such as a Zoom, Teams or Meet export, or a screen recording with a webcam bubble already in it, and treat its parts as if they were separate sources. Mark the face region and the shared-screen region, and [Composite](80-composite-NEXT.md) can re-lay them out, zoom into the screen, add title cards and a new background, and crop away the meeting app's chrome.
 
 ## Why

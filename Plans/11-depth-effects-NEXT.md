@@ -1,5 +1,7 @@
 # Depth Effects & Depth Masks
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [69](69-picture-tab-UI-NEXT.md), [98](98-help-and-tutorials-pass-UI-NEXT.md) as UX-066 (part), 218. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Estimate per-frame relative depth on-device with Depth Anything V2 Small (Apache-2.0) to power physically plausible Lens Blur (click-to-focus bokeh), Atmospheric Haze / Fog, and Depth Range Masks on any Style Layer. Depth-driven optical effects execute in scene-linear `RGBAh` light before the tone curve so specular highlights bloom naturally into circular bokeh discs and haze lifts shadows cleanly before LUTs and film grain. Video clips use per-shot affine depth alignment and optical-flow-guided temporal smoothing so focus planes and fog density stay rock-steady across pans and moving subjects. Model download, storage, caching, Jobs reporting, and `Settings › Models` reuse `Plans/00-ml-foundation-NEXT.md`; depth masks plug directly into the Mask picker defined in `Plans/10-smart-masks-NEXT.md`.
 
 ## Experience

@@ -1,8 +1,10 @@
 # Unify Comic Split-Screen (3-Panel Marvel / Comic Cuts)
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [68](68-unify-tab-UI-NEXT.md) as UX-245. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Create dynamic Marvel-intro / comic-book split-screen reels in Unify that alternate rhythmically between **3 videos on screen in comic panels** and the **middle video expanding ("going big") to full screen**, repeating with modulo wrap-around so even non-multiple-of-3 clip lists end cleanly on the opening video (`(a, b, c) -> b -> (d, e, f) -> e -> (g, a, b) -> a`), with customizable cut geometry, borders, ink keylines, timing, transitions, and Beat Sync.
 
-Owner request, 5 December 2026. Coordinates with [plan 22](22-match-audio.md), [plan 54](54-moments-NEXT.md), [plan 62](62-visual-nle-timeline-NEXT.md), [plan 70](70-unify-auto-edit-and-parts.md), [plan 71](71-unify-storyboard-tweaks.md), [UnifyPlan.swift](../Sources/LuttyCore/Unify/UnifyPlan.swift), [UnifyStyle.swift](../Sources/LuttyCore/Unify/UnifyStyle.swift), [UnifyCompositor.swift](../Sources/LuttyCore/Unify/UnifyCompositor.swift), and [UnifyBrowser.swift](../Sources/LuttyApp/UnifyBrowser.swift).
+Owner request, 5 December 2026. Coordinates with [plan 22](22-match-audio.md), [plan 54](54-moments-NEXT.md), [plan 62](62-visual-nle-timeline-UI-NEXT.md), [plan 70](70-unify-auto-edit-and-parts.md), [plan 71](71-unify-storyboard-tweaks.md), [UnifyPlan.swift](../Sources/LuttyCore/Unify/UnifyPlan.swift), [UnifyStyle.swift](../Sources/LuttyCore/Unify/UnifyStyle.swift), [UnifyCompositor.swift](../Sources/LuttyCore/Unify/UnifyCompositor.swift), and [UnifyBrowser.swift](../Sources/LuttyApp/UnifyBrowser.swift).
 
 > **Ownership note (`AGENTS.md`, `UNIFY-RESUME.md`):** The Unify generator and tab (`Sources/LuttyCore/Unify/`, `UnifyBrowser.swift`, `UnifyPanel.swift`, `UnifyWorkspace.swift`, `UnifyAutomation.swift`) are owned by the Unify thread (`UNIFY-RESUME.md`). This plan specifies the feature for that thread to schedule and implement. Nothing here should be built by another agent without its agreement.
 
@@ -152,7 +154,7 @@ Preview (`UnifyPreview`) and Export (`UnifyRender`) MUST execute the exact same 
   - `.comicTriple` segments render as a live 3-part mini-triptych thumbnail card (`[a | b | c]`) showing the configured border color/angle and highlighting the middle Hero clip (`b`), alternating with full-frame Solo tiles (`[b]`).
   - Wrap-around segments display a subtle `Wrap` pill (`(g | a | b)`) so the user immediately understands why `a` and `b` close the loop cleanly before ending on `a`.
   - Drag-reordering clips in the selection deterministically replans every triple/hero assignment.
-- **Visual NLE Timeline ([plan 62](62-visual-nle-timeline-NEXT.md)):**
+- **Visual NLE Timeline ([plan 62](62-visual-nle-timeline-UI-NEXT.md)):**
   - `UnifyTimelineAdapter` projects `.comicTriple` segments as stacked 3-strip triptych bars on the Video lane (displaying thumbnails/titles for $L, M, R$ with a center Hero dot), joined to the following Solo bar via an unmistakable **Comic Expand (`⤢`)** transition badge and compact `Comic V-Cut · 12px` effect pill.
 
 ---

@@ -1,5 +1,7 @@
 # Photoshop-Style Retouch Brushes and Tools
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [69](69-picture-tab-UI-NEXT.md) as UX-066, 214, 281. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 **Status (5 Dec 2026):** Stages 1–4 implemented, independently `xhigh`-reviewed (all findings resolved), and verified headlessly on `ws2/b-brushes-stabilise` (live GUI checks open in [Open issues](../OPEN_ISSUES.md)). Ships `RetouchBrushEngine` + `RetouchDustDetector`, 12 retouch tools (including Right-click/`⌥`-click donor picking & live clipped donor overlay on Healing Brush/Clone Stamp, Source Transform, `RetouchBakeCache`, timed video retouch aligned via `FrameTransformStack`), `PortableEditRecipe` v9 (`.retouch`), `AutomationWorkflow` v17 (`retouchOperations`), scoped `.retouch` shortcuts, and `lutty-cli picture retouch add-stroke|add-brush|add-patch|find-dust`.
 
 Upgrade **Picture › Retouch** from static click-only circles into a responsive, Photoshop-style local retouching studio: **Right-click** or **Option-click (`⌥`-click)** picks the donor sample point with a clear visual source indicator, **Left-click-drag** paints continuous strokes with synchronized dual-reticle feedback and live preview inside the cursor, and an expanded retouch brush suite (**Healing Brush**, **Spot Healing**, **Clone Stamp**, **Patch Tool**, **Dodge**, **Burn**, **Sponge**, **Detail/Smooth/Sharpen**, and **Red-Eye / Find Dust**).

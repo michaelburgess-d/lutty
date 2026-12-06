@@ -1,5 +1,7 @@
 # Unify Auto Edit and Parts
 
+> **UX overhaul follow-ons (6 Dec 2026):** The Unify tab's UX is planned in [plan 68](68-unify-tab-UI-NEXT.md). That covers O-7 (Template and Grading sections; "Reel" kept; "Instagram Reel" preset), and the Unify thread signs off before implementation.
+
 Let Unify start from an automatic edit: take several excerpts from each long clip using [moments](54-moments-NEXT.md), keep short clips whole, order by capture date, and split the result into parts of a chosen length. Add optional chapter cards per day or event, and use [Match Audio](22-match-audio.md) across the set.
 
 > The Unify generator is owned by a separate thread (`AGENTS.md`, `UNIFY-RESUME.md`). This plan describes changes to `Sources/LuttyCore/Unify/` and the Unify tab for that thread to schedule. Nothing here should be built by another agent without its agreement.

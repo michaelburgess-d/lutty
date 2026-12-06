@@ -1,5 +1,7 @@
 # Match Audio
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [73](73-audio-and-text-UI-NEXT.md), [34](34-brush-layers-adjustments-UI-NEXT.md) as UX-074, 280. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Give a set of clips one consistent sound: comparable speech level, quieter ambience, the same rumble filter and noise reduction, and smooth joins. Match Audio measures every clip, solves for per-clip adjustments against a shared baseline, and applies them either as editable audio settings (Batch) or at plan time (Unify).
 
 The shared profiler reads edited PCM, the solver produces resolved adjustments, and the shared audio chain applies the optional high-pass. Batch (`batch.audio`), Audio **Match to…** (`audio.match`), CLI (`audio profile`, `audio match`, recipe `highPassHz`), and set-level Automation v10 stored-value replay are now wired and verified with synthetic fast, media, and prototype CLI tests. Live listening on real footage, speech fallback on real footage, non-unit mid-run preroll checks, and live GUI sheet inspection remain open. [Development handoff](development-resume.md)

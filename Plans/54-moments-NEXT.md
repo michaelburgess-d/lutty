@@ -1,5 +1,7 @@
 # Moments
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [62](62-visual-nle-timeline-UI-NEXT.md), [67](67-media-library-and-culling-UI-NEXT.md) as UX-040, 089. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Mark the interesting parts of a clip as **moments**: a point with a range around it, a score and the reasons it was flagged. Add them by hand with one key, or let **Find Moments** suggest them from sound and motion. Moments show on the timeline, drive fast scrubbing, feed Media sorting, and give Unify a place to start an automatic edit.
 
 Stage 1 has the source-time model and the CLI commands for listing, adding, adjusting, dismissing and removing manual moments. The workspace stores them beside the grade. The app library uses separate moment records with bookmarks so adding a moment cannot change grade defaults or render fingerprints. The shared journal supports atomic moment edits and can replay both grade and moment changes. The app timeline lane supports manual entry, navigation, bounds changes, dismissal and deletion. Those commits share undo and record ordered version 4 Automation operations. Keyboard, drag and VoiceOver behaviour in the running app still need verification.

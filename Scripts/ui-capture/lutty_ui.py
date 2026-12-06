@@ -1,0 +1,769 @@
+#!/usr/bin/env python3
+"""Capture Lutty's UI in the background, without Screen Recording permission and without taking focus.
+
+A separate Lutty instance is launched hidden with Scripts/ui-capture/LuttyUICapture.m injected. It keeps its
+window far off-screen, never activates, records menus as text instead of showing them, and captures its own
+windows on request. Accessibility (AX) actions drive it; they do not activate the app either. The instance uses
+its own home folder (CFFIXED_USER_HOME), so it never touches your Lutty library, settings or defaults.
+
+Needs: Accessibility permission for the app that runs this script (Terminal, T3 Code, ...). No Screen Recording.
+Needs: a Lutty.app without the hardened runtime (ad-hoc release or dev builds), so DYLD_INSERT_LIBRARIES works.
+
+  Scripts/ui-capture/lutty_ui.py build
+  Scripts/ui-capture/lutty_ui.py launch [--app PATH] [--out DIR]
+  Scripts/ui-capture/lutty_ui.py snap NAME [--tall]       # OUT/shots/NAME.png (+ OUT/ax/NAME.txt)
+  Scripts/ui-capture/lutty_ui.py press REGEX [--index N]  # AXPress, regex over the AX label (see `list`)
+  Scripts/ui-capture/lutty_ui.py menu REGEX [--index N]   # record that element's menu to OUT/menus/
+  Scripts/ui-capture/lutty_ui.py list REGEX | dump
+  Scripts/ui-capture/lutty_ui.py tour [--app PATH] [--out DIR] [--passes video,photo,tray,complex]
+  Scripts/ui-capture/lutty_ui.py stop
+
+AX labels look like: role|title|description|identifier|h=help|v=value|@x,y wxh
+e.g. press 'lutty.rail.audio' or menu '\\|Timeline Sections\\|'.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+BUILD = ROOT / ".build" / "ui-capture"
+DYLIB = BUILD / "libLuttyUICapture.dylib"
+AX = BUILD / "lutty-ax"
+SESSION = BUILD / "session.json"
+DEFAULT_APP = Path("/Volumes/Shared/lutty/Lutty.app")
+DEFAULT_OUT = BUILD / "capture"
+
+
+def sh(cmd: list[str], check=True, timeout=60) -> str:
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)} failed: {r.stderr or r.stdout}")
+    return r.stdout
+
+
+def build(force=False) -> None:
+    BUILD.mkdir(parents=True, exist_ok=True)
+    src_m, src_ax = HERE / "LuttyUICapture.m", HERE / "lutty-ax.swift"
+    if force or not DYLIB.exists() or DYLIB.stat().st_mtime < src_m.stat().st_mtime:
+        sh(["clang", "-dynamiclib", "-fobjc-arc", "-Wno-deprecated-declarations", "-framework", "AppKit",
+            "-framework", "AVFoundation", "-framework", "CoreGraphics", str(src_m), "-o", str(DYLIB)], timeout=300)
+    if force or not AX.exists() or AX.stat().st_mtime < src_ax.stat().st_mtime:
+        sh(["swiftc", "-O", str(src_ax), "-o", str(AX)], timeout=300)
+
+
+class Session:
+    def __init__(self, pid: int, out: Path):
+        self.pid, self.out = pid, out
+        self.raw = out / "raw"
+        for d in ("shots", "ax", "menus", "raw"):
+            (out / d).mkdir(parents=True, exist_ok=True)
+
+    # ---- persistence -------------------------------------------------------------------------------------
+    @classmethod
+    def load(cls) -> "Session":
+        if not SESSION.exists():
+            sys.exit("No capture session. Run: lutty_ui.py launch")
+        d = json.loads(SESSION.read_text())
+        return cls(d["pid"], Path(d["out"]))
+
+    def save(self) -> None:
+        SESSION.write_text(json.dumps({"pid": self.pid, "out": str(self.out)}))
+
+    # ---- capture library commands ------------------------------------------------------------------------
+    def log_text(self) -> str:
+        p = self.raw / "snap.log"
+        return p.read_text(errors="replace") if p.exists() else ""
+
+    def cmd(self, line: str, timeout=15.0) -> None:
+        cmd_file = self.raw / "cmd"
+        t0 = time.time()
+        while cmd_file.exists() and time.time() - t0 < timeout:
+            time.sleep(0.05)
+        marker = f"done {line}\n"
+        before = self.log_text().count(marker)
+        cmd_file.write_text(line + "\n")
+        while time.time() - t0 < timeout:
+            if self.log_text().count(marker) > before:
+                return
+            time.sleep(0.05)
+        raise TimeoutError(f"capture library did not answer '{line}' (is the instance alive? pid {self.pid})")
+
+    # ---- AX ----------------------------------------------------------------------------------------------
+    def ax(self, *args: str, check=False) -> str:
+        for attempt in range(4):
+            r = subprocess.run([str(AX), str(self.pid), *args], capture_output=True, text=True, timeout=120)
+            if r.returncode in (0, 2, 3) and (r.stdout.strip() or args[0] not in ("dump", "list", "actions")):
+                break
+            time.sleep(0.5 + attempt)  # crashed mid-walk (tree changed) or app busy: retry
+        if check and r.returncode != 0:
+            raise RuntimeError(r.stdout + r.stderr)
+        return r.stdout
+
+    def labels(self, pattern: str) -> list[str]:
+        return [re.sub(r"^\d+ ", "", l) for l in self.ax("list", pattern).splitlines() if re.match(r"^\d+ ", l)]
+
+    def press(self, pattern: str, index=0, settle=0.7) -> bool:
+        out = self.ax("press", pattern, str(index))
+        time.sleep(settle)
+        return "-> 0" in out
+
+    def perform(self, pattern: str, action: str, index=0, settle=0.7) -> bool:
+        out = self.ax("perform", pattern, action, str(index))
+        time.sleep(settle)
+        return "-> 0" in out
+
+    def menu(self, pattern: str, name: str, index=0) -> str | None:
+        (self.raw / "menuname").write_text(name)
+        self.ax("menu", pattern, str(index))
+        target = self.raw / f"{name}__menu.txt"
+        t0 = time.time()
+        while time.time() - t0 < 0.9:
+            if target.exists():
+                text = target.read_text()
+                shutil.move(str(target), self.out / "menus" / f"{name}.txt")
+                return text
+            time.sleep(0.05)
+        (self.raw / "menuname").unlink(missing_ok=True)
+        return None
+
+    def set(self, pattern: str, value, index=0, settle=0.5) -> bool:
+        out = self.ax("set", pattern, str(value), str(index))
+        time.sleep(settle)
+        return "-> 0" in out
+
+    def nudge(self, pattern: str, steps: int, index=0) -> bool:
+        """Move a slider by AXIncrement/AXDecrement steps (SwiftUI sliders don't accept a set value)."""
+        ok = True
+        for _ in range(abs(steps)):
+            ok = "-> 0" in self.ax("perform", pattern, "AXIncrement" if steps > 0 else "AXDecrement", str(index)) and ok
+        time.sleep(0.4)
+        return ok
+
+    def pick(self, menu_pattern: str, path: str, index=0, settle=0.9) -> str:
+        """Choose an item (path 'Sub > Item'; a trailing * matches a title prefix) from a control's menu without the
+        menu ever showing."""
+        (self.raw / "pick.txt").unlink(missing_ok=True)
+        if self.menu(menu_pattern, "pick-scratch", index) is None:
+            return "no menu"
+        (self.out / "menus" / "pick-scratch.txt").unlink(missing_ok=True)
+        self.cmd(f"pick {path}")
+        time.sleep(settle)
+        p = self.raw / "pick.txt"
+        return p.read_text() if p.exists() else "no result"
+
+    def element_frame(self, pattern: str, index=0):
+        labels = self.labels(pattern)
+        return frame_of(labels[index]) if len(labels) > index else None
+
+    def to_window(self, x: float, y: float) -> tuple[float, float]:
+        wx, wy, _, _ = self.window_frame()
+        return x - wx, y - wy
+
+    def click_in(self, pattern: str, fx=0.5, fy=0.5, index=0, settle=0.6) -> bool:
+        f = self.element_frame(pattern, index)
+        if not f:
+            return False
+        x, y = self.to_window(f[0] + f[2] * fx, f[1] + f[3] * fy)
+        self.cmd(f"click {x:.1f} {y:.1f}")
+        time.sleep(settle)
+        return True
+
+    def drag_in(self, pattern: str, points: list[tuple[float, float]], index=0, settle=0.8) -> bool:
+        """Drag through points given as fractions of the element's frame (window events, no real mouse)."""
+        f = self.element_frame(pattern, index)
+        if not f:
+            return False
+        pts = []
+        for fx, fy in points:
+            x, y = self.to_window(f[0] + f[2] * fx, f[1] + f[3] * fy)
+            pts.append(f"{x:.1f},{y:.1f}")
+        self.cmd("drag " + " ".join(pts))
+        time.sleep(settle)
+        return True
+
+    def window_frame(self) -> tuple[float, float, float, float]:
+        line = next((l for l in self.ax("dump", "0").splitlines() if l.startswith("AXWindow")), "")
+        m = re.search(r"@(-?\d+),(-?\d+) (\d+)x(\d+)", line)
+        return tuple(map(float, m.groups())) if m else (0, 0, 1710, 1073)
+
+    # ---- snapshots ---------------------------------------------------------------------------------------
+    def snap(self, name: str, ax_dump=True) -> Path:
+        for p in self.raw.glob(f"{name}__w*.png"):
+            p.unlink()
+        self.cmd(f"snap {name}")
+        shot = self.composite(name)
+        if ax_dump:
+            dump = self.ax("dump")
+            (self.out / "ax" / f"{name}.txt").write_text(dump)
+            self.crops(name, shot, dump)
+        return shot
+
+    def crops(self, name: str, shot: Path, dump: str, max_h=2200) -> None:
+        """Full-resolution crops of the inspector column and the tray, so reviewers can read small text."""
+        from PIL import Image
+        def find(ident: str):
+            for line in dump.splitlines():
+                if f"|{ident}|" in line:
+                    return frame_of(line)
+            return None
+        win = frame_of(next((l for l in dump.splitlines() if l.startswith("AXWindow")), ""))
+        stage, tray = find("lutty.stage"), find("lutty.tray")
+        img = Image.open(shot)
+        scale = img.width / win[2] if win[2] else 2
+        (self.out / "crops").mkdir(exist_ok=True)
+        if stage and stage[2] < win[2] - 50:
+            left = round((stage[0] + stage[2] - win[0]) * scale)
+            col = img.crop((left, 0, img.width, img.height))
+            parts = max(1, -(-col.height // max_h))
+            step = -(-col.height // parts)
+            for i in range(parts):
+                col.crop((0, i * step, col.width, min(col.height, (i + 1) * step))).save(
+                    self.out / "crops" / f"{name}--inspector{'-' + str(i + 1) if parts > 1 else ''}.png")
+        if tray and tray[3] > 40:
+            top = round((tray[1] - win[1]) * scale)
+            right = round((tray[0] + tray[2] - win[0]) * scale)
+            img.crop((0, top, right, min(img.height, top + round(tray[3] * scale)))).save(
+                self.out / "crops" / f"{name}--tray.png")
+
+    def snap_tall(self, name: str, height: int) -> Path:
+        x, y, w, h = self.window_frame()
+        self.cmd(f"frame 0 0 {int(w)} {height}")
+        time.sleep(float(os.environ.get("LUTTY_UI_TALL_SETTLE", "2.5")))
+        try:
+            return self.snap(name)
+        finally:
+            self.cmd(f"frame 0 0 {int(w)} {int(h)}")
+            time.sleep(0.6)
+
+    def composite(self, name: str) -> Path:
+        from PIL import Image
+        info = (self.raw / f"{name}__windows.txt").read_text().splitlines()
+        wins = []
+        for i, line in enumerate(info):
+            m = re.search(r"bounds=\{\{(-?[\d.]+), (-?[\d.]+)\}, \{([\d.]+), ([\d.]+)\}\}", line)
+            png = self.raw / f"{name}__w{i}.png"
+            if m and png.exists():
+                wins.append((tuple(map(float, m.groups())), png))
+        dest = self.out / "shots" / f"{name}.png"
+        if not wins:
+            raise RuntimeError(f"no windows captured for {name}")
+        if len(wins) == 1:
+            shutil.copy(wins[0][1], dest)
+            return dest
+        main = max(wins, key=lambda w: w[0][2] * w[0][3])
+        scale = Image.open(main[1]).width / main[0][2]
+        x0 = min(b[0] for b, _ in wins); y0 = min(b[1] for b, _ in wins)
+        x1 = max(b[0] + b[2] for b, _ in wins); y1 = max(b[1] + b[3] for b, _ in wins)
+        canvas = Image.new("RGBA", (round((x1 - x0) * scale), round((y1 - y0) * scale)), (20, 20, 22, 255))
+        for (bx, by, bw, bh), png in reversed(wins):  # windows.txt is front-to-back
+            img = Image.open(png).convert("RGBA")
+            canvas.alpha_composite(img, (round((bx - x0) * scale), round((by - y0) * scale)))
+        canvas.convert("RGB").save(dest)
+        return dest
+
+
+def launch(app: Path, out: Path, fresh: bool = True, append: bool = False) -> Session:
+    build()
+    stop(quiet=True)
+    if out.exists() and not append:
+        shutil.rmtree(out)
+    raw = out / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    for stale in ("snap.log", "cmd", "menuname"):
+        (raw / stale).unlink(missing_ok=True)
+    home = BUILD / "home"
+    if fresh and home.exists():
+        shutil.rmtree(home)  # same starting state every run: first-launch defaults with the bundled examples
+    for d in ("Library/Preferences", "Library/Application Support", "Library/Caches"):
+        (home / d).mkdir(parents=True, exist_ok=True)
+    before = set(sh(["pgrep", "-f", str(app / "Contents/MacOS")], check=False).split())
+    sh(["open", "-n", "-g", "-j",
+        "--env", f"DYLD_INSERT_LIBRARIES={DYLIB}",
+        "--env", f"LUTTY_SNAP_DIR={raw}",
+        "--env", f"CFFIXED_USER_HOME={home}",
+        "--env", f"LUTTY_SETTINGS_DIR={home}/Library/Application Support/Lutty/Settings",
+        str(app)])
+    t0 = time.time()
+    pid = None
+    while time.time() - t0 < 30:
+        log = (raw / "snap.log").read_text() if (raw / "snap.log").exists() else ""
+        m = re.search(r"loaded pid=(\d+)", log)
+        if m:
+            pid = int(m.group(1))
+            break
+        time.sleep(0.2)
+    if not pid:
+        now = set(sh(["pgrep", "-f", str(app / "Contents/MacOS")], check=False).split())
+        sys.exit(f"Capture library did not load (new pids: {now - before}). Is the app hardened-runtime signed?")
+    s = Session(pid, out)
+    s.save()
+    time.sleep(3.0)  # let SwiftUI build the first window while hidden
+    s.cmd("unhide")
+    time.sleep(1.5)
+    return s
+
+
+def stop(quiet=False) -> None:
+    if SESSION.exists():
+        pid = json.loads(SESSION.read_text())["pid"]
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        SESSION.unlink()
+    elif not quiet:
+        print("no session")
+
+
+# ---- the tour -----------------------------------------------------------------------------------------------
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:48]
+
+
+def field(label: str, i: int) -> str:
+    parts = label.split("|")
+    return parts[i] if len(parts) > i else ""
+
+
+def frame_of(label: str) -> tuple[int, int, int, int]:
+    m = re.search(r"@(-?\d+),(-?\d+) (\d+)x(\d+)", label)
+    return tuple(map(int, m.groups())) if m else (0, 0, 0, 0)
+
+
+class Tour:
+    def __init__(self, s: Session):
+        self.s = s
+        self.manifest: list[dict] = []
+        self.menus_seen: dict[str, str] = {}
+        self.menu_families: set[str] = set()
+
+    def record(self, name: str, note: str, shot: Path | None, menus: list[str] | None = None) -> None:
+        self.manifest.append({"state": name, "note": note, "shot": shot.name if shot else None,
+                              "ax": f"ax/{name}.txt" if shot else None, "menus": menus or []})
+        print(f"  {name}: {note}", flush=True)
+
+    def inspector_left(self) -> int:
+        stage = self.s.labels(r"\|lutty\.stage\|")
+        if stage:
+            x, _, w, _ = frame_of(stage[0])
+            return x + w
+        win = self.s.labels("^AXWindow")
+        return (frame_of(win[0])[0] if win else 0) + 1280
+
+    def menus_in(self, prefix: str, region: str) -> list[str]:
+        """Record every menu (context or pull-down) reachable in a region: 'inspector', 'tray' or 'all'."""
+        left = self.inspector_left()
+        found: list[str] = []
+        seen_titles: dict[str, int] = {}
+        for line in self.s.ax("actions", ".").splitlines():
+            m = re.match(r"^(\d+) \[(.*?)\] (.*)$", line)
+            if not m or "AXShowMenu" not in m.group(2):
+                continue
+            index, label = int(m.group(1)), m.group(3)
+            x = frame_of(label)[0]
+            if (region == "inspector" and x < left) or (region == "tray" and x >= left):
+                continue
+            title = field(label, 2) or field(label, 1) or field(label, 3) or "menu"
+            n = seen_titles.get(title, 0)
+            seen_titles[title] = n + 1
+            if "Click to preview" in label:
+                kind = "photo" if re.search(r"\d+ × \d+ · [\d.]+ MB · ", label) or "RAW" in title else "video"
+                if seen_titles.get("__thumb_" + kind):
+                    continue  # one thumbnail context menu per kind is enough
+                seen_titles["__thumb_" + kind] = 1
+            name = f"{prefix}--{slug(title)}" + (f"-{n}" if n else "")
+            family = re.sub(r"-p\d+--", "--", name)
+            if family in self.menu_families:
+                continue  # already recorded on an earlier page of the same state
+            self.menu_families.add(family)
+            text = self.s.menu(".", name, index)
+            if text is not None:
+                found.append(f"menus/{name}.txt")
+                self.menus_seen[name] = text
+        return found
+
+    def state(self, name: str, note: str, expand=True, menus_region="inspector") -> None:
+        s = self.s
+        toggle = s.labels(r"lutty\.inspector\.allSections") if expand else []
+        if toggle and "Collapse" in toggle[0]:
+            s.press(r"lutty\.inspector\.allSections", settle=1.0)  # start every state collapsed
+        shot = s.snap(name)
+        menus = self.menus_in(name, menus_region) if menus_region else []
+        self.record(name, note, shot, menus)
+        if toggle:
+            lab = s.labels(r"lutty\.inspector\.allSections")[0]
+            if "Expand" in lab:
+                s.press(r"lutty\.inspector\.allSections", settle=1.0)
+                left = self.inspector_left()
+                for _ in range(3):  # nested sub-sections (Light, Color, ...) that Expand All leaves closed
+                    nested = [l for l in s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if frame_of(l)[0] >= left]
+                    if not nested:
+                        break
+                    for l in nested:
+                        s.press(r"\|" + re.escape(field(l, 3)) + r"\|", settle=0.25)
+                page, pages = 0, 1
+                while page < pages and page < 12:
+                    s.cmd(f"scroll {page}")
+                    time.sleep(0.7)
+                    pages = int((s.raw / "scroll.txt").read_text().split("/")[1] or 1)
+                    pname = f"{name}--expanded-p{page + 1}"
+                    shot = s.snap(pname)
+                    menus = self.menus_in(pname, "inspector") if menus_region else []
+                    self.record(pname, f"{note}; every section expanded, inspector page {page + 1} of {pages}", shot, menus)
+                    page += 1
+                s.cmd("scroll 0")
+                s.press(r"lutty\.inspector\.allSections", settle=0.6)
+
+    def rail_tabs(self) -> list[str]:
+        return [field(l, 3) for l in self.s.labels(r"\|lutty\.rail\.")]
+
+    def modes(self) -> list[tuple[str, str]]:
+        """In-panel mode pickers (Browse | Cull ...) first, then header section switches (Media | AI ...)."""
+        panel, sections = [], []
+        for g in self.s.labels(r"^AXGroup\|\|[^|]*\|lutty\.[a-z.]*mode\|"):
+            gx, gy, gw, gh = frame_of(g)
+            for l in self.s.labels(r"^AXButton"):
+                x, y, w, h = frame_of(l)
+                if gx <= x < gx + gw and gy <= y < gy + gh:
+                    panel.append((r"\|" + re.escape(field(l, 2)) + r"\|" + re.escape(field(l, 3)) + r"\|", field(l, 2)))
+        for l in self.s.labels(r"\|lutty\.section\.[a-z]"):
+            if "v=Current page" in l:
+                continue  # the default state already covers it
+            sections.append((r"\|" + re.escape(field(l, 3)) + r"\|", field(l, 2) or field(l, 1)))
+        return panel + sections
+
+    def tab_pass(self, pass_name: str, only: set[str] | None = None) -> None:
+        s = self.s
+        for tab in self.rail_tabs():
+            tab_name = tab.split(".")[-1]
+            if only and tab_name not in only:
+                continue
+            s.press(r"\|" + re.escape(tab) + r"\|", settle=1.2)
+            base = f"{pass_name}-{tab_name}"
+            modes = self.modes()
+            self.state(base, f"{pass_name} file, {tab_name} tab, default mode")
+            for pattern, label in modes:
+                if not s.press(pattern, settle=1.2):
+                    continue
+                self.state(f"{base}-{slug(label)}", f"{pass_name} file, {tab_name} tab, mode '{label}'")
+            for l in s.labels(r"\|lutty\.section\.[a-z]")[:1]:
+                s.press(r"\|" + re.escape(field(l, 3)) + r"\|", settle=0.8)  # back to the first section
+            if modes and "lutty" not in modes[0][0]:
+                s.press(modes[0][0], settle=0.8)  # and its first mode
+
+    def popover(self, pattern: str, name: str, note: str) -> None:
+        s = self.s
+        if not s.labels(pattern):
+            print(f"  skip {name}: no element {pattern}")
+            return
+        s.press(pattern, settle=1.2)
+        shot = s.snap(name)
+        self.record(name, note, shot)  # tray-menus already records every menu in the window
+        s.cmd("escape")
+        time.sleep(0.5)
+        s.cmd("closepopovers")
+        time.sleep(0.5)
+
+    def tray_pass(self) -> None:
+        s = self.s
+        s.press(r"lutty\.rail\.media", settle=1.0)
+        self.state("tray-menus", "Media tab; every menu in the transport, timeline, media selector and status bar",
+                   expand=False, menus_region="tray")
+        for pat, name, note in [
+            (r"\|Filter Media\|", "tray-filter-popover", "media selector Filter popover"),
+            (r"\|Enhance Results and Steps\|", "tray-enhance-popover", "Enhance results and steps"),
+            (r"\|Segment Speed\|lutty\.tray", "tray-segment-speed", "timeline Segment Speed"),
+            (r"\|Open Audio\|", "tray-audio-popover", "timeline Audio"),
+            (r"\|lutty\.status\.history\|", "status-history", "status bar History"),
+            (r"\|lutty\.status\.jobs\|", "status-jobs", "status bar Background Jobs"),
+        ]:
+            self.popover(pat, name, note)
+        # selector sizes
+        for size in ("Rows", "Grid"):
+            if s.press(r"^AXButton\|\|" + size + r"\|", settle=1.0):
+                self.record(f"tray-selector-{size.lower()}", f"media selector size {size}", s.snap(f"tray-selector-{size.lower()}"))
+        s.press(r"^AXButton\|\|Strip\|", settle=0.8)
+        # multi-selection and multi preview
+        thumbs = [field(l, 2) for l in s.labels(r"h=.*Click to preview")]
+        for t in thumbs[:3]:
+            s.perform(r"\|" + re.escape(t) + r"\|", "Select:", settle=0.4)
+        self.state("tray-three-selected", "three files selected (single preview)", expand=False, menus_region="tray")
+        if s.press(r"\|Multi Preview\|", settle=1.5):
+            self.state("tray-multi-preview", "Multi preview with three selected files", expand=False, menus_region=None)
+            s.press(r"\|Single Preview\|", settle=0.8)
+        s.press(r"\|Expand Preview\|", settle=1.0)
+        self.record("tray-expand-preview", "Expand Preview (inspector hidden)", s.snap("tray-expand-preview"))
+        s.press(r"\|Expand Preview\|", settle=0.8)
+        s.press(r"lutty\.status\.timeline", settle=1.0)
+        self.record("status-timeline-hidden", "status bar: timeline hidden", s.snap("status-timeline-hidden"))
+        s.press(r"lutty\.status\.media", settle=1.0)
+        self.record("status-timeline-and-media-hidden", "status bar: timeline and media selector hidden",
+                    s.snap("status-timeline-and-media-hidden"))
+        s.press(r"\|Full Screen Preview\|", settle=1.2)
+        self.record("tray-full-screen-preview", "in-app Full Screen Preview", s.snap("tray-full-screen-preview"))
+        s.cmd("escape")
+        time.sleep(0.8)
+        s.press(r"lutty\.status\.reset-ui", settle=1.2)
+        self.record("status-after-reset-ui", "after Reset UI", s.snap("status-after-reset-ui"))
+
+
+    # ---- complex state: real edits applied through the UI, then captured ---------------------------------
+
+    def step(self, label: str, ok) -> None:
+        print(f"    {'ok ' if ok and 'no ' not in str(ok)[:3] else 'MISS'} {label}: {ok}", flush=True)
+
+    def shot(self, name: str, note: str, expand=False) -> None:
+        if expand:
+            self.state(name, note, expand=True, menus_region=None)
+        else:
+            self.record(name, note, self.s.snap(name))
+
+    def tab(self, rail: str) -> None:
+        self.s.press(r"lutty\.rail\." + rail + r"\|", settle=1.2)
+
+    def collapse_all(self) -> None:
+        t = self.s.labels(r"lutty\.inspector\.allSections")
+        if t and "Collapse" in t[0]:
+            self.s.press(r"lutty\.inspector\.allSections", settle=0.8)
+
+    def expand_all(self) -> None:
+        t = self.s.labels(r"lutty\.inspector\.allSections")
+        if t and "Expand" in t[0]:
+            self.s.press(r"lutty\.inspector\.allSections", settle=1.0)
+
+    def expand_nested(self) -> None:
+        left = self.inspector_left()
+        for _ in range(3):
+            nested = [l for l in self.s.labels(r"\|lutty\.disclosure\.[^|]*\|.*v=Collapsed") if frame_of(l)[0] >= left]
+            if not nested:
+                return
+            for l in nested:
+                self.s.press(r"\|" + re.escape(field(l, 3)) + r"\|", settle=0.25)
+
+    def paint(self, points) -> bool:
+        self.s.nudge(r"^AXSlider\|\|Size\|", 12)  # a broad brush so strokes read in screenshots
+        return self.s.drag_in(r"\|lutty\.stage\|", points)
+
+    def complex_styles(self, prefix: str, look: str, brush_look: str) -> None:
+        s = self.s
+        self.tab("looks"); self.expand_all()
+        s.cmd("scroll 1"); time.sleep(0.8)
+        self.step(f"style tile {look}", s.press(r"^AXButton\|\|" + re.escape(look) + r"\|", settle=1.5))
+        s.cmd("scroll 0"); time.sleep(0.6)
+        self.step("stack a style layer", s.pick(r"\|Add layer\|plus\|", f"Brush In a Style > {brush_look}"))
+        time.sleep(1.0)
+        self.shot(f"{prefix}-styles-brush-style-layer", f"{prefix}: style '{look}' plus a brushed '{brush_look}' layer, brush mode")
+        self.expand_nested()
+        self.step("paint the style brush", self.paint([(0.30, 0.35), (0.55, 0.30), (0.70, 0.45), (0.50, 0.60), (0.30, 0.55)]))
+        self.shot(f"{prefix}-styles-brush-painted", f"{prefix}: after painting the '{brush_look}' brush on the preview")
+        self.step("new adjustment brush", s.pick(r"\|Add layer\|plus\|", "New Adjustment Brush"))
+        time.sleep(1.0)
+        self.expand_nested()
+        self.step("paint adjustment brush", self.paint([(0.15, 0.70), (0.35, 0.80), (0.60, 0.78), (0.85, 0.70)]))
+        for slider, steps in (("Exposure / ISO", 10), ("Contrast", 12), ("Saturation", -15), ("Warmth", 10), ("Vignette", 12)):
+            self.step(f"slider {slider}", s.nudge(r"^AXSlider\|\|" + re.escape(slider) + r"\|", steps))
+        time.sleep(1.0)
+        self.shot(f"{prefix}-styles-layers", f"{prefix}: three style layers (base look, brushed look, adjustment brush) with sliders moved", expand=True)
+
+    def complex_picture(self, prefix: str, aspect: str, retouch: str) -> None:
+        s = self.s
+        self.tab("picture"); self.expand_all()
+        self.step(f"crop {aspect}", s.press(r"^AXButton\|\|" + re.escape(aspect) + r"\|", settle=1.5))
+        if s.press(r"^AXButton\|\|Edit Crop\|", settle=1.2):
+            self.shot(f"{prefix}-picture-crop-editing", f"{prefix}: editing a {aspect} crop on the preview")
+            s.press(r"^AXButton\|\|(Done|Edit Crop)\|", settle=1.0)
+        if s.press(r"^AXButton\|\|" + re.escape(retouch) + r"\|", settle=1.0):
+            self.step(f"{retouch} strokes", s.drag_in(r"\|lutty\.stage\|", [(0.40, 0.40), (0.48, 0.42), (0.55, 0.47)]))
+            s.drag_in(r"\|lutty\.stage\|", [(0.62, 0.30), (0.66, 0.36)])
+            self.shot(f"{prefix}-picture-retouching", f"{prefix}: {retouch} retouch tool active with strokes")
+            s.press(r"^AXButton\|\|Done\|", settle=1.0)
+        self.shot(f"{prefix}-picture-cropped", f"{prefix}: {aspect} crop and retouch applied", expand=True)
+
+    def complex_text(self, prefix: str, presets: list[str]) -> None:
+        s = self.s
+        self.tab("text"); self.expand_all()
+        for p in presets:
+            self.step(f"text {p}", s.press(r"^AXButton\|\|" + re.escape(p) + r"\|", settle=1.2))
+        self.shot(f"{prefix}-text-layers", f"{prefix}: text layers {', '.join(presets)} on the preview", expand=True)
+
+    def complex_timeline(self, prefix: str) -> None:
+        s = self.s
+        ruler = r"\|Timeline ruler\|"
+        for frac in (0.25, 0.55):
+            self.step(f"playhead {frac}", s.click_in(ruler, frac, 0.5))
+            self.step("split", s.press(r"\|Split at Playhead\|", settle=0.8))
+        s.click_in(ruler, 0.40, 0.5)
+        self.step("2x speed", s.pick(r"\|Timeline Sections\|", "Speed (* > 2×"))
+        s.click_in(ruler, 0.85, 0.5)
+        self.step("freeze", s.pick(r"\|Timeline Sections\|", "Insert 2.0 s Freeze Frame at Playhead"))
+        for frac in (0.10, 0.70):
+            s.click_in(ruler, frac, 0.5)
+            self.step("moment", s.pick(r"AXMenuButton\|\|Moments\|", "Add Moment at Playhead"))
+        s.click_in(ruler, 0.45, 0.5)
+        sections = s.labels(r"\|Section [0-9.]+–")
+        if len(sections) > 1:
+            self.step("select a section", s.press(r"\|" + re.escape(field(sections[1], 2)) + r"\|", settle=0.8))
+        self.shot(f"{prefix}-timeline-edited", f"{prefix}: timeline with two cuts, a 2x section, a freeze frame and two moments")
+        s.press(r"\|Zoom In Timeline\|", settle=0.6); s.press(r"\|Zoom In Timeline\|", settle=0.8)
+        self.shot(f"{prefix}-timeline-zoomed", f"{prefix}: the edited timeline zoomed in")
+        s.press(r"\|Fit Timeline to View\|", settle=0.6)
+        if s.press(r"\|Segment Speed\|lutty\.tray", settle=1.2):
+            self.shot(f"{prefix}-timeline-segment-speed", f"{prefix}: Segment Speed popover on an edited section")
+            s.cmd("escape"); time.sleep(0.4); s.cmd("closepopovers"); time.sleep(0.4)
+
+    def complex_pass(self) -> None:
+        s = self.s
+        print("complex pass", flush=True)
+        # A video with every kind of edit
+        s.press(r"\|Lavender · Rec\.709\|", settle=1.5)
+        self.complex_styles("complex-video", "Teal & Amber", "Ethereal")
+        self.complex_picture("complex-video", "Vertical video, 9:16", "Dodge")
+        self.complex_text("complex-video", ["Opening Title", "Lower Third"])
+        self.complex_timeline("complex-video")
+        for rail in ("media", "export", "batch"):
+            self.tab(rail)
+            self.shot(f"complex-video-{rail}", f"edited video (style layers, crop, titles, timeline edits) on the {rail} tab", expand=True)
+        self.tab("looks")
+        if s.press(r"\|Expand Preview\|", settle=1.0):
+            self.shot("complex-video-expanded-preview", "edited video, Expand Preview")
+            s.press(r"\|Expand Preview\|", settle=0.8)
+        # A photo with edits
+        s.press(r"\|Sony RX100 V · RAW\|", settle=2.5)
+        self.complex_styles("complex-photo", "Rich Contrast", "Warm")
+        self.complex_picture("complex-photo", "Square, 1:1", "Spot Heal")
+        self.complex_text("complex-photo", ["Signature", "Copyright"])
+        self.tab("export")
+        self.shot("complex-photo-export", "edited RAW photo on the Export tab", expand=True)
+        # Audio on the clip with sound
+        s.press(r"\|Pacific Ocean · Stereo\|", settle=1.5)
+        self.tab("audio"); self.expand_all()
+        self.step("EQ preset", s.press(r"^AXButton\|\|Voice Boost\|", settle=0.8))
+        self.step("slider Bass", s.nudge(r"^AXSlider\|\|Bass\|", -8))
+        self.shot("complex-audio", "clip with stereo audio, Voice Boost EQ and a bass cut", expand=True)
+        # Marks, selection, Multi preview and Cull with edited files
+        for thumb, mark in (("Lavender · Rec.709", "Pick"), ("Lavender · S-Log3", "Reject"), ("Sony RX100 V · RAW", "Pick")):
+            self.step(f"mark {mark}", s.pick(r"\|" + re.escape(thumb) + r"\|", mark))
+        for thumb in ("Lavender · Rec.709", "Sony RX100 V · RAW", "Pacific Ocean · Stereo"):
+            s.perform(r"\|" + re.escape(thumb) + r"\|", "Select:", settle=0.4)
+        self.tab("media")
+        self.shot("complex-selection-marks", "three edited files selected, with picks and a reject", expand=True)
+        if s.press(r"\|Multi Preview\|", settle=2.0):
+            self.shot("complex-multi-preview", "Multi preview of three edited files (graded video, cropped photo, audio clip)")
+            s.press(r"\|Single Preview\|", settle=0.8)
+        if s.press(r"\|Cull\|checkmark", settle=1.5):
+            self.shot("complex-cull", "Cull mode with marks applied", expand=True)
+            s.press(r"\|Browse\|square", settle=0.8)
+        self.tab("batch")
+        self.shot("complex-batch-selection", "Batch tab with three edited files selected", expand=True)
+        if s.press(r"lutty\.status\.history", settle=1.2):
+            self.shot("complex-history", "History popover after many edits")
+            s.cmd("escape"); time.sleep(0.4); s.cmd("closepopovers")
+
+    def run(self, passes: list[str], photo_tabs: set[str] | None) -> None:
+        s = self.s
+        manifest_file = s.out / "manifest.json"
+        if manifest_file.exists():  # --append: extend an earlier run
+            self.manifest = json.loads(manifest_file.read_text())
+            self.menu_families = {re.sub(r"-p\d+--", "--", Path(m).stem) for e in self.manifest for m in e["menus"]}
+        if not any(e["state"] == "00-launch" for e in self.manifest):
+            print("launch state", flush=True)
+            self.record("00-launch", "first window after launch with the bundled examples", s.snap("00-launch"))
+            s.cmd("mainmenu")
+            shutil.move(str(s.raw / "mainmenu__menu.txt"), s.out / "menus" / "main-menu-bar.txt")
+        thumbs = {"video": r"\|Pacific Ocean · Stereo\|", "photo": r"\|Sony RX100 V · RAW\|"}
+        for pass_name in passes:
+            print(f"{pass_name} pass", flush=True)
+            if pass_name == "tray":
+                s.press(thumbs["video"], settle=1.2)
+                self.tray_pass()
+            elif pass_name == "complex":
+                self.complex_pass()
+            else:
+                if not s.press(thumbs[pass_name], settle=1.5):
+                    print(f"  (no {thumbs[pass_name]} thumbnail; using the current file)")
+                self.tab_pass(pass_name, photo_tabs if pass_name == "photo" else None)
+            self.write_manifest()
+
+    def write_manifest(self) -> None:
+        out = self.s.out
+        lines = ["# Lutty UI capture", "",
+                 "Screenshots are composites of every Lutty window (popovers and sheets included) at 2x.",
+                 "Menus are never displayed during capture; each menu's items are recorded as text in menus/,",
+                 "with [disabled], [✓] and shortcuts. ax/ holds the accessibility tree for each state, including",
+                 "every control's tooltip (h=) and value (v=). Camera and microphone report 'not determined'.",
+                 "crops/ holds full-resolution crops of the inspector column and the tray for each state.",
+                 "Every shot is the normal 1710x1073-point window; '--expanded-pN' states page through the",
+                 "inspector with every section (and nested sub-section) open.", "",
+                 "| State | What | Screenshot | Menus |", "|---|---|---|---|"]
+        for m in self.manifest:
+            menus = ", ".join(f"[{Path(x).stem.split('--')[-1]}]({x})" for x in m["menus"]) or ""
+            shot = f"[{m['shot']}](shots/{m['shot']})" if m["shot"] else ""
+            lines.append(f"| {m['state']} | {m['note']} | {shot} | {menus} |")
+        lines += ["", "Main menu bar: [menus/main-menu-bar.txt](menus/main-menu-bar.txt)"]
+        (out / "MANIFEST.md").write_text("\n".join(lines) + "\n")
+        (out / "manifest.json").write_text(json.dumps(self.manifest, indent=1))
+        print(f"wrote {out / 'MANIFEST.md'}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("build")
+    for name in ("launch", "tour"):
+        p = sub.add_parser(name)
+        p.add_argument("--app", type=Path, default=Path(os.environ.get("LUTTY_APP", DEFAULT_APP)))
+        p.add_argument("--out", type=Path, default=DEFAULT_OUT)
+        p.add_argument("--keep-home", action="store_true", help="reuse the previous run's settings and library")
+        if name == "tour":
+            p.add_argument("--keep", action="store_true", help="leave the capture instance running afterwards")
+            p.add_argument("--passes", default="video,photo,tray,complex", help="comma list of video, photo, tray, complex (real edits applied through the UI)")
+            p.add_argument("--photo-tabs", default="", help="limit the photo pass to these rail tabs, e.g. media,looks")
+            p.add_argument("--append", action="store_true", help="add to an existing capture in --out")
+    p = sub.add_parser("snap"); p.add_argument("name"); p.add_argument("--tall", type=int)
+    for name in ("press", "menu"):
+        p = sub.add_parser(name); p.add_argument("pattern"); p.add_argument("--index", type=int, default=0)
+    p = sub.add_parser("list"); p.add_argument("pattern")
+    sub.add_parser("dump")
+    sub.add_parser("stop")
+    a = ap.parse_args()
+    if a.cmd == "build":
+        build(force=True)
+    elif a.cmd == "launch":
+        s = launch(a.app, a.out.resolve(), fresh=not a.keep_home)
+        print(f"pid {s.pid}; output {s.out}")
+    elif a.cmd == "tour":
+        s = launch(a.app, a.out.resolve(), fresh=not a.keep_home, append=a.append)
+        try:
+            Tour(s).run([p for p in a.passes.split(",") if p], set(filter(None, a.photo_tabs.split(","))) or None)
+        finally:
+            if not a.keep:
+                stop(quiet=True)
+    elif a.cmd == "stop":
+        stop()
+    else:
+        s = Session.load()
+        if a.cmd == "snap":
+            print(s.snap_tall(a.name, a.tall) if a.tall else s.snap(a.name))
+        elif a.cmd == "press":
+            print(s.ax("press", a.pattern, str(a.index)), end="")
+        elif a.cmd == "menu":
+            print(s.menu(a.pattern, slug(a.pattern) or "menu", a.index) or "no menu")
+        elif a.cmd == "list":
+            print(s.ax("list", a.pattern), end="")
+        elif a.cmd == "dump":
+            print(s.ax("dump"), end="")
+
+
+if __name__ == "__main__":
+    main()

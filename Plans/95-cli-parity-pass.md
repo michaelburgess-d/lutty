@@ -1,10 +1,20 @@
 # CLI Parity Pass
 
+> **UX overhaul follow-ons (6 Dec 2026):** The UI-NEXT plans add CLI touchpoints that this pass should track:
+>
+> - **Plan 69:** `picture retouch set ID --x --y`, `depth cinematic set|revert`.
+> - **Plan 66:** `view layout` gains `side` and Compare fields, and an optional `ui action viewer-display`.
+> - **Plan 67:** `media list --sort score|burst` aliases, and `view selector rows` kept as a deprecation alias.
+> - **Plan 74:** consistent `skipped` counts in `automation apply` and `edit copy-from`, structured `model-missing` preflight errors, and `export batch --carousel --order`.
+> - **Plan 57:** `settings set appearance.layout.side left|right`.
+>
+> Each plan lists its own CLI, Automation and undo implications per item.
+
 Bring `lutty-cli` level with the app. Every edit a user can commit in a window should be possible from the command line, with the same names, the same results and the same undo. This pass finds what is missing or partial, fills it, and adds a check that stops the gap reopening.
 
 The initial Picture slice adds standalone show, set and reset commands for the 14 Style Controls. They share the edit-recipe field decoder. Multi-item previews use a read-only workspace snapshot. Reset preserves crop, retouch, Auto and other fields. The CLI build and targeted checks passed, including a round trip, a two-item dry run without workspace or lock writes, and rejection of an unknown field. Text list, add, set and remove also passed the CLI tests, including playhead-based title timing and export pixel checks. Style layer list, add, set, move and remove can change the stack and stored brush strokes. Direct commands rendered the same pixels as the equivalent recipe. The first persistent history slice covers direct Picture control, Retouch, Text, style-layer and Audio edits. It supports scoped undo, undo through a sequence and redo across invocations, and preserves both stacks on workspace relink. Image-file masks, history for other commands and the full parity inventory remain open.
 
-It is the first of five closing passes, run after the feature plans it covers have landed: **95 CLI**, [96 Settings](96-settings-and-configuration-pass-NEXT.md), [97 UI polish](97-ui-polish-pass-NEXT.md), [98 Help and tutorials](98-help-and-tutorials-pass-NEXT.md), [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass-NEXT.md).
+It is the first of five closing passes, run after the feature plans it covers have landed: **95 CLI**, [96 Settings](96-settings-and-configuration-pass-UI-NEXT.md), [97 UI polish](97-ui-polish-pass-LATER.md), [98 Help and tutorials](98-help-and-tutorials-pass-UI-NEXT.md), [99 Robustness, performance and code quality](99-robustness-performance-and-code-quality-pass-NEXT.md).
 
 Direct crop and geometry commands now record scoped Picture history, and compound CLI edits (`edit reset`, `edit recipe`, `edit copy-from`, `edit enhance`, `look select/apply/remove`, `grade input/auto`, `style auto`, `auto bias update`, `automation apply`) record single sparse per-domain transactions matching the app's actions and conflict rules. Stage 1 is done. `Tests/Resources/cli-parity.json` lists 335 app-side items against 180 contract commands, and `CLI.md` has a summary table. `CLIParityTests` and the `cli_parity` CLI scenario report gaps; they fail only with `LUTTY_PARITY_STRICT=1`. `export quick` repeats the workspace's last `export run`. Remaining gaps include lock-free batch dry runs, job controls, `style layers mask --image`, and registering the per-shot `shots grade` commands. The stage 2 decisions are still open. [Development handoff](development-resume.md)
 

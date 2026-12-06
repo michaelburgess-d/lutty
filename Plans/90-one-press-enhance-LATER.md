@@ -1,5 +1,7 @@
 # One-Press Enhance
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [66](66-transport-and-preview-UI-NEXT.md) as UX-028. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns. O-5: Enhance's first press per media kind opens the popover to explain and confirm; later presses run directly. Step names are en-GB: Colour, Level & Frame, Loudness.
+
 One key runs every automatic correction that suits the current photo or clip, then shows a chip for each result. Click a chip to switch that correction off, or open it to make the small tweak. Enhance is the front door to autos that already exist in separate tabs.
 
 ## Why

@@ -1,8 +1,10 @@
 # UI Foundation Proposal
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [65](65-ux-foundations-UI-NEXT.md) as UX-205. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 **Approved by the owner on 5 Dec 2026 (all slices A–G), to proceed as recommended. Implemented in workstream F / F2 (`ws/f-ui-foundation`, `ws2/f-ui-inspector-gen`), in the order A and B, G, D, C, E, then F.** All slices A–G are now implemented and verified headlessly; [Open issues](../OPEN_ISSUES.md#ui-foundation-review) lists their verification results and remaining hands-on checks. The initial read-only review used `a53e5bd`, the baseline that put the picture on the transport and moved tray recovery to fixed status-line toggles, and traced the source without running builds, tests or GUI checks.
 
-[Plan 57](57-sections-reset-and-layout-fixes-NEXT.md) is the approved sections and layout batch. It draws on the placement and component findings below. Plan 57 slice E (AI Generation and Workflows in the inspector) was approved on the same date and follows slice E of this proposal, using its components.
+[Plan 57](57-sections-reset-and-layout-fixes-UI-NEXT.md) is the approved sections and layout batch. It draws on the placement and component findings below. Plan 57 slice E (AI Generation and Workflows in the inspector) was approved on the same date and follows slice E of this proposal, using its components.
 
 Keep the current appearance, the eight editing tabs, the Media | AI and Batch | Workflows titles, and the Single and Multi preview behavior. Preserve saved layout preferences, CLI responses, edit and Automation transactions, and the identities used by tutorials, the palette and accessibility.
 

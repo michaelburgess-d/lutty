@@ -1,5 +1,7 @@
 # Timeline Speed Changes, Freeze Frames & High-FPS Conform
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [62](62-visual-nle-timeline-UI-NEXT.md) as UX-085, 086. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 Lutty turns video speed from a playback-only preview shuttle into real, non-destructive timeline edits that render identically in the viewer and every video export. Users can change constant speed per timeline segment, insert freeze frames at the playhead, conform 100/120/240 fps camera footage into native 1:1 slow motion at 24/25/30 fps, and shape optional smooth speed ramps—with pitch-preserved audio time-stretching, optical-flow or blended slow-motion synthesis (building on [`Plans/40-frame-processing-LATER.md`](40-frame-processing-LATER.md)), and synchronized text/caption retiming.
 
 ## Experience

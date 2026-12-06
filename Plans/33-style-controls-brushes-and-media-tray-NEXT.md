@@ -1,8 +1,10 @@
 # Custom adjustment brushes, RGB controls and the media tray
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [34](34-brush-layers-adjustments-UI-NEXT.md), [57](57-sections-reset-and-layout-fixes-UI-NEXT.md) as UX-047, 055, 020. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 > **Status (`ws2/b-brushes-stabilise`):** Milestone 1 (custom adjustment brushes, Move Adjustments to Brush, Save as Custom Style, 12-value tonal RGB, pinned editing target & grouped Styles inspector, Slice D media-tray affordances, `PortableEditRecipe` v6, `AutomationWorkflow` v12, CLI `style layers add-adjustment|move-adjustments` + `style custom …`, and unit/media/CLI tests) is implemented, `xhigh`-reviewed (all 21 code/test findings resolved), and verified headlessly. Remaining live GUI checks (1280×820 & 820×570 layouts, VoiceOver/keyboard, and tray toggle during playback) are recorded in [`OPEN_ISSUES.md`](../OPEN_ISSUES.md).
 >
-> **See also:** [Plan 34 — Brush, Layers, Masks & Adjustments UI Overhaul](34-brush-layers-adjustments-ui-overhaul-NEXT.md) documents the post-Milestone-1 UI/UX consolidation across Brush, Layers, Masks, and Adjustments and adds configurable Default Brush settings (`5%` size, `20%` feather, `75%` hardness).
+> **See also:** [Plan 34 — Brush, Layers, Masks & Adjustments UI Overhaul](34-brush-layers-adjustments-UI-NEXT.md) documents the post-Milestone-1 UI/UX consolidation across Brush, Layers, Masks, and Adjustments and adds configurable Default Brush settings (`5%` size, `20%` feather, `75%` hardness).
 
 **Design proposal.** An editor should be able to adjust exposure, paint that adjustment onto a face and tune its strength while keeping the picture and the editing target visible. Someone writing a Generation prompt should have room for the prompt and output modes, with a way to pick media exactly where a reference or cleanup source is needed.
 

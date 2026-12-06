@@ -1,5 +1,7 @@
 # Composite
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [64](64-record-tray-media-and-timeline-integration-UI-NEXT.md) as UX-246–249, 290, 291. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns.
+
 **Composite** is a subtab of the [Record](82-record.md) tab, beside Capture and [Stream](83-stream-NEXT.md). It builds one video from several sources recorded together: a face-to-camera video, a desktop recording, slides or demo videos, a background, and one or more audio tracks. You choose a layout template, Lutty places the sources, and you switch layouts and focus along the timeline. Title cards are templated and filled in when inserted.
 
 **Status (5 Dec 2026):** **Stage 0** (Route A live preview spike) and **Stage 1 (Manual Composite)** are built and verified headlessly on `ws2/d-composite-stream` (`CompositeProject`, `CompositeProject+Session` Capture handover, pure `CompositePlanner`, `CompositeRenderer`, `CompositeRender` on Wave 1E `LuttyCompositionCore`, Route A live preview in `Record › Composite`, scoped `1`–`9` / `n` / `b` / `Tab`-while-playing vision-mixer keys, `HistoryDocument.composite` undo/redo, Automation v12 `composite` steps, full `lutty-cli composite ...` suite & parity, and `64×36` media parity tests). Next: **Plan 81** (`Composite › Regions` from a single pre-composited recording) and Stage 2+ automation helpers.

@@ -1,8 +1,10 @@
 # Instagram Safe-Zone Guides
 
+> **UX overhaul follow-ons (6 Dec 2026):** this plan's remaining UI/UX work is tracked in [69](69-picture-tab-UI-NEXT.md) as UX-117. See [plan 65](65-ux-foundations-UI-NEXT.md) for the shared patterns. `Picture › Viewer` is retired. The safe-zone guide is one global view setting, default Off, shown as the same control in Picture › Crop & Framing › Guides, Text and Export › Framing (O-11, UX-065, UX-117).
+
 Overlay Instagram Reel, Story and profile-grid safe zones on the viewer while cropping, placing text or checking an export. Users see where Instagram places its header, right-hand action buttons, bottom caption/audio bar and profile-grid crop before they export, so titles, watermarks and faces never disappear behind app chrome.
 
-Builds on `CropGuideOverlay` in [CropOverlay.swift](../Sources/LuttyApp/CropOverlay.swift), [PicturePanel.swift](../Sources/LuttyApp/PicturePanel.swift), [PreviewOverlays.swift](../Sources/LuttyApp/PreviewOverlays.swift) and the shared fitting helper from [plan 57](57-sections-reset-and-layout-fixes-NEXT.md).
+Builds on `CropGuideOverlay` in [CropOverlay.swift](../Sources/LuttyApp/CropOverlay.swift), [PicturePanel.swift](../Sources/LuttyApp/PicturePanel.swift), [PreviewOverlays.swift](../Sources/LuttyApp/PreviewOverlays.swift) and the shared fitting helper from [plan 57](57-sections-reset-and-layout-fixes-UI-NEXT.md).
 
 ## Why
 
