@@ -340,6 +340,7 @@ struct AudioPanel: View {
             value: value,
             range: range,
             resetTo: 0,
+            unit: percent ? .percent() : .decibels,
             quantize: { ($0 * precision).rounded() / precision },
             mixed: mixed,
             readout: { current in

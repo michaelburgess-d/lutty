@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// Background Jobs status-bar item (plan 58): opens the Background Jobs tray popover anchored above the status bar.
@@ -55,6 +56,16 @@ struct JobsStatusItem: View {
             presentation.visible.toggle()
         }
         .popover(isPresented: $presentation.visible, arrowEdge: .top) { tray }
+        .onChange(of: presentation.visible) { _, visible in
+            if visible {
+                jobs.acknowledgeFailures()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: BackgroundJobs.showJobsRequestedNotification)) { _ in
+            OptionTooltips.dismissAll()
+            presentation.visible = true
+            jobs.acknowledgeFailures()
+        }
     }
 
     private var tray: some View {

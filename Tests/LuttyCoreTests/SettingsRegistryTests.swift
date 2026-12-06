@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 42)
+        #expect(all.count == 43)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -407,8 +407,8 @@ struct SettingsRegistryTests {
         #expect(store.bool(for: "appearance.showArt") == false)
         #expect(store.string(for: "appearance.tooltips.visibility") == "whileHovered")
         #expect(store.double(for: "appearance.tooltips.delay") == 0.8)
-        // Legacy tooltipTimingVersion == nil && duration == 0.5 normalized to default 1.0 (not overridden!)
-        #expect(store.double(for: "appearance.tooltips.duration") == 1.0)
+        // Legacy tooltipTimingVersion == nil && duration == 0.5 normalized to default 3.0 (not overridden!)
+        #expect(store.double(for: "appearance.tooltips.duration") == 3.0)
         #expect(!store.isOverridden("appearance.tooltips.duration"))
         // Legacy LuttyPreviewGallery == "grid" migrated to selector == "rows"
         #expect(store.string(for: "appearance.layout.selector") == "rows")
@@ -990,7 +990,7 @@ struct SettingsRegistryTests {
         #expect(hoverDelay == SettingDescriptor.DoubleSliderSpec(range: 0...2, step: 0.1, unit: "s", defaultValue: 0.3))
 
         let duration = try #require(SettingsRegistry.descriptor(for: "appearance.tooltips.duration")?.doubleSliderSpec)
-        #expect(duration == SettingDescriptor.DoubleSliderSpec(range: 0.5...5, step: 0.1, unit: "s", defaultValue: 1.0))
+        #expect(duration == SettingDescriptor.DoubleSliderSpec(range: 0.5...5, step: 0.1, unit: "s", defaultValue: 3.0))
 
         let gridShare = try #require(SettingsRegistry.descriptor(for: "appearance.layout.gridFraction")?.doubleSliderSpec)
         #expect(gridShare == SettingDescriptor.DoubleSliderSpec(

@@ -14,9 +14,12 @@ import SwiftUI
 /// step or a jump that targets a control inside it.
 ///
 /// Plan 57: every id is in `LuttySectionRegistry`, which is how the masthead chevron and Reset UI reach sections
-/// that are not mounted. Sections start collapsed. A section reports whether it is open by choice to the
-/// inspector's `LuttySectionTracker`, and one bound through `expanded:` applies Collapse All, Expand All and
-/// Reset UI to its binding while mounted.
+/// that are not mounted. Sections start collapsed, except on a tab's first visit, when the disclosure that is its
+/// starting section (plan 65 UX-014) saves itself as open the first time it appears; from then on the person's own
+/// open and closed choices win, and Reset UI restores the starting section. Seeding never runs in a capture
+/// session, never touches a section bound through `expanded:` or a tool section, and so never enters a mode. A
+/// section reports whether it is open by choice to the inspector's `LuttySectionTracker`, and one bound through
+/// `expanded:` applies Collapse All, Expand All and Reset UI to its binding while mounted.
 struct LuttyDisclosure<Content: View>: View {
     enum Level {
         case section, group
@@ -42,12 +45,17 @@ struct LuttyDisclosure<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.luttySectionTracker) private var tracker
+    @Environment(\.luttyStartingSectionState) private var startingState
+    @Environment(\.luttyCaptureSession) private var captureSession
     /// This mounted disclosure's key in the tracker.
     @StateObject private var token = LuttySectionReportToken()
 
     private struct ResetConfig {
         let title: String
         let detail: String
+        /// What the reset restores, when the caller names it ("0", "the Presenter template"). The shared button
+        /// then owns the standard tooltip wording instead of the caller's free-form `detail`.
+        let target: String?
         let disabled: Bool
         let shortcut: ShortcutAction?
         let action: () -> Void
@@ -78,10 +86,15 @@ struct LuttyDisclosure<Content: View>: View {
     }
 
     /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron on
-    /// sections, or at the trailing edge of group headers.
+    /// sections, or at the trailing edge of group headers. The icon is always shown: at the default it is dimmed
+    /// and disabled with a "Nothing to reset" tooltip (`O-21`). Pass `target` to name what the reset restores, and
+    /// the shared button words the tooltip as "Reset <thing> to <target>. ⌘Z restores it." (UXP-7); until a caller
+    /// names its target, its `detail` is shown as written, because the shared component cannot invent one — some
+    /// resets here are view or Settings resets, which ⌘Z does not restore.
     func resetAction(
         title: String,
         detail: String,
+        target: String? = nil,
         disabled: Bool,
         shortcut: ShortcutAction? = nil,
         action: @escaping () -> Void
@@ -90,6 +103,7 @@ struct LuttyDisclosure<Content: View>: View {
         copy.resetConfig = ResetConfig(
             title: title,
             detail: detail,
+            target: target,
             disabled: disabled,
             shortcut: shortcut,
             action: action
@@ -131,6 +145,8 @@ struct LuttyDisclosure<Content: View>: View {
                                 .font(LuttyTheme.secondaryFont.monospacedDigit())
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(detail)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: section ? 28 : 24, alignment: .leading)
@@ -140,7 +156,6 @@ struct LuttyDisclosure<Content: View>: View {
                 .disabled(locked)
                 .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
-                .accessibilityHint(open ? "Collapses this section." : "Expands this section.")
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("lutty.disclosure.\(id)")
                 if let accessory { accessory }
@@ -150,6 +165,7 @@ struct LuttyDisclosure<Content: View>: View {
                         section: section,
                         title: reset.title,
                         detail: reset.detail,
+                        target: reset.target,
                         disabled: reset.disabled,
                         shortcut: reset.shortcut,
                         action: reset.action
@@ -179,10 +195,24 @@ struct LuttyDisclosure<Content: View>: View {
         .padding(.top, section ? 6 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .onAppear { report() }
+        .onAppear {
+            report()
+            seedStartingSectionIfNeeded()
+        }
         .onChange(of: reportsOpen) { report() }
+        // The stateful starting sections resolve once their tab has loaded (Record's permissions, say), which can
+        // be after this section appeared; the seed is a no-op once the scope has any saved choice.
+        .onChange(of: startingState) { _, _ in seedStartingSectionIfNeeded() }
         .onDisappear { tracker?.remove(token.id) }
         .onChange(of: settings.sectionCommand) { _, command in apply(command) }
+    }
+
+    /// First visit (UX-014): if this section is its scope's starting section and the scope has never been visited,
+    /// save it as open. Capture sessions share the person's saved sections, so they never seed; a section bound
+    /// through `expanded:` is driven by its caller, not the saved sets.
+    private func seedStartingSectionIfNeeded() {
+        guard level == .section, expanded == nil, !captureSession else { return }
+        LuttySectionRegistry.seedStartingSectionIfFirstVisit(id: id, state: startingState, settings: settings)
     }
 
     /// Only top-level sections steer the chevron; a group inside a collapsed section is not on screen.
@@ -191,12 +221,15 @@ struct LuttyDisclosure<Content: View>: View {
         tracker?.report(token.id, id: id, open: reportsOpen)
     }
 
-    /// Collapse All, Expand All or Reset UI for a binding the registry cannot write. Saved state is written already.
+    /// Collapse All, Expand All or Reset UI for a binding the registry cannot write. Saved state is written
+    /// already. Reset UI reopens the scope's starting section rather than collapsing everything (UX-014).
     private func apply(_ command: LuttySectionCommand?) {
-        guard let command, let expanded, command.applies(to: id), expanded.wrappedValue != command.expanded else {
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = command.expanded }
+        guard let command, let expanded, command.applies(to: id) else { return }
+        let target = command.action == .reset
+            ? LuttySectionRegistry.isStartingSection(id, state: startingState)
+            : command.expanded
+        guard expanded.wrappedValue != target else { return }
+        withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = target }
     }
 
     private func chevron(_ open: Bool) -> some View {
@@ -226,6 +259,7 @@ private struct LuttyDisclosureResetButton: View {
     let section: Bool
     let title: String
     let detail: String
+    let target: String?
     let disabled: Bool
     let shortcut: ShortcutAction?
     let action: () -> Void
@@ -234,6 +268,15 @@ private struct LuttyDisclosureResetButton: View {
     @MainActor
     private final class HoverState: ObservableObject {
         @Published var isHovered = false
+    }
+
+    /// The one tooltip wording every section reset shares (UXP-7, `O-21`): at the default it says there is nothing
+    /// to do; with a named target it says exactly what ⌘Z can bring back.
+    private var tooltipDetail: String {
+        if disabled { return "Nothing to reset" }
+        guard let target else { return detail }
+        let thing = title.hasPrefix("Reset ") ? String(title.dropFirst("Reset ".count)) : title
+        return "Reset \(thing) to \(target). ⌘Z restores it."
     }
 
     var body: some View {
@@ -255,7 +298,8 @@ private struct LuttyDisclosureResetButton: View {
         .opacity(disabled ? 0.28 : 0.85)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(title)
+        .accessibilityHint(tooltipDetail)
         .accessibilityIdentifier("lutty.disclosure.reset.\(id)")
-        .optionTooltip(title, detail: detail, action: shortcut)
+        .optionTooltip(title, detail: tooltipDetail, action: shortcut)
     }
 }

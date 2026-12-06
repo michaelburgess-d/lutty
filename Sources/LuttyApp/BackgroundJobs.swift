@@ -1,8 +1,8 @@
 import Foundation
 import SwiftUI
 
-struct BackgroundJob: Identifiable, Equatable {
-    enum Kind: String {
+struct BackgroundJob: Identifiable, Equatable, Sendable {
+    enum Kind: String, Sendable {
         case export = "Export"
         case generation = "AI Generation"
         case photos = "Apple Photos"
@@ -55,7 +55,7 @@ struct BackgroundJob: Identifiable, Equatable {
         case export, generation, photos, automation, media, unify, recording, composite
     }
 
-    enum State: String {
+    enum State: String, Sendable {
         case queued = "Queued"
         case running = "Running"
         case cancelling = "Cancelling"
@@ -76,11 +76,16 @@ struct BackgroundJob: Identifiable, Equatable {
     var cancellationLabel = "Cancel"
     var cancellable = false
     var recentAt: Date = .now
+    var outputURL: URL? = nil
 }
 
 @MainActor
 final class BackgroundJobs: ObservableObject {
+    nonisolated static let showJobsRequestedNotification = Notification.Name("LuttyShowBackgroundJobsRequested")
+
     @Published private(set) var entries: [BackgroundJob] = []
+    let dockProgress = DockProgressReporter()
+    let longJobNotifier = LongJobNotifier()
     private var cancellations: [UUID: () -> Void] = [:]
     private let recentLimit = 24
 
@@ -108,12 +113,20 @@ final class BackgroundJobs: ObservableObject {
 
     var activeCount: Int { entries.count(where: { $0.state.isActive }) }
 
+    /// Clears any unacknowledged Dock failure badge once the user views Jobs or returns to Lutty.
+    func acknowledgeFailures() {
+        dockProgress.acknowledgeFailures(entries: entries)
+    }
+
     @discardableResult
     func start(_ title: String, kind: BackgroundJob.Kind, detail: String? = nil,
-               cancellation: (() -> Void)? = nil) -> UUID {
-        let entry = BackgroundJob(title: title, kind: kind, detail: detail, cancellable: cancellation != nil)
+               outputURL: URL? = nil, cancellation: (() -> Void)? = nil) -> UUID {
+        let entry = BackgroundJob(title: title, kind: kind, detail: detail,
+                                  cancellable: cancellation != nil, outputURL: outputURL)
         entries.insert(entry, at: 0)
         cancellations[entry.id] = cancellation
+        longJobNotifier.recordStarted([entry.id])
+        dockProgress.sync(entries: entries)
         return entry.id
     }
 
@@ -126,6 +139,8 @@ final class BackgroundJobs: ObservableObject {
             return job
         } + entries.filter { !ids.contains($0.id) }
         for id in ids { cancellations[id] = { cancel(id) } }
+        longJobNotifier.recordStarted(jobs.compactMap { $0.state.isActive ? $0.id : nil })
+        dockProgress.sync(entries: entries)
     }
 
     func keepRecent(_ jobs: [BackgroundJob]) {
@@ -155,6 +170,9 @@ final class BackgroundJobs: ObservableObject {
         updated.insert(job, at: 0)
         cancellations[newID] = cancellations.removeValue(forKey: id)
         entries = updated
+        dockProgress.replaceID(id, with: newID)
+        longJobNotifier.replaceID(id, with: newID)
+        dockProgress.sync(entries: entries)
     }
 
     func contains(_ id: UUID) -> Bool { entries.contains { $0.id == id } }
@@ -214,7 +232,8 @@ final class BackgroundJobs: ObservableObject {
         action()
     }
 
-    func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil, remaining: URL? = nil) {
+    func finish(_ id: UUID, state: BackgroundJob.State = .completed, detail: String? = nil,
+                remaining: URL? = nil, outputURL: URL? = nil) {
         if state == .failed, let detail, let remaining {
             recordRemainingFile(message: detail, url: remaining)
         }
@@ -226,16 +245,37 @@ final class BackgroundJobs: ObservableObject {
         job.fraction = nil
         job.cancellable = false
         job.recentAt = .now
+        if state == .completed {
+            if let outputURL { job.outputURL = outputURL }
+        } else {
+            job.outputURL = nil
+        }
+        let effectiveOutputURL = job.outputURL
         updated.insert(job, at: 0)
         cancellations[id] = nil
         entries = retained(updated)
+        if state == .failed {
+            dockProgress.recordFailure(entries: entries)
+        } else {
+            dockProgress.sync(entries: entries)
+        }
+        longJobNotifier.recordFinished(
+            job: job,
+            state: state,
+            detail: detail,
+            outputURL: effectiveOutputURL,
+            remainingActiveCount: activeCount
+        )
     }
 
     private func revise(_ id: UUID, updating: (inout BackgroundJob) -> Void) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         var modified = entries[index]
         updating(&modified)
-        if modified != entries[index] { entries[index] = modified }
+        if modified != entries[index] {
+            entries[index] = modified
+            dockProgress.sync(entries: entries)
+        }
     }
 
     private func retained(_ items: [BackgroundJob]) -> [BackgroundJob] {

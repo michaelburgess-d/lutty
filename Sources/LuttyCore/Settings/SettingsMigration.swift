@@ -122,7 +122,7 @@ public enum SettingsMigration {
                 }
                 if var duration = tooltips.duration, duration.isFinite {
                     if stored.tooltipTimingVersion == nil && duration == 0.5 {
-                        duration = 1.0
+                        duration = 3.0
                     }
                     candidateOverrides["appearance.tooltips.duration"] = .double(min(5, max(0.5, duration)))
                 }

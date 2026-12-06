@@ -21,6 +21,9 @@ struct MomentsInspectorSection: View {
             return "\(moments.completedCount)/\(moments.totalCount)"
         }
         guard currentVideo != nil else { return nil }
+        // The generator's committed summary (`"2 moments"`) once moments are kept; until then the
+        // visible suggestion count, so an analysed-but-unkept clip still reads as non-empty.
+        if let summary = workspace.headerSummary(for: .moments) { return summary }
         let count = entries.filter(\.isVisible).count
         return count > 0 ? "\(count)" : nil
     }
@@ -30,26 +33,29 @@ struct MomentsInspectorSection: View {
                         detail: detailText, busy: moments.running) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
+                    let findAvailability = workspace.findMomentsAvailability
                     LuttyIconButton(
                         title: "Find Moments",
                         systemImage: "sparkles",
-                        detail: "Analyze sound and motion to suggest moments for the current video.",
+                        detail: findAvailability.disabledReason
+                            ?? "Analyze sound and motion to suggest moments for the current video.",
                         shortcut: .findMoments,
                         showsTitle: true
                     ) {
                         workspace.findMomentsForCurrent()
                     }
-                    .disabled(currentVideo == nil || moments.running)
+                    .disabled(findAvailability.isDisabled)
 
+                    let folderAvailability = workspace.findMomentsInFolderAvailability
                     LuttyIconButton(
                         title: "Find in Folder",
                         systemImage: "film.stack",
-                        detail: "Find moments across the selected videos, or all visible videos in the folder.",
+                        detail: folderAvailability.disabledReason ?? workspace.findMomentsInFolderDetail,
                         showsTitle: true
                     ) {
                         workspace.findMomentsInFolder()
                     }
-                    .disabled(workspace.momentFolderTargets.isEmpty || moments.running)
+                    .disabled(folderAvailability.isDisabled)
                 }
 
                 if moments.running {
@@ -95,16 +101,18 @@ struct MomentsInspectorSection: View {
                         }
 
                         HStack(spacing: 6) {
+                            let keepOnlyAvailability = workspace.keepOnlyMomentsAvailability
                             LuttyIconButton(
                                 title: "Keep Only Moments",
                                 systemImage: "scissors",
-                                detail: "Cut this clip down to its kept moments, or all suggestions when none are kept.",
+                                detail: keepOnlyAvailability.disabledReason
+                                    ?? "Cut this clip down to its kept moments, or all suggestions when none are kept.",
                                 shortcut: .keepOnlyMoments,
                                 showsTitle: true
                             ) {
                                 workspace.keepOnlyMoments()
                             }
-                            .disabled(!workspace.canKeepOnlyMoments)
+                            .disabled(keepOnlyAvailability.isDisabled)
 
                             if moments.hasSuggestions(for: currentVideo) {
                                 Button("Clear Suggestions") {
@@ -269,16 +277,31 @@ struct TransportMomentsMenu: View {
 }
 
 /// Shared menu items mounted in `TransportMomentsMenu` and `TimelineEditor`'s Timeline Sections menu.
+/// Every item's enabled state and its reason come from the one `ActionAvailability` per action
+/// (`UX-010`): the reason rides in the item's help tag and, for Keep Only, inline in parentheses.
+/// When one cause — no moments yet — blocks the playback group, a single unselectable header
+/// line says so once instead of leaving three unexplained disabled items.
 struct MomentActionMenuItems: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var moments: MomentsController
 
     var body: some View {
+        let findAvailability = workspace.findMomentsAvailability
         Button("Find Moments") { workspace.findMomentsForCurrent() }
-            .disabled(!workspace.isVideo || moments.running)
+            .disabled(findAvailability.isDisabled)
+            .help(findAvailability.menuHelpTag ?? "")
+        let addAvailability = workspace.addMomentAvailability
         Button("Add Moment at Playhead") { workspace.addMoment(at: workspace.playhead) }
-            .disabled(!workspace.canAddMoment)
+            .disabled(addAvailability.isDisabled)
+            .help(addAvailability.menuHelpTag ?? "")
         Divider()
+        if workspace.isVideo, !workspace.hasVisibleMoments {
+            Text(ActionAvailability.groupHeader(
+                state: "No moments yet",
+                guidance: "Find Moments analyses sound and motion"
+            ))
+        }
+        let playAvailability = workspace.playMomentsOnlyAvailability
         Button {
             workspace.togglePlayMomentsOnly()
         } label: {
@@ -288,11 +311,79 @@ struct MomentActionMenuItems: View {
                 Text("Play Moments Only")
             }
         }
-        .disabled(!workspace.hasMomentLane && !moments.playMomentsOnly)
-        Button("Keep Only Moments") { workspace.keepOnlyMoments() }
-            .disabled(!workspace.canKeepOnlyMoments)
+        .disabled(playAvailability.isDisabled)
+        .help(playAvailability.menuHelpTag ?? "")
+        let keepOnlyAvailability = workspace.keepOnlyMomentsAvailability
+        Button(keepOnlyAvailability.inlineLabel(
+            "Keep Only Moments",
+            shortReason: workspace.isVideo ? "no moments yet" : nil
+        )) {
+            workspace.keepOnlyMoments()
+        }
+        .disabled(keepOnlyAvailability.isDisabled)
+        .help(keepOnlyAvailability.menuHelpTag ?? "")
         Divider()
+        let clearAvailability = workspace.clearMomentSuggestionsAvailability
         Button("Clear Suggestions") { workspace.clearMomentSuggestionsForCurrent() }
-            .disabled(workspace.selection.map { !moments.hasSuggestions(for: $0) } ?? true)
+            .disabled(clearAvailability.isDisabled)
+            .help(clearAvailability.menuHelpTag ?? "")
+    }
+}
+
+/// The Moments actions' one availability predicate each (`UX-010`, `UXP-9`), shared by the
+/// inspector buttons above and `MomentActionMenuItems` so enabled state, tooltip, inline
+/// parenthetical and menu help tag can never disagree.
+@MainActor
+extension Workspace {
+    var findMomentsAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(isVideo, item: "Find Moments", requirement: "select a video first"),
+            .when(!moments.running, item: "Find Moments", requirement: "wait for analysis to finish"),
+        ])
+    }
+
+    var findMomentsInFolderAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(!momentFolderTargets.isEmpty, item: "Find in Folder", requirement: "open a folder with videos first"),
+            .when(!moments.running, item: "Find in Folder", requirement: "wait for analysis to finish"),
+        ])
+    }
+
+    /// Point-of-action target line for Find in Folder (`UX-007`), matching `momentFolderTargets`'
+    /// own preference for the selected videos.
+    var findMomentsInFolderDetail: String {
+        let targets = momentFolderTargets
+        let selected = !batchSelection.isEmpty && targets.allSatisfy { batchSelection.contains($0) }
+        return FileScopeLabel.actionTargetLabel(
+            verb: "Find moments across",
+            count: targets.count,
+            singular: "video",
+            plural: "videos",
+            qualifier: selected ? "selected" : nil
+        ) + "."
+    }
+
+    var addMomentAvailability: ActionAvailability {
+        .when(canAddMoment, item: "Add Moment at Playhead",
+              requirement: "play a video with the playhead inside a shot first")
+    }
+
+    var playMomentsOnlyAvailability: ActionAvailability {
+        .when(hasMomentLane || moments.playMomentsOnly,
+              item: "Play Moments Only", requirement: "find or add moments first")
+    }
+
+    var keepOnlyMomentsAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(isVideo, item: "Keep Only Moments", requirement: "select a video first"),
+            .when(canKeepOnlyMoments, item: "Keep Only Moments",
+                  requirement: "no moments yet — run Find Moments first"),
+        ])
+    }
+
+    var clearMomentSuggestionsAvailability: ActionAvailability {
+        let hasSuggestions = selection.map { moments.hasSuggestions(for: $0) } ?? false
+        return .when(hasSuggestions, item: "Clear Suggestions",
+                     requirement: "no suggested moments to clear")
     }
 }

@@ -19,7 +19,7 @@ struct TooltipPreferences: Codable, Equatable {
 
     var visibility = Visibility.timed
     var delay = 0.3
-    var duration = 1.0
+    var duration = 3.0
     static let fadeDuration = 0.5
 }
 
@@ -129,6 +129,14 @@ final class LuttySettings: ObservableObject {
             guard !syncingFromStore else { return }
             _ = try? store.set(.bool(showArt), for: "appearance.showArt")
             save()
+        }
+    }
+    /// Posts a macOS notification when a background job running longer than 10 seconds finishes or fails while Lutty
+    /// is inactive (`UX-207`). On by default.
+    @Published var notifyLongJobs: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(notifyLongJobs), for: "appearance.notifications.longJobs")
         }
     }
     @Published var stylePreviewDelay: Double {
@@ -394,6 +402,7 @@ final class LuttySettings: ObservableObject {
         brushDefaults = StyleBrushDefaults(store: store)
         appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
         showArt = store.bool(for: "appearance.showArt")
+        notifyLongJobs = store.bool(for: "appearance.notifications.longJobs")
         ffmpegPath = store.optionalString(for: "tools.ffmpegPath")
         ffprobePath = store.optionalString(for: "tools.ffprobePath")
         developerMode = store.bool(for: "tools.developerMode")
@@ -521,7 +530,7 @@ final class LuttySettings: ObservableObject {
     }
 
     func resetAppearance() {
-        _ = try? reset(keys: ["appearance.theme", "appearance.showArt"])
+        _ = try? reset(keys: ["appearance.theme", "appearance.showArt", "appearance.notifications.longJobs"])
     }
 
     func resetTooltips() {
@@ -588,6 +597,8 @@ final class LuttySettings: ObservableObject {
         }
         let nextShowArt = store.bool(for: "appearance.showArt")
         if showArt != nextShowArt { showArt = nextShowArt }
+        let nextNotifyLongJobs = store.bool(for: "appearance.notifications.longJobs")
+        if notifyLongJobs != nextNotifyLongJobs { notifyLongJobs = nextNotifyLongJobs }
         let nextStyleDelay = store.double(for: "editing.stylePreviewDelay")
         if stylePreviewDelay != nextStyleDelay { stylePreviewDelay = nextStyleDelay }
         let nextBrushDefaults = StyleBrushDefaults(store: store)

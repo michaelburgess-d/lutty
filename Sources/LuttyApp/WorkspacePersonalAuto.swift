@@ -1,11 +1,11 @@
 import Foundation
 import LuttyCore
 
-/// The Picture values a Personal Auto nudge is measured from.
+/// The Adjustments values a remembered-tweaks nudge is measured from.
 struct PersonalAutoBaseline: Equatable {
     let picture: PictureAdjustments
-    /// True when this session turned Auto on for the item. False when Auto was already on when the item was
-    /// shown, or the user restarted the measurement: earlier settings from before Auto are then unknown.
+    /// True when this session turned Normalise Source on for the file. False when it was already on when the
+    /// file was shown, or the user restarted the measurement: earlier settings from before it are then unknown.
     let fromEnabling: Bool
 }
 
@@ -36,7 +36,7 @@ struct PersonalAutoPreference: Equatable {
     }
 }
 
-/// What Make This My Auto would save, captured when the sheet opened.
+/// What Remember My Tweaks would save, captured when the sheet opened.
 struct PersonalAutoReview: Identifiable {
     let id = UUID()
     let source: URL
@@ -51,11 +51,11 @@ struct PersonalAutoReview: Identifiable {
     /// The item's sliders and stored offset when the sheet opened; Save applies only if they are unchanged.
     let picture: PictureAdjustments
     let itemBias: AutoBias?
-    /// The full offset from plain Auto: the baseline to the current look, including any stored offset.
+    /// The full offset from plain normalisation: the baseline to the current look, including any stored offset.
     let offset: AutoBias
 
-    /// Primary key Make This My Auto saves: camera + kind when capture metadata identifies a camera,
-    /// otherwise input profile + kind.
+    /// Primary key Remember My Tweaks saves: camera + kind when capture metadata identifies a camera,
+    /// otherwise Input Profile + kind.
     var saveKey: AutoBiasKey {
         AutoBiasKey.preferred(camera: camera, profile: input, kind: kind)
     }
@@ -233,9 +233,9 @@ enum PersonalAutoText {
         if let camera = key.camera { parts.append(camera.displayName) }
         if let profile = key.profile { parts.append(profile.title) }
         if let kind = key.kind { parts.append(self.kind(kind)) }
-        if parts.isEmpty { return "All media" }
+        if parts.isEmpty { return "All files" }
         if key.camera == nil, key.profile == nil {
-            return "All inputs · " + parts[0]
+            return "All Input Profiles · " + parts[0]
         }
         return parts.joined(separator: " · ")
     }
@@ -259,7 +259,7 @@ extension Workspace {
         return CachedPersonalAutoCamera(camera: preference.camera, revision: revision)
     }
 
-    /// Whether Source Auto is on for the selected item, so a stored offset takes effect.
+    /// Whether Normalise Source is on for the selected file, so a stored offset takes effect.
     var personalAutoIsOn: Bool {
         guard let context = personalAutoContext else { return false }
         return grade.autoMode.resolved(for: context.source, input: context.input) != .off
@@ -275,9 +275,9 @@ extension Workspace {
         return offset != grade.autoBias
     }
 
-    /// The Source Auto picker. Turning Auto on for an item that had it off records the Picture sliders as the
-    /// baseline for Make This My Auto. When the item has no stored offset, it also copies the current My Auto,
-    /// in the same edit as the mode change. Every other change sets the mode exactly as the picker did before.
+    /// The Normalise Source picker. Turning it on for a file that had it off records the Adjustments sliders as
+    /// the baseline for Remember My Tweaks. When the file has no stored offset, it also copies the current
+    /// remembered tweaks, in the same edit as the mode change. Every other change sets the mode as before.
     func setSourceAutoMode(_ mode: AutoMode) {
         personalAutoRequest += 1
         guard let context = personalAutoContext else {
@@ -304,23 +304,23 @@ extension Workspace {
                 source: context.source, input: context.input, kind: context.kind,
                 cachedCamera: cachedCamera
             )
-            // Drop the read if the selection, file revision, input or Auto choice changed, or another request followed.
+            // Drop the read if the selection, file revision, Input Profile or Normalise Source choice changed, or another request followed.
             guard let self, self.personalAutoRequest == request, self.personalAutoContext == context,
                   self.grade.autoMode == startMode, self.grade.autoBias == nil,
                   lookup.isCurrent(for: context.source) else { return }
             var next = self.grade
             next.autoMode = mode
             if case .success(let resolved) = lookup.resolved { next.autoBias = resolved?.offset }
-            // The sliders as they are just before Auto applies, which is what the user nudges from.
+            // The sliders as they are just before normalisation applies, which is what the user nudges from.
             self.personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: next.picture, fromEnabling: true)
             self.grade = next
             self.applyPersonalAutoLookup(lookup, context: context)
         }
     }
 
-    /// Called when the Source Auto controls are shown, and when the item, its file revision, its input or Auto
-    /// changes while they are. An item whose Auto is already on, inherited or loaded, is measured from its Picture
-    /// values now: Lutty does not know what they were before Auto.
+    /// Called when the Normalise Source controls are shown, and when the file, its revision, its Input Profile
+    /// or Normalise Source changes while they are. A file whose normalisation is already on, inherited or
+    /// loaded, is measured from its Adjustments values now: Lutty does not know what they were before.
     func presentPersonalAuto() {
         guard let context = personalAutoContext else {
             personalAutoPreference = nil
@@ -335,11 +335,11 @@ extension Workspace {
         refreshPersonalAutoPreference()
     }
 
-    /// Restarts the measurement from the current Picture values, for an item whose earlier baseline is wrong.
+    /// Restarts the measurement from the current Adjustments values, for a file whose earlier baseline is wrong.
     func restartPersonalAutoBaseline() {
         guard let context = personalAutoContext, personalAutoIsOn else { return }
         personalAutoBaselines[context.source] = PersonalAutoBaseline(picture: grade.picture, fromEnabling: false)
-        personalAutoNotice = "Make This My Auto now measures changes from the current Picture values."
+        personalAutoNotice = "Remember My Tweaks now measures changes from the current Adjustments values."
     }
 
     func refreshPersonalAutoPreference() {
@@ -374,23 +374,23 @@ extension Workspace {
             )
         case .failure(let error):
             personalAutoPreference = nil
-            personalAutoNotice = "My Auto could not be read, so it was not used: " + error.localizedDescription
+            personalAutoNotice = "Remembered tweaks could not be read, so they were not used: " + error.localizedDescription
         }
     }
 
-    /// Opens the Make This My Auto review for the nudge since the baseline.
+    /// Opens the Remember My Tweaks review for the nudge since the baseline.
     func reviewPersonalAuto() {
         guard let context = personalAutoContext, personalAutoIsOn else {
-            personalAutoNotice = "Turn on Source Auto, then adjust Picture, to make it your Auto."
+            personalAutoNotice = "Turn on Normalise Source, then tweak Adjustments, then choose Remember My Tweaks."
             return
         }
         guard let baseline = personalAutoBaselines[context.source] else {
             presentPersonalAuto()
-            personalAutoNotice = "Adjust Picture, then choose Make This My Auto."
+            personalAutoNotice = "Tweak Adjustments, then choose Remember My Tweaks."
             return
         }
-        // The look the user sees is Auto plus the stored offset plus the sliders. The saved offset is that look's
-        // difference from the baseline, so it replaces any stored offset rather than stacking on it.
+        // The look the user sees is normalisation plus the stored offset plus the sliders. The saved offset is
+        // that look's difference from the baseline, so it replaces any stored offset rather than stacking on it.
         let adjusted = grade.autoBias?.applying(to: grade.picture) ?? grade.picture
         let offset: AutoBias
         do {
@@ -400,7 +400,7 @@ extension Workspace {
             return
         }
         guard !offset.isEmpty else {
-            personalAutoNotice = "Adjust a Picture control after Auto, then choose Make This My Auto."
+            personalAutoNotice = "Tweak an Adjustments slider, then choose Remember My Tweaks."
             return
         }
         personalAutoNotice = nil
@@ -431,10 +431,10 @@ extension Workspace {
         }
     }
 
-    /// Saves the reviewed offset for the item's camera and kind when capture metadata identifies a camera
-    /// (otherwise input profile and kind), and optionally as the fallback for all media of that kind.
-    /// With `applyHere`, the item then stores the saved copy and its taught sliders return to the baseline
-    /// in one edit, so the picture does not change and unrelated Picture edits stay.
+    /// Saves the reviewed offset for the file's camera and kind when capture metadata identifies a camera
+    /// (otherwise Input Profile and kind), and optionally as the fallback for all files of that kind.
+    /// With `applyHere`, the file then stores the saved copy and its taught sliders return to the baseline
+    /// in one edit, so the picture does not change and unrelated Adjustments edits stay.
     func savePersonalAuto(_ review: PersonalAutoReview, includeFallback: Bool, applyHere: Bool) {
         personalAutoReview = nil
         personalAutoRequest += 1
@@ -454,11 +454,11 @@ extension Workspace {
             }.value
             guard let self else { return }
             if let failure {
-                self.personalAutoNotice = "My Auto could not be saved. " + failure
+                self.personalAutoNotice = "Remembered tweaks could not be saved. " + failure
                 self.refreshPersonalAutoPreference()
                 return
             }
-            self.personalAutoNotice = "Saved My Auto for \(title)."
+            self.personalAutoNotice = "Saved remembered tweaks for \(title)."
                 + (includeFallback ? " Also used for other \(PersonalAutoText.kind(review.kind, plural: true))." : "")
             self.refreshPersonalAutoPreference()
             guard applyHere else { return }
@@ -467,28 +467,28 @@ extension Workspace {
                   self.grade.input.supported(for: review.source) == review.input,
                   self.grade.picture == review.picture, self.grade.autoBias == review.itemBias,
                   UnifyFileFingerprint.resolved(review.source) == review.revision else {
-                self.personalAutoNotice = "Saved My Auto for \(title). This item changed while saving, so its "
+                self.personalAutoNotice = "Saved remembered tweaks for \(title). This file changed while saving, so its "
                     + "edit was left as it was."
                 return
             }
             var next = self.grade
             next.picture = Self.carryingNudge(out: next.picture, baseline: review.baseline.picture)
             next.autoBias = review.offset
-            self.edit("Make This My Auto", scope: .styles, grade: next)
+            self.edit("Remember My Tweaks", scope: .styles, grade: next)
         }
     }
 
-    /// Switches the stored offset off for the selected item, as one undoable edit.
+    /// Switches the stored offset off for the selected file, as one undoable edit.
     func clearItemPersonalAuto() {
         guard grade.autoBias != nil else { return }
         personalAutoRequest += 1
         var next = grade
         next.autoBias = nil
-        edit("Turn Off My Auto for This Item", scope: .styles, grade: next)
+        edit("Turn Off Remembered Tweaks for This File", scope: .styles, grade: next)
     }
 
-    /// Copies the current My Auto to the selected item, as one undoable edit. The preference is read again so
-    /// a change made in Settings or the CLI since the controls appeared is the one copied.
+    /// Copies the current remembered tweaks to the selected file, as one undoable edit. The preference is read
+    /// again so a change made in Settings or the CLI since the controls appeared is the one copied.
     func updateItemPersonalAuto() {
         guard let context = personalAutoContext, personalAutoIsOn else { return }
         personalAutoRequest += 1
@@ -505,18 +505,18 @@ extension Workspace {
                   lookup.isCurrent(for: context.source) else { return }
             self.applyPersonalAutoLookup(lookup, context: context)
             guard case .success(let resolved) = lookup.resolved, let offset = resolved?.offset else {
-                if case .success = lookup.resolved { self.personalAutoNotice = "There is no My Auto for this media now." }
+                if case .success = lookup.resolved { self.personalAutoNotice = "There are no remembered tweaks for this file now." }
                 return
             }
             guard offset != startBias else { return }
             var next = self.grade
             next.autoBias = offset
-            self.edit("Update to Current My Auto", scope: .styles, grade: next)
+            self.edit("Update Remembered Tweaks", scope: .styles, grade: next)
         }
     }
 
-    /// Returns every taught control to its baseline value. With the full offset stored on the item, Auto then
-    /// renders exactly what the user saw, and Picture fields Personal Auto does not carry are untouched.
+    /// Returns every taught control to its baseline value. With the full offset stored on the file, rendering
+    /// then matches exactly what the user saw, and PictureAdjustments fields it does not carry are untouched.
     private static func carryingNudge(out picture: PictureAdjustments,
                                       baseline: PictureAdjustments) -> PictureAdjustments {
         var result = picture

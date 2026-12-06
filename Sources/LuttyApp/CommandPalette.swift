@@ -228,8 +228,9 @@ final class CommandPaletteModel: ObservableObject {
 
     private func mediaAvailability(_ entry: PaletteEntry) -> PaletteEntry {
         let selected = currentMedia.map { mediaIndex?.files[entry.id] == $0 } ?? false
+        let availability = ActionAvailability.when(!selected, disabledReason: "Selected now")
         return PaletteEntry(id: entry.id, kind: entry.kind, title: entry.title, suggestedAction: entry.suggestedAction,
-                            disabledReason: selected ? "Selected now" : nil)
+                            disabledReason: availability.disabledReason)
     }
 
     /// Recent entries, then the most used, then everything else in title order.
@@ -333,7 +334,7 @@ extension Workspace {
         let palette = commandPalette
         palette.selectedID = entry.id
         guard let command = palette.command(for: entry) else { return }
-        if let reason = paletteUnavailableReason(command) {
+        if let reason = paletteAvailability(command).disabledReason {
             palette.show("\(entry.title): \(reason)")
             NSSound.beep()
             return
@@ -353,7 +354,7 @@ extension Workspace {
         } else {
             palette.close { [weak self] in
                 guard let self else { return }
-                if let failure = self.paletteUnavailableReason(command) ?? self.performPaletteCommand(command) {
+                if let failure = self.paletteAvailability(command).disabledReason ?? self.performPaletteCommand(command) {
                     self.status = failure
                 } else {
                     self.commandPalette.noteUsed(entry)
@@ -389,7 +390,7 @@ extension Workspace {
             activateStyleTile(look, mode: .only)
         case .recipe(let id):
             guard let recipe = workflow.recipes.first(where: { $0.id == id }), let selection else {
-                return "Select media and a saved recipe."
+                return "Select a file and a saved recipe."
             }
             Task { await applySavedRecipe(recipe, groups: recipe.groups, targets: [selection]) }
         case .exportPreset(let target):
@@ -478,7 +479,7 @@ extension Workspace {
         case .folderEnhance, .folderAnalyze:
             if !saveEnabled { return "Library saving is unavailable" }
         case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
-            // Audio draws Equalizer, Level, Cleanup and Match only for a video with an audio track that has not been removed.
+            // Audio draws Equaliser, Gain, Cleanup and Match only for a video with an audio track that has not been removed.
             if audioChannelCount == 0 { return "Needs a video with audio" }
             if grade.audio.removed { return "The audio track is removed" }
         case .exportQueue:
@@ -489,6 +490,14 @@ extension Workspace {
         return nil
     }
 
+    /// The palette's availability as an `ActionAvailability` (`UX-010`, `UXP-9`), over the one
+    /// reason predicate below. Entry building (`paletteEntries`) stamps that predicate's string
+    /// onto each `PaletteEntry` for the disabled row's caption; both run paths re-check through
+    /// this value, so a row can never look enabled while running it would refuse, or the reverse.
+    private func paletteAvailability(_ command: PaletteCommand) -> ActionAvailability {
+        .from(disabledReason: paletteUnavailableReason(command))
+    }
+
     private func paletteUnavailableReason(_ command: PaletteCommand) -> String? {
         switch command {
         case .action(let action):
@@ -496,22 +505,22 @@ extension Workspace {
         case .tab(let target):
             return page == target ? "Open now" : nil
         case .style(let look):
-            if selection == nil { return "Needs selected media" }
+            if selection == nil { return "Needs a selected file" }
             return styleToken(look) == nil ? "The style file is unavailable" : nil
         case .recipe(let id):
             guard let recipe = workflow.recipes.first(where: { $0.id == id }) else { return "The recipe was removed" }
             if recipe.groups.isEmpty { return "The recipe has no edits to apply" }
-            return selection == nil ? "Needs selected media" : nil
+            return selection == nil ? "Needs a selected file" : nil
         case .exportPreset(let target):
             if let reason = exportUnavailableReason(preset: target, scope: .current, ignoreSelectedUserPreset: true) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
-            guard let selection else { return "Needs selected media" }
+            guard let selection else { return "Needs a selected file" }
             guard let extensions = try? ProductionExport.outputExtensions(source: selection, preset: target.rawValue),
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .userExportPreset(let saved):
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
-            guard let selection else { return "Needs selected media" }
+            guard let selection else { return "Needs a selected file" }
             guard saved.mediaKind == (GradeEngine.isVideo(selection) ? .video : .photo) else {
                 return "This preset needs a different media type"
             }
@@ -519,7 +528,7 @@ extension Workspace {
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .textPreset:
-            return selection == nil ? "Needs selected media" : nil
+            return selection == nil ? "Needs a selected file" : nil
         case .unifyStyle:
             return nil
         case .media(let url):
@@ -562,6 +571,63 @@ extension Workspace {
         }
     }
 
+    /// Glossary display names for palette entries whose canonical titles in `PaletteDestination` and
+    /// `ShortcutAction` (LuttyCore) still use retired terms (Plan 65 UX-001/UX-002). Entry IDs, commands and
+    /// availability are unchanged, and every retired term stays searchable as a keyword. Remove this bridge
+    /// once the LuttyCore titles themselves adopt the glossary.
+    private static func paletteGlossaryEntry(_ entry: PaletteEntry, destination: PaletteDestination) -> PaletteEntry {
+        let display: (String, [String])? = switch destination {
+        case .sourceAuto:
+            ("Normalise Source", ["source auto", "auto color", "auto tone", "normalize source"])
+        case .personalAuto:
+            ("Remembered Tweaks", ["remember my tweaks", "make this my auto", "my auto", "my auto adjust", "auto adjust + my tweaks"])
+        case .audioEqualizer:
+            ("Audio Equaliser", ["equalizer", "equaliser"])
+        case .normalizeLoudness:
+            ("Normalise Loudness", ["normalize loudness"])
+        case .textPresets:
+            ("Add Text", ["text presets"])
+        case .appearanceSettings:
+            ("Interface Settings", ["ui settings", "ui"])
+        case .modelsSettings:
+            ("On-Device Models Settings", ["models settings", "models"])
+        case .generationSettings:
+            ("AI Generation Settings", ["ai settings"])
+        case .exposure:
+            (entry.title, ["style controls", "picture controls", "look adjustments", "adjustments", "auto adjust"])
+        case .warmth, .tint:
+            (entry.title, ["temperature", "warmth & tint"])
+        case .toolSettings:
+            (entry.title, ["remembered tweaks"])
+        default:
+            nil
+        }
+        let reason = entry.disabledReason == "Needs selected media" ? "Needs a selected file" : entry.disabledReason
+        guard display != nil || reason != entry.disabledReason else { return entry }
+        return PaletteEntry(id: entry.id, kind: entry.kind, title: display?.0 ?? entry.title,
+                            keywords: entry.keywords + (display?.1 ?? []),
+                            shortcutText: entry.shortcutText, suggestedAction: entry.suggestedAction,
+                            disabledReason: reason, shortcutAction: entry.shortcutAction)
+    }
+
+    private static func paletteGlossaryEntry(_ entry: PaletteEntry, action: ShortcutAction) -> PaletteEntry {
+        let display: (String, [String])? = switch action {
+        case .grabFrame:
+            (entry.title, ["grab frame"])
+        case .resetEdits:
+            ("Revert Edits", ["reset edits"])
+        case .resetPicture:
+            ("Reset Adjustments", ["reset picture adjustments", "style controls", "picture controls"])
+        default:
+            nil
+        }
+        guard let display else { return entry }
+        return PaletteEntry(id: entry.id, kind: entry.kind, title: display.0,
+                            keywords: entry.keywords + display.1,
+                            shortcutText: entry.shortcutText, suggestedAction: entry.suggestedAction,
+                            disabledReason: entry.disabledReason, shortcutAction: entry.shortcutAction)
+    }
+
     /// Every entry except media, in provider priority order. Availability is recorded now and checked again on run.
     private func paletteEntries() -> [(PaletteEntry, PaletteCommand)] {
         var entries: [(PaletteEntry, PaletteCommand)] = []
@@ -571,7 +637,9 @@ extension Workspace {
             profile: profile,
             disabledReason: { paletteUnavailableReason(.action($0)) }
         ) {
-            if let action = entry.shortcutAction { entries.append((entry, .action(action))) }
+            if let action = entry.shortcutAction {
+                entries.append((Self.paletteGlossaryEntry(entry, action: action), .action(action)))
+            }
         }
 
         for timelineCmd in NLETimelineCommand.allCases {
@@ -606,7 +674,10 @@ extension Workspace {
             hasFolder: currentFolder != nil,
             disabledReason: { self.paletteUnavailableReason(.control($0)) }
         )
-        entries.append(contentsOf: zip(controlEntries, destinations.map(PaletteCommand.control)))
+        let glossaryControlEntries = zip(controlEntries, destinations).map {
+            Self.paletteGlossaryEntry($0.0, destination: $0.1)
+        }
+        entries.append(contentsOf: zip(glossaryControlEntries, destinations.map(PaletteCommand.control)))
 
         let validStyles: [(look: Cube, token: String)] = (stockStyles + looks).compactMap { look in
             styleToken(look).map { (look, $0) }
@@ -643,7 +714,7 @@ extension Workspace {
                 id: target.rawValue,
                 title: target.title,
                 keywords: keywords,
-                suggestedAction: "Export Current Media",
+                suggestedAction: "Export Current File",
                 disabledReason: paletteUnavailableReason(.exportPreset(target))
             )
         })
@@ -656,7 +727,7 @@ extension Workspace {
                 id: saved.id,
                 title: saved.name,
                 keywords: [saved.mediaKind.title, ExportSet.presetTitle(for: saved.basePreset), "saved", "export", "preset"],
-                suggestedAction: "Export Current Media",
+                suggestedAction: "Export Current File",
                 disabledReason: paletteUnavailableReason(.userExportPreset(saved))
             )
         })
@@ -783,7 +854,7 @@ struct CommandPaletteOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
-                TextField("Search actions, tabs, styles, presets and media", text: $palette.query)
+                TextField("Search actions, tabs, styles, presets and files", text: $palette.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 17))
                     .focused($searchFocused)
@@ -797,7 +868,7 @@ struct CommandPaletteOverlay: View {
             if palette.results.isEmpty, palette.searchingMedia {
                 ProgressView()
                     .controlSize(.small)
-                    .accessibilityLabel("Searching media")
+                    .accessibilityLabel("Searching files")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
             } else if palette.results.isEmpty {

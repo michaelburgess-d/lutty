@@ -32,14 +32,18 @@ struct BatchPanel: View {
     }
 
     var body: some View {
-        LuttyDisclosure("Selection", id: "batch.selection") { selectionSection }
+        LuttyDisclosure("Selection", id: "batch.selection", detail: EditSummaryGenerator.configurationSummary(
+            for: .selection(selected: workspace.batchSelection.count, total: workspace.media.count)
+        )) { selectionSection }
             .resetAction(title: "Reset Selection & Sorting",
                          detail: "Clear the selection and restore default sorting and grouping.",
                          disabled: !workspace.canResetBatchSelectionSection) {
                 workspace.resetBatchSelectionSection()
             }
         // A tutorial step on a control inside a section holds that section open.
-        LuttyDisclosure("Apply", id: "batch.apply", revealed: expects { step in
+        LuttyDisclosure("Apply", id: "batch.apply", detail: EditSummaryGenerator.configurationSummary(
+            for: .batchScope(scopeLabel: count == 0 ? "No selection" : FileScopeLabel.selectedFiles(count))
+        ), revealed: expects { step in
             if case .applyKind = step { return true }
             return step == .apply
         }) { applySection }
@@ -205,13 +209,17 @@ struct BatchPanel: View {
         case .workflow: workflowControls
         }
         if !(workspace.batchApplyKind == .enhance && workspace.batchEnhance.running) {
-            let reason = applyUnavailableReason
-            LuttyIconButton(title: count == 0 ? "Apply" : "Apply to \(count)", systemImage: "checkmark.circle",
-                            detail: reason ?? applyDetail, prominent: true, showsTitle: true, action: apply)
-                .disabled(reason != nil)
+            let availability = applyAvailability
+            // Point-of-action count (`UX-007`): the title names its targets, not just their number.
+            LuttyIconButton(title: count == 0 ? "Apply"
+                                : FileScopeLabel.actionTargetLabel(verb: "Apply to", count: count),
+                            systemImage: "checkmark.circle",
+                            detail: availability.disabledReason ?? applyDetail,
+                            prominent: true, showsTitle: true, action: apply)
+                .disabled(availability.isDisabled)
                 .accessibilityIdentifier("lutty.batch.apply")
                 .tutorialTarget(.apply)
-            if let reason { note(reason) }
+            if let reason = availability.disabledReason { note(reason) }
         }
         if workspace.batchApplyKind == .workflow { AutomationRunReport(automation: automation) }
     }
@@ -241,9 +249,19 @@ struct BatchPanel: View {
         return what + " every selected file, including files hidden by filters. One Undo restores them all."
     }
 
-    /// Why Apply cannot run now, or nil.
-    private var applyUnavailableReason: String? {
-        guard count > 0 else { return "Select files first." }
+    /// Why Apply cannot run now, as one `ActionAvailability` predicate (`UX-010`): the button's
+    /// enabled state, its tooltip and the inline note below it all read this value.
+    private var applyAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(count > 0, disabledReason: "Select files first."),
+            .from(disabledReason: applyKindUnavailableReason),
+        ])
+    }
+
+    private var applyUnavailableReason: String? { applyAvailability.disabledReason }
+
+    /// Why the chosen Apply kind cannot run on a non-empty selection, or nil.
+    private var applyKindUnavailableReason: String? {
         switch workspace.batchApplyKind {
         case .enhance:
             return workspace.batchEnhanceUnavailableReason
@@ -487,16 +505,20 @@ struct BatchPanel: View {
             .accessibilityIdentifier("lutty.batch.audioCount")
         note("Match Audio sets each selected video’s gain, rumble filter, denoise and EQ so they sound alike, "
              + "with one Undo." + (stills > 0 ? " \(stills) selected \(stills == 1 ? "photo is" : "photos are") skipped." : ""))
-        let reason: String? = videos == 0 ? "Select one or more videos first."
-            : workspace.batchEnhance.running ? "Wait for Enhance to finish."
-            : automation.running ? "Wait for the running workflow to finish." : nil
+        // One predicate for the button, its tooltip and the note below (`UX-010`).
+        let availability = ActionAvailability.firstBlocker([
+            .when(videos > 0, disabledReason: "Select one or more videos first."),
+            .when(!workspace.batchEnhance.running, disabledReason: "Wait for Enhance to finish."),
+            .when(!automation.running, disabledReason: "Wait for the running workflow to finish."),
+        ])
+        let reason = availability.disabledReason
         LuttyIconButton(title: "Match Audio…", systemImage: "waveform",
                         detail: reason ?? "Measure the \(videos) selected \(videos == 1 ? "video" : "videos") and "
                             + "preview matched levels and tone.",
                         showsTitle: true) {
             audioMatch.open(workspace: workspace)
         }
-        .disabled(reason != nil)
+        .disabled(availability.isDisabled)
         .accessibilityIdentifier("lutty.batch.matchAudio")
         if let reason, videos > 0 { note(reason) }
         // Shown only while the matched selection is still selected, so its Undo claim stays true to what is shown.
@@ -599,7 +621,9 @@ struct BatchPanel: View {
                 "Queue every selected file for export, including files hidden by filters."
             }
             HStack(spacing: 8) {
-                LuttyIconButton(title: count == 0 ? "Export" : "Export \(count)", systemImage: "square.and.arrow.up",
+                LuttyIconButton(title: count == 0 ? "Export"
+                                    : FileScopeLabel.actionTargetLabel(verb: "Export", count: count),
+                                systemImage: "square.and.arrow.up",
                                 detail: exportDetail,
                                 shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
                     .disabled(count == 0 || allIncompatible)

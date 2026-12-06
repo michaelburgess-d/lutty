@@ -72,7 +72,7 @@ struct StabilisationControls: View {
         }
         switch session.state {
         case .stale:
-            return "Stale"
+            return "Outdated"
         case .analysing, .idle, .failed:
             return nil
         case .ready:
@@ -88,25 +88,50 @@ struct StabilisationControls: View {
 
     // MARK: - State Router
 
+    /// Engine detail for the shared status row's `OnDeviceBadge` tooltip (UX-201).
+    private var badgeDetail: String {
+        "Camera motion is analysed with Vision registration."
+    }
+
     @ViewBuilder
     private var content: some View {
         if !isAvailable {
-            Text(workspace.selection == nil
-                 ? "Select a video clip to stabilise camera motion."
-                 : "Video only — select a video clip to stabilise camera motion.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyEmptyState(workspace.selection == nil
+                            ? "Select a video clip to stabilise camera motion."
+                            : "Video only — select a video clip to stabilise camera motion.")
         } else {
             switch session.state {
             case .idle:
                 idleView
-            case .analysing(let progress):
-                analysingView(progress: progress)
+            case .analysing:
+                if let input = AnalysisStatusInput(stabilisation: session.state) {
+                    AnalysisInspectorStatusRow(
+                        input: input,
+                        actions: AnalysisStatusActions(cancel: { workspace.cancelStabilisationAnalysis() }),
+                        badgeDetail: badgeDetail
+                    )
+                }
             case .stale:
-                staleView
-            case .failed(let message):
-                failedView(message: message)
+                if let input = AnalysisStatusInput(stabilisation: session.state) {
+                    AnalysisInspectorStatusRow(
+                        input: input,
+                        actions: AnalysisStatusActions(reanalyse: { workspace.reanalyseStabilisation() }),
+                        badgeDetail: badgeDetail
+                    )
+                }
+            case .failed:
+                if let input = AnalysisStatusInput(stabilisation: session.state) {
+                    AnalysisInspectorStatusRow(
+                        input: input,
+                        actions: AnalysisStatusActions(
+                            retry: { workspace.retryStabilisationAnalysis() },
+                            secondaryTitle: "Disable",
+                            secondaryDetail: "Turn off stabilisation for this clip.",
+                            secondaryAction: { workspace.disableStabilisationFromFailure() }
+                        ),
+                        badgeDetail: badgeDetail
+                    )
+                }
             case .ready(let cached):
                 readyView(cached: cached)
             }
@@ -134,83 +159,7 @@ struct StabilisationControls: View {
                            action: .toggleStabilisation)
             .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
 
-            Text("On-device · Vision")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-        }
-    }
-
-    // MARK: - Analysing
-
-    private func analysingView(progress: Double) -> some View {
-        let clamped = min(1, max(0, progress))
-        let percent = Int((clamped * 100).rounded())
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Analysing camera motion… \(percent)%")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("Cancel") {
-                    workspace.cancelStabilisationAnalysis()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel("Cancel motion analysis")
-            }
-            ProgressView(value: clamped, total: 1)
-                .progressViewStyle(.linear)
-                .accessibilityLabel("Motion analysis progress")
-                .accessibilityValue("\(percent) percent")
-            Text("On-device · Vision registration")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-        }
-    }
-
-    // MARK: - Stale
-
-    private var staleView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            amberBanner("Source clip changed · Reanalyse needed")
-            HStack(spacing: 8) {
-                Button {
-                    workspace.reanalyseStabilisation()
-                } label: {
-                    Label("Reanalyse", systemImage: "arrow.clockwise")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .accessibilityLabel("Reanalyse camera motion")
-                .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    // MARK: - Failed
-
-    private func failedView(message: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            amberBanner(message.isEmpty ? "Could not track camera motion reliably" : message)
-            HStack(spacing: 8) {
-                Button("Retry") {
-                    workspace.retryStabilisationAnalysis()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .accessibilityLabel("Retry motion analysis")
-
-                Button("Disable") {
-                    workspace.disableStabilisationFromFailure()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel("Disable video stabilisation")
-
-                Spacer(minLength: 0)
-            }
+            OnDeviceBadge(detail: badgeDetail)
         }
     }
 
@@ -219,6 +168,12 @@ struct StabilisationControls: View {
     private func readyView(cached: Bool) -> some View {
         let settings = workspace.grade.stabilisation
         return VStack(alignment: .leading, spacing: 10) {
+            // Ready line with the shared badge slot. Reanalyse stays on the section header accessory,
+            // so the row itself carries no second copy of that action.
+            if let input = AnalysisStatusInput(stabilisation: session.state) {
+                AnalysisInspectorStatusRow(input: input, badgeDetail: badgeDetail)
+            }
+
             Toggle("Enable Stabilisation", isOn: enableBinding)
                 .font(LuttyTheme.secondaryFont)
                 .accessibilityLabel("Enable video stabilisation")
@@ -329,7 +284,8 @@ struct StabilisationControls: View {
 
             if settings.enabled, let solution = workspace.activeStabilisationSolution {
                 if solution.clampedFrameCount > 0 {
-                    amberBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
+                    // No banner button: the remedy is the Max Zoom slider directly above, named in the text.
+                    LuttyErrorBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
                 }
                 Text(framingReadout(for: solution, settings: settings))
                     .font(LuttyTheme.secondaryFont.monospacedDigit())
@@ -337,10 +293,6 @@ struct StabilisationControls: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Stabilisation framing summary")
             }
-
-            Text(cached ? "On-device · Cached" : "On-device · Vision")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
         }
     }
 
@@ -464,25 +416,6 @@ struct StabilisationControls: View {
         let secs = (totalTenths % 600) / 10
         let tenths = totalTenths % 10
         return String(format: "%d:%02d.%d", minutes, secs, tenths)
-    }
-
-    private func amberBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.orange)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(Color.orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color.orange.opacity(0.10))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
-        }
     }
 
     private func stabilisationSlider(

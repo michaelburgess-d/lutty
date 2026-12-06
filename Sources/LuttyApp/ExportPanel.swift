@@ -164,6 +164,18 @@ enum AppExportScope: String, CaseIterable {
     case filtered = "Filtered Media"
     /// Every library file marked Pick, as the CLI's `--scope picked` (plan 51).
     case picked = "Picked Media"
+
+    /// The approved `UX-007` scope kind this persisted scope resolves through. Raw values,
+    /// Automation fields and CLI `--scope` flags stay stable; only display text (produced by
+    /// `FileScopeLabel`) follows the five scope phrases.
+    var fileScope: FileScope {
+        switch self {
+        case .current: .current
+        case .selected: .selected
+        case .filtered: .shown
+        case .picked: .picked
+        }
+    }
 }
 
 enum ExportAspect: String, CaseIterable {
@@ -233,6 +245,9 @@ struct ExportPanel: View {
     var body: some View {
         // Tutorial steps hold the section they point into open, without changing what it returns to.
         LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
+                        detail: EditSummaryGenerator.configurationSummary(
+                            for: .exportPreset(title: workspace.selectedUserExportPreset?.name ?? workspace.exportTarget.title)
+                        ),
                         revealed: revealsPresets) {
             ExportPresetsGridView(workspace: workspace, tutorials: tutorials)
         }
@@ -242,6 +257,11 @@ struct ExportPanel: View {
         }
         .paletteTarget(.exportSets)
         LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
+                        detail: EditSummaryGenerator.configurationSummary(for: .exportSettings(
+                            scopeLabel: FileScopeLabel.label(for: workspace.exportScope.fileScope,
+                                                              counts: workspace.fileScopeCounts),
+                            framingLabel: workspace.exportAspect == .keep ? workspace.exportFill.title : "Crop to Preset"
+                        )),
                         revealed: tutorials.expected == .exportScope) {
             outputPlanReadout
             if workspace.outputsStillInExportInspector {
@@ -252,15 +272,7 @@ struct ExportPanel: View {
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
             framingControls
-            LuttyPicker("Media scope", selection: Binding(
-                get: { workspace.exportScope },
-                set: { scope in
-                    workspace.exportScope = scope
-                    if scope == .current, workspace.selection == tutorials.run?.source {
-                        tutorials.perform(.exportScope)
-                    }
-                }
-            ), choices: AppExportScope.allCases.map { .init($0, $0.rawValue) })
+            exportScopePicker
                 .tutorialTarget(.exportScope)
             destinationControls
             privacyControls
@@ -418,6 +430,53 @@ struct ExportPanel: View {
         }
     }
 
+    /// Export Which Files (`UX-007`): the scope choices in the five approved phrases with live
+    /// counts from `Workspace.fileScopeCounts`. A scope resolving to zero files stays visible and
+    /// disabled, titled with its `FileScopeLabel` reason (`"Selected files (0) — …"`), so the
+    /// picker explains itself instead of failing at Export. `LuttyPicker` cannot disable single
+    /// choices, so this menu mirrors its field chrome; the persisted `AppExportScope` is unchanged.
+    private var exportScopePicker: some View {
+        let counts = workspace.fileScopeCounts
+        let currentTitle = FileScopeLabel.label(for: workspace.exportScope.fileScope, counts: counts)
+        return LuttyFormRow("Export Which Files", field: true) {
+            Menu {
+                ForEach(AppExportScope.allCases, id: \.self) { scope in
+                    let availability = FileScopeLabel.availability(for: scope.fileScope, counts: counts)
+                    Button {
+                        workspace.exportScope = scope
+                        if scope == .current, workspace.selection == tutorials.run?.source {
+                            tutorials.perform(.exportScope)
+                        }
+                    } label: {
+                        let title = availability.disabledReason
+                            ?? FileScopeLabel.label(for: scope.fileScope, counts: counts)
+                        if workspace.exportScope == scope { Label(title, systemImage: "checkmark") }
+                        else { Text(title) }
+                    }
+                    .disabled(availability.isDisabled)
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Text(currentTitle).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .foregroundStyle(LuttyTheme.primary)
+                .padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .contentShape(Rectangle())
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Export Which Files")
+            .accessibilityValue(currentTitle)
+            .help("Choose which files this export includes. Counts update as you select, pick and filter files.")
+        }
+    }
+
     @ViewBuilder
     private var framingControls: some View {
         if !workspace.isCarouselSplitActive {
@@ -556,6 +615,11 @@ struct ExportPanel: View {
         let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope)
         let exportAllowed = unavailableReason == nil
         return VStack(alignment: .leading, spacing: 6) {
+            // The same derived Edits line as the editing tabs and the info area (`UX-004`):
+            // what this file exports with, each segment jumping to its owning section.
+            if workspace.exportScope == .current {
+                EditsSummaryLine(workspace: workspace, prefix: "Exports this file with:")
+            }
             HStack(spacing: 8) {
                 LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up",
                                 detail: unavailableReason ?? "Export using the chosen preset and settings.",

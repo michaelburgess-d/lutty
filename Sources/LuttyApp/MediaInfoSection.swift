@@ -69,7 +69,9 @@ struct MediaInfoSection: View {
                         let versionSummary = key.file.flatMap { file in
                             versions.stack(for: file).map { MediaVersionsInfoFormatting.summary(for: file, in: $0) }
                         }
-                        MediaInfoRows(metadata: metadata, placeName: savedPlace, versionInfo: versionSummary)
+                        MediaInfoRows(metadata: metadata, placeName: savedPlace, versionInfo: versionSummary,
+                                      editedDuration: editedDuration(for: metadata),
+                                      editedDimensions: editedDimensions(for: metadata))
                         // A saved name shows whether lookups are on or off, so the opt-in is only for unnamed places.
                         if coordinate != nil, savedPlace == nil {
                             if !settings.lookUpPlaceNames {
@@ -101,6 +103,31 @@ struct MediaInfoSection: View {
         }
         .task(id: key) { await load(key) }
         .task(id: lookup) { lookUpPlace(lookup) }
+    }
+
+    /// The current file's edited duration for the Source → Edited Duration row (`UX-004`): the
+    /// committed timeline applied to the source duration the metadata reader reported. Derived
+    /// from `workspace.grade` on every render, so it tracks undo and redo with nothing stored.
+    private func editedDuration(for metadata: MediaMetadata) -> Double? {
+        guard let source = metadata.duration, source.isFinite, source > 0 else { return nil }
+        return workspace.grade.timeline.duration(sourceDuration: source)
+    }
+
+    /// The current file's cropped pixel size for the Source → Edited Dimensions row (`UX-004`),
+    /// on the metadata's own pixel basis so both sides of the arrow agree, or nil when the file
+    /// has no pixel size or the crop keeps the whole frame.
+    private func editedDimensions(for metadata: MediaMetadata) -> String? {
+        guard let pixelSize = metadata.pixelSize else { return nil }
+        let size = CGSize(width: Double(pixelSize.width), height: Double(pixelSize.height))
+        guard size.width > 0, size.height > 0 else { return nil }
+        // `cropBounds(in:)` resolves the crop in the post-geometry canvas, so a rotated or
+        // straightened frame reports its delivered size rather than the unrotated source size.
+        let bounds = workspace.grade.cropBounds(in: CGRect(origin: .zero, size: size))
+        let width = Int(bounds.width.rounded())
+        let height = Int(bounds.height.rounded())
+        guard width > 0, height > 0,
+              width != Int(size.width.rounded()) || height != Int(size.height.rounded()) else { return nil }
+        return "\(width) × \(height)"
     }
 
     /// The location of the clip whose info is shown, or nil while reading, on failure or without one.
@@ -139,9 +166,12 @@ private struct MediaInfoRows: View {
     let metadata: MediaMetadata
     var placeName: String?
     var versionInfo: String?
+    var editedDuration: Double?
+    var editedDimensions: String?
 
     var body: some View {
-        let rows = MediaInfoFormatting.rows(metadata, placeName: placeName, versionInfo: versionInfo)
+        let rows = MediaInfoFormatting.rows(metadata, placeName: placeName, versionInfo: versionInfo,
+                                            editedDuration: editedDuration, editedDimensions: editedDimensions)
         if rows.isEmpty {
             Text("No details available for this file.").foregroundStyle(.secondary)
         } else {
@@ -174,7 +204,10 @@ enum MediaInfoFormatting {
     }
 
     /// `placeName` is a saved place name, shown as a Place row above Coordinates when it is not empty.
+    /// `editedDuration` and `editedDimensions` split the Duration and Dimensions rows into
+    /// Source → Edited (`"8.0 s → 10.0 s"`) when the file's committed edits change them (`UX-004`).
     static func rows(_ metadata: MediaMetadata, placeName: String? = nil, versionInfo: String? = nil,
+                     editedDuration: Double? = nil, editedDimensions: String? = nil,
                      currentZone: TimeZone = .current) -> [Row] {
         var rows: [Row] = []
         if let date = metadata.captureDate {
@@ -184,10 +217,24 @@ enum MediaInfoFormatting {
             rows.append(Row(title: "File Created", value: dateText(date, zone: currentZone),
                             note: "No capture date stored"))
         }
-        if let duration = metadata.duration { rows.append(Row(title: "Duration", value: durationText(duration))) }
+        if let duration = metadata.duration {
+            if let editedDuration, editedDuration.isFinite, abs(editedDuration - duration) > 0.05 {
+                rows.append(Row(title: "Duration",
+                                value: "\(durationText(duration)) → \(durationText(editedDuration))",
+                                note: "Source → Edited"))
+            } else {
+                rows.append(Row(title: "Duration", value: durationText(duration)))
+            }
+        }
         if let size = metadata.pixelSize {
             let orientation = metadata.orientation.map { " · \($0.rawValue.capitalized)" } ?? ""
-            rows.append(Row(title: "Dimensions", value: "\(size.width) × \(size.height)\(orientation)"))
+            let source = "\(size.width) × \(size.height)"
+            if let editedDimensions, editedDimensions != source {
+                rows.append(Row(title: "Dimensions", value: "\(source) → \(editedDimensions)\(orientation)",
+                                note: "Source → Edited"))
+            } else {
+                rows.append(Row(title: "Dimensions", value: "\(source)\(orientation)"))
+            }
         }
         if let fps = metadata.frameRate {
             rows.append(Row(title: "Frame Rate", value: "\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps"))

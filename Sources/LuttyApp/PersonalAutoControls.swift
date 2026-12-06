@@ -3,7 +3,8 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Personal Auto row under Source Auto: the "+ mine" marker, Make This My Auto and the update action.
+/// The Remember My Tweaks row under Normalise Source: the "Auto Adjust + my tweaks" marker,
+/// Remember My Tweaks and the update action. Internal names stay Personal Auto; only display strings changed (UX-002).
 struct PersonalAutoControls: View {
     @ObservedObject var workspace: Workspace
 
@@ -12,13 +13,14 @@ struct PersonalAutoControls: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 PersonalAutoBadge(workspace: workspace)
-                LuttyIconButton(title: "Make This My Auto", systemImage: "person.crop.circle.badge.plus",
-                                detail: "Save how you adjusted Picture after Auto, so Auto includes it next time.",
+                LuttyIconButton(title: "Remember My Tweaks", systemImage: "person.crop.circle.badge.plus",
+                                detail: "Saves how you tweaked Adjustments, so Auto Adjust includes it next time. "
+                                    + "It applies per camera, Input Profile and kind.",
                                 showsTitle: true, action: workspace.reviewPersonalAuto)
                     .disabled(!isOn)
-                LuttyIconMenu(title: "My Auto Options", systemImage: "chevron.down",
-                              detail: "Update this item to your current My Auto, or measure from here.") {
-                    Button("Update to Current My Auto", action: workspace.updateItemPersonalAuto)
+                LuttyIconMenu(title: "Remembered Tweaks Options", systemImage: "chevron.down",
+                              detail: "Update this file to your current remembered tweaks, or measure changes from here.") {
+                    Button("Update Remembered Tweaks", action: workspace.updateItemPersonalAuto)
                         .disabled(!workspace.personalAutoUpdateAvailable)
                     Button("Measure Changes From Here", action: workspace.restartPersonalAutoBaseline)
                         .disabled(!isOn)
@@ -26,7 +28,7 @@ struct PersonalAutoControls: View {
                 .disabled(workspace.selection == nil)
             }
             if workspace.personalAutoUpdateAvailable {
-                Button("Update to Current My Auto", action: workspace.updateItemPersonalAuto)
+                Button("Update Remembered Tweaks", action: workspace.updateItemPersonalAuto)
                     .buttonStyle(.link)
                     .font(LuttyTheme.secondaryFont)
                     .help(updateHelpText)
@@ -55,8 +57,8 @@ struct PersonalAutoControls: View {
     private var updateHelpText: String {
         let target = workspace.personalAutoPreference?.key.map { " (\(PersonalAutoText.key($0)))" } ?? ""
         return workspace.grade.autoBias == nil
-            ? "This item does not include your current My Auto\(target)."
-            : "This item keeps an earlier My Auto. Updating copies the current one\(target)."
+            ? "This file does not include your current remembered tweaks\(target)."
+            : "This file keeps earlier remembered tweaks. Updating copies the current ones\(target)."
     }
 }
 
@@ -66,18 +68,18 @@ struct PersonalAutoBadge: View {
     var body: some View {
         if workspace.personalAutoIsOn, let bias = workspace.grade.autoBias {
             Button(action: workspace.clearItemPersonalAuto) {
-                Text("+ mine").font(LuttyTheme.secondaryFont.weight(.medium))
+                Text("Auto Adjust + my tweaks").font(LuttyTheme.secondaryFont.weight(.medium))
             }
             .buttonStyle(LuttyButtonStyle())
-            .accessibilityLabel("My Auto included")
+            .accessibilityLabel("Remembered tweaks included")
             .accessibilityValue(PersonalAutoText.summary(bias))
-            .accessibilityHint("Turns off My Auto for this item.")
-            .optionTooltip("My Auto Included", detail: PersonalAutoText.summary(bias))
+            .accessibilityHint("Turns off remembered tweaks for this file.")
+            .optionTooltip("Auto Adjust + My Tweaks", detail: PersonalAutoText.summary(bias))
         }
     }
 }
 
-/// Reviews the offset Make This My Auto will save, and where it applies.
+/// Reviews the offset Remember My Tweaks will save, and where it applies.
 struct PersonalAutoReviewSheet: View {
     @ObservedObject var workspace: Workspace
     let review: PersonalAutoReview
@@ -91,8 +93,8 @@ struct PersonalAutoReviewSheet: View {
     var body: some View {
         let target = PersonalAutoText.key(review.saveKey)
         VStack(alignment: .leading, spacing: 12) {
-            Text("Make This My Auto").font(LuttyTheme.sectionFont)
-            Text("My Auto for \(target)").font(LuttyTheme.bodyFont)
+            Text("Remember My Tweaks").font(LuttyTheme.sectionFont)
+            Text("Remembered tweaks for \(target)").font(LuttyTheme.bodyFont)
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                 ForEach(PersonalAutoText.rows(review.offset)) { row in
                     GridRow {
@@ -104,20 +106,20 @@ struct PersonalAutoReviewSheet: View {
             }
             .font(LuttyTheme.bodyFont)
             Text(review.baseline.fromEnabling
-                 ? "Measured from the Picture values when you turned on Auto."
-                 : "Auto was already on, so this is measured from the Picture values when this item was shown in "
-                    + "Styles. Earlier settings from before Auto are not known.")
+                 ? "Measured from the Adjustments values when you turned on Normalise Source."
+                 : "Normalise Source was already on, so this is measured from the Adjustments values when this file was shown in "
+                    + "Styles. Earlier settings from before Normalise Source are not known.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Toggle(review.camera != nil
                    ? "Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) from cameras without their own setting"
                    : "Also use for all \(PersonalAutoText.kind(review.kind, plural: true)) without their own setting",
                    isOn: $options.includeFallback)
-            Toggle("Use on this item now", isOn: $options.applyHere)
-                .accessibilityHint("Moves the change from the sliders into My Auto, so the picture stays the same.")
+            Toggle("Use on this file now", isOn: $options.applyHere)
+                .accessibilityHint("Moves the change from the sliders into your remembered tweaks, so the picture stays the same.")
             Text(options.applyHere
-                 ? "The picture stays the same: these changes move from the sliders into My Auto."
-                 : "Only the preference is saved. This item keeps its current edit.")
+                 ? "The picture stays the same: these changes move from the sliders into your remembered tweaks."
+                 : "Only the preference is saved. This file keeps its current edit.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -139,9 +141,10 @@ struct PersonalAutoReviewSheet: View {
     }
 }
 
-/// Settings › Tools › My Auto: each saved offset with its camera, input and kind, a strength slider and Remove.
+/// Settings › Editing › Remembered Tweaks: each saved offset with its camera, Input Profile and kind,
+/// a strength slider and Remove.
 struct PersonalAutoSettings: View {
-    /// False where a surrounding disclosure already says My Auto.
+    /// False where a surrounding disclosure already says Remembered Tweaks.
     var showsTitle = true
     @StateObject private var model = Model()
 
@@ -172,7 +175,7 @@ struct PersonalAutoSettings: View {
                     self.strengths = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.strength) })
                     self.message = nil
                 case .failure(let error):
-                    self.message = "My Auto could not be read: " + error.localizedDescription
+                    self.message = "Remembered tweaks could not be read: " + error.localizedDescription
                 }
             }
         }
@@ -216,7 +219,7 @@ struct PersonalAutoSettings: View {
                         return error.localizedDescription
                     }
                 }.value
-                self?.message = error.map { "Could not export My Auto. " + $0 }
+                self?.message = error.map { "Could not export remembered tweaks. " + $0 }
             }
         }
 
@@ -231,7 +234,7 @@ struct PersonalAutoSettings: View {
             }.value
             if let failure {
                 strengths = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.strength) })
-                message = "My Auto could not be changed. " + failure
+                message = "Remembered tweaks could not be changed. " + failure
             } else {
                 load()
             }
@@ -241,15 +244,15 @@ struct PersonalAutoSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                if showsTitle { Text("My Auto").font(LuttyTheme.sectionFont) }
+                if showsTitle { Text("Remembered Tweaks").font(LuttyTheme.sectionFont) }
                 Spacer()
-                LuttyIconButton(title: "Import My Auto", systemImage: "square.and.arrow.down",
-                                detail: "Import offsets and replace matching camera, profile and kind preferences.",
+                LuttyIconButton(title: "Import Remembered Tweaks", systemImage: "square.and.arrow.down",
+                                detail: "Import offsets and replace matching camera, Input Profile and kind preferences.",
                                 action: model.importPreferences)
-                LuttyIconButton(title: "Export My Auto", systemImage: "square.and.arrow.up",
+                LuttyIconButton(title: "Export Remembered Tweaks", systemImage: "square.and.arrow.up",
                                 action: model.exportPreferences)
             }
-            Text("Offsets Auto adds for each camera, input and kind. Edited items keep their saved offsets until you update them in Styles.")
+            Text("Offsets Auto Adjust adds for each camera, Input Profile and kind. Edited files keep their saved offsets until you update them in Styles.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let message = model.message {
@@ -258,7 +261,7 @@ struct PersonalAutoSettings: View {
                     .foregroundStyle(.orange)
             }
             if model.entries.isEmpty {
-                Text("No My Auto saved. Choose Make This My Auto beside Source Auto in Styles.")
+                Text("No remembered tweaks saved. Choose Remember My Tweaks beside Normalise Source in Styles.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             }
             ForEach(model.entries, id: \.key) { entry in
@@ -266,12 +269,12 @@ struct PersonalAutoSettings: View {
             }
         }
         .onAppear(perform: model.load)
-        .confirmationDialog("Remove this My Auto?", isPresented: Binding(
+        .confirmationDialog("Remove these remembered tweaks?", isPresented: Binding(
             get: { model.pendingRemoval != nil }, set: { if !$0 { model.pendingRemoval = nil } }
         ), presenting: model.pendingRemoval) { key in
             Button("Remove", role: .destructive) { model.remove(key) }
         } message: { key in
-            Text("Auto stops adding it for \(PersonalAutoText.key(key)). Items already edited keep their copy.")
+            Text("Auto Adjust stops adding them for \(PersonalAutoText.key(key)). Files already edited keep their copy.")
         }
     }
 
@@ -283,7 +286,7 @@ struct PersonalAutoSettings: View {
             HStack {
                 Text(title).font(LuttyTheme.bodyFont.weight(.medium))
                 Spacer()
-                LuttyIconButton(title: "Remove My Auto for \(title)", systemImage: "trash", role: .destructive) {
+                LuttyIconButton(title: "Remove Remembered Tweaks for \(title)", systemImage: "trash", role: .destructive) {
                     model.pendingRemoval = entry.key
                 }
             }

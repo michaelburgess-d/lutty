@@ -98,98 +98,69 @@ struct DepthEffectsControls: View {
 
     // MARK: - Status & Badges
 
+    /// Engine detail for the shared status row's `OnDeviceBadge` tooltip (UX-201).
+    private var badgeDetail: String {
+        "Depth is estimated by the Depth Anything V2 model."
+    }
+
+    private var cameraBadgeDetail: String {
+        "This depth map was captured by the camera and embedded in the photo."
+    }
+
     @ViewBuilder
     private var statusBar: some View {
         let status = workspace.effectiveDepthStatus
         VStack(alignment: .leading, spacing: 6) {
-            switch status {
-            case .idle:
-                HStack(spacing: 6) {
-                    Text(session.hasCameraAuxiliaryDepth
-                         ? "Camera depth ready"
-                         : (modelReady ? "On-device · Ready" : "On-device depth model required"))
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    if session.hasCameraAuxiliaryDepth {
-                        DepthFromCameraBadge()
+            if let input = AnalysisStatusInput(depthStatus: status, modelReady: modelReady,
+                                               hasCameraDepth: session.hasCameraAuxiliaryDepth,
+                                               isVideo: workspace.isVideo) {
+                AnalysisInspectorStatusRow(input: input, actions: statusActions(for: status),
+                                           badgeDetail: badgeDetail, cameraBadgeDetail: cameraBadgeDetail)
+            } else {
+                LuttyEmptyState("Download the On-Device depth model to estimate depth for Lens Blur and Atmospheric Haze.",
+                                title: "Depth model required") {
+                    HStack(spacing: 6) {
+                        Button {
+                            session.showDownloadPrompt = true
+                        } label: {
+                            Text("Download Model…")
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                        }
+                        .buttonStyle(LuttyButtonStyle(prominent: true))
+                        .accessibilityLabel("Download depth model")
+                        .optionTooltip("Download Depth Model",
+                                       detail: "Download the On-Device depth model used by Lens Blur and Atmospheric Haze.")
+                        Spacer(minLength: 4)
+                        OnDeviceBadge(detail: badgeDetail)
                     }
-                    OnDeviceBadge()
-                }
-
-            case .estimating:
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityHidden(true)
-                    Text("Estimating depth…")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                    Spacer(minLength: 4)
-                    OnDeviceBadge()
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Depth status")
-                .accessibilityValue("Estimating depth")
-
-            case .ready(let origin, let isFlat, let shotSummary):
-                let summary: String = if let shotSummary {
-                    shotSummary
-                } else if workspace.isVideo {
-                    "On-device · Current frame"
-                } else {
-                    "On-device · Ready"
-                }
-                HStack(spacing: 6) {
-                    Text(summary)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    if origin == .cameraAuxiliary {
-                        DepthFromCameraBadge()
-                    }
-                    OnDeviceBadge()
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Depth status")
-                .accessibilityValue(origin == .cameraAuxiliary ? "\(summary), From camera" : summary)
-
-                if isFlat {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .accessibilityHidden(true)
-                        Text("Scene looks mostly flat — depth separation may be subtle.")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-            case .failed(let reason):
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .accessibilityHidden(true)
-                        Text(reason)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Button {
-                        workspace.reanalyzeDepth()
-                    } label: {
-                        Text("Re-analyze")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                    .buttonStyle(LuttyButtonStyle())
-                    .optionTooltip("Re-analyze Depth", detail: "Run on-device depth estimation again.")
                 }
             }
+
+            if case .ready(_, true, _) = status {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                    Text("Scene looks mostly flat — depth separation may be subtle.")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func statusActions(for status: DepthStatus) -> AnalysisStatusActions {
+        switch status {
+        case .failed:
+            AnalysisStatusActions(retry: { workspace.reanalyzeDepth() })
+        case .ready:
+            // Video keeps its shot/clip re-analyse buttons in `videoAnalysisSection` below.
+            workspace.isVideo ? AnalysisStatusActions()
+                : AnalysisStatusActions(reanalyse: { workspace.reanalyzeDepth() })
+        case .idle, .estimating:
+            AnalysisStatusActions()
         }
     }
 
@@ -217,33 +188,14 @@ struct DepthEffectsControls: View {
     @ViewBuilder
     private var videoAnalysisSection: some View {
         if let progress = session.analysisProgress {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(progress.detail.isEmpty ? progress.stage : "\(progress.stage) · \(progress.detail)")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    LuttyIconButton(
-                        title: "Cancel Depth Analysis",
-                        systemImage: "xmark",
-                        detail: "Stop stabilizing depth across video frames."
-                    ) {
-                        workspace.cancelVideoDepthAnalysis()
-                    }
-                }
-                if let fraction = progress.fraction, fraction.isFinite {
-                    ProgressView(value: min(1, max(0, fraction)))
-                        .accessibilityLabel("Depth analysis progress")
-                        .accessibilityValue("\(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
-                } else {
-                    ProgressView()
-                        .progressViewStyle(.linear)
-                        .accessibilityLabel("Depth analysis progress")
-                        .accessibilityValue(progress.stage)
-                }
-            }
+            // The status row directly above already carries the badge, so this progress row hides its own.
+            AnalysisInspectorStatusRow(
+                input: AnalysisStatusInput(depthProgress: progress),
+                actions: AnalysisStatusActions(cancel: { workspace.cancelVideoDepthAnalysis() }),
+                showsOnDeviceBadge: false,
+                badgeDetail: badgeDetail,
+                showsIndeterminateBar: true
+            )
         } else {
             let stabilized = workspace.grade.depthMap?.track != nil
             let fullClip = workspace.isVideoDepthFullyStabilized
@@ -600,22 +552,3 @@ struct DepthEffectsControls: View {
     }
 }
 
-/// Subtle Plan 94 badge marking a depth map that came directly from the photo's embedded camera auxiliary data.
-private struct DepthFromCameraBadge: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "camera")
-            Text("From camera")
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(LuttyTheme.secondary)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(LuttyTheme.raised, in: Capsule())
-        .overlay(Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 1))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("From camera. Embedded camera depth.")
-        .optionTooltip("From Camera", detail: "This depth map was captured by the camera and embedded in the photo.")
-    }
-}

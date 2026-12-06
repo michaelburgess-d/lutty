@@ -16,6 +16,11 @@ struct RailIcon: View {
     var selected = false
     var dimmed = false
     var compact = false
+    /// Edited marker (`UX-004`, `UXP-3`): one dot in the top-trailing corner while this tab owns
+    /// non-default committed edits on the current file (`Workspace.railPageEdited(_:)`). Drawn as
+    /// an overlay inside the existing frame, so the rail's layout, hit area and identifiers are
+    /// unchanged whether the dot is lit or not.
+    var edited = false
 
     var body: some View {
         let frame = compact ? Self.compactSize : Self.size
@@ -26,6 +31,16 @@ struct RailIcon: View {
             .frame(width: frame.width, height: frame.height)
             .background(selected ? LuttyTheme.accent.opacity(0.15) : .clear,
                         in: RoundedRectangle(cornerRadius: Self.cornerRadius))
+            .overlay(alignment: .topTrailing) {
+                if edited {
+                    Circle()
+                        .fill(LuttyTheme.accent)
+                        .frame(width: 5, height: 5)
+                        .padding(4)
+                        // The rail button owns the spoken name and trait; the dot alone is decorative here.
+                        .accessibilityHidden(true)
+                }
+            }
             .contentShape(Rectangle())
     }
 }

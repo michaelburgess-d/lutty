@@ -81,8 +81,10 @@ struct EnhanceControl: View {
         .onChange(of: model.selection) { _, _ in popover.showWhenDone = false }
     }
 
-    static let summary = "Runs automatic corrections on this file in one step. Choose them in Settings › Editing › "
-        + "Enhance. Undo restores everything Enhance changed."
+    // O-18 tooltip body (plan 65 UX-002): what it changes, told apart from Auto Adjust, then scope and
+    // reversibility. The Settings path stays one click away in the results popover (`Enhance Settings…`).
+    static let summary = "Runs automatic corrections on this file in one step; Auto Adjust only sets the Styles "
+        + "sliders. It changes only this file, and Undo restores everything it changed."
 }
 
 @MainActor private final class EnhancePopoverState: ObservableObject {

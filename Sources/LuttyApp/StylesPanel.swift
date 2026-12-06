@@ -58,7 +58,7 @@ struct StylesPanel: View {
         }
         .accessory { addLayerMenu }
         .resetAction(title: "Reset Style Layers",
-                     detail: "Remove all style layers and look adjustments.",
+                     detail: "Remove all style layers.",
                      disabled: !workspace.canResetStyleLayers) {
             workspace.resetStyleLayers()
         }
@@ -124,7 +124,7 @@ struct StylesPanel: View {
                 ShotPictureScopeHeader(workspace: workspace)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        // Auto measures and sets the clip's own Adjustments, so it rests while shot offsets are edited.
+                        // Auto Adjust measures and sets the clip's own Adjustments, so it rests while shot offsets are edited.
                         autoRow
                             .disabled(workspace.isEditingShotPicture)
                         Spacer(minLength: 4)
@@ -140,10 +140,16 @@ struct StylesPanel: View {
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .optionTooltip("\(settings.styleAutoMethod.title) Method", detail: settings.styleAutoMethod.summary)
                             Spacer(minLength: 4)
-                            // My Auto's own controls are in Source & Recipes; while that is closed, its badge shows here.
+                            // Remembered Tweaks' own controls are in Source & Recipes; while that is closed, its badge shows here.
                             if !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
                                 PersonalAutoBadge(workspace: workspace)
                             }
+                        }
+                        if let sourceNormalisedText {
+                            Text(sourceNormalisedText)
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -193,15 +199,15 @@ struct StylesPanel: View {
                     }
                 LuttyIconButton(title: "Import Styles", systemImage: "square.and.arrow.down", shortcut: .importStyles,
                                 action: workspace.importLooks)
-                LuttyIconMenu(title: "Apply to Other Media", systemImage: "square.stack",
+                LuttyIconMenu(title: "Apply to Other Files", systemImage: "square.stack",
                               detail: "Copy the current file’s styles to the selected files, the files shown or the "
                                 + "whole folder. One Undo restores them.") {
                     // The current file is the source, so the command needs another selected file.
-                    Button("Selected Media") { workspace.applyStyle(to: workspace.selectedTargets) }
+                    Button("Selected Files") { workspace.applyStyle(to: workspace.selectedTargets) }
                         .disabled(!workspace.selectedTargets.contains { $0 != workspace.selection })
-                    Button("Filtered Media") { workspace.applyStyle(to: Set(workspace.visibleMedia)) }
-                    Button("Entire Folder") { workspace.applyLookToFolder() }
-                    Toggle("Include Video Input Settings", isOn: $workspace.copyStyleInput)
+                    Button("Shown Files") { workspace.applyStyle(to: Set(workspace.visibleMedia)) }
+                    Button("Whole Folder") { workspace.applyLookToFolder() }
+                    Toggle("Include Input Profile", isOn: $workspace.copyStyleInput)
                 }
                 .disabled(workspace.selection == nil)
             }
@@ -299,44 +305,49 @@ struct StylesPanel: View {
                     .help("Camera keeps macOS's RAW rendering. Lutty Scene develops linear light and renders it "
                         + "with Lutty's scene curve, so Exposure, Contrast, Highlights and Shadows act on scene light.")
                 if workspace.grade.input == .cameraRaw {
-                    LuttyPicker("Rendering", selection: $workspace.grade.rendering,
+                    LuttyPicker("Base Contrast", selection: $workspace.grade.rendering,
                                 choices: LogRendering.allCases.map { .init($0, $0.title) })
                         .help(workspace.grade.rendering.detail)
                 }
             }
             if workspace.isVideo {
-                LuttyPicker("Input", selection: $workspace.grade.input,
+                LuttyPicker("Input Profile", selection: $workspace.grade.input,
                             choices: InputProfile.videoProfiles.map { .init($0, $0.title) })
+                    .optionTooltip("Input Profile", detail: "Chooses how Lutty interprets the source colour, such as Display, "
+                        + "HDR or camera log. Change it when colours look washed out or wrong; Normalise Source and "
+                        + "Auto Adjust then measure from it.")
                 if workspace.grade.input.isLog {
-                    LuttyPicker("Input Style", selection: Binding(
+                    LuttyPicker("Conversion", selection: Binding(
                         get: { workspace.grade.technicalLook?.id },
                         set: { id in workspace.grade.technicalLook = workspace.looks.first { $0.id == id } }
                     ), choices: [.init(nil, "Built-in")] +
                         workspace.looks.filter(\.canBeTechnical).map { .init($0.id, $0.title) })
+                        .help("Chooses the LUT that converts camera log for display. Built-in uses Lutty's rendering.")
                     if workspace.grade.rendersScene {
-                        LuttyPicker("Rendering", selection: $workspace.grade.rendering,
+                        LuttyPicker("Base Contrast", selection: $workspace.grade.rendering,
                                     choices: LogRendering.allCases.map { .init($0, $0.title) })
                             .help(workspace.grade.rendering.detail)
                     }
                 }
             }
             // On its own row, so its value lines up with the pickers above it.
-            LuttyPicker("Source Auto", selection: Binding(get: { workspace.grade.autoMode },
-                                                          set: { workspace.setSourceAutoMode($0) }),
-                        choices: AutoMode.allCases.map { .init($0, $0.title) })
-                .optionTooltip("Source Auto", detail: "Normalize the source's exposure and white balance before "
-                    + "Adjustments. Adjustments Auto sets editable slider values instead.")
+            LuttyPicker("Normalise Source", selection: Binding(get: { workspace.grade.autoMode },
+                                                               set: { workspace.setSourceAutoMode($0) }),
+                        choices: AutoMode.allCases.map { .init($0, Self.normaliseSourceTitle($0)) })
+                .optionTooltip("Normalise Source", detail: "Normalises the source exposure and white balance before "
+                    + "Adjustments, without moving any slider. Auto Adjust sets editable slider values instead, and "
+                    + "Enhance can run this on the whole file.")
                 .paletteTarget(.sourceAuto)
             if workspace.currentFolder != nil {
-                LuttyIconButton(title: "Use Settings for New Media", systemImage: "folder.badge.gearshape",
-                                detail: "Use these source settings for media added to this folder later.",
+                LuttyIconButton(title: "Use Settings for New Files", systemImage: "folder.badge.gearshape",
+                                detail: "Use these source settings for files added to this folder later.",
                                 showsTitle: true, action: workspace.saveFolderDefaults)
             }
             PersonalAutoControls(workspace: workspace)
                 .paletteTarget(.personalAuto)
-            if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off {
-                let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
-                Text("Source exposure \(exposure) EV").font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+            if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off,
+               let sourceNormalisedText {
+                Text(sourceNormalisedText).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                     .help("White balance gains: " + adjustment.whiteBalanceGains.map {
                         $0.formatted(.number.precision(.fractionLength(2)))
                     }.joined(separator: " / "))
@@ -344,7 +355,7 @@ struct StylesPanel: View {
             RecipeControls(workspace: workspace, batch: false)
         }
         .resetAction(title: "Reset Source Settings",
-                     detail: "Restore the default input profile, rendering and Source Auto.",
+                     detail: "Restore the default Input Profile, Base Contrast and Normalise Source.",
                      disabled: !workspace.canResetSourceSettings) {
             workspace.resetSourceSettings()
         }
@@ -356,6 +367,26 @@ struct StylesPanel: View {
         let count = workspace.displayedStyleLayers.wrappedValue.count
         if count == 0 { return "None" }
         return count == 1 ? "1 layer" : "\(count) layers"
+    }
+
+    /// Display titles for `AutoMode` (Normalise Source). The enum's raw values stay stable for stored grades
+    /// and the CLI; only these picker labels use the glossary names (UX-002).
+    private static func normaliseSourceTitle(_ mode: AutoMode) -> String {
+        switch mode {
+        case .folderDefault: "Folder Default"
+        case .auto: "Exposure & White Balance"
+        case .color: "Colour Only"
+        case .tone: "Tone Only"
+        case .off: "Off"
+        }
+    }
+
+    /// "Source normalised (+0.2 EV) — change in Source & Recipes" while Normalise Source is active, so a
+    /// picture shift without slider motion is explained under Auto Adjust and in Source & Recipes (UX-002).
+    private var sourceNormalisedText: String? {
+        guard let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off else { return nil }
+        let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
+        return "Source normalised (\(exposure) EV) — change in Source & Recipes"
     }
 
     private var adjustmentsDetail: String {
@@ -479,27 +510,28 @@ struct StylesPanel: View {
 
     private var autoRow: some View {
         let shotScope = workspace.isEditingShotPicture
-        let shotReason = "Auto sets the clip's Adjustments. Switch the scope to Clip to run it."
+        let shotReason = "Auto Adjust sets the clip's Adjustments. Switch the scope to Clip to run it."
         return HStack(spacing: 6) {
-            LuttyIconButton(title: "Auto", systemImage: "wand.and.stars",
-                            detail: shotScope ? shotReason : "Set exposure, color temperature, brilliance and tone from this picture using "
-                                + "the \(settings.styleAutoMethod.title) method. The values stay editable and Undo restores the previous ones.",
+            LuttyIconButton(title: "Auto Adjust", systemImage: "wand.and.stars",
+                            detail: shotScope ? shotReason : "Sets Exposure, Warmth & Tint, Brilliance and tone from this picture using "
+                                + "the \(settings.styleAutoMethod.title) method, leaving the values editable. Enhance runs Normalise Source "
+                                + "and loudness on the whole file; Auto Adjust only sets the sliders you see.",
                             showsTitle: true) {
                 workspace.runAutoStyleControls(method: settings.styleAutoMethod)
             }
-            LuttyIconMenu(title: "Auto Options", systemImage: "chevron.down",
-                          detail: shotScope ? shotReason : "Run Auto for some controls, or choose the method Auto uses.") {
-                Section("Auto") {
-                    Button("All Supported Controls") { workspace.runAutoStyleControls(method: settings.styleAutoMethod) }
-                    Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: settings.styleAutoMethod) }
-                    Button("Temperature (Warmth & Tint)") {
+            LuttyIconMenu(title: "Auto Adjust Options", systemImage: "chevron.down",
+                          detail: shotScope ? shotReason : "Run Auto Adjust for some controls, or choose the method Auto Adjust uses.") {
+                Section("Auto Adjust") {
+                    Button("Everything Auto Adjust Can Set") { workspace.runAutoStyleControls(method: settings.styleAutoMethod) }
+                    Button("Auto Exposure") { workspace.runAutoStyleControls([.exposure], method: settings.styleAutoMethod) }
+                    Button("Auto Warmth & Tint") {
                         workspace.runAutoStyleControls(StyleAutoControl.temperature, method: settings.styleAutoMethod)
                     }
-                    Button("Brilliance") { workspace.runAutoStyleControls([.brilliance], method: settings.styleAutoMethod) }
-                    Button("Tone (Exposure, Contrast, Highlights, Shadows, Black Point, Brilliance)") {
+                    Button("Auto Brilliance") { workspace.runAutoStyleControls([.brilliance], method: settings.styleAutoMethod) }
+                    Button("Auto Adjust Tone (Exposure, Contrast, Highlights, Shadows, Black Point, Brilliance)") {
                         workspace.runAutoStyleControls(StyleAutoControl.tone, method: settings.styleAutoMethod)
                     }
-                    Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: settings.styleAutoMethod) }
+                    Button("Auto Vibrance") { workspace.runAutoStyleControls([.vibrance], method: settings.styleAutoMethod) }
                 }
                 Section("Method") {
                     ForEach(StyleAutoMethod.allCases) { method in
@@ -524,7 +556,7 @@ struct StylesPanel: View {
     @ViewBuilder
     private var autoNotes: some View {
         if let report = currentReport, !report.notes.isEmpty {
-            LuttyDisclosure("Why Auto Chose These Values", id: "styles.autoNotes",
+            LuttyDisclosure("Why Auto Adjust Chose These Values", id: "styles.autoNotes",
                             detail: report.estimate.method.title, level: .group, defaultExpanded: false) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(report.notes, id: \.control) { note in

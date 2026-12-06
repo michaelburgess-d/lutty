@@ -4,6 +4,8 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **UX Foundations (UI-NEXT Wave 1, Plan 65)** — Glossary foundation in British English with distinct names for the automatic tools (Enhance, Auto Adjust, Normalise Source, Input Profile, Remember My Tweaks) in Styles, Export, and Settings, and old words still finding their controls in ⌘K (tab-by-tab copy sweeps follow in Waves 2–5); tooltips stay for 3 seconds; every tab opens on its first useful section and Reset UI restores those starting sections; collapsed sections, the rail, and Export now show what is applied to the current file; cropping, retouching, and painting show an on-canvas mode bar with a clear exit; scope pickers name their files with live counts (Export Which Files) and disabled controls explain why; History opens on the current file and the Edit menu has one Undo/Redo pair naming the exact step; sliders accept typed values, scroll and keyboard steps, and Option-drag fine control; shared analysis status rows and On-Device/Cloud badges, plus Dock progress and long-job notifications (configurable via `appearance.notifications.longJobs`).
+
 ## v0.10.0 — 2026-12-06
 
 - **Record, Composite & Stream Shared Tray & Timeline** — Unified Record Capture, Review, Composite, and Stream with the shared bottom tray, Plan 62 zoomable Composite timeline, Media Selector role badges, `Library | Takes` scope, drag-to-slot assignment, round-trip `Grade / Trim Source…` editing, unified transport shortcuts, and CLI parity (`view layout`, `composite sources add-selection`, `record attach`).

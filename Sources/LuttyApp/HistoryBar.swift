@@ -1,10 +1,19 @@
 import LuttyCore
 import SwiftUI
 
+/// Which edits the History popover lists (plan 65 UX-009). Current File is the default, so the next Undo is read
+/// against the file on screen; All Edits and the per-tab scopes stay one click away in the same picker. The
+/// choice is remembered for the session in the popover's navigation state — it is view state, not a setting.
+private enum HistoryScopeSelection: Hashable {
+    case currentFile, allEdits, scope(EditScope)
+}
+
 /// Edit History status-bar item (plan 58): opens the Edit History popover anchored above the lower-right status bar.
 struct HistoryStatusItem: View {
     let history: EditHistory
     let scope: EditScope?
+    /// The current file, for the Current File history scope. Nil leaves that scope out of the picker.
+    var currentMedia: URL? = nil
     /// The Unify reel when the tab's Undo and Redo act on it. The quick Undo/Redo buttons and tooltip follow
     /// the reel's history, matching the Edit menu and keyboard; the step list still browses media edits.
     var reel: UnifyWorkspace? = nil
@@ -22,7 +31,9 @@ struct HistoryStatusItem: View {
 
     @MainActor private final class Navigation: ObservableObject {
         @Published var direction = EditDirection.undo
-        @Published var scope: EditScope?
+        /// Defaults to Current File (UX-009) and is not reset on open, so the scope picked last time is the scope
+        /// seen next time, for as long as this session's status item lives.
+        @Published var scopeSelection = HistoryScopeSelection.currentFile
         @Published var target: UUID?
     }
 
@@ -45,7 +56,17 @@ struct HistoryStatusItem: View {
         }
         .popover(isPresented: $showHistory, arrowEdge: .top) { historyPanel }
         .onChange(of: scope) { _, current in
-            if navigation.scope != current, navigation.scope != .timeline { navigation.scope = nil }
+            // A remembered per-tab scope belongs to its tab: on another tab it softens back to the default rather
+            // than naming a scope the picker no longer offers. Timeline is offered on every tab, so it stays.
+            if case .scope(let remembered) = navigation.scopeSelection,
+               remembered != current, remembered != .timeline {
+                navigation.scopeSelection = .currentFile
+            }
+        }
+        .onChange(of: currentMedia) { _, current in
+            if current == nil, navigation.scopeSelection == .currentFile {
+                navigation.scopeSelection = .allEdits
+            }
         }
     }
 
@@ -69,24 +90,47 @@ struct HistoryStatusItem: View {
         let redoKey = Self.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
         var parts: [String] = []
         if let entry = undo.entry {
-            parts.append("Undo \(entry.label)\(undoKey)")
+            parts.append("\(EditHistoryLabelFormatter.title(for: .undo, entry: entry))\(undoKey)")
         } else {
             parts.append("Undo\(undoKey)")
         }
         if let entry = redo.entry {
-            parts.append("Redo \(entry.label)\(redoKey)")
+            parts.append("\(EditHistoryLabelFormatter.title(for: .redo, entry: entry))\(redoKey)")
         } else {
             parts.append("Redo\(redoKey)")
         }
         return parts.joined(separator: " · ") + ". Click to browse edit history."
     }
 
+    /// The `EditScope` the picker selection hands to `EditHistory`: a per-tab scope filters by tab, All Edits and
+    /// Current File do not (Current File filters the listed entries by their recorded media instead).
+    private var pickedEditScope: EditScope? {
+        if case .scope(let picked) = navigation.scopeSelection { return picked }
+        return nil
+    }
+
+    /// The scope an apply through the picked target runs under. All Edits walks the whole journal back to the
+    /// target; a per-tab scope and Current File each apply the one named step — Current File through that step's
+    /// own tab scope, because `EditHistory` scopes are tabs, not files.
+    private func applyScope(for targetEntry: EditHistoryEntry?) -> EditScope? {
+        switch navigation.scopeSelection {
+        case .allEdits: return nil
+        case .scope(let picked): return picked
+        case .currentFile: return targetEntry?.scope
+        }
+    }
+
     private var historyPanel: some View {
-        let choices = history.choices(navigation.direction, scope: navigation.scope)
+        var choices = history.choices(navigation.direction, scope: pickedEditScope)
+        if navigation.scopeSelection == .currentFile, let currentMedia {
+            choices = choices.filter { $0.media.contains(currentMedia) }
+        }
+        let targetEntry = choices.first { $0.id == navigation.target }
         let targetIndex = choices.firstIndex { $0.id == navigation.target }
-        let count = targetIndex.map { navigation.scope == nil ? $0 + 1 : 1 } ?? 0
+        let count = targetIndex.map { navigation.scopeSelection == .allEdits ? $0 + 1 : 1 } ?? 0
+        let stepScope = applyScope(for: targetEntry)
         let detail = navigation.target.flatMap { target in
-            navigation.scope == nil ? nil : history.availability(navigation.direction, scope: navigation.scope, target: target).reason
+            stepScope.flatMap { history.availability(navigation.direction, scope: $0, target: target).reason }
         }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
@@ -103,11 +147,22 @@ struct HistoryStatusItem: View {
                     quickButton(.redo, icon: "arrow.uturn.forward")
                 }
                 Spacer(minLength: 4)
-                LuttyPicker("History scope", selection: $navigation.scope, choices: scopes, showsTitle: false)
+                LuttyPicker("History scope", selection: $navigation.scopeSelection, choices: scopes, showsTitle: false)
             }
             LuttySegments(title: "History direction", selection: $navigation.direction,
                           choices: [.init(.undo, "Undo"), .init(.redo, "Redo")],
                           symbol: { $0 == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward" })
+
+            // Name the file and tab the next step acts on (UX-009) — under All Edits it is often a file that is
+            // not on screen. On tabs whose ⌘Z acts on another document (reel, Composite, graph), those quick
+            // buttons above already name their own next step, so this media-edits header stays out of their way.
+            if reel == nil, composite == nil, recordCapture == nil, workflowGraph == nil,
+               let next = history.availability(navigation.direction).entry {
+                Text(EditHistoryLabelFormatter.nextHeader(for: navigation.direction, entry: next))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
 
             if choices.isEmpty {
                 Text("No edits to \(navigation.direction.title.lowercased()).")
@@ -151,7 +206,7 @@ struct HistoryStatusItem: View {
                                 systemImage: navigation.direction == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward",
                                 prominent: true) {
                     guard let target = navigation.target else { return }
-                    apply(navigation.direction, navigation.scope, target)
+                    apply(navigation.direction, stepScope, target)
                     showHistory = false
                 }
                 .disabled(count == 0 || detail != nil)
@@ -161,12 +216,20 @@ struct HistoryStatusItem: View {
         .frame(width: 315)
         .background(LuttyTheme.inspector)
         .onChange(of: navigation.direction) { _, _ in navigation.target = nil }
-        .onChange(of: navigation.scope) { _, _ in navigation.target = nil }
+        .onChange(of: navigation.scopeSelection) { _, _ in navigation.target = nil }
+        // The popover can also be presented without `open(_:)` (the Edit menu's Edit History), so the impossible
+        // scope is corrected here too, not only in `open(_:)`.
+        .onAppear {
+            if navigation.scopeSelection == .currentFile, currentMedia == nil {
+                navigation.scopeSelection = .allEdits
+            }
+        }
     }
 
     private func quickButton(_ direction: EditDirection, icon: String) -> some View {
         let availability = history.availability(direction)
-        let detail = availability.reason ?? availability.entry.map { "\(direction.title) \($0.label)." }
+        let detail = availability.reason
+            ?? availability.entry.map { "\(EditHistoryLabelFormatter.title(for: direction, entry: $0))." }
             ?? "No edits to \(direction.title.lowercased())."
         return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
                                shortcut: direction == .undo ? .undo : .redo) {
@@ -175,23 +238,32 @@ struct HistoryStatusItem: View {
         .disabled(!availability.canApply)
     }
 
-    private var scopes: [LuttyChoice<EditScope?>] {
-        var choices: [LuttyChoice<EditScope?>] = [.init(nil, "All Edits")]
-        if let scope { choices.append(.init(scope, scope.title)) }
+    private var scopes: [LuttyChoice<HistoryScopeSelection>] {
+        var choices: [LuttyChoice<HistoryScopeSelection>] = []
+        if currentMedia != nil { choices.append(.init(.currentFile, "Current File")) }
+        choices.append(.init(.allEdits, "All Edits"))
+        if let scope { choices.append(.init(.scope(scope), scope.title)) }
         if scope != .timeline, history.entries.contains(where: { $0.scope == .timeline }) {
-            choices.append(.init(.timeline, "Timeline"))
+            choices.append(.init(.scope(.timeline), "Timeline"))
         }
         return choices
     }
 
     private func entrySubtitle(_ entry: EditHistoryEntry) -> String {
         let media = entry.media.count == 1 ? entry.media[0].lastPathComponent : "\(entry.media.count) items"
-        return entry.scope.title + " · " + media
+        var parts = [entry.scope.title, media]
+        // The second line quotes the step's before → after where the recorded payload provides one (UX-009);
+        // `EditHistory.valueDetail` says which entries that covers and why the rest stay unquoted.
+        if let value = history.valueDetail(for: entry.id) { parts.append(value) }
+        return parts.joined(separator: " · ")
     }
 
     private func open(_ direction: EditDirection) {
         navigation.direction = direction
-        navigation.scope = nil
+        // The scope is remembered (UX-009); only an impossible one falls back: Current File with no file open.
+        if navigation.scopeSelection == .currentFile, currentMedia == nil {
+            navigation.scopeSelection = .allEdits
+        }
         navigation.target = nil
         showHistory = true
     }
@@ -410,14 +482,17 @@ struct HistoryUndoRedoStatusItems: View {
         let canUndo = undo.canApply || hasPendingAutoFrameUndo
         let undoTooltip = hasPendingAutoFrameUndo
             ? "Undo Auto Frame"
-            : (undo.entry.map { "Undo \($0.label)" } ?? "Undo")
+            : (undo.entry.map { EditHistoryLabelFormatter.title(for: .undo, entry: $0) } ?? "Undo")
         let undoDetail = hasPendingAutoFrameUndo
             ? "Restore the crop from before the Auto Frame suggestion."
-            : (undo.reason ?? undo.entry.map { "Undo \($0.label)." } ?? "No edits to undo.")
+            : (undo.reason ?? undo.entry.map { "\(EditHistoryLabelFormatter.title(for: .undo, entry: $0))." }
+                ?? "No edits to undo.")
 
         let redo = history.availability(.redo)
-        let redoTooltip = redo.entry.map { "Redo \($0.label)" } ?? "Redo"
-        let redoDetail = redo.reason ?? redo.entry.map { "Redo \($0.label)." } ?? "No edits to redo."
+        let redoTooltip = redo.entry.map { EditHistoryLabelFormatter.title(for: .redo, entry: $0) } ?? "Redo"
+        let redoDetail = redo.reason
+            ?? redo.entry.map { "\(EditHistoryLabelFormatter.title(for: .redo, entry: $0))." }
+            ?? "No edits to redo."
 
         StatusItem(id: "undo", symbol: "arrow.uturn.backward", title: "Undo", showsTitle: showsTitles,
                    active: canUndo, enabled: canUndo, tooltip: undoTooltip, detail: undoDetail,

@@ -93,7 +93,8 @@ struct StyleBrushToolBlock: View {
                 isAtDefault: { abs($0 - settings.brushDefaults.size) < 1e-9 },
                 labelWidth: 65,
                 readoutWidth: 44,
-                accessibilityTitle: "Brush Size"
+                accessibilityTitle: "Brush Size",
+                undoable: false
             )
             .optionTooltip("Size", detail: "Brush radius relative to the picture's shorter side. Press [ or ] to resize.")
 
@@ -106,7 +107,8 @@ struct StyleBrushToolBlock: View {
                 isAtDefault: { abs($0 - settings.brushDefaults.hardness) < 1e-9 },
                 labelWidth: 65,
                 readoutWidth: 44,
-                accessibilityTitle: "Brush Hardness"
+                accessibilityTitle: "Brush Hardness",
+                undoable: false
             )
             .optionTooltip("Hardness", detail: "How much of the brush stays solid before its edge softens.")
 
@@ -119,7 +121,8 @@ struct StyleBrushToolBlock: View {
                 isAtDefault: { abs($0 - settings.brushDefaults.feather) < 1e-9 },
                 labelWidth: 65,
                 readoutWidth: 44,
-                accessibilityTitle: "Brush Feather"
+                accessibilityTitle: "Brush Feather",
+                undoable: false
             )
             .optionTooltip("Feather", detail: "Extend new strokes past the brush size with a soft edge.")
 

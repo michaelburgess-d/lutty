@@ -39,7 +39,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: "Record, import and export keyboard shortcuts."
         case .interface: "Theme, tooltips, layout and developer options."
-        case .editing: "Enhance, style previews, brush defaults, My Auto, place names and media tools."
+        case .editing: "Enhance, style previews, brush defaults, Remembered Tweaks, place names and media tools."
         case .models: "On-device models: downloads, disk use and licences."
         case .ai: "The models AI Generation offers."
         }
@@ -241,6 +241,7 @@ struct LuttySettingsPanel: View {
                         cancelRecording()
                         settings.shortcuts = ShortcutProfile()
                     }
+                    .disabled(settings.shortcuts.overrides.isEmpty)
                 }
             }
             if let message = model.message {
@@ -336,7 +337,9 @@ struct LuttySettingsPanel: View {
                     Button("Record Shortcut…") { beginRecording(action, physical: false) }
                     Button("Record Physical Key…") { beginRecording(action, physical: true) }
                     Button("Disable") { settings.shortcuts.set(nil, for: action) }
+                        .disabled(settings.shortcuts.bindings(for: action).isEmpty)
                     Button("Reset to Default") { resetShortcut(action) }
+                        .disabled(settings.shortcuts.overrides[action.rawValue] == nil)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .foregroundStyle(LuttyTheme.secondary)
@@ -497,6 +500,7 @@ struct LuttySettingsPanel: View {
                         model.cueMessage = nil
                         updateGlobalCueProfile { $0.set(nil, for: action) }
                     }
+                    .disabled(chord == nil)
                     Button("Reset to Default") {
                         model.cueMessage = nil
                         let defaultChord = action.defaultChord
@@ -506,6 +510,7 @@ struct LuttySettingsPanel: View {
                             p.reset(action)
                         }
                     }
+                    .disabled(profile.overrides[action.rawValue] == nil)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .foregroundStyle(LuttyTheme.secondary)
@@ -644,8 +649,10 @@ struct LuttySettingsPanel: View {
                 appearanceControls
             }
             .resetAction(title: "Reset Appearance",
-                         detail: "Restore Near Black theme and Tab Artwork defaults.",
-                         disabled: !settings.isOverridden("appearance.theme") && !settings.isOverridden("appearance.showArt")) {
+                         detail: "Restore Near Black theme, Tab Artwork, and notification defaults.",
+                         disabled: !settings.isOverridden("appearance.theme")
+                             && !settings.isOverridden("appearance.showArt")
+                             && !settings.isOverridden("appearance.notifications.longJobs")) {
                 settings.resetAppearance()
             }
             LuttyDisclosure("Tooltips", id: "settings.ui.tooltips", systemImage: "text.bubble") {
@@ -692,6 +699,7 @@ struct LuttySettingsPanel: View {
                 themeSwatch("Tooltips", color: LuttyTheme.raised)
             }
             LuttySettingToggleRow(key: "appearance.showArt", isOn: $settings.showArt, title: "Tab Artwork")
+            LuttySettingToggleRow(key: "appearance.notifications.longJobs", isOn: $settings.notifyLongJobs)
             LuttyIconButton(title: "Restore Appearance Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
                 settings.resetAppearance()
             }
@@ -863,7 +871,7 @@ struct LuttySettingsPanel: View {
                          disabled: StyleBrushDefaults.allKeys.allSatisfy { !settings.isOverridden($0) }) {
                 settings.resetBrushDefaults()
             }
-            LuttyDisclosure("My Auto", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
+            LuttyDisclosure("Remembered Tweaks", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
                 PersonalAutoSettings(showsTitle: false)
             }
             LuttyDisclosure("Place Names", id: "settings.editing.places", systemImage: "mappin.and.ellipse") {

@@ -248,40 +248,15 @@ extension Workspace {
     }
 }
 
-/// Routes Edit menu Undo/Redo to Record › Composite and Record › Capture Layout Studio when active,
-/// delegating Unify and per-clip edits to `HistoryMenuCommands` (keeping `UnifyAutomation.swift` untouched).
+/// Retired (plan 65 UX-009): this view's own Composite / Capture Undo pair merged into the Edit menu's single
+/// pair in `LuttyApp.swift` (`UnifiedHistoryMenuCommands`, replacing the system `.undoRedo` group), which keeps
+/// Composite routing through `Workspace.performHistory(_:)`. Only a forwarding shim remains so
+/// `WorkflowAwareHistoryMenuCommands` (`WorkspaceWorkflowGraph.swift`) keeps compiling until its owner removes
+/// that wrapper; `LuttyApp` no longer routes through either view.
 struct CompositeAwareHistoryMenuCommands: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        if workspace.historyDocument == .composite {
-            CompositeHistoryMenuItems(composite: workspace.record.composite)
-        } else if workspace.historyDocument == .recordCapture {
-            RecordCaptureHistoryMenuItems(record: workspace.record)
-        } else {
-            HistoryMenuCommands(workspace: workspace)
-        }
-    }
-}
-
-private struct CompositeHistoryMenuItems: View {
-    @ObservedObject var composite: CompositeWorkspace
-
-    var body: some View {
-        Button(composite.undoTitle ?? "Undo Composite Change", action: composite.undo)
-            .disabled(!composite.canUndo)
-        Button(composite.redoTitle ?? "Redo Composite Change", action: composite.redo)
-            .disabled(!composite.canRedo)
-    }
-}
-
-private struct RecordCaptureHistoryMenuItems: View {
-    @ObservedObject var record: RecordWorkspace
-
-    var body: some View {
-        Button(record.undoLayoutTitle ?? "Undo Layout Change", action: record.undoLayout)
-            .disabled(!record.canUndoLayout)
-        Button(record.redoLayoutTitle ?? "Redo Layout Change", action: record.redoLayout)
-            .disabled(!record.canRedoLayout)
+        UnifiedHistoryMenuCommands(workspace: workspace)
     }
 }

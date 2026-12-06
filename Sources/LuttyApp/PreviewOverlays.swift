@@ -14,6 +14,11 @@ import SwiftUI
 /// offers Move To (the nine anchors), Hide and Reset Position, and Settings › UI › Layout, View › Preview Overlays
 /// and the CLI do the same. It hides while a crop is edited, so it never covers the crop's handles.
 ///
+/// The **mode bar** (`CanvasModeBar`, UX-005) is the one fixed overlay: top-centre, present only while a canvas
+/// mode is active or the stage shows a non-default view. Unlike Info it has no chosen placement and is never
+/// hidden by crop editing; its model is derived from workspace mode state in `CanvasModeBar.swift`. Like every
+/// SwiftUI overlay here it draws over the viewer only and never reaches export or Save Frame rendering.
+///
 /// Text overlays and crop handles are edits, not these. All of this is a layout preference, so it is not undoable
 /// and Automation does not record it.
 struct PreviewOverlays: ViewModifier {
@@ -31,6 +36,15 @@ struct PreviewOverlays: ViewModifier {
         let first = anchors.first
         return content
             .overlay { CullOverlayView(workspace: workspace) } // Cull mode's HUD, loupe and compare (plan 51).
+            .overlay(alignment: .top) {
+                // UX-005 mode bar (or passive stage label), top-centre. The model is nil unless a canvas mode
+                // owns the pointer or the stage shows a non-default view, so this is normally empty. It sits
+                // above every canvas layer in this same stage (Crop, Retouch and brush canvases included) and
+                // survives Expand Preview and full-screen preview, which reuse this stage without the inspector.
+                CanvasModeBar(model: workspace.canvasModeBarModel)
+                    .padding(.top, Self.inset)
+                    .devLabel("CanvasModeBar")
+            }
             .overlay(alignment: first?.alignment ?? .center) {
                 if let first { stack(at: first, overlays: shown) }
             }

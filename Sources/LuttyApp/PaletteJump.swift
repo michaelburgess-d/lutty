@@ -316,8 +316,21 @@ struct PaletteHighlight: View {
 extension Workspace {
     /// Opens the tab and inspector disclosure for a registered `LuttySectionRegistry` section ID
     /// (such as `"picture.depth"` or `"picture.retouch"`), leaving full screen and revealing the inspector if needed.
+    /// `"timeline"` (`EditSummarySection.timeline`) is not an inspector disclosure: it reveals the shared
+    /// tray's timeline lanes instead, on an editing (stage) tab.
     func openInspectorSection(_ sectionID: String) {
         OptionTooltips.dismissAll()
+        if sectionID == "timeline" {
+            if !WorkspaceSurface.stagePages.contains(page.automationName) {
+                // Switching tabs leaves full screen through `page`'s didSet, as switching does for a palette jump.
+                page = .media
+            } else if previewFullscreen {
+                leavePreviewFullscreen()
+            }
+            showLayoutRegion(.lanes)
+            AccessibilityNotification.Announcement("Timeline").post()
+            return
+        }
         guard let target = LuttySectionRegistry.page(for: sectionID) else { return }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,

@@ -12,6 +12,11 @@ import SwiftUI
 //   every scope, groups included.
 // - **Saved state** is what a person, or an action taken for them, chose: a title click, Collapse All, Reset UI, a
 //   palette jump, a search-focus request or Choose Models. It lives in `LuttySettings` and defaults to collapsed.
+//   A scope with no saved choice at all has never been visited: its first visit and Reset UI open exactly its
+//   *starting section* instead (`startingSectionID(for:state:)`, plan 65 UX-014 / UXP-1). The starting section is
+//   seeded as a saved choice when it first appears, so closing or opening sections afterwards is remembered like
+//   any other choice. A palette jump or Collapse All also writes a saved choice, so it counts as the visit and no
+//   starting section is seeded on top of it. Opening a section never enters a mode: no starting section is a tool.
 // - **Reveals** (`LuttyDisclosure(revealed:)`) hold a section open for a tutorial step, a guided example or the
 //   style brush without saving anything. Bulk actions write the saved state underneath; when the reveal ends the
 //   section shows it. A reveal never counts as open for the chevron.
@@ -74,8 +79,23 @@ struct LuttySectionEntry: Hashable, Sendable {
     }
 }
 
+/// The live facts the stateful starting sections depend on (plan 65 UX-014). The shell recomputes it from the
+/// workspace on every render (`Workspace.startingSectionState`) and passes it down through the environment; panels
+/// never read it directly. `recordNeedsPermission` is nil while the Record tab has not loaded, when Record's own
+/// reveals hold the right section open until the state arrives.
+struct LuttyStartingSectionState: Hashable, Sendable {
+    var recordNeedsPermission: Bool?
+    var recordHasAnySource: Bool
+    var batchSelectionIsEmpty: Bool
+    var hasSavedWorkflow: Bool
+
+    /// A fresh install before anything has loaded: every stateful ladder condition is in its empty state.
+    static let initial = LuttyStartingSectionState(recordNeedsPermission: true, recordHasAnySource: false,
+                                                   batchSelectionIsEmpty: true, hasSavedWorkflow: false)
+}
+
 enum LuttySectionRegistry {
-    /// Every section starts collapsed, and Reset UI returns to it by forgetting the saved state.
+    /// Every section starts collapsed, except a scope's starting section on its first visit and after Reset UI.
     static let defaultExpanded = false
 
     // MARK: Catalog
@@ -287,6 +307,83 @@ enum LuttySectionRegistry {
         entries.filter { $0.scope == scope && $0.level == .section }
     }
 
+    /// Every scope that owns at least one entry, in catalog order.
+    static var scopes: [LuttySectionScope] {
+        var result: [LuttySectionScope] = []
+        for entry in entries where !result.contains(entry.scope) { result.append(entry.scope) }
+        return result
+    }
+
+    // MARK: Starting sections (plan 65 UX-014, UXP-1 Level 0)
+
+    /// The one section open on a scope's first visit and after Reset UI, from plan 65's disclosure ladder table.
+    /// Nil starts the scope fully collapsed (AI Generation, Updates, and the Settings subsections other than
+    /// Interface have no starting section yet, and a stateful scope whose condition has passed falls back to the
+    /// person's remembered state). The ids are the sections as they exist today: Audio's Loudness is still titled
+    /// "Level", Text's Add Text is "Text Presets", Workflows' Record Steps is "Record", and Unify's Template is
+    /// "Style"; renaming the titles is each tab plan's work and needs no change here.
+    static func startingSectionID(
+        for scope: LuttySectionScope, state: LuttyStartingSectionState = .initial
+    ) -> String? {
+        switch scope {
+        case .page(.media): return "media.library"
+        case .page(.looks): return "styles.library"
+        case .page(.picture): return "picture.crop"
+        case .page(.audio): return "audio.level"
+        case .page(.text): return "text.presets"
+        case .page(.export): return "export.presets"
+        case .page(.record):
+            guard let needsPermission = state.recordNeedsPermission else { return nil }
+            if needsPermission { return "record.permissions" }
+            return state.recordHasAnySource ? nil : "record.sources"
+        case .page(.unify): return "unify.style"
+        case .page(.batch): return state.batchSelectionIsEmpty ? "batch.selection" : nil
+        case .page(.automation): return state.hasSavedWorkflow ? nil : "workflows.record"
+        case .page(.help): return "help.tutorials"
+        case .settings(.interface): return "settings.ui.appearance"
+        case .page(.generation), .page(.updates), .page(.settings),
+             .settings(.shortcuts), .settings(.editing), .settings(.models), .settings(.ai):
+            return nil
+        }
+    }
+
+    /// Whether `id` is its scope's starting section under `state`. Tool sections never qualify, so seeding one can
+    /// never enter a mode.
+    static func isStartingSection(_ id: String, state: LuttyStartingSectionState = .initial) -> Bool {
+        guard let entry = entry(id), entry.level == .section, entry.storage == .settings else { return false }
+        return startingSectionID(for: entry.scope, state: state) == id
+    }
+
+    /// Whether any section or group in `scope` has a saved open or closed choice. This is the visited test: it
+    /// needs no separate visited set, because every way of reaching a tab and changing a section — a title click,
+    /// Collapse All, a palette jump — writes the same saved sets, and Reset UI forgetting them is exactly what
+    /// should restore the starting sections.
+    @MainActor
+    static func hasSavedChoice(in scope: LuttySectionScope, settings: LuttySettings? = nil) -> Bool {
+        let settings = settings ?? .shared
+        let saved = settings.collapsedSections.union(settings.expandedSections)
+        guard !saved.isEmpty else { return false }
+        return entries.contains { entry in
+            guard entry.scope == scope, entry.storage == .settings else { return false }
+            return saved.contains { id in entry.isPrefix ? id.hasPrefix(entry.id) : id == entry.id }
+        }
+    }
+
+    /// First visit: when the scope's starting section first appears and the scope has no saved choice yet, save it
+    /// as open. Later open and closed choices then win, because the seed is an ordinary saved choice. Called by
+    /// `LuttyDisclosure` on appear and whenever the starting-section state changes; returns whether it seeded.
+    @MainActor
+    @discardableResult
+    static func seedStartingSectionIfFirstVisit(
+        id: String, state: LuttyStartingSectionState, settings: LuttySettings? = nil
+    ) -> Bool {
+        let settings = settings ?? .shared
+        guard isStartingSection(id, state: state), let entry = entry(id),
+              !hasSavedChoice(in: entry.scope, settings: settings) else { return false }
+        settings.setSections([id], expanded: true)
+        return true
+    }
+
     // MARK: Actions
 
     /// Opens one section as a choice made for the person, saved like a title click: a palette jump, a search-focus
@@ -320,15 +417,23 @@ enum LuttySectionRegistry {
         settings.sendSectionCommand(expanded ? .expandAll : .collapseAll, scope: scope)
     }
 
-    /// Reset UI's section part: forgets every saved section, including ids no panel uses any more, so every section
-    /// and group shows its collapsed default. Groups kept in their own defaults key are closed there.
+    /// Reset UI's section part: forgets every saved section, including ids no panel uses any more, then opens
+    /// exactly each scope's starting section again (plan 65 UX-014) so the mounted tab lands on it at once and an
+    /// unmounted tab is already right when it appears. Groups kept in their own defaults key are closed there.
     @MainActor
-    static func reset(settings: LuttySettings? = nil, defaults: UserDefaults? = nil) {
+    static func reset(
+        state: LuttyStartingSectionState = .initial,
+        settings: LuttySettings? = nil,
+        defaults: UserDefaults? = nil
+    ) {
         let settings = settings ?? .shared
         settings.resetSections()
         for entry in entries {
             if case .defaults(let key) = entry.storage { (defaults ?? .standard).set(false, forKey: key) }
         }
+        let starting = scopes.compactMap { startingSectionID(for: $0, state: state) }
+            .filter { entry($0)?.storage == .settings }
+        if !starting.isEmpty { settings.setSections(starting, expanded: true) }
         settings.sendSectionCommand(.reset, scope: nil)
     }
 }
@@ -400,7 +505,7 @@ final class LuttySectionTracker: ObservableObject {
     }
 
     func scope(for page: Page) -> LuttySectionScope {
-        page == .settings ? .settings(settingsSection ?? .shortcuts) : .page(page)
+        page == .settings ? .settings(settingsSection ?? .interface) : .page(page)
     }
 
     /// Collapse All while any mounted section in `scope` is open by choice, Expand All otherwise. Reveals do not
@@ -424,9 +529,20 @@ private struct LuttySectionTrackerKey: EnvironmentKey {
     static let defaultValue: LuttySectionTracker? = nil
 }
 
+/// The shell's live starting-section facts, for disclosures seeding their scope's first visit. Defaults to a fresh
+/// install, so a disclosure shown outside the shell still seeds its starting section the same way.
+private struct LuttyStartingSectionStateKey: EnvironmentKey {
+    static let defaultValue = LuttyStartingSectionState.initial
+}
+
 extension EnvironmentValues {
     var luttySectionTracker: LuttySectionTracker? {
         get { self[LuttySectionTrackerKey.self] }
         set { self[LuttySectionTrackerKey.self] = newValue }
+    }
+
+    var luttyStartingSectionState: LuttyStartingSectionState {
+        get { self[LuttyStartingSectionStateKey.self] }
+        set { self[LuttyStartingSectionStateKey.self] = newValue }
     }
 }

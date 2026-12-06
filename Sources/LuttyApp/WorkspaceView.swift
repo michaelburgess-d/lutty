@@ -14,7 +14,7 @@ struct WorkspaceView: View {
     @ObservedObject private var clipboard = EditClipboard.shared
 
     @MainActor private final class Navigation: ObservableObject {
-        @Published var settingsSection = SettingsSection.shortcuts
+        @Published var settingsSection = SettingsSection.interface
         @Published var windowNumber: Int?
         /// The last palette jump whose Settings section was applied, so a resubscription does not reapply it.
         var appliedJump: Int?
@@ -62,12 +62,17 @@ struct WorkspaceView: View {
             }
             let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
                             workspace.libraryWriteError].compactMap { $0 }
+            // Both trays read from the one typed model (plan 65 UX-006): it owns the zone and slot inputs, the
+            // precedence order and the rule that tool hints never print. Until the two-tray geometry lands (plan
+            // 58), the status line keeps its three zones and consumes the model's centre text — which no longer
+            // suppresses the current file's name, so an idle line names the file it describes.
+            let statusTray = workspace.statusTrayModel(regions: regions, recovery: recovery)
             // The status line always shows outside full screen in three zones: tray region toggles on the far left,
             // centred status/recovery/export progress in the middle, and Reset Edits, Reset UI, Jobs, History, Undo
-            // and Redo on the far right, so controls never shift. Status text is left out when it only repeats the file name.
+            // and Redo on the far right, so controls never shift.
             if regions.showsRail {
                 Divider()
-                StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
+                StatusLine(status: statusTray.preview.centreStatusText,
                            recovery: recovery, exporting: workspace.exporting,
                            compositeReturnLabel: (workspace.page != .record && workspace.compositeReturn.isActive)
                                ? (workspace.compositeReturn.returnLabel ?? "Composite") : nil,
@@ -79,6 +84,7 @@ struct WorkspaceView: View {
                            resetUI: workspace.resetUI,
                            history: workspace.editHistory,
                            historyScope: workspace.currentEditScope,
+                           historyCurrentMedia: workspace.selection,
                            historyReel: workspace.historyDocument == .reel ? workspace.unify : nil,
                            historyComposite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
                            historyRecordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
@@ -130,6 +136,7 @@ struct WorkspaceView: View {
         .environment(\.guidedTutorials, workspace.tutorials)
         // Captures never show developer labels.
         .environment(\.luttyCaptureSession, workspace.isCaptureSession)
+        .environment(\.luttyStartingSectionState, workspace.startingSectionState)
         .environment(\.paletteJump, workspace.paletteJump)
         .environment(\.workspaceChromeBleed, chromeBleed)
         .onReceive(workspace.paletteJump.$request) { request in
@@ -145,6 +152,8 @@ struct WorkspaceView: View {
             if navigation.settingsSection != target { navigation.settingsSection = target }
             workspace.requestedSettingsSection = nil
         }
+        // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006).
+        .onChange(of: workspace.page) { _, _ in workspace.clearTransientToolHintForTabSwitch() }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
@@ -352,7 +361,7 @@ struct NavigationRail: View {
             workspace.page = page
             workspace.tutorials.perform(.tab(page))
         } label: {
-            RailIcon(symbol: page.icon, selected: active)
+            RailIcon(symbol: page.icon, selected: active, edited: workspace.railPageEdited(page))
         }
         .buttonStyle(.plain)
         .optionTooltip(page.rawValue, detail: page.railDetail, placement: .left, action: page.shortcut)
@@ -515,6 +524,8 @@ struct StatusLine: View {
     var resetUI: (() -> Void)?
     var history: EditHistory?
     var historyScope: EditScope?
+    /// The file History's Current File scope filters on: the workspace's selection (UX-009).
+    var historyCurrentMedia: URL?
     var historyReel: UnifyWorkspace?
     var historyComposite: CompositeWorkspace?
     var historyRecordCapture: RecordWorkspace?
@@ -631,7 +642,8 @@ struct StatusLine: View {
                         .devLabel("JobsStatusItem")
                 }
                 if let history, let applyHistory {
-                    HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
+                    HistoryStatusItem(history: history, scope: historyScope, currentMedia: historyCurrentMedia,
+                                      reel: historyReel,
                                       composite: historyComposite, recordCapture: historyRecordCapture,
                                       workflowGraph: historyWorkflowGraph,
                                       showHistory: showHistory, apply: applyHistory)

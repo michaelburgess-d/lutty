@@ -48,6 +48,19 @@ struct StyleLayerMaskRow: View {
         context.status(layer.id)
     }
 
+    /// Engine detail for the shared status row's `OnDeviceBadge` tooltip (UX-201), per mask kind.
+    private var maskBadgeDetail: String {
+        switch layer.smartMask?.kind {
+        case .click: "Click masks use the SAM 2.1 model."
+        case .depth: "Depth masks use the Depth Anything V2 model."
+        default: "Smart masks are found with Apple Vision."
+        }
+    }
+
+    private var cameraMatteDetail: String {
+        "This matte was captured by the camera and embedded in the photo."
+    }
+
     private var isClickLayer: Bool {
         layer.mask == .smart && layer.smartMask?.kind == .click
     }
@@ -102,9 +115,19 @@ struct StyleLayerMaskRow: View {
             }
 
             if isDepthLayer, let depthProgress = depthSession.analysisProgress {
-                depthAnalysisProgressRow(depthProgress)
+                AnalysisInspectorStatusRow(
+                    input: AnalysisStatusInput(depthProgress: depthProgress),
+                    actions: AnalysisStatusActions(cancel: { context.cancelDepthAnalysis() }),
+                    badgeDetail: maskBadgeDetail,
+                    showsIndeterminateBar: true
+                )
             } else if let tracking = session.trackingProgress[layer.id] {
-                trackingProgressRow(tracking)
+                AnalysisInspectorStatusRow(
+                    input: AnalysisStatusInput(maskTracking: tracking),
+                    actions: AnalysisStatusActions(cancel: { context.cancelTracking(layer.id) }),
+                    badgeDetail: maskBadgeDetail,
+                    showsIndeterminateBar: true
+                )
             } else if let status, status != .idle {
                 statusRow(status)
             }
@@ -372,35 +395,6 @@ struct StyleLayerMaskRow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func depthAnalysisProgressRow(_ progress: DepthAnalysisProgressState) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(progress.detail.isEmpty ? progress.stage : "\(progress.stage) · \(progress.detail)")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                LuttyIconButton(
-                    title: "Cancel Depth Analysis",
-                    systemImage: "xmark",
-                    detail: "Stop stabilizing video depth."
-                ) {
-                    context.cancelDepthAnalysis()
-                }
-            }
-            if let fraction = progress.fraction, fraction.isFinite {
-                ProgressView(value: min(1, max(0, fraction)))
-                    .accessibilityLabel("Depth analysis progress")
-                    .accessibilityValue("\(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .accessibilityLabel("Depth analysis progress")
-                    .accessibilityValue(progress.stage)
-            }
-        }
-    }
-
     private var videoDepthAnalysisRow: some View {
         let summary = context.depthTrackSummary()
         let fullyStabilized = context.depthTrackFullyStabilized()
@@ -439,188 +433,96 @@ struct StyleLayerMaskRow: View {
 
     // MARK: - Status & Progress Rows
 
-    private func trackingProgressRow(_ progress: SmartMaskTrackingProgress) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(progress.stage)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                LuttyIconButton(
-                    title: "Cancel Tracking",
-                    systemImage: "xmark",
-                    detail: "Stop tracking this mask."
-                ) {
-                    context.cancelTracking(layer.id)
-                }
-            }
-            if let fraction = progress.fraction, fraction.isFinite {
-                ProgressView(value: min(1, max(0, fraction)))
-                    .accessibilityLabel("Mask tracking progress")
-                    .accessibilityValue("\(Int((min(1, max(0, fraction)) * 100).rounded())) percent")
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .accessibilityLabel("Mask tracking progress")
-                    .accessibilityValue(progress.stage)
-            }
-        }
-        .accessibilityElement(children: .contain)
-    }
-
     private func cutBoundaryBanner(_ banner: SmartMaskCutBanner) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "scissors")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
-                Text("Mask stops at cut \(banner.cutTimeFormatted)")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 6) {
-                Button {
-                    context.track(layer.id, .segment, true)
-                } label: {
-                    Text("Re-track Here")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .optionTooltip("Re-track Here", detail: "Anchor the mask at the playhead and track across this shot.")
-
-                Button {
-                    context.dismissCutBanner(layer.id, banner.cutSourceSeconds)
-                } label: {
-                    Text("Continue Without Mask")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Continue Without Mask", detail: "Dismiss this cut notice and leave frames after the cut unmasked.")
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Mask stops at cut \(banner.cutTimeFormatted)")
+        LuttyStaleBanner(
+            message: "Mask stops at cut \(banner.cutTimeFormatted)",
+            actionTitle: "Re-track Here",
+            actionDetail: "Anchor the mask at the playhead and track across this shot.",
+            action: { context.track(layer.id, .segment, true) },
+            secondaryTitle: "Continue Without Mask",
+            secondaryDetail: "Dismiss this cut notice and leave frames after the cut unmasked.",
+            secondaryAction: { context.dismissCutBanner(layer.id, banner.cutSourceSeconds) }
+        )
     }
 
     @ViewBuilder
     private func statusRow(_ status: SmartMaskStatus) -> some View {
+        if case .empty = status {
+            emptyState(status)
+        } else if let input = maskStatusInput(status) {
+            AnalysisInspectorStatusRow(input: input, actions: maskActions(for: input),
+                                       badgeDetail: maskBadgeDetail, cameraBadgeDetail: cameraMatteDetail)
+        }
+    }
+
+    /// Adapts `SmartMaskStatus` onto the shared five states. A ready matte whose frame was trimmed away is
+    /// outdated ("Frame outside cut") with a Re-analyse action, where it was previously only orange text.
+    /// Ready wording is composed here rather than read from `SmartMaskStatus.message`, whose execution-location
+    /// prefixes are retired by UX-201 (the badge now carries that marker).
+    private func maskStatusInput(_ status: SmartMaskStatus) -> AnalysisStatusInput? {
         let cameraOrigin = context.isCameraOrigin(layer.id)
         switch status {
-        case .idle:
-            EmptyView()
-
+        case .idle, .empty:
+            return nil
         case .analysing:
+            return AnalysisStatusInput(state: .analysing(fraction: nil), feature: "Smart Mask", subject: "mask",
+                                       analysingLabel: status.message, fromCamera: cameraOrigin)
+        case .ready(_, _, let isVideo, _, let frameRemoved):
+            let trackedSummary = isDepthLayer
+                ? context.depthTrackSummary().map(AnalysisStatusInput.depthSummaryDetail)
+                : context.trackedRangeSummary(layer.id)
+            if frameRemoved, trackedSummary == nil {
+                return AnalysisStatusInput(state: .outdated, feature: "Smart Mask", subject: "mask",
+                                           detail: "Frame outside cut", fromCamera: cameraOrigin)
+            }
+            return AnalysisStatusInput(state: .ready(cached: false), feature: "Smart Mask", subject: "mask",
+                                       detail: trackedSummary ?? (isVideo ? "Current frame only" : nil),
+                                       fromCamera: cameraOrigin)
+        case .failed(let reason):
+            return AnalysisStatusInput(state: .failed(message: reason), feature: "Smart Mask", subject: "mask",
+                                       fromCamera: cameraOrigin)
+        }
+    }
+
+    private func maskActions(for input: AnalysisStatusInput) -> AnalysisStatusActions {
+        switch input.state {
+        case .failed:
+            AnalysisStatusActions(retry: { context.retry(layer.id) })
+        case .outdated:
+            AnalysisStatusActions(reanalyse: { context.retry(layer.id) })
+        case .analysing, .ready, .paused:
+            AnalysisStatusActions()
+        }
+    }
+
+    private func emptyState(_ status: SmartMaskStatus) -> some View {
+        LuttyEmptyState(status.message) {
             HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityHidden(true)
-                Text(status.message)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                OnDeviceBadge()
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Mask status")
-            .accessibilityValue(status.message)
-
-        case .ready(_, _, _, _, let frameRemoved):
-            let trackedSummary = isDepthLayer ? context.depthTrackSummary() : context.trackedRangeSummary(layer.id)
-            let message: String = if let trackedSummary {
-                isDepthLayer ? trackedSummary : "On-device · Ready · \(trackedSummary)"
-            } else {
-                status.message
-            }
-            HStack(alignment: .center, spacing: 6) {
-                Text(message)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(frameRemoved && trackedSummary == nil ? .orange : LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if cameraOrigin {
-                    FromCameraBadge()
-                }
-                OnDeviceBadge()
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Mask status")
-            .accessibilityValue(cameraOrigin ? "\(message), From camera" : message)
-
-        case .empty:
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .accessibilityHidden(true)
-                    Text(status.message)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    if cameraOrigin {
-                        FromCameraBadge()
-                    }
-                    OnDeviceBadge()
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Mask status")
-                .accessibilityValue(status.message)
-
-                HStack(spacing: 6) {
-                    if !isClickLayer {
-                        Button {
-                            context.choose(layer.id, .click)
-                        } label: {
-                            Text("Try Click Selection")
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                        }
-                        .buttonStyle(LuttyButtonStyle())
-                        .optionTooltip("Try Click Selection", detail: "Click the object directly in the preview.")
-                    }
+                if !isClickLayer {
                     Button {
-                        context.choose(layer.id, .brush)
+                        context.choose(layer.id, .click)
                     } label: {
-                        Text("Switch to Brush")
+                        Text("Try Click Selection")
                             .font(LuttyTheme.secondaryFont.weight(.medium))
                     }
                     .buttonStyle(LuttyButtonStyle())
-                    .optionTooltip("Switch to Brush", detail: "Paint the mask by hand instead.")
-                    .accessibilityLabel("Switch to Brush")
+                    .optionTooltip("Try Click Selection", detail: "Click the object directly in the preview.")
                 }
-            }
-
-        case .failed(let reason):
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text(reason)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Mask error")
-                .accessibilityValue(reason)
-
                 Button {
-                    context.retry(layer.id)
+                    context.choose(layer.id, .brush)
                 } label: {
-                    Text("Retry")
+                    Text("Switch to Brush")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                 }
                 .buttonStyle(LuttyButtonStyle())
-                .optionTooltip("Retry Mask", detail: "Run on-device mask analysis again.")
-                .accessibilityLabel("Retry mask")
+                .optionTooltip("Switch to Brush", detail: "Paint the mask by hand instead.")
+                .accessibilityLabel("Switch to Brush")
+
+                Spacer(minLength: 4)
+                if context.isCameraOrigin(layer.id) {
+                    FromCameraBadge(detail: cameraMatteDetail)
+                }
+                OnDeviceBadge(detail: maskBadgeDetail)
             }
         }
     }
@@ -939,26 +841,6 @@ struct StyleLayerMaskRow: View {
                      disabled: !canResetRefinement) {
             context.resetRefinement(layer.id)
         }
-    }
-}
-
-/// Subtle Plan 94 badge marking a matte that came directly from the photo's embedded camera auxiliary data.
-private struct FromCameraBadge: View {
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "camera")
-            Text("From camera")
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(LuttyTheme.secondary)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(LuttyTheme.raised, in: Capsule())
-        .overlay(Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 1))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("From camera. Embedded camera matte.")
-        .optionTooltip("From Camera", detail: "This matte was captured by the camera and embedded in the photo.")
     }
 }
 

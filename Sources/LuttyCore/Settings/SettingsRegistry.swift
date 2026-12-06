@@ -97,9 +97,9 @@ public enum SettingsRegistry {
             key: "editing.styleAuto.method",
             section: .editing,
             order: 40,
-            title: "Auto style controls method",
-            summary: "Default heuristic used when running Auto on Style Controls.",
-            searchTerms: ["auto", "style", "controls", "method", "balanced", "subtle", "levels"],
+            title: "Auto Adjust method",
+            summary: "Default heuristic used when running Auto Adjust on the Adjustments sliders.",
+            searchTerms: ["auto", "auto adjust", "adjustments", "style", "style controls", "controls", "method", "balanced", "subtle", "levels"],
             kind: .choice([
                 SettingChoice(value: "balanced", title: "Balanced", summary: "Key-aware exposure, neutral white balance, and tone repair."),
                 SettingChoice(value: "subtle", title: "Subtle", summary: "The Balanced estimate at half strength."),
@@ -355,7 +355,7 @@ public enum SettingsRegistry {
             summary: "Seconds a timed tooltip remains visible before fading out.",
             searchTerms: ["tooltips", "duration", "fade", "timing"],
             kind: .double(min: 0.5, max: 5, step: 0.1, unit: "s"),
-            defaultValue: .double(1.0),
+            defaultValue: .double(3.0),
             legacyStorage: .preferencesV1("tooltips.duration")
         ),
         SettingDescriptor(
@@ -498,6 +498,16 @@ public enum SettingsRegistry {
             ]),
             defaultValue: .string("standard"),
             legacyStorage: .userDefaults("LuttyViewingTransform")
+        ),
+        SettingDescriptor(
+            key: "appearance.notifications.longJobs",
+            section: .appearance,
+            order: 150,
+            title: "Notify When Long Jobs Finish",
+            summary: "Posts a macOS notification when a background job running longer than 10 seconds finishes or fails while Lutty is inactive.",
+            searchTerms: ["notifications", "notify", "alerts", "banner", "long", "jobs", "background", "export", "dock", "finish"],
+            kind: .bool,
+            defaultValue: .bool(true)
         ),
 
         // MARK: - Advanced
