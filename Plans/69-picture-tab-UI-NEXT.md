@@ -402,7 +402,7 @@ All decisions below were approved on 6 Dec 2026 and are settled:
 ### UX-281 — Retouch: brush defaults in Settings, and spots you can move and resize
 
 - **Sources:** `OPEN_ISSUES#workstream-3d-brush-layers-masks--adjustments-ui-overhaul--default-brush-settings-plan-34` (Deferred Slice 4); `OPEN_ISSUES#spot-removal` ("Direct drag-to-move and resize … remain open") · Evidence: `RetouchCanvas.swift:269-349` (only donor handle drags; spots cannot move or resize), `LuttySettingsPanel.swift:858` (Brushes covers style brushes only), no `editing.retouch.*` key in `SettingsRegistry.swift`.
-- **Extends:** [Plan 14](14-retouch-brushes-NEXT.md); [Plan 34](34-brush-layers-adjustments-UI-NEXT.md) (deferred Slice 4); [Plan 13](13-spot-removal-LATER.md); builds on `UX-066` and shares Settings/row alignment with `UX-214`.
+- **Extends:** [Plan 14](14-retouch-brushes-NEXT.md); [Plan 34](34-brush-layers-adjustments-UI-NEXT.md) (deferred Slice 4); [Plan 13](13-spot-removal-NEXT.md); builds on `UX-066` and shares Settings/row alignment with `UX-214`.
 - **Pattern:** UXP-12 Gesture grammar ([65](65-ux-foundations-UI-NEXT.md#uxp-12-gesture-grammar)).
 - **Severity:** minor · **Effort:** M.
 - **Experience change:**

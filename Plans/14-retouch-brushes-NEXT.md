@@ -6,7 +6,7 @@
 
 Upgrade **Picture › Retouch** from static click-only circles into a responsive, Photoshop-style local retouching studio: **Right-click** or **Option-click (`⌥`-click)** picks the donor sample point with a clear visual source indicator, **Left-click-drag** paints continuous strokes with synchronized dual-reticle feedback and live preview inside the cursor, and an expanded retouch brush suite (**Healing Brush**, **Spot Healing**, **Clone Stamp**, **Patch Tool**, **Dodge**, **Burn**, **Sponge**, **Detail/Smooth/Sharpen**, and **Red-Eye / Find Dust**).
 
-Owner request, 5 December 2026 (hands-on testing of `v0.8.0`). Builds directly on [plan 13](13-spot-removal-LATER.md)’s Stage 1 foundation ([Retouch.swift](../Sources/LuttyCore/Retouch.swift), [RetouchCanvas.swift](../Sources/LuttyApp/RetouchCanvas.swift), [RetouchControls.swift](../Sources/LuttyApp/RetouchControls.swift), [WorkspaceRetouch.swift](../Sources/LuttyApp/WorkspaceRetouch.swift)).
+Owner request, 5 December 2026 (hands-on testing of `v0.8.0`). Builds directly on [plan 13](13-spot-removal-NEXT.md)’s Stage 1 foundation ([Retouch.swift](../Sources/LuttyCore/Retouch.swift), [RetouchCanvas.swift](../Sources/LuttyApp/RetouchCanvas.swift), [RetouchControls.swift](../Sources/LuttyApp/RetouchControls.swift), [WorkspaceRetouch.swift](../Sources/LuttyApp/WorkspaceRetouch.swift)).
 
 ## Why
 
@@ -155,5 +155,5 @@ Size: **L**.
 ## Risks and open questions
 
 1. **Right-click behavior expectations:** On macOS trackpads, two-finger tap emits `rightMouseDown`. Making **both Right-click and `⌥`-click** pick the donor source satisfies Photoshop muscle memory and one-handed trackpad use. If the user wants a Retouch context menu later (e.g., to switch tools or delete a spot), keep it on `⌃`-click on a stroke or when a non-sampling brush (Dodge/Burn) is selected, and document the shortcut clearly in tooltips and `Help`.
-2. **Shortcut scope (`1`–`9`/`0`, `[`, `]`):** Global `1`, `2`, and `0` zoom keys and `[`/`]` playback speed keys already exist (`Plans/README.md`). Gate Retouch brush opacity/size shortcuts strictly when the Retouch canvas tool is active (just as `13-spot-removal-LATER.md` scopes `[`/`]`), and double-check conflicts in `Shortcuts.swift`.
+2. **Shortcut scope (`1`–`9`/`0`, `[`, `]`):** Global `1`, `2`, and `0` zoom keys and `[`/`]` playback speed keys already exist (`Plans/README.md`). Gate Retouch brush opacity/size shortcuts strictly when the Retouch canvas tool is active (just as `13-spot-removal-NEXT.md` scopes `[`/`]`), and double-check conflicts in `Shortcuts.swift`.
 3. **Performance with 30+ strokes on 24–60 MP RAWs:** Bake completed static retouch strokes into an invalidated cached neutral buffer (`RetouchBakeCache`) keyed by source fingerprint + stroke list hash so viewer pan/zoom and slider grading stay 60–120 fps.

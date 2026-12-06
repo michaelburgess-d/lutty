@@ -113,7 +113,7 @@ feel like one tool.
 - **Effort**: M. Risk: low if display-only; Settings › Editing section names
   and Help tutorials need the same sweep; undo/CLI unchanged.
 - **Already planned?**: `Plans/97-ui-polish-pass-NEXT.md` (naming), with
-  feature context in `Plans/90-one-press-enhance-LATER.md` and
+  feature context in `Plans/90-one-press-enhance-NEXT.md` and
   `Plans/92-personal-auto-LATER.md`; the disambiguation itself is not planned.
 
 ### K-03 — "Which files will this touch?" has six vocabularies, and Clear Selection has three meanings

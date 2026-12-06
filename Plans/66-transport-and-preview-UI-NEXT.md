@@ -4,7 +4,7 @@
 
 Regroup the preview transport row by consequence, label controls that act on the file, reconcile the duplicate scrubbers and speeds, put a plain-language front door on Enhance, add a visible hold-to-Compare control, make canvas gestures consistent, surface preview identity and stage labels, fix Multi preview layout and captions, make the Moments and Save Frame menus speak plainly, and add second-display viewing (**Show Viewer On…**).
 
-Takes the preview and transport UI follow-ons from [plan 56](56-one-preview-area-and-custom-layout.md), [plan 60](60-scopes-LATER.md), [plan 86](86-instagram-grid-and-reel-cover-preview-NEXT.md), [plan 90](90-one-press-enhance-LATER.md), [plan 94](94-macos-platform-apis-NEXT.md), and the viewer slice of [plan 97](97-ui-polish-pass-LATER.md).
+Takes the preview and transport UI follow-ons from [plan 56](56-one-preview-area-and-custom-layout.md), [plan 60](60-scopes-LATER.md), [plan 86](86-instagram-grid-and-reel-cover-preview-NEXT.md), [plan 90](90-one-press-enhance-NEXT.md), [plan 94](94-macos-platform-apis-NEXT.md), and the viewer slice of [plan 97](97-ui-polish-pass-LATER.md).
 
 ## Why
 
@@ -54,7 +54,7 @@ All decisions below were approved on 6 Dec 2026 and are settled:
 ### UX-025 — Group the transport row by consequence
 
 - **Sources:** `C-preview-01` · Evidence: `.build/ui-capture/tour-0.10.0/shots/00-launch.png`, `crops/tray-menus--tray.png`, `ax/00-launch.txt`, `ax/tray-enhance-popover.txt`.
-- **Extends:** [Plan 56](56-one-preview-area-and-custom-layout.md) §Overlays in the preview (revises "plain icons in a row" per O-9); [Plan 90](90-one-press-enhance-LATER.md) §Enhance control; [Plan 97](97-ui-polish-pass-LATER.md) §4.
+- **Extends:** [Plan 56](56-one-preview-area-and-custom-layout.md) §Overlays in the preview (revises "plain icons in a row" per O-9); [Plan 90](90-one-press-enhance-NEXT.md) §Enhance control; [Plan 97](97-ui-polish-pass-LATER.md) §4.
 - **Pattern:** UXP-11 Labels over glyphs ([65](65-ux-foundations-UI-NEXT.md#uxp-11-labels-over-glyphs)); UXP-4 Mode bar ([65](65-ux-foundations-UI-NEXT.md#uxp-4-mode-bar)).
 - **Severity:** critical · **Effort:** M.
 - **Experience change:**
@@ -130,7 +130,7 @@ All decisions below were approved on 6 Dec 2026 and are settled:
 ### UX-028 — Enhance front door: explain before the first run, consistent names, an after-run summary
 
 - **Sources:** `C-preview-04`, `I-batch-export-08` (part b), `G-audio-text-02` (part: Enhance note); `plan97-§4` · Evidence: `shots/tray-enhance-popover.png`, `ax/tray-enhance-popover.txt`, `ax/video-batch--expanded-p1.txt`.
-- **Extends:** [Plan 90](90-one-press-enhance-LATER.md) §Enhance control, §Chips, §Settings › Editing › Enhance; [Plan 55](55-selection-batch-and-workflows.md) §Apply commits; cross-plan hand-offs to [73](73-audio-and-text-UI-NEXT.md) (`UX-071`) and [74](74-export-and-batch-UI-NEXT.md) (`UX-103`).
+- **Extends:** [Plan 90](90-one-press-enhance-NEXT.md) §Enhance control, §Chips, §Settings › Editing › Enhance; [Plan 55](55-selection-batch-and-workflows.md) §Apply commits; cross-plan hand-offs to [73](73-audio-and-text-UI-NEXT.md) (`UX-071`) and [74](74-export-and-batch-UI-NEXT.md) (`UX-103`).
 - **Pattern:** UXP-13 Preview truth ([65](65-ux-foundations-UI-NEXT.md#uxp-13-preview-truth)); UXP-8 Glossary and copy style ([65](65-ux-foundations-UI-NEXT.md#uxp-8-glossary-and-copy-style)); UXP-6 Status contract ([65](65-ux-foundations-UI-NEXT.md#uxp-6-status-contract)).
 - **Severity:** critical · **Effort:** M.
 - **Experience change:**
@@ -158,7 +158,7 @@ All decisions below were approved on 6 Dec 2026 and are settled:
 ### UX-029 — A visible hold-to-Compare control
 
 - **Sources:** `C-preview-05` · Evidence: no Compare control in any `tour-0.10.0/ax/*.txt`; shortcut-only at `WorkspaceShortcuts.swift:349-350`.
-- **Extends:** [Plan 60](60-scopes-LATER.md) §Controls (viewer pill adopts O-17 transport placement); [Plan 90](90-one-press-enhance-LATER.md) (walkthrough compare step); [Plan 14](14-retouch-brushes-NEXT.md) (retouch hold-to-compare); [Plan 97](97-ui-polish-pass-LATER.md) §7 Viewer.
+- **Extends:** [Plan 60](60-scopes-LATER.md) §Controls (viewer pill adopts O-17 transport placement); [Plan 90](90-one-press-enhance-NEXT.md) (walkthrough compare step); [Plan 14](14-retouch-brushes-NEXT.md) (retouch hold-to-compare); [Plan 97](97-ui-polish-pass-LATER.md) §7 Viewer.
 - **Pattern:** UXP-13 Preview truth ([65](65-ux-foundations-UI-NEXT.md#uxp-13-preview-truth)); UXP-4 Mode bar passive variant ([65](65-ux-foundations-UI-NEXT.md#uxp-4-mode-bar)).
 - **Severity:** critical · **Effort:** M.
 - **Experience change:**

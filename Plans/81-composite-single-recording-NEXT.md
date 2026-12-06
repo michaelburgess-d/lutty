@@ -75,7 +75,7 @@ With several faces, the first release asks the user to pick, showing each face w
 A carved region is small. In a 1080p meeting recording a face tile may be about 320 pixels wide and the shared screen about 1,500.
 
 - A face in a circle or small panel looks fine.
-- A face full-frame will be soft. The Talking head preset warns, and offers enhancement once [plan 40](40-frame-processing-LATER.md) provides it.
+- A face full-frame will be soft. The Talking head preset warns, and offers enhancement once [plan 40](40-frame-processing-NEXT.md) provides it.
 - A screen region placed in a panel at 1080p needs little or no enlargement.
 
 Each region shows its pixel size, and a layout that enlarges a region more than about 1.5 times is flagged.

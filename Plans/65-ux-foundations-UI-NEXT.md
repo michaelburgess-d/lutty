@@ -493,7 +493,7 @@ All twenty-four items assigned to `[65]` (`UX-001`–`UX-016` from the v0.10.0 U
 ### UX-002 — Name the automatic tools apart (Enhance, Auto Adjust, Normalise Source, Remember My Tweaks, Input Profile)
 
 - **Sources:** `K-language-menus-02`, `E-styles-02` · **Also from plans / OPEN_ISSUES:** `plan93-what-it-searches` · **Evidence:** AX tooltips for Source Auto, Make This My Auto and Enhance; Auto Options at `StylesPanel.swift:489-503`; Source Auto picker at `StylesPanel.swift:324-327`; `"Picture"` misnomer in `WorkspacePersonalAuto.swift:342,384,389,403`.
-- **Extends:** [Plan 97](97-ui-polish-pass-LATER.md) §2; [Plan 90](90-one-press-enhance-LATER.md); [Plan 92](92-personal-auto-LATER.md); [Plan 93](93-command-palette-UI-NEXT.md).
+- **Extends:** [Plan 97](97-ui-polish-pass-LATER.md) §2; [Plan 90](90-one-press-enhance-NEXT.md); [Plan 92](92-personal-auto-LATER.md); [Plan 93](93-command-palette-UI-NEXT.md).
 - **Pattern:** [UXP-8 Glossary and copy style](#uxp-8-glossary-and-copy-style).
 - **Severity:** critical · **Effort:** M.
 - **Experience change:**
