@@ -204,6 +204,8 @@ struct WorkspaceOperation {
             return (["files": files, "edits": try json(edits)], changed ? state : nil)
         case "edit copy-from":
             return try await copyEdits(dryRun: false)
+        case "automation dry-run":
+            return try await AutomationCommands.dryRun(command, state: state, selectedFiles: manifestFiles)
         case "automation preview", "automation apply":
             return try await AutomationCommands.run(command, state: state, selectedFiles: manifestFiles,
                                                      preview: id == "automation preview")

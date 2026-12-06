@@ -9316,11 +9316,529 @@ def stream_cli(cli, root):
     assert jumped["stream"] is not None, jumped
 
 
+def automation_workflow_graph(cli, root):
+    import fcntl
+
+    def write_solid_png(path, width, height, rgb):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def uid():
+        return str(uuid4()).upper()
+
+    # 1. Starter templates command (workspace-independent) returns all 3 valid branching templates.
+    templates_resp = cli.call("automation", "graph", "templates", without_workspace=True)
+    templates = templates_resp["templates"]
+    assert len(templates) == 3, templates_resp
+    for index, entry in enumerate(templates):
+        assert entry["name"] and entry["summary"]["hasGraph"] is True, entry
+        assert entry["summary"]["branchNodeCount"] >= 1, entry
+        template_file = root / f"template-{index}.json"
+        template_file.write_text(json.dumps(entry["workflow"]))
+        validated = cli.call("automation", "validate", template_file, without_workspace=True)
+        assert validated["version"] == 18 and validated["hasGraph"] is True, validated
+
+    # 2. Linear v1 workflow graph inspection (materialized without explicit graph).
+    linear_step_id = uid()
+    linear_file = root / "linear-v1.json"
+    linear_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 1,
+        "name": "Linear Exposure",
+        "steps": [{
+            "id": linear_step_id,
+            "title": "Lift Exposure",
+            "dependencyNames": {},
+            "picture": {"exposure": 0.4},
+        }],
+    }))
+    linear_inspected = cli.call("automation", "graph", "inspect", linear_file, without_workspace=True)
+    assert linear_inspected["hasExplicitGraph"] is False, linear_inspected
+    assert linear_inspected["hasBranchingGraph"] is False, linear_inspected
+    assert linear_inspected["linearEquivalentStepCount"] == 1, linear_inspected
+    assert "hasGraph" not in linear_inspected["workflow"], linear_inspected["workflow"]
+    assert len(linear_inspected["topologicalOrder"]) == 2, linear_inspected
+
+    # 2b. Deterministic UUIDs across repeated linear graph inspect calls + graph set round-trip using inspected node ID.
+    linear_inspected_2 = cli.call("automation", "graph", "inspect", linear_file, without_workspace=True)
+    assert linear_inspected["topologicalOrder"] == linear_inspected_2["topologicalOrder"], (linear_inspected, linear_inspected_2)
+    assert linear_inspected["graph"] == linear_inspected_2["graph"]
+    linear_step_node_id = next(n["id"] for n in linear_inspected["graph"]["nodes"] if n["kind"]["kind"] == "step")
+    linear_disabled_out = root / "linear-disabled.json"
+    cli.call("automation", "graph", "set", linear_file, linear_disabled_out,
+             "--node-id", linear_step_node_id, "--enabled", "false",
+             without_workspace=True)
+    linear_disabled_inspected = cli.call("automation", "graph", "inspect", linear_disabled_out, without_workspace=True)
+    assert linear_disabled_inspected["hasExplicitGraph"] is True and linear_disabled_inspected["hasBranchingGraph"] is True, linear_disabled_inspected
+    disabled_node = next(n for n in linear_disabled_inspected["graph"]["nodes"] if n["id"] == linear_step_node_id)
+    assert disabled_node["enabled"] is False, disabled_node
+
+    # 3. Branched v18 workflow (Filter: reject cullMark == reject; If/Else: orientation == portrait).
+    input_id = uid()
+    filter_id = uid()
+    branch_id = uid()
+    true_step_node_id = uid()
+    false_step_node_id = uid()
+    true_export_id = uid()
+    false_export_id = uid()
+
+    branched_graph = {
+        "nodes": [
+            {"id": input_id, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+            {
+                "id": filter_id,
+                "kind": {
+                    "kind": "filter",
+                    "condition": {
+                        "kind": "not",
+                        "condition": {
+                            "kind": "predicate",
+                            "predicate": {"kind": "cullMark", "op": "equals", "values": ["reject"]},
+                        },
+                    },
+                },
+                "title": "Skip Rejects",
+                "enabled": True,
+                "position": {"x": 200, "y": 0},
+            },
+            {
+                "id": branch_id,
+                "kind": {
+                    "kind": "ifElse",
+                    "condition": {
+                        "kind": "predicate",
+                        "predicate": {"kind": "orientation", "op": "equals", "value": "portrait"},
+                    },
+                },
+                "title": "Is Portrait?",
+                "enabled": True,
+                "position": {"x": 400, "y": 0},
+            },
+            {
+                "id": true_step_node_id,
+                "kind": {
+                    "kind": "step",
+                    "step": {
+                        "id": uid(),
+                        "title": "Warm Exposure",
+                        "dependencyNames": {},
+                        "picture": {"exposure": 0.6},
+                    },
+                },
+                "title": "Warm Exposure",
+                "enabled": True,
+                "position": {"x": 650, "y": -100},
+            },
+            {
+                "id": true_export_id,
+                "kind": {
+                    "kind": "exportPreset",
+                    "target": {"presetID": "instagram-feed", "kind": "photo"},
+                },
+                "title": "Export Feed",
+                "enabled": True,
+                "position": {"x": 900, "y": -100},
+            },
+            {
+                "id": false_step_node_id,
+                "kind": {
+                    "kind": "step",
+                    "step": {
+                        "id": uid(),
+                        "title": "Cool Contrast",
+                        "dependencyNames": {},
+                        "picture": {"contrast": 0.35},
+                    },
+                },
+                "title": "Cool Contrast",
+                "enabled": True,
+                "position": {"x": 650, "y": 100},
+            },
+            {
+                "id": false_export_id,
+                "kind": {
+                    "kind": "exportPreset",
+                    "target": {"presetID": "instagram-story", "kind": "photo"},
+                },
+                "title": "Export Story",
+                "enabled": True,
+                "position": {"x": 900, "y": 100},
+            },
+        ],
+        "edges": [
+            {"id": uid(), "fromNode": input_id, "fromPort": "out", "toNode": filter_id, "toPort": "in"},
+            {"id": uid(), "fromNode": filter_id, "fromPort": "out", "toNode": branch_id, "toPort": "in"},
+            {"id": uid(), "fromNode": branch_id, "fromPort": "true", "toNode": true_step_node_id, "toPort": "in"},
+            {"id": uid(), "fromNode": true_step_node_id, "fromPort": "out", "toNode": true_export_id, "toPort": "in"},
+            {"id": uid(), "fromNode": branch_id, "fromPort": "false", "toNode": false_step_node_id, "toPort": "in"},
+            {"id": uid(), "fromNode": false_step_node_id, "fromPort": "out", "toNode": false_export_id, "toPort": "in"},
+        ],
+    }
+
+    branched_file = root / "branched-v18.json"
+    branched_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Orientation Branch",
+        "steps": [],
+        "graph": branched_graph,
+    }))
+
+    branched_inspected = cli.call("automation", "graph", "inspect", branched_file, without_workspace=True)
+    assert branched_inspected["hasExplicitGraph"] is True, branched_inspected
+    assert branched_inspected["hasBranchingGraph"] is True, branched_inspected
+    assert branched_inspected["linearEquivalentStepCount"] is None, branched_inspected
+    assert branched_inspected["workflow"]["hasGraph"] is True, branched_inspected["workflow"]
+    assert branched_inspected["workflow"]["graphNodeCount"] == 7, branched_inspected["workflow"]
+    assert branched_inspected["workflow"]["graphEdgeCount"] == 6, branched_inspected["workflow"]
+    assert branched_inspected["workflow"]["branchNodeCount"] == 2, branched_inspected["workflow"]
+    assert branched_inspected["topologicalOrder"][0] == input_id, branched_inspected
+
+    # 4. Reject cyclic graph and mislabelled v17 workflow with graph present.
+    cyc_in, cyc_a, cyc_b = uid(), uid(), uid()
+    cyclic_file = root / "cyclic.json"
+    cyclic_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Cyclic Graph",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": cyc_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": cyc_a, "kind": {"kind": "merge"}, "enabled": True, "position": {"x": 100, "y": 0}},
+                {"id": cyc_b, "kind": {"kind": "merge"}, "enabled": True, "position": {"x": 200, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": cyc_in, "fromPort": "out", "toNode": cyc_a, "toPort": "in"},
+                {"id": uid(), "fromNode": cyc_a, "fromPort": "out", "toNode": cyc_b, "toPort": "in"},
+                {"id": uid(), "fromNode": cyc_b, "fromPort": "out", "toNode": cyc_a, "toPort": "in"},
+            ],
+        },
+    }))
+    cli.call("automation", "validate", cyclic_file, without_workspace=True, expected=("E_AUTOMATION", 1))
+
+    mislabelled_file = root / "mislabelled-v17.json"
+    mislabelled_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 17,
+        "name": "Mislabelled Graph",
+        "steps": [],
+        "graph": branched_graph,
+    }))
+    cli.call("automation", "validate", mislabelled_file, without_workspace=True, expected=("E_AUTOMATION", 1))
+
+    # 5. automation graph set: update condition, bypass node, tidy layout, and reject invalid arguments.
+    cli.call("automation", "graph", "set", branched_file, root / "noop.json",
+             without_workspace=True, expected=("E_USAGE", 2))
+    cli.call("automation", "graph", "set", branched_file, root / "bad-enabled.json",
+             "--node-id", true_step_node_id, "--enabled", "maybe",
+             without_workspace=True, expected=("E_USAGE", 2))
+    cli.call("automation", "graph", "set", branched_file, root / "bad-cond-node.json",
+             "--node-id", true_step_node_id,
+             "--condition", json.dumps({"kind": "predicate", "predicate": {"kind": "orientation", "op": "equals", "value": "landscape"}}),
+             without_workspace=True, expected=("E_AUTOMATION", 1))
+
+    updated_cond_file = root / "updated-cond.json"
+    landscape_cond = {"kind": "predicate", "predicate": {"kind": "orientation", "op": "equals", "value": "landscape"}}
+    set_cond = cli.call("automation", "graph", "set", branched_file, updated_cond_file,
+                        "--node-id", branch_id, "--condition", json.dumps(landscape_cond), "--tidy",
+                        without_workspace=True)
+    assert set_cond["output"] == str(updated_cond_file.resolve()) and updated_cond_file.is_file(), set_cond
+    cli.call("automation", "validate", updated_cond_file, without_workspace=True)
+    updated_inspected = cli.call("automation", "graph", "inspect", updated_cond_file, without_workspace=True)
+    branch_after = next(n for n in updated_inspected["graph"]["nodes"] if n["id"] == branch_id)
+    assert branch_after["kind"]["condition"]["predicate"]["value"] == "landscape", branch_after
+
+    bypassed_file = root / "bypassed-step.json"
+    cli.call("automation", "graph", "set", branched_file, bypassed_file,
+             "--node-id", true_step_node_id, "--enabled", "false",
+             without_workspace=True)
+    cli.call("automation", "validate", bypassed_file, without_workspace=True)
+    bypassed_inspected = cli.call("automation", "graph", "inspect", bypassed_file, without_workspace=True)
+    step_after = next(n for n in bypassed_inspected["graph"]["nodes"] if n["id"] == true_step_node_id)
+    assert step_after["enabled"] is False, step_after
+
+    graph_json_file = root / "replacement-graph.json"
+    graph_json_file.write_text(json.dumps(branched_graph))
+    replaced_file = root / "replaced-graph.json"
+    cli.call("automation", "graph", "set", linear_file, replaced_file,
+             "--graph-file", graph_json_file, "--tidy",
+             without_workspace=True)
+    replaced_valid = cli.call("automation", "validate", replaced_file, without_workspace=True)
+    assert replaced_valid["version"] == 18 and replaced_valid["hasGraph"] is True and replaced_valid["branchNodeCount"] == 2, replaced_valid
+
+    # 6. Build tiny synthetic media workspace: portrait, landscape, and rejected portrait stills.
+    media_dir = root / "media"
+    media_dir.mkdir()
+    portrait = media_dir / "a-portrait.png"
+    landscape = media_dir / "b-landscape.png"
+    rejected = media_dir / "c-reject-portrait.png"
+    write_solid_png(portrait, 36, 64, (180, 120, 90))
+    write_solid_png(landscape, 64, 36, (90, 140, 200))
+    write_solid_png(rejected, 36, 64, (120, 120, 120))
+
+    cli.call("workspace", "init")
+    cli.call("media", "open", media_dir)
+    cli.call("media", "select", rejected)
+    cli.call("media", "mark", "reject")
+    cli.call("media", "select", portrait, rejected)
+
+    # 7. automation dry-run is lock-free (succeeds even while workspace lock is held exclusively).
+    before_dry_run = digest(cli.workspace)
+    lock_path = Path(str(cli.workspace) + ".lock")
+    with open(lock_path, "a+b") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            dry_selected = cli.call("automation", "dry-run", branched_file, "--scope", "selected")
+            dry_all = cli.call("automation", "dry-run", branched_file, "--scope", "all")
+            dry_single = cli.call("automation", "dry-run", branched_file, "--file", landscape)
+            manifest_path = root / "dry-run-manifest.txt"
+            manifest_path.write_text(f"{portrait}\n{landscape}\n")
+            dry_manifest = cli.call("automation", "dry-run", branched_file, "--files-from", manifest_path)
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    assert digest(cli.workspace) == before_dry_run
+    assert dry_single["totalItems"] == 1 and dry_single["portCounts"][branch_id] == {"false": 1}, dry_single
+    assert dry_manifest["totalItems"] == 2 and dry_manifest["portCounts"][branch_id] == {"true": 1, "false": 1}, dry_manifest
+    assert dry_selected["totalItems"] == 2 and dry_selected["completedItems"] == 1 and dry_selected["filteredOutItems"] == 1, dry_selected
+    assert dry_selected["portCounts"][branch_id] == {"true": 1}, dry_selected["portCounts"]
+    assert dry_selected["portItems"][branch_id]["true"] == [str(portrait.resolve())], dry_selected["portItems"]
+
+    assert dry_all["totalItems"] == 3 and dry_all["completedItems"] == 2 and dry_all["filteredOutItems"] == 1 and dry_all["failedItems"] == 0, dry_all
+    assert dry_all["portCounts"][branch_id] == {"true": 1, "false": 1}, dry_all["portCounts"]
+    assert dry_all["portItems"][branch_id]["true"] == [str(portrait.resolve())], dry_all["portItems"]
+    assert dry_all["portItems"][branch_id]["false"] == [str(landscape.resolve())], dry_all["portItems"]
+    assert len(dry_all["itemTraces"]) == 3, dry_all["itemTraces"]
+
+    # 8. automation preview & automation apply + history undo.
+    before_preview = digest(cli.workspace)
+    preview = cli.call("automation", "preview", branched_file, "--scope", "all")
+    assert digest(cli.workspace) == before_preview
+    preview_by_file = {item["file"]: item for item in preview["items"]}
+    assert preview_by_file[str(portrait.resolve())]["decision"]["picture"]["exposure"] == 0.6, preview_by_file
+    assert preview_by_file[str(landscape.resolve())]["decision"]["picture"]["contrast"] == 0.35, preview_by_file
+    assert preview_by_file[str(rejected.resolve())].get("filteredOut") is True, preview_by_file
+    assert "picture" not in preview_by_file[str(rejected.resolve())]["decision"], preview_by_file
+    assert all("trace" in item for item in preview["items"]), preview["items"]
+
+    applied = cli.call("automation", "apply", branched_file, "--scope", "all")
+    applied_by_file = {item["file"]: item for item in applied["items"]}
+    assert applied_by_file[str(rejected.resolve())].get("filteredOut") is True, applied_by_file
+    status_after_apply = cli.call("workspace", "status")
+    assert status_after_apply["decisions"][str(portrait.resolve())]["picture"]["exposure"] == 0.6, status_after_apply["decisions"]
+    assert status_after_apply["decisions"][str(landscape.resolve())]["picture"]["contrast"] == 0.35, status_after_apply["decisions"]
+    assert str(rejected.resolve()) not in status_after_apply["decisions"], status_after_apply["decisions"]
+
+    history = cli.call("history", "list")
+    assert any(entry["command"] == "automation apply" for entry in history["undo"]), history
+    cli.call("history", "undo")
+    status_after_undo = cli.call("workspace", "status")
+    assert str(portrait.resolve()) not in status_after_undo["decisions"], status_after_undo["decisions"]
+    assert str(landscape.resolve()) not in status_after_undo["decisions"], status_after_undo["decisions"]
+    assert str(rejected.resolve()) not in status_after_undo["decisions"], status_after_undo["decisions"]
+
+    # 9. automation run (--dry-run and real execution) routes per-branch .exportPreset targets & skips filtered reject.
+    out_dir = root / "branch-exports"
+    before_run_dry = digest(cli.workspace)
+    run_dry = cli.call("automation", "run", branched_file, out_dir, "--scope", "all", "--dry-run")
+    assert digest(cli.workspace) == before_run_dry
+    assert not out_dir.exists()
+    assert run_dry["graphSummary"]["visitedItems"] == 3, run_dry["graphSummary"]
+    assert run_dry["graphSummary"]["routedItems"] == 2, run_dry["graphSummary"]
+    assert run_dry["graphSummary"]["filteredOutItems"] == 1, run_dry["graphSummary"]
+    assert run_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], run_dry["graphSummary"]
+    assert str(rejected.resolve()) in run_dry["skipped"], run_dry["skipped"]
+    dry_jobs_by_file = {job["file"]: job for job in run_dry["jobs"]}
+    assert set(dry_jobs_by_file.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, dry_jobs_by_file
+    assert dry_jobs_by_file[str(portrait.resolve())]["recipe"]["preset"] == "instagram-feed", dry_jobs_by_file
+    assert dry_jobs_by_file[str(landscape.resolve())]["recipe"]["preset"] == "instagram-story", dry_jobs_by_file
+
+    run_real = cli.call("automation", "run", branched_file, out_dir, "--scope", "all")
+    assert run_real["failures"] == 0, run_real
+    assert run_real["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], run_real["graphSummary"]
+    assert len(run_real["outputs"]) == 2, run_real
+    exported_names = sorted(Path(p).name for p in run_real["outputs"])
+    assert exported_names == ["a-portrait__instagram-feed.jpg", "b-landscape__instagram-story.jpg"], exported_names
+    for output_path in run_real["outputs"]:
+        assert Path(output_path).is_file() and Path(output_path).stat().st_size > 0, output_path
+    assert not any("c-reject-portrait" in p.name for p in out_dir.iterdir()), list(out_dir.iterdir())
+
+    # 10. export batch --workflow-file and export carousel --workflow-file on branched v18 graph; unify plan fails closed.
+    batch_dir = root / "batch-branched"
+    batch_dry = cli.call("export", "batch", batch_dir, "--scope", "all", "--workflow-file", branched_file, "--dry-run")
+    assert batch_dry["graphSummary"]["visitedItems"] == 3, batch_dry["graphSummary"]
+    assert batch_dry["graphSummary"]["filteredOutItems"] == 1, batch_dry["graphSummary"]
+    assert batch_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], batch_dry["graphSummary"]
+    batch_jobs = {job["file"]: job for job in batch_dry["jobs"]}
+    assert set(batch_jobs.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, batch_jobs
+    assert batch_jobs[str(portrait.resolve())]["recipe"]["decision"]["picture"]["exposure"] == 0.6, batch_jobs
+    assert batch_jobs[str(landscape.resolve())]["recipe"]["decision"]["picture"]["contrast"] == 0.35, batch_jobs
+
+    carousel_dir = root / "carousel-branched"
+    carousel_dry = cli.call("export", "carousel", carousel_dir, "--scope", "all", "--workflow-file", branched_file, "--dry-run")
+    assert carousel_dry["graphSummary"]["visitedItems"] == 3, carousel_dry["graphSummary"]
+    assert carousel_dry["graphSummary"]["filteredOutItems"] == 1, carousel_dry["graphSummary"]
+    assert carousel_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], carousel_dry["graphSummary"]
+    carousel_jobs = {job["file"]: job for job in carousel_dry["jobs"]}
+    assert set(carousel_jobs.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, carousel_jobs
+    assert carousel_jobs[str(portrait.resolve())]["recipe"]["decision"]["picture"]["exposure"] == 0.6, carousel_jobs
+    assert carousel_jobs[str(landscape.resolve())]["recipe"]["decision"]["picture"]["contrast"] == 0.35, carousel_jobs
+
+    cli.call("unify", "plan", "--scope", "all", "--workflow", branched_file, expected=("E_AUTOMATION", 1))
+
+    # 11. Mid-chain .exportPreset grade isolation on automation run --dry-run.
+    mc_in, mc_s1, mc_e1, mc_s2, mc_e2 = uid(), uid(), uid(), uid(), uid()
+    midchain_file = root / "midchain-exports.json"
+    midchain_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Mid-Chain Exports",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": mc_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {
+                    "id": mc_s1,
+                    "kind": {
+                        "kind": "step",
+                        "step": {
+                            "id": uid(),
+                            "title": "Exposure Lift",
+                            "dependencyNames": {},
+                            "picture": {"exposure": 0.5},
+                        },
+                    },
+                    "enabled": True,
+                    "position": {"x": 200, "y": 0},
+                },
+                {
+                    "id": mc_e1,
+                    "kind": {"kind": "exportPreset", "target": {"presetID": "instagram-feed", "kind": "photo"}},
+                    "enabled": True,
+                    "position": {"x": 400, "y": 0},
+                },
+                {
+                    "id": mc_s2,
+                    "kind": {
+                        "kind": "step",
+                        "step": {
+                            "id": uid(),
+                            "title": "Contrast Boost",
+                            "dependencyNames": {},
+                            "picture": {"contrast": 0.4},
+                        },
+                    },
+                    "enabled": True,
+                    "position": {"x": 600, "y": 0},
+                },
+                {
+                    "id": mc_e2,
+                    "kind": {"kind": "exportPreset", "target": {"presetID": "instagram-story", "kind": "photo"}},
+                    "enabled": True,
+                    "position": {"x": 800, "y": 0},
+                },
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": mc_in, "fromPort": "out", "toNode": mc_s1, "toPort": "in"},
+                {"id": uid(), "fromNode": mc_s1, "fromPort": "out", "toNode": mc_e1, "toPort": "in"},
+                {"id": uid(), "fromNode": mc_e1, "fromPort": "out", "toNode": mc_s2, "toPort": "in"},
+                {"id": uid(), "fromNode": mc_s2, "fromPort": "out", "toNode": mc_e2, "toPort": "in"},
+            ],
+        },
+    }))
+    mc_dry = cli.call("automation", "run", midchain_file, root / "midchain-out", "--file", portrait, "--dry-run")
+    assert len(mc_dry["jobs"]) == 2, mc_dry["jobs"]
+    mc_by_preset = {job["recipe"]["preset"]: job["recipe"]["decision"]["picture"] for job in mc_dry["jobs"]}
+    assert mc_by_preset["instagram-feed"].get("exposure") == 0.5, mc_by_preset
+    assert mc_by_preset["instagram-feed"].get("contrast", 0) == 0, mc_by_preset
+    assert mc_by_preset["instagram-story"].get("exposure") == 0.5, mc_by_preset
+    assert mc_by_preset["instagram-story"].get("contrast") == 0.4, mc_by_preset
+
+    # 12. automation dry-run with an unreadable/missing path in --files-from isolates error per item.
+    missing_path = root / "does-not-exist.png"
+    mixed_manifest = root / "mixed-manifest.txt"
+    mixed_manifest.write_text(f"{portrait}\n{missing_path}\n{landscape}\n")
+    dry_mixed = cli.call("automation", "dry-run", branched_file, "--files-from", mixed_manifest)
+    assert dry_mixed["totalItems"] == 3 and dry_mixed["completedItems"] == 2 and dry_mixed["failedItems"] == 1, dry_mixed
+    missing_trace = next(t for t in dry_mixed["itemTraces"] if t["file"] == str(missing_path.resolve()))
+    assert missing_trace["error"] and missing_trace["visitedNodeIDs"] == [], missing_trace
+
+    # 13. automation run: --preset prototype override, invalid presetID isolation, media-scope mismatch warning, --saved --library.
+    proto_dry = cli.call("automation", "run", branched_file, root / "proto-out", "--scope", "all", "--preset", "prototype", "--dry-run")
+    assert len(proto_dry["jobs"]) == 2, proto_dry["jobs"]
+    assert all(job["recipe"]["preset"] == "prototype" for job in proto_dry["jobs"]), proto_dry["jobs"]
+
+    bad_in, bad_br, bad_ok, bad_err = uid(), uid(), uid(), uid()
+    bad_preset_file = root / "bad-preset.json"
+    bad_preset_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Invalid Preset Branch",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": bad_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {
+                    "id": bad_br,
+                    "kind": {
+                        "kind": "ifElse",
+                        "condition": {"kind": "predicate", "predicate": {"kind": "orientation", "op": "equals", "value": "portrait"}},
+                    },
+                    "enabled": True,
+                    "position": {"x": 200, "y": 0},
+                },
+                {"id": bad_ok, "kind": {"kind": "exportPreset", "target": {"presetID": "instagram-feed", "kind": "photo"}}, "enabled": True, "position": {"x": 400, "y": -80}},
+                {"id": bad_err, "kind": {"kind": "exportPreset", "target": {"presetID": "nonexistent-preset-xyz", "kind": "photo"}}, "enabled": True, "position": {"x": 400, "y": 80}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": bad_in, "fromPort": "out", "toNode": bad_br, "toPort": "in"},
+                {"id": uid(), "fromNode": bad_br, "fromPort": "true", "toNode": bad_ok, "toPort": "in"},
+                {"id": uid(), "fromNode": bad_br, "fromPort": "false", "toNode": bad_err, "toPort": "in"},
+            ],
+        },
+    }))
+    bad_dry = cli.call("automation", "run", bad_preset_file, root / "bad-preset-out", "--files-from", manifest_path, "--dry-run")
+    assert len(bad_dry["jobs"]) == 1 and bad_dry["jobs"][0]["file"] == str(portrait.resolve()), bad_dry
+    assert any(entry["file"] == str(landscape.resolve()) for entry in bad_dry["workflowSkipped"]), bad_dry["workflowSkipped"]
+
+    vid_in, vid_exp = uid(), uid()
+    video_only_export_file = root / "video-only-export.json"
+    video_only_export_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Video Only Export",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": vid_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": vid_exp, "kind": {"kind": "exportPreset", "target": {"presetID": "youtube-4k", "kind": "video"}}, "enabled": True, "position": {"x": 200, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": vid_in, "fromPort": "out", "toNode": vid_exp, "toPort": "in"},
+            ],
+        },
+    }))
+    mismatch_dry = cli.call("automation", "run", video_only_export_file, root / "mismatch-out", "--file", portrait, "--dry-run")
+    assert len(mismatch_dry["jobs"]) == 0, mismatch_dry
+    assert len(mismatch_dry["workflowSkipped"]) == 1, mismatch_dry["workflowSkipped"]
+    assert "Skipped video export preset 'youtube-4k' for photo." in mismatch_dry["workflowSkipped"][0]["error"], mismatch_dry["workflowSkipped"]
+
+    saved_library = root / "saved-workflows.json"
+    saved_library.write_text(json.dumps([json.loads(branched_file.read_text())]))
+    saved_run_dry = cli.call("automation", "run", "Orientation Branch", root / "saved-run-out",
+                             "--saved", "--library", saved_library, "--scope", "all", "--dry-run")
+    assert saved_run_dry["graphSummary"]["visitedItems"] == 3 and len(saved_run_dry["jobs"]) == 2, saved_run_dry
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
-             personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
+             personal_auto_camera_tags, automation_enhance, automation_workflow_graph, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
              cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
              instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes]
 
@@ -9357,8 +9875,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "depth_effects", "retouch_brushes"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes", "automation_workflow_graph"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "depth_effects", "retouch_brushes", "automation_workflow_graph"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

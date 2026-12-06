@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Workflow Graphs & Conditional Branching** — Build DAG workflows with If/Else, Switch, Filter, Merge, and per-branch Export routing, dry-run flow tracing, and starter templates via CLI (v18).
 - **Per-Subheading Inspector Resets** — Added compact reset buttons to collapsible subheadings across Styles, Picture, Audio, Text, Media, Record, Export, Batch, AI Generation, and Settings to restore just each section's edits or controls.
 - **Stabilisation at End of Picture** — Moved Stabilisation to the bottom of Picture and kept it visible and greyed out for still photos.
 - **Three-Zone Status Bar with Undo/Redo** — Grouped Show/Hide toggles on the far left, centred status and progress in the middle, and placed Resets, Jobs, History, and live Undo/Redo on the far right.

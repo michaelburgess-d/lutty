@@ -177,7 +177,12 @@ enum UnifyCommands {
         /// Apply the workflow's grade steps to each source's saved grade, as `automation preview` would, without
         /// saving them. Without grade steps the input is unchanged.
         func applyingWorkflowGrades() async throws -> Input {
-            guard let workflow, !workflow.steps.isEmpty else { return self }
+            guard let workflow else { return self }
+            if workflow.hasBranchingGraph {
+                throw CLIError.failed("E_AUTOMATION", "Branched workflow graphs are not supported directly in unify --workflow; apply the workflow with automation apply first.")
+            }
+            let effectiveSteps = workflow.graph?.linearEquivalence() ?? workflow.steps
+            guard !effectiveSteps.isEmpty else { return self }
             let replay = try AutomationCommands.Replay(workflow: workflow, library: library, allowingUnifyOnly: true)
             var graded: [UnifySource] = []
             var skippedMoments = 0

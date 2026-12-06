@@ -598,8 +598,8 @@ struct RetouchBrushesTests {
                                                   from: JSONSerialization.data(withJSONObject: plainV9))
         #expect(downgraded.version == 1)
 
-        // AutomationWorkflow v17
-        #expect(AutomationWorkflow.currentVersion == 17)
+        // AutomationWorkflow v17+
+        #expect(AutomationWorkflow.currentVersion >= 17)
         let timedStroke = RetouchOperation.stroke(try RetouchStroke(
             tool: .dodge, points: [RetouchPoint(x: 0.5, y: 0.5)], radius: 0.04, start: 0.1, end: 0.5
         ))
