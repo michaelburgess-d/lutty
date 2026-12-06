@@ -1,8 +1,9 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
 /// Resolved column layout handed from `WorkspaceView` to the active surface and its split.
-/// `WorkspaceView` draws the one persistent tray at the bottom of the left-hand column; the first
+/// `WorkspaceView` draws the one persistent tray at the bottom of the preview column; the first
 /// `LuttyWorkspaceSplit` below it reserves `pendingTrayInset` once under its content and passes `reservingTray()`
 /// down so a nested split never reserves the tray twice.
 struct WorkspaceLayoutContext: Equatable {
@@ -29,6 +30,12 @@ private struct WorkspaceChromeBleedKey: EnvironmentKey {
     static let defaultValue: Edge.Set = []
 }
 
+/// Preferred arrow edge for popovers anchored inside the Inspector (`UX-134`): opens toward the preview column
+/// (`.leading` when Inspector is on the right, `.trailing` when Inspector is on the left).
+private struct InspectorPopoverEdgeKey: EnvironmentKey {
+    static let defaultValue: Edge = .leading
+}
+
 extension EnvironmentValues {
     var workspaceLayoutContext: WorkspaceLayoutContext? {
         get { self[WorkspaceLayoutContextKey.self] }
@@ -39,28 +46,34 @@ extension EnvironmentValues {
         get { self[WorkspaceChromeBleedKey.self] }
         set { self[WorkspaceChromeBleedKey.self] = newValue }
     }
+
+    var inspectorPopoverEdge: Edge {
+        get { self[InspectorPopoverEdgeKey.self] }
+        set { self[InspectorPopoverEdgeKey.self] = newValue }
+    }
 }
 
-/// The single inspector region host: 1 pt leading divider, masthead, section-tracker chevron rule, and
-/// auto-scrolling disclosure stack. Mounted by `LuttyWorkspaceSplit` when the inspector is visible.
+/// The single inspector region host: 1 pt draggable divider against the preview (`UX-288`), masthead,
+/// section-tracker Collapse All rule, and auto-scrolling disclosure stack. Mounted by `LuttyWorkspaceSplit`
+/// when the inspector is visible.
 @MainActor
 struct WorkspaceInspectorHost<Inspector: View>: View {
     @EnvironmentObject private var workspace: Workspace
     @Environment(\.guidedTutorials) private var tutorials
     @Environment(\.paletteJump) private var paletteJump
     @Environment(\.workspaceChromeBleed) private var chromeBleed
-    /// The inspector's mounted sections, for the masthead chevron (plan 57).
+    /// The inspector's mounted sections, for the masthead Collapse All control (plan 57, `UX-022`).
     @StateObject private var sectionTracker = LuttySectionTracker()
 
     let width: CGFloat
+    var side: LayoutSide = .right
+    var windowWidth: CGFloat? = nil
     let title: String
     let page: Page
     @ViewBuilder let inspector: () -> Inspector
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-                .ignoresSafeArea(.container, edges: chromeBleed)
+        InspectorColumnLayout(side: side, inspectorWidth: width) {
             VStack(spacing: 0) {
                 LuttyPaneMasthead(title: title, page: page)
                     .padding(.horizontal, LuttyTheme.paneInset)
@@ -97,11 +110,21 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
             .frame(width: width)
             // Only the background runs under the top safe area in native full screen; the masthead stays below it.
             .background { LuttyTheme.inspector.ignoresSafeArea(.container, edges: chromeBleed) }
+
+            InspectorResizeDivider(
+                workspace: workspace,
+                currentWidth: width,
+                side: side,
+                windowWidth: windowWidth,
+                chromeBleed: chromeBleed
+            )
+            .zIndex(2)
         }
+        .environment(\.inspectorPopoverEdge, side == .left ? .trailing : .leading)
     }
 
-    /// The rule under the masthead, in the same place on every tab, with the Collapse All / Expand All chevron at
-    /// its trailing end (plan 57). The chevron overhangs the 1pt rule, so it draws above the scroll.
+    /// The rule under the masthead, in the same place on every tab, with the labelled Collapse All / Expand All
+    /// button at its trailing end (plan 57, `UX-022`). The button overhangs the 1pt rule, so it draws above the scroll.
     private var mastheadRule: some View {
         Rectangle().fill(LuttyTheme.divider).frame(height: 1)
             .padding(.horizontal, LuttyTheme.paneInset)
@@ -124,10 +147,256 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     }
 }
 
+/// Draggable 1 pt divider between Preview and Inspector (`UX-288`) with an invisible 6 pt hit strip centred on
+/// the line, `300...520 pt` range, light detents at `340` and `378 pt`, mirrored drag direction in left-bias
+/// mode (`UX-134`), double-click reset to automatic width, and horizontal resize cursor on hover.
+@MainActor
+private struct InspectorResizeDivider: View {
+    let workspace: Workspace
+    let currentWidth: CGFloat
+    let side: LayoutSide
+    let windowWidth: CGFloat?
+    let chromeBleed: Edge.Set
+
+    @StateObject private var interaction = Interaction()
+    @GestureState private var dragGestureActive = false
+
+    @MainActor
+    private final class Interaction: ObservableObject {
+        @Published var isHovered = false
+        @Published var isDragging = false
+        var dragStartWidth: CGFloat?
+        private var cursorPushed = false
+
+        func setHovered(_ inside: Bool) {
+            isHovered = inside
+            updateCursor()
+        }
+
+        func setDragging(_ active: Bool) {
+            isDragging = active
+            updateCursor()
+        }
+
+        func endDrag() {
+            dragStartWidth = nil
+            setDragging(false)
+        }
+
+        func tearDown() {
+            isHovered = false
+            isDragging = false
+            dragStartWidth = nil
+            updateCursor()
+        }
+
+        private func updateCursor() {
+            let wantsCursor = isHovered || isDragging
+            if wantsCursor && !cursorPushed {
+                NSCursor.resizeLeftRight.push()
+                cursorPushed = true
+            } else if !wantsCursor && cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+        }
+    }
+
+    private var lineColor: Color {
+        (interaction.isHovered || interaction.isDragging)
+            ? LuttyTheme.accent.opacity(0.65)
+            : LuttyTheme.divider
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(lineColor)
+            .frame(width: 1)
+            .ignoresSafeArea(.container, edges: chromeBleed)
+            .overlay {
+                Color.clear
+                    .frame(width: 6)
+                    .contentShape(Rectangle())
+                    .onHover { interaction.setHovered($0) }
+                    .onTapGesture(count: 2) {
+                        workspace.setInspectorWidth(nil)
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                            .updating($dragGestureActive) { _, state, _ in
+                                state = true
+                            }
+                            .onChanged { value in
+                                guard value.translation.width.isFinite else { return }
+                                var activeRoomLimit: Double? = nil
+                                if let windowWidth, windowWidth.isFinite {
+                                    let roomLimit = Double(windowWidth) - LayoutPreferences.minimumWindowNonInspectorWidth
+                                    guard roomLimit >= LayoutPreferences.inspectorWidthRange.lowerBound else {
+                                        interaction.endDrag()
+                                        return
+                                    }
+                                    activeRoomLimit = roomLimit
+                                }
+                                if interaction.dragStartWidth == nil {
+                                    interaction.dragStartWidth = currentWidth
+                                    interaction.setDragging(true)
+                                }
+                                let start = interaction.dragStartWidth ?? currentWidth
+                                let delta = side == .left ? value.translation.width : -value.translation.width
+                                var raw = Double(start + delta)
+                                if let roomLimit = activeRoomLimit {
+                                    raw = min(raw, roomLimit)
+                                }
+                                if var snapped = LayoutPreferences.snappedInspectorWidth(raw) {
+                                    if let roomLimit = activeRoomLimit {
+                                        snapped = min(snapped, roomLimit)
+                                    }
+                                    workspace.setInspectorWidth(snapped)
+                                }
+                            }
+                            .onEnded { _ in
+                                interaction.endDrag()
+                            }
+                    )
+                    .optionTooltip(
+                        "Resize Inspector",
+                        detail: "Drag to resize the Inspector · double-click for automatic width"
+                    )
+                    .accessibilityLabel("Resize Inspector")
+                    .accessibilityValue("\(Int(currentWidth.rounded())) points")
+                    .accessibilityHint("Drag to resize the Inspector · double-click for automatic width")
+                    .accessibilityAdjustableAction { direction in
+                        let step: Double = 20
+                        let delta: Double = switch direction {
+                        case .increment: step
+                        case .decrement: -step
+                        @unknown default: 0
+                        }
+                        guard delta != 0 else { return }
+                        var activeRoomLimit: Double? = nil
+                        if let windowWidth, windowWidth.isFinite {
+                            let roomLimit = Double(windowWidth) - LayoutPreferences.minimumWindowNonInspectorWidth
+                            guard roomLimit >= LayoutPreferences.inspectorWidthRange.lowerBound else { return }
+                            activeRoomLimit = roomLimit
+                        }
+                        var target = Double(currentWidth) + delta
+                        if let roomLimit = activeRoomLimit {
+                            target = min(target, roomLimit)
+                        }
+                        if let clamped = LayoutPreferences.clampedInspectorWidth(target) {
+                            let finalWidth = activeRoomLimit.map { min(clamped, $0) } ?? clamped
+                            workspace.setInspectorWidth(finalWidth)
+                        }
+                    }
+                    .accessibilityAction(named: "Reset to Automatic Width") {
+                        workspace.setInspectorWidth(nil)
+                    }
+                    .accessibilityIdentifier("lutty.inspector.resizeDivider")
+            }
+            .onChange(of: dragGestureActive) { _, active in
+                if !active { interaction.endDrag() }
+            }
+            .onChange(of: side) { _, _ in
+                interaction.endDrag()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+                interaction.tearDown()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                interaction.tearDown()
+            }
+            .onDisappear { interaction.tearDown() }
+    }
+}
+
+/// Arranges the Inspector body and its 1 pt preview-edge divider without swapping SwiftUI view identity on side flips.
+private struct InspectorColumnLayout: Layout {
+    let side: LayoutSide
+    let inspectorWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let safeInspector = inspectorWidth.isFinite ? max(0, inspectorWidth) : 0
+        let safeHeight: CGFloat = if let height = proposal.height, height.isFinite {
+            max(0, height)
+        } else {
+            0
+        }
+        return CGSize(width: safeInspector + 1, height: safeHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width >= 0, bounds.height >= 0 else { return }
+        let safeInspector = inspectorWidth.isFinite ? max(0, inspectorWidth) : 0
+        let dividerWidth: CGFloat = min(1, bounds.width)
+        let clampedInspector = min(safeInspector, max(0, bounds.width - dividerWidth))
+        let bodySize = ProposedViewSize(width: clampedInspector, height: bounds.height)
+        let dividerSize = ProposedViewSize(width: dividerWidth, height: bounds.height)
+        if side == .left {
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY), anchor: .topLeading, proposal: bodySize)
+            subviews[1].place(at: CGPoint(x: bounds.minX + clampedInspector, y: bounds.minY),
+                              anchor: .topLeading, proposal: dividerSize)
+        } else {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY), anchor: .topLeading, proposal: dividerSize)
+            subviews[0].place(at: CGPoint(x: bounds.minX + dividerWidth, y: bounds.minY),
+                              anchor: .topLeading, proposal: bodySize)
+        }
+    }
+}
+
+/// Arranges the preview column and optional Inspector while preserving SwiftUI view identity when `side` swaps
+/// between `.right` and `.left` (`UX-134`, `OA-4`).
+private struct WorkspaceSplitLayout: Layout {
+    let side: LayoutSide
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width: CGFloat = if let proposed = proposal.width, proposed.isFinite {
+            max(0, proposed)
+        } else {
+            0
+        }
+        let height: CGFloat = if let proposed = proposal.height, proposed.isFinite {
+            max(0, proposed)
+        } else {
+            0
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width >= 0, bounds.height >= 0 else { return }
+        if subviews.count == 1 {
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+            return
+        }
+        let inspectorSize = subviews[1].sizeThatFits(ProposedViewSize(width: nil, height: bounds.height))
+        let safeInspectorWidth = inspectorSize.width.isFinite ? max(0, inspectorSize.width) : 0
+        let inspectorTotal = min(bounds.width, safeInspectorWidth)
+        let previewWidth = max(0, bounds.width - inspectorTotal)
+        let previewProposal = ProposedViewSize(width: previewWidth, height: bounds.height)
+        let inspectorProposal = ProposedViewSize(width: inspectorTotal, height: bounds.height)
+        if side == .left {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                              anchor: .topLeading, proposal: inspectorProposal)
+            subviews[0].place(at: CGPoint(x: bounds.minX + inspectorTotal, y: bounds.minY),
+                              anchor: .topLeading, proposal: previewProposal)
+        } else {
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                              anchor: .topLeading, proposal: previewProposal)
+            subviews[1].place(at: CGPoint(x: bounds.minX + previewWidth, y: bounds.minY),
+                              anchor: .topLeading, proposal: inspectorProposal)
+        }
+    }
+}
+
 struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
     @Environment(\.workspaceLayoutContext) private var layoutContext
     let width: CGFloat
     let page: Page
+    var windowWidth: CGFloat? = nil
     var inspectorTitle: String?
     var showsInspector: Bool? = nil
     @ViewBuilder let content: () -> Main
@@ -135,8 +404,9 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
 
     var body: some View {
         let inspectorVisible = (showsInspector ?? true) && (layoutContext?.layout.showsInspector ?? true)
+        let side = layoutContext?.layout.side ?? .right
         let nestedContext = layoutContext.map { $0.reservingTray() }
-        HStack(alignment: .top, spacing: 0) {
+        WorkspaceSplitLayout(side: side) {
             VStack(spacing: 0) {
                 content()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -146,9 +416,11 @@ struct LuttyWorkspaceSplit<Main: View, Inspector: View>: View {
                 Color.clear.frame(height: layoutContext?.pendingTrayInset ?? 0).accessibilityHidden(true)
             }
             if inspectorVisible {
-                WorkspaceInspectorHost(width: width, title: inspectorTitle ?? page.rawValue, page: page,
+                WorkspaceInspectorHost(width: width, side: side, windowWidth: windowWidth,
+                                       title: inspectorTitle ?? page.rawValue, page: page,
                                        inspector: inspector)
                     .environment(\.workspaceLayoutContext, nestedContext)
+                    .zIndex(1)
             }
         }
     }

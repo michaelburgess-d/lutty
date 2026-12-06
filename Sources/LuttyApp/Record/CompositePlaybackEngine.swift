@@ -23,7 +23,13 @@ import SwiftUI
 final class CompositePlaybackEngine: ObservableObject {
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            if oldValue != isPlaying {
+                AnalysisPlaybackTracker.shared.setActive(isPlaying, for: .recordComposite(ObjectIdentifier(self)))
+            }
+        }
+    }
     @Published private(set) var playbackRate: Double = 1.0
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: String?
@@ -201,6 +207,10 @@ final class CompositePlaybackEngine: ObservableObject {
     }
 
     deinit {
+        let id = ObjectIdentifier(self)
+        Task { @MainActor in
+            AnalysisPlaybackTracker.shared.setActive(false, for: .recordComposite(id))
+        }
         teardownBox.tearDown()
     }
 

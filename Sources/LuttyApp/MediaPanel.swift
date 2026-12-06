@@ -597,6 +597,7 @@ struct PlaceNameLookupPrompt: View {
 /// Destructive `Clear Missing` action with a confirmation popover (plan 58).
 private struct ClearMissingMediaButton: View {
     @ObservedObject var workspace: Workspace
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var state = ConfirmationState()
 
     @MainActor private final class ConfirmationState: ObservableObject {
@@ -610,7 +611,7 @@ private struct ClearMissingMediaButton: View {
             state.confirming = true
         }
         .accessibilityIdentifier("lutty.media.missing.clear")
-        .popover(isPresented: $state.confirming, arrowEdge: .bottom) {
+        .popover(isPresented: $state.confirming, arrowEdge: popoverEdge) {
             let total = workspace.missingFiles.count
             let editedCount = workspace.missingFiles.count(where: { workspace.hasSavedEdits(forMissing: $0) })
             let editNote = editedCount > 0
@@ -640,6 +641,7 @@ private struct ClearMissingMediaButton: View {
 private struct MissingMediaRow: View {
     @ObservedObject var workspace: Workspace
     let url: URL
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var state = ConfirmationState()
 
     @MainActor private final class ConfirmationState: ObservableObject {
@@ -664,7 +666,7 @@ private struct MissingMediaRow: View {
                     workspace.dismissMissingFile(url)
                 }
             }
-            .popover(isPresented: $state.confirming, arrowEdge: .bottom) {
+            .popover(isPresented: $state.confirming, arrowEdge: popoverEdge) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Remove \(url.lastPathComponent) from Missing Media? Its saved edits, moments, and marks will be permanently forgotten.")
                         .font(LuttyTheme.secondaryFont)

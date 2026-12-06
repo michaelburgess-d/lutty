@@ -410,7 +410,7 @@ final class LuttySettings: ObservableObject {
         photosDestinationAlbum = store.optionalString(for: "export.photosAlbum")
         copyCaptionAfterExport = store.bool(for: "export.copyCaptionAfterExport")
         record = stored.record ?? RecordPreferences()
-        layout = Self.readLayout(from: store)
+        layout = Self.readLayout(from: store, inspectorWidth: stored.layout?.inspectorWidth)
 
         enhanceStillSteps = Self.readEnhanceSteps(from: store, video: false)
         enhanceVideoSteps = Self.readEnhanceSteps(from: store, video: true)
@@ -490,13 +490,14 @@ final class LuttySettings: ObservableObject {
     @discardableResult
     func resetSection(_ section: SettingSection) throws -> [String] {
         let resetKeys = try store.resetSection(section)
-        if !resetKeys.isEmpty {
+        let resetsInspectorWidth = section == .appearance && layout.inspectorWidth != nil
+        if !resetKeys.isEmpty || resetsInspectorWidth {
             for key in resetKeys {
                 if let value = store.value(for: key) {
                     SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
                 }
             }
-            syncPublishedFromStore(changedKeys: resetKeys)
+            syncPublishedFromStore(changedKeys: resetKeys, resetInspectorWidth: resetsInspectorWidth)
         }
         return resetKeys
     }
@@ -504,13 +505,14 @@ final class LuttySettings: ObservableObject {
     @discardableResult
     func resetAll() throws -> [String] {
         let resetKeys = try store.resetAll()
-        if !resetKeys.isEmpty {
+        let resetsInspectorWidth = layout.inspectorWidth != nil
+        if !resetKeys.isEmpty || resetsInspectorWidth {
             for key in resetKeys {
                 if let value = store.value(for: key) {
                     SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
                 }
             }
-            syncPublishedFromStore(changedKeys: resetKeys)
+            syncPublishedFromStore(changedKeys: resetKeys, resetInspectorWidth: resetsInspectorWidth)
         }
         return resetKeys
     }
@@ -564,6 +566,7 @@ final class LuttySettings: ObservableObject {
             "appearance.layout.gridFraction": .double(value.gridFraction),
             "appearance.layout.showLanes": .bool(value.lanes),
             "appearance.layout.showInspector": .bool(value.inspector),
+            "appearance.layout.side": .string(value.side.rawValue),
             "appearance.layout.previewArrangement": .string(value.arrangement.rawValue),
             "appearance.layout.multiPerPage": .int(value.multiPerPage),
             "appearance.layout.multiStyle": .string(value.multiStyle.rawValue),
@@ -580,7 +583,7 @@ final class LuttySettings: ObservableObject {
         return next
     }
 
-    private func syncPublishedFromStore(changedKeys: [String]) {
+    private func syncPublishedFromStore(changedKeys: [String], resetInspectorWidth: Bool = false) {
         syncingFromStore = true
         defer { syncingFromStore = false }
         objectWillChange.send()
@@ -618,7 +621,7 @@ final class LuttySettings: ObservableObject {
         if photosDestinationAlbum != nextAlbum { photosDestinationAlbum = nextAlbum }
         let nextCopyCaption = store.bool(for: "export.copyCaptionAfterExport")
         if copyCaptionAfterExport != nextCopyCaption { copyCaptionAfterExport = nextCopyCaption }
-        let nextLayout = Self.readLayout(from: store)
+        let nextLayout = Self.readLayout(from: store, inspectorWidth: resetInspectorWidth ? nil : layout.inspectorWidth)
         if layout != nextLayout { layout = nextLayout }
 
         let nextStillSteps = Self.readEnhanceSteps(from: store, video: false)
@@ -646,7 +649,7 @@ final class LuttySettings: ObservableObject {
             .flatMap(ViewingTransform.init(rawValue:)) ?? .standard
         if sdrViewingTransform != nextViewing { sdrViewingTransform = nextViewing }
 
-        if changedKeys.contains(where: { key in
+        if resetInspectorWidth || changedKeys.contains(where: { key in
             if let origin = SettingsRegistry.descriptor(for: key)?.legacyStorage?.origin,
                case .preferencesV1 = origin { return true }
             return false
@@ -666,7 +669,7 @@ final class LuttySettings: ObservableObject {
         return result
     }
 
-    private static func readLayout(from store: SettingsStore) -> LayoutPreferences {
+    private static func readLayout(from store: SettingsStore, inspectorWidth: Double? = nil) -> LayoutPreferences {
         var result = LayoutPreferences()
         if let raw = store.string(for: "appearance.layout.selector"),
            let selector = SelectorSize(rawValue: raw) {
@@ -675,6 +678,11 @@ final class LuttySettings: ObservableObject {
         result.gridFraction = store.double(for: "appearance.layout.gridFraction")
         result.lanes = store.bool(for: "appearance.layout.showLanes")
         result.inspector = store.bool(for: "appearance.layout.showInspector")
+        if let raw = store.string(for: "appearance.layout.side"),
+           let side = LayoutSide(rawValue: raw) {
+            result.side = side
+        }
+        result.inspectorWidth = inspectorWidth
         if let raw = store.string(for: "appearance.layout.previewArrangement"),
            let arrangement = PreviewArrangement(rawValue: raw) {
             result.arrangement = arrangement
@@ -782,7 +790,7 @@ enum LuttyTheme {
     nonisolated static let rowSpacing: CGFloat = 8
 
     static func inspectorWidth(windowWidth: CGFloat) -> CGFloat {
-        min(inspectorMaxWidth, max(inspectorMinWidth, windowWidth - 480))
+        LayoutPreferences.automaticInspectorWidth(windowWidth: windowWidth)
     }
     static var canvas: Color { color(0x040405, 0x121315) }
     static var rail: Color { color(0x080809, 0x181A1D) }

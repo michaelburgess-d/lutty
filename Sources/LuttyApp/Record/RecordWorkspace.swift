@@ -84,7 +84,13 @@ enum RecordPhase: Equatable {
 /// invalidate the Review transport bar and cue strip without re-rendering `RecordWorkspace`.
 @MainActor
 final class RecordReviewPlaybackController: ObservableObject {
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            if oldValue != isPlaying {
+                AnalysisPlaybackTracker.shared.setActive(isPlaying, for: .recordReview(ObjectIdentifier(self)))
+            }
+        }
+    }
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var playbackRate: Double = 1.0
@@ -162,6 +168,10 @@ final class RecordReviewPlaybackController: ObservableObject {
     private var isReverseShuttling = false
 
     deinit {
+        let id = ObjectIdentifier(self)
+        Task { @MainActor in
+            AnalysisPlaybackTracker.shared.setActive(false, for: .recordReview(id))
+        }
         teardownBox.tearDown()
     }
 

@@ -336,11 +336,13 @@ extension Workspace {
             currentPage: page.automationName,
             targetPage: target.automationName,
             isFullscreen: previewFullscreen,
-            inspectorShown: layout.isShown(.inspector)
+            inspectorShown: layout.isShown(.inspector),
+            inspectorAutoRevealed: inspectorAutoRevealed
         )
         if plan.shouldSwitchPage { page = target }
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
-        if plan.shouldRevealInspector { showLayoutRegion(.inspector) }
+        // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
+        if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
         if sectionID == "picture.retouch" {
             beginRetouch()
         } else {

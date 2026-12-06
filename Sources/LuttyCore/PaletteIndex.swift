@@ -178,6 +178,8 @@ package extension ShortcutAction {
         case .unifyTab: ["reel", "montage", "auto edit"]
         case .batchTab: ["bulk", "multi file", "queue"]
         case .settingsTab: ["preferences", "options", "config"]
+        case .helpTab: ["tutorials", "guide", "learn"]
+        case .updatesTab: ["changelog", "release notes", "what's new"]
         case .generationTab: ["ai", "openrouter", "generate"]
         case .automationTab: ["workflows", "macro", "repeat"]
         case .workflowsTab: ["automation", "batch workflow", "macro"]

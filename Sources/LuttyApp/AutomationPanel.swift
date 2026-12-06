@@ -157,7 +157,7 @@ struct AutomationPanel: View {
         return parts.joined(separator: ", ")
     }
 
-    /// What is being recorded. Pause sits in the inspector, in the recording badge and in the Lutty Tools menu.
+    /// What is being recorded. Pause sits in the inspector, in the recording badge and in the File menu.
     @ViewBuilder private var recordingStatus: some View {
         if let asset = automation.recordingAsset {
             Label("Recording edits on \(asset.lastPathComponent)", systemImage: "record.circle")
@@ -396,7 +396,7 @@ struct AutomationPanel: View {
                  ? "Make your edits on any tab. Each one appears here as a step. Pause recording to review them."
                  : workspace.selection == nil
                  ? "Show a photo or video in the preview, then press Record below to record a workflow."
-                 : "Press Record below, or choose Record Workflow in the Lutty Tools menu, then edit the "
+                 : "Press Record below, or choose File ▸ Record Steps, then edit the "
                     + "current file. Pause to review its steps here.")
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
@@ -703,7 +703,7 @@ struct AutomationPanel: View {
                 }
             }
             note("Recording continues on every tab. Pause it here, with the badge at the bottom of the window or "
-                 + "from the Lutty Tools menu.")
+                 + "from File ▸ Pause Recording Steps.")
         } else {
             let reason = busyReason ?? (workspace.selection == nil
                 ? "Show a photo or video in the preview to record edits on it." : nil)
@@ -994,7 +994,7 @@ struct AutomationRecordingBadge: View {
     }
 }
 
-/// The menu bar's app-wide record command (Lutty Tools). It records on the current file, or on the Unify reel when
+/// The menu bar's app-wide record command (File ▸ Record Steps). It records on the current file, or on the Unify reel when
 /// Unify is open, and pauses a recording in progress, without visiting the Workflows page.
 struct WorkflowRecordingCommands: View {
     @ObservedObject var workspace: Workspace

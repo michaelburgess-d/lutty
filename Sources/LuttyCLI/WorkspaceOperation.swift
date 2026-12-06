@@ -336,7 +336,7 @@ struct WorkspaceOperation {
              "view layout-reset":
             return try changeView()
         case "view layout":
-            return (try await previewLayout(), nil)
+            return try await previewLayout()
         case "transport status", "transport seek", "transport scrub", "transport step",
              "transport speed", "transport play", "transport pause":
             return try await transport()

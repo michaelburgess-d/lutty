@@ -12,13 +12,30 @@ import SwiftUI
 extension Workspace {
     /// Hides a shown region or shows a hidden one. A hidden media selector comes back as the strip.
     func toggleLayoutRegion(_ region: LayoutRegion) {
+        if region == .lanes {
+            let next = !columnRegions.effectiveLanes
+            surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page.automationName) ? next : nil
+            changeLayout { $0.setShown(next, .lanes) }
+            return
+        }
         changeLayout { $0.toggle(region) }
     }
 
     /// Shows a region the next step needs, such as the inspector for a palette jump. A shown region keeps its
     /// state, so a rows or grid selector stays as it is; a hidden selector comes back as the strip.
     func showLayoutRegion(_ region: LayoutRegion) {
+        if region == .lanes {
+            surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page.automationName) ? true : nil
+        }
         changeLayout { $0.setShown(true, region) }
+    }
+
+    func setLayoutSide(_ side: LayoutSide) {
+        changeLayout { $0.setSide(side) }
+    }
+
+    func setInspectorWidth(_ width: Double?) {
+        changeLayout { $0.setInspectorWidth(width) }
     }
 
     func setSelectorSize(_ size: SelectorSize) {
@@ -75,10 +92,59 @@ extension Workspace {
         changeLayout { $0.cycleSafeZoneGuide() }
     }
 
-    /// Reset Layout: the default layout only. Reset UI (`resetUI`) also collapses the sections.
+    /// Reset Layout: the default layout only. Reset UI (`resetUI`) also restores each tab's starting section.
     func resetLayout() {
+        inspectorAutoRevealed = false
+        surfaceLanesOverride = nil
         changeLayout { $0.reset() }
         multiPreview.layoutStyleChanged()
+    }
+
+    /// Current section scope for View menu and Command Palette Collapse All / Expand All actions (`UX-022`).
+    var currentSectionScope: LuttySectionScope {
+        page == .settings ? .settings(activeSettingsSection) : .page(page)
+    }
+
+    /// True when any non-tool section in the current scope is expanded by user choice (never instantiates `generation`).
+    var hasAnyExpandedSectionInCurrentScope: Bool {
+        let settings = LuttySettings.shared
+        return LuttySectionRegistry.sections(in: currentSectionScope).contains { entry in
+            guard entry.storage != .tool else { return false }
+            if entry.isPrefix {
+                return settings.expandedSections.contains { $0.hasPrefix(entry.id) }
+            }
+            switch entry.storage {
+            case .settings:
+                return settings.isSectionExpanded(entry.id, default: LuttySectionRegistry.defaultExpanded)
+            case .defaults(let key):
+                return UserDefaults.standard.bool(forKey: key)
+            case .drafts:
+                return generationLoaded && generation.allDrafts.contains(where: \.optionsExpanded)
+            case .tool:
+                return false
+            }
+        }
+    }
+
+    /// True when every static non-tool section in the current scope is already expanded (never instantiates `generation`).
+    var allSectionsExpandedInCurrentScope: Bool {
+        let settings = LuttySettings.shared
+        let staticSections = LuttySectionRegistry.sections(in: currentSectionScope).filter {
+            !$0.isPrefix && $0.storage != .tool
+        }
+        guard !staticSections.isEmpty else { return false }
+        return staticSections.allSatisfy { entry in
+            switch entry.storage {
+            case .settings:
+                return settings.isSectionExpanded(entry.id, default: LuttySectionRegistry.defaultExpanded)
+            case .defaults(let key):
+                return UserDefaults.standard.bool(forKey: key)
+            case .drafts:
+                return generationLoaded && generation.allDrafts.allSatisfy(\.optionsExpanded)
+            case .tool:
+                return true
+            }
+        }
     }
 
     /// The adapter Settings binds its layout rows through.

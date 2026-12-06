@@ -108,6 +108,7 @@ enum ShotMatchFormat {
 struct MatchToReferenceButton: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -133,7 +134,7 @@ struct MatchToReferenceButton: View {
                   || workspace.shotMatchState.isRunning)
         .popover(isPresented: Binding(get: { workspace.shotMatchState.isPickerPresented },
                                       set: { workspace.shotMatchState.isPickerPresented = $0 }),
-                 arrowEdge: .bottom) {
+                 arrowEdge: popoverEdge) {
             MatchReferencePickerPopover(workspace: workspace)
         }
         // Background marker keeps the button's identity intact when the tutorial advances from opening the picker

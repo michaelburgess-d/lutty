@@ -362,11 +362,19 @@ package struct PaletteCatalog: Sendable {
                     shortcutAction: item.action
                 )
             } + [
-                TabDescriptor(pageName: "help", title: "Help", keywords: ["tutorials", "guide", "learn"]),
+                TabDescriptor(
+                    pageName: "help",
+                    title: "Help",
+                    keywords: ["tutorials", "guide", "learn"],
+                    shortcutText: inputs.shortcuts.bindings(for: .helpTab).first?.display,
+                    shortcutAction: .helpTab
+                ),
                 TabDescriptor(
                     pageName: "updates",
                     title: "Updates",
-                    keywords: ["changelog", "release notes", "what's new", "releases", "version", "history"]
+                    keywords: ["changelog", "release notes", "what's new", "releases", "version", "history"],
+                    shortcutText: inputs.shortcuts.bindings(for: .updatesTab).first?.display,
+                    shortcutAction: .updatesTab
                 ),
             ]
         )

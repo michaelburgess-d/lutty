@@ -3,7 +3,14 @@ import LuttyCore
 
 @MainActor
 final class ExportAppDelegate: NSObject, NSApplicationDelegate {
-    weak var workspace: Workspace?
+    weak var workspace: Workspace? {
+        didSet {
+            guard let workspace, workspace !== oldValue else { return }
+            if !ModelStore.shared.savedResumes().isEmpty {
+                workspace.models.restorePausedDownloads()
+            }
+        }
+    }
     private var deciding = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -111,7 +118,9 @@ final class ExportAppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishQuit(_ sender: NSApplication, workspace: Workspace) async {
         if workspace.modelsLoaded && workspace.models.hasActiveDownloads {
-            await workspace.models.cancelAllAndWait(timeout: .seconds(2))
+            await workspace.models.pauseAllDownloadsAndWait(timeout: .seconds(2))
+        } else {
+            _ = await ModelStore.shared.pauseAllDownloads()
         }
         while workspace.hasDirtyLibrary {
             guard await workspace.flushLibrary() else {

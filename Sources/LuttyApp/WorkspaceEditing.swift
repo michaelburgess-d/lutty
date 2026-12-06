@@ -69,7 +69,11 @@ extension Workspace {
         selectedTextOverlay = nil
         selectedTimelineSegment = nil
         styleBrush.enabled = false
-        edit("Reset Edits", scope: .media, grade: reset, resetCuts: true)
+        let historySequenceBefore = editHistory.entries.last?.sequence
+        edit("Revert Edits", scope: .media, grade: reset, resetCuts: true)
+        if editHistory.entries.last?.sequence != historySequenceBefore {
+            lastCommandNotice = "Reverted edits on \(source.lastPathComponent) — Undo restores"
+        }
         exportReelCover = false
         syncMatchReferenceSession()
         if wasEditedTimeline, isVideo { reloadTimeline(source, at: originalTime) }
@@ -130,20 +134,62 @@ extension Workspace {
     func performHistory(_ direction: EditDirection) {
         switch historyDocument {
         case .reel:
+            let canApply = direction == .undo ? unify.canUndo : unify.canRedo
+            let rawTitle = direction == .undo ? unify.undoTitle : unify.redoTitle
             if direction == .undo { unify.undo() } else { unify.redo() }
+            if canApply {
+                let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Unify Change"
+                setHistoryNotice(direction, actionTitle: action)
+            }
         case .composite:
-            if direction == .undo { record.composite.undo() } else { record.composite.redo() }
+            let composite = record.composite
+            let canApply = direction == .undo ? composite.canUndo : composite.canRedo
+            let rawTitle = direction == .undo ? composite.undoTitle : composite.redoTitle
+            if direction == .undo { composite.undo() } else { composite.redo() }
+            if canApply {
+                let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Composite Change"
+                setHistoryNotice(direction, actionTitle: action)
+            }
         case .recordCapture:
+            let canApply = direction == .undo ? record.canUndoLayout : record.canRedoLayout
+            let rawTitle = direction == .undo ? record.undoLayoutTitle : record.redoLayoutTitle
             if direction == .undo { record.undoLayout() } else { record.redoLayout() }
+            if canApply {
+                let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Layout Change"
+                setHistoryNotice(direction, actionTitle: action)
+            }
         case .workflowGraph:
+            let canApply = direction == .undo ? automation.canUndoGraph : automation.canRedoGraph
+            let rawTitle = direction == .undo ? automation.undoGraphTitle : automation.redoGraphTitle
             if direction == .undo { automation.undoGraph() } else { automation.redoGraph() }
+            if canApply {
+                let action = rawTitle.map { Self.strippingHistoryPrefix($0, direction: direction) } ?? "Graph Change"
+                setHistoryNotice(direction, actionTitle: action)
+            }
         case .edits:
             applyHistory(direction)
         }
     }
 
+    private static func strippingHistoryPrefix(_ title: String, direction: EditDirection) -> String {
+        let prefix = direction == .undo ? "Undo " : "Redo "
+        if title.hasPrefix(prefix) {
+            let trimmed = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return title
+    }
+
+    private func setHistoryNotice(_ direction: EditDirection, actionTitle: String) {
+        let verb = direction == .undo ? "Undid" : "Redid"
+        lastCommandNotice = "\(verb): \(actionTitle)"
+    }
+
     func applyHistory(_ direction: EditDirection, scope: EditScope? = nil, through target: UUID? = nil) {
-        if direction == .undo, scope == nil, target == nil, revertAutoFrameSuggestion() { return }
+        if direction == .undo, scope == nil, target == nil, revertAutoFrameSuggestion() {
+            setHistoryNotice(.undo, actionTitle: "Auto Frame")
+            return
+        }
         let resumeCrop = cropEditing
         if resumeCrop { finishCrop() }
         defer { if resumeCrop, page == .picture { beginCrop() } }
@@ -209,6 +255,14 @@ extension Workspace {
         }
         scheduleLibraryWrite()
         refreshActiveShotMatchStale()
+        let actionTitle: String = if application.entries.count == 1 {
+            EditHistoryLabelFormatter.actionTitle(for: application.entries[0])
+        } else if application.entries.count > 1 {
+            "\(application.entries.count) edits"
+        } else {
+            "Edit"
+        }
+        setHistoryNotice(direction, actionTitle: actionTitle)
         status = direction == .undo ? "Edit undone." : "Edit redone."
     }
 

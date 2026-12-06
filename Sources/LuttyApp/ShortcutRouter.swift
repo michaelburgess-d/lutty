@@ -37,7 +37,7 @@ final class ShortcutRouter {
            ["space", "return", "left", "right", "up", "down"].contains(logical.key) {
             return nil
         }
-        let candidates = [Self.chord(event, physical: true), logical]
+        let candidates = [Self.chord(event, physical: true), logical, Self.shiftedSymbolChord(event)]
         for chord in candidates.compactMap({ $0 }) {
             let action = profile.matching(chord, in: scopes) { action in
                 guard !editingText || (chord.modifiers.contains(.command) && action.worksWhileTyping) else { return false }
@@ -78,6 +78,27 @@ final class ShortcutRouter {
             key = unshifted
         }
         let chord = ShortcutChord(key, modifiers)
+        return chord.isValid ? chord : nil
+    }
+
+    /// On layouts where typing a shifted punctuation symbol such as `?` requires Shift (e.g. US `⇧/`),
+    /// produces the equivalent chord with `.shift` absorbed into the symbol character so `⇧⌘/` matches `⌘?`
+    /// and `⌥⇧⌘/` matches `⌥⌘?`. Letters keep `.shift` separate, and `logical` is checked first so explicit
+    /// Shift chords (`⇧\``, `⇧[`, `⇧]`) always take precedence.
+    static func shiftedSymbolChord(_ event: NSEvent) -> ShortcutChord? {
+        guard event.modifierFlags.contains(.shift),
+              !event.modifierFlags.contains(.numericPad),
+              specialKeys[event.keyCode] == nil else { return nil }
+        let shifted = event.characters(byApplyingModifiers: .shift) ?? event.charactersIgnoringModifiers ?? ""
+        guard shifted.count == 1,
+              let unshifted = unshiftedKey(event),
+              shifted != unshifted,
+              shifted.lowercased() == shifted.uppercased() else { return nil }
+        var modifiers: ShortcutModifiers = []
+        if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
+        if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
+        if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
+        let chord = ShortcutChord(shifted, modifiers)
         return chord.isValid ? chord : nil
     }
 

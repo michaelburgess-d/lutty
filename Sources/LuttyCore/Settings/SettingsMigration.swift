@@ -169,6 +169,7 @@ public enum SettingsMigration {
             candidateOverrides["appearance.layout.gridFraction"] = .double(layout.gridFraction)
             candidateOverrides["appearance.layout.showLanes"] = .bool(layout.lanes)
             candidateOverrides["appearance.layout.showInspector"] = .bool(layout.inspector)
+            candidateOverrides["appearance.layout.side"] = .string(layout.side.rawValue)
             candidateOverrides["appearance.layout.previewArrangement"] = .string(layout.arrangement.rawValue)
             candidateOverrides["appearance.layout.multiPerPage"] = .int(layout.multiPerPage)
             candidateOverrides["appearance.layout.multiStyle"] = .string(layout.multiStyle.rawValue)

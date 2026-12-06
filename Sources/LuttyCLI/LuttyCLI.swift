@@ -216,7 +216,8 @@ struct LuttyCLI {
         case "models fetch": return try await ModelCommands.fetch(command)
         case "models remove": return try await ModelCommands.remove(command)
         case "models verify": return try await ModelCommands.verify(command)
-        case "analysis status", "analysis clear": return try AnalysisCommands.run(command)
+        case "analysis status", "analysis clear", "analysis resume", "analysis run-now":
+            return try await AnalysisCommands.run(command)
         case "shots detect": return try await ShotCommands.detect(command)
         case "export formats": return try json(MediaFormats.capabilities)
         case "auto bias list", "auto bias set", "auto bias remove":
@@ -301,7 +302,7 @@ struct LuttyCLI {
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0
         }
         if id == "media info" || id == "export plan" || id == "automation preview" ||
-            id == "view layout" || id == "audio waveform" ||
+            (id == "view layout" && command["inspector-width"] == nil) || id == "audio waveform" ||
             (batchExport && command["dry-run"] != nil) {
             let snapshot = try await WorkspaceLock.acquire(path).load()
             return try await WorkspaceOperation(command: command, state: snapshot, manifestFiles: manifest).run().0

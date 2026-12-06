@@ -161,6 +161,32 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "helpTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "updatesTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "previousMedia",
       "where": "Sources/LuttyCore/Shortcuts.swift:105",
       "cli": [
@@ -5493,7 +5519,11 @@
         "export retry",
         "generate jobs",
         "generate status",
-        "generate wait"
+        "generate wait",
+        "analysis status",
+        "analysis resume",
+        "analysis run-now",
+        "ui action"
       ],
       "status": "partial",
       "history": "n/a",
@@ -6264,6 +6294,90 @@
       "missing": "",
       "decision": "none",
       "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "revert-edits",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "edit reset",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.layout.side",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:411",
+      "cli": [
+        "settings get",
+        "settings set",
+        "view layout"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.notifications.longJobs",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:517",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "LayoutPreferences.setInspectorWidth",
+      "where": "Sources/LuttyCore/LayoutPreferences.swift:508",
+      "cli": [
+        "view layout"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "AnalysisScheduler.runAllPausedNow",
+      "where": "Sources/LuttyCore/ML/AnalysisScheduler.swift:818",
+      "cli": [
+        "analysis resume",
+        "analysis run-now"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "AnalysisScheduler.runNow",
+      "where": "Sources/LuttyCore/ML/AnalysisScheduler.swift:808",
+      "cli": [
+        "analysis resume",
+        "analysis run-now"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     }
   ],
   "commands": [
@@ -6844,6 +6958,16 @@
     },
     {
       "id": "analysis clear",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "analysis resume",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "analysis run-now",
       "inCapabilities": true,
       "inCLIdoc": true
     },

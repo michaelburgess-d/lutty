@@ -1,3 +1,4 @@
+import AppKit
 import LuttyCore
 import SwiftUI
 
@@ -23,8 +24,64 @@ import SwiftUI
 /// and Automation does not record it.
 struct PreviewOverlays: ViewModifier {
     @ObservedObject var workspace: Workspace
+    @StateObject private var fullscreenHint = FullscreenHintState()
 
     static let inset: CGFloat = 9
+
+    /// Tracks the passive `"Full Screen Preview — Esc to return"` pill (`UX-019`, `UXP-4`):
+    /// appears for ~2.5 s when entering Full Screen Preview and whenever the pointer moves.
+    @MainActor
+    private final class FullscreenHintState: ObservableObject {
+        @Published var visible = false
+        private var hideTask: Task<Void, Never>?
+        private var mouseMonitor: Any?
+        private var lastSchedule: ContinuousClock.Instant?
+
+        func setFullscreen(_ active: Bool) {
+            if active {
+                flash(forceReschedule: true)
+                installMouseMonitor()
+            } else {
+                tearDown()
+            }
+        }
+
+        func flash(forceReschedule: Bool = false) {
+            let now = ContinuousClock.now
+            if visible, !forceReschedule, let last = lastSchedule, last.duration(to: now) < .milliseconds(250) {
+                return
+            }
+            lastSchedule = now
+            if !visible { visible = true }
+            hideTask?.cancel()
+            hideTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(2500))
+                guard !Task.isCancelled else { return }
+                self?.visible = false
+            }
+        }
+
+        private func installMouseMonitor() {
+            guard mouseMonitor == nil else { return }
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.flash()
+                }
+                return event
+            }
+        }
+
+        func tearDown() {
+            hideTask?.cancel()
+            hideTask = nil
+            lastSchedule = nil
+            if let mouseMonitor {
+                NSEvent.removeMonitor(mouseMonitor)
+                self.mouseMonitor = nil
+            }
+            if visible { visible = false }
+        }
+    }
 
     func body(content: Content) -> some View {
         let shown = PreviewOverlay.allCases.filter(isVisible)
@@ -34,20 +91,31 @@ struct PreviewOverlays: ViewModifier {
             anchors.append(workspace.layout.placement(for: overlay).anchor)
         }
         let first = anchors.first
+        let activeModeBar = workspace.canvasModeBarModel
+        let effectiveModeBar: CanvasModeBarModel? = if let activeModeBar, !activeModeBar.isPassive {
+            activeModeBar
+        } else if workspace.previewFullscreen && fullscreenHint.visible {
+            .passive("Full Screen Preview — Esc to return", systemImage: "arrow.up.left.and.arrow.down.right")
+        } else {
+            activeModeBar
+        }
         return content
             .overlay { CullOverlayView(workspace: workspace) } // Cull mode's HUD, loupe and compare (plan 51).
             .overlay(alignment: .top) {
-                // UX-005 mode bar (or passive stage label), top-centre. The model is nil unless a canvas mode
-                // owns the pointer or the stage shows a non-default view, so this is normally empty. It sits
-                // above every canvas layer in this same stage (Crop, Retouch and brush canvases included) and
-                // survives Expand Preview and full-screen preview, which reuse this stage without the inspector.
-                CanvasModeBar(model: workspace.canvasModeBarModel)
+                // UX-005 mode bar (or passive stage label / UX-019 Full Screen Preview hint), top-centre.
+                // Pure SwiftUI overlay: never renders into export or Save Frame.
+                CanvasModeBar(model: effectiveModeBar)
                     .padding(.top, Self.inset)
                     .devLabel("CanvasModeBar")
             }
             .overlay(alignment: first?.alignment ?? .center) {
                 if let first { stack(at: first, overlays: shown) }
             }
+            .onAppear { fullscreenHint.setFullscreen(workspace.previewFullscreen) }
+            .onChange(of: workspace.previewFullscreen) { _, active in
+                fullscreenHint.setFullscreen(active)
+            }
+            .onDisappear { fullscreenHint.tearDown() }
     }
 
     private func isVisible(_ overlay: PreviewOverlay) -> Bool {
@@ -96,7 +164,7 @@ extension OverlayAnchor {
         case .top: "Top"
         case .topTrailing: "Top Right"
         case .leading: "Left"
-        case .center: "Center"
+        case .center: "Centre"
         case .trailing: "Right"
         case .bottomLeading: "Bottom Left"
         case .bottom: "Bottom"
@@ -187,9 +255,14 @@ struct PreviewControls: View {
                                action: workspace.openCleanup)
                     .disabled(workspace.selection == nil)
             }
-            if regions.showsRail { expandButton(showsInspector: regions.showsInspector) }
-            if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                PreviewFullscreenButton(workspace: workspace)
+            if regions.showsRail || WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
+                HStack(spacing: 4) {
+                    if regions.showsRail { expandButton(showsInspector: regions.showsInspector) }
+                    if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
+                        fullscreenButton
+                    }
+                }
+                .padding(.leading, 4)
             }
         }
         .fixedSize()
@@ -246,18 +319,69 @@ struct PreviewControls: View {
     }
 
     /// Expand Preview hides the inspector so the preview takes its width, and shows it again
-    /// (`LayoutPreferences.inspector`), as View ▸ Hide Inspector and its shortcut do. The rail stays.
+    /// (`LayoutPreferences.inspector`), as View ▸ Hide Inspector and its shortcut do. The rail stays (`UX-019`).
     private func expandButton(showsInspector: Bool) -> some View {
         let expanded = !showsInspector
-        return TrayIconButton(title: "Expand Preview", systemImage: "arrow.left.and.right",
-                              detail: expanded ? "The inspector is hidden. Click to show it beside the preview again."
-                                  : "Hide the inspector so the preview takes its width. The rail stays. Click again "
-                                  + "to show the inspector.",
-                              shortcut: .toggleInspector, active: expanded) {
+        return Button {
             workspace.toggleLayoutRegion(.inspector)
+        } label: {
+            TrayIconGlyph(systemImage: "arrow.left.and.right", active: expanded, size: TrayIconButton.rowSize)
+                .background {
+                    if expanded {
+                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                            .fill(LuttyTheme.accent.opacity(0.22))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                                    .strokeBorder(LuttyTheme.accent.opacity(0.55), lineWidth: 1)
+                            }
+                    }
+                }
         }
+        .buttonStyle(.plain)
+        .optionTooltip(
+            "Expand Preview — hides the inspector",
+            detail: expanded
+                ? "The Inspector is hidden. Click to show it beside the preview again."
+                : "Hide the Inspector so the preview takes its width. The rail stays. Click again to show it.",
+            action: .toggleInspector
+        )
+        .accessibilityLabel("Expand Preview")
         .accessibilityValue(expanded ? "Expanded" : "Not expanded")
         .accessibilityIdentifier("lutty.stage.expandPreview")
+    }
+
+    /// Full Screen Preview entry button (icon) and labelled `"Exit Full Screen"` text button while in Full Screen
+    /// Preview (`UX-019`).
+    @ViewBuilder
+    private var fullscreenButton: some View {
+        if workspace.previewFullscreen {
+            Button(action: workspace.togglePreviewFullscreen) {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .accessibilityHidden(true)
+                    Text("Exit Full Screen")
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(LuttyTheme.primary)
+                .padding(.horizontal, 9)
+                .frame(minHeight: 24)
+                .background {
+                    LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .optionTooltip(
+                "Exit Full Screen",
+                detail: "Show the media selector, Inspector and rail again. Press Escape to return."
+            )
+            .accessibilityLabel("Exit Full Screen")
+            .accessibilityIdentifier("lutty.stage.fullscreen")
+        } else {
+            PreviewFullscreenButton(workspace: workspace)
+        }
     }
 }
 
@@ -406,15 +530,61 @@ struct PreviewInfoOverlay: View {
     }
 }
 
-/// View menu commands for the layout (plan 56): the inspector, the timeline lanes, the preview arrangement, the
-/// preview overlays and Reset Layout. Each is a layout preference, so none is undoable or recorded by Automation.
+/// View menu commands for the layout (plans 56 & 57, `UX-019`): Inspector, Timeline, Expand Preview, Full Screen
+/// Preview, Preview arrangement, and Preview Overlays. `Inspector on Left/Right`, `Collapse/Expand All Sections`,
+/// and `Reset UI` sit immediately below in `LuttyApp.swift`; `Reset Layout` is pruned from the View menu (kept as
+/// a Command Palette synonym and CLI `view layout-reset`).
 struct LayoutCommands: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         let layout = workspace.layout
-        Button(layout.inspector ? "Hide Inspector" : "Show Inspector") { workspace.toggleLayoutRegion(.inspector) }
-        Button(layout.lanes ? "Hide Timeline Lanes" : "Show Timeline Lanes") { workspace.toggleLayoutRegion(.lanes) }
+        let regions = workspace.columnRegions
+        let supportsLanes = regions.transport.supportsLanes
+        let timelineDisabledReason: String = if workspace.page == .record {
+            workspace.loadedRecord?.section == .stream
+                ? "Not used while streaming."
+                : "Not used while setting up Capture."
+        } else {
+            "No timeline for photos"
+        }
+        let canFullscreen = workspace.selection != nil
+            && WorkspaceSurface.stagePages.contains(workspace.page.automationName)
+
+        Button(layout.inspector ? "Hide Inspector" : "Show Inspector") {
+            workspace.toggleLayoutRegion(.inspector)
+        }
+        .menuShortcut(.toggleInspector, in: settings.shortcuts)
+        .help(layout.inspector
+              ? "Hide the Inspector so the preview grows."
+              : "Show the Inspector beside the preview.")
+
+        Button(regions.effectiveLanes ? "Hide Timeline" : "Show Timeline") {
+            workspace.toggleLayoutRegion(.lanes)
+        }
+        .menuShortcut(.toggleTimelineLanes, in: settings.shortcuts)
+        .disabled(!supportsLanes)
+        .help(supportsLanes ? "Timeline — cuts, speed and moments of the current file." : timelineDisabledReason)
+
+        Toggle("Expand Preview", isOn: Binding(
+            get: { !layout.inspector },
+            set: { expanded in workspace.changeLayout { $0.setShown(!expanded, .inspector) } }
+        ))
+        .help("Expand Preview — hides the inspector")
+
+        Button(workspace.previewFullscreen ? "Exit Full Screen" : "Full Screen Preview") {
+            workspace.togglePreviewFullscreen()
+        }
+        .disabled(!canFullscreen && !workspace.previewFullscreen)
+        .help(workspace.previewFullscreen
+              ? "Show the media selector, Inspector and rail again. Press Escape to return."
+              : (workspace.selection == nil
+                 ? "Select media before opening full-screen preview."
+                 : "Hide the media selector, Inspector and rail. Press Escape to return."))
+
+        Divider()
+
         Picker("Preview", selection: Binding(
             get: { workspace.layout.arrangement }, set: { workspace.setPreviewArrangement($0) }
         )) {
@@ -431,6 +601,5 @@ struct LayoutCommands: View {
             Divider()
             Button("Reset Overlay Positions", action: workspace.resetOverlayPositions)
         }
-        Button("Reset Layout", action: workspace.resetLayout)
     }
 }

@@ -56,6 +56,14 @@ public enum PreviewArrangement: String, Codable, CaseIterable, Sendable {
     case single, multi
 }
 
+/// Which side of the window holds the Inspector and outer navigation rail (`UX-134`).
+///
+/// - `.right` (default): `[ Preview + Tray ] | [ Inspector ] | [ Rail ]`
+/// - `.left`: `[ Rail ] | [ Inspector ] | [ Preview + Tray ]`
+public enum LayoutSide: String, Codable, CaseIterable, Sendable {
+    case right, left
+}
+
 /// The nine points a preview overlay snaps to.
 public enum OverlayAnchor: String, Codable, CaseIterable, Sendable {
     case topLeading, top, topTrailing
@@ -113,6 +121,19 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public static let defaultGridFraction = 0.45
     public static let multiPerPageChoices = [2, 4, 6, 9]
     public static let defaultMultiPerPage = 4
+    /// Allowed draggable Inspector width range in points (`UX-288`).
+    public static let inspectorWidthRange: ClosedRange<Double> = 300...520
+    /// Narrow-window automatic Inspector width and first drag detent (`UX-288`).
+    public static let automaticInspectorMinWidth: Double = 340
+    /// Wide-window automatic Inspector width and second drag detent (`UX-288`).
+    public static let automaticInspectorMaxWidth: Double = 378
+    /// Light snap detents when dragging the Inspector divider (`UX-288`).
+    public static let inspectorWidthDetents: [Double] = [340, 378]
+    /// Default snap tolerance around each Inspector width detent in points (`UX-288`).
+    public static let inspectorWidthDetentTolerance: Double = 6
+    /// Minimum window width reserved for the preview column, rail, and dividers (`480 pt`),
+    /// matching `LuttyTheme.inspectorWidth(windowWidth:) = min(378, max(340, windowWidth - 480))`.
+    public static let minimumWindowNonInspectorWidth: Double = 480
     public static let defaultOverlays = Dictionary(uniqueKeysWithValues: PreviewOverlay.allCases.map {
         ($0, $0.defaultPlacement)
     })
@@ -139,6 +160,10 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
     public var safeZoneGuide: SafeZoneGuide
     /// Whether the Instagram Reel guide also draws the centred 3:4 profile-grid crop frame.
     public var showReelGridCrop: Bool
+    /// Which side of the window holds the Inspector and outer navigation rail (`UX-134`).
+    public var side: LayoutSide
+    /// Custom dragged Inspector width in points (`300...520`), or `nil` for automatic sizing (`UX-288`).
+    public var inspectorWidth: Double?
 
     public init(selector: SelectorSize = .strip, gridFraction: Double = Self.defaultGridFraction,
                 lanes: Bool = true, inspector: Bool = true, arrangement: PreviewArrangement = .single,
@@ -147,7 +172,9 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
                 profileGridAspect: ProfileGridAspect = .threeByFour,
                 overlays: [PreviewOverlay: PreviewOverlayPlacement] = Self.defaultOverlays,
                 safeZoneGuide: SafeZoneGuide = .off,
-                showReelGridCrop: Bool = true) {
+                showReelGridCrop: Bool = true,
+                side: LayoutSide = .right,
+                inspectorWidth: Double? = nil) {
         self.selector = selector
         self.gridFraction = gridFraction
         self.lanes = lanes
@@ -159,6 +186,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         self.overlays = overlays
         self.safeZoneGuide = safeZoneGuide
         self.showReelGridCrop = showReelGridCrop
+        self.side = side
+        self.inspectorWidth = inspectorWidth
     }
 
     /// The defaults with the selector the legacy gallery setting stands for.
@@ -174,11 +203,12 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         overlays[overlay] = placement
     }
 
-    /// Clamps the grid fraction, snaps the cells per page to an allowed count and fills in missing overlays.
+    /// Clamps the grid fraction and Inspector width, snaps the cells per page to an allowed count and fills in missing overlays.
     public func normalized() -> LayoutPreferences {
         var result = self
         result.gridFraction = Self.clampedGridFraction(gridFraction)
         result.multiPerPage = Self.allowedMultiPerPage(multiPerPage)
+        result.inspectorWidth = inspectorWidth.flatMap(Self.clampedInspectorWidth)
         for overlay in PreviewOverlay.allCases where result.overlays[overlay] == nil {
             result.overlays[overlay] = overlay.defaultPlacement
         }
@@ -189,6 +219,64 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         value.isFinite ? min(gridFractionRange.upperBound, max(gridFractionRange.lowerBound, value)) : defaultGridFraction
     }
 
+    /// Clamps a finite custom Inspector width to `inspectorWidthRange` (`300...520`), or returns `nil` for non-finite values (`UX-288`).
+    public static func clampedInspectorWidth(_ value: Double) -> Double? {
+        guard value.isFinite else { return nil }
+        return min(inspectorWidthRange.upperBound, max(inspectorWidthRange.lowerBound, value))
+    }
+
+    /// Clamps `value` to `inspectorWidthRange` (`300...520`) and snaps to the nearest detent in
+    /// `inspectorWidthDetents` (`340`, `378`) when within `tolerance` points (`UX-288`).
+    /// Returns `nil` for non-finite inputs.
+    public static func snappedInspectorWidth(
+        _ value: Double,
+        tolerance: Double = inspectorWidthDetentTolerance
+    ) -> Double? {
+        guard let clamped = clampedInspectorWidth(value) else { return nil }
+        let safeTolerance = (tolerance.isFinite && tolerance >= 0) ? tolerance : 0
+        if safeTolerance > 0,
+           let nearest = inspectorWidthDetents.min(by: { abs($0 - clamped) < abs($1 - clamped) }),
+           abs(nearest - clamped) <= safeTolerance {
+            return nearest
+        }
+        return clamped
+    }
+
+    /// Automatic Inspector width for `windowWidth`, scaling between `340` and `378` pt while reserving
+    /// `minimumWindowNonInspectorWidth` (`480 pt`) for the preview column, rail, and dividers (`UX-288`).
+    public static func automaticInspectorWidth(windowWidth: CGFloat) -> CGFloat {
+        guard windowWidth.isFinite else { return CGFloat(automaticInspectorMinWidth) }
+        return min(
+            CGFloat(automaticInspectorMaxWidth),
+            max(CGFloat(automaticInspectorMinWidth), windowWidth - CGFloat(minimumWindowNonInspectorWidth))
+        )
+    }
+
+    /// Effective Inspector width in `windowWidth` from an optional custom width (`UX-288`).
+    ///
+    /// Returns `automaticInspectorWidth(windowWidth:)` when `customWidth` is `nil`/non-finite or when the
+    /// clamped custom width would leave less than `minimumWindowNonInspectorWidth` (`480 pt`) for the preview
+    /// column, rail, and dividers — preserving the stored preference for when the window widens again.
+    public static func effectiveInspectorWidth(
+        for windowWidth: CGFloat,
+        customWidth: Double?
+    ) -> CGFloat {
+        let automatic = automaticInspectorWidth(windowWidth: windowWidth)
+        guard let customWidth, let clamped = clampedInspectorWidth(customWidth) else {
+            return automatic
+        }
+        guard windowWidth.isFinite,
+              Double(windowWidth) - clamped >= minimumWindowNonInspectorWidth else {
+            return automatic
+        }
+        return CGFloat(clamped)
+    }
+
+    /// Effective Inspector width for this layout inside `windowWidth` (`UX-288`).
+    public func effectiveInspectorWidth(in windowWidth: CGFloat) -> CGFloat {
+        Self.effectiveInspectorWidth(for: windowWidth, customWidth: inspectorWidth)
+    }
+
     /// The allowed cells-per-page count nearest `value` (ties go to the smaller page).
     public static func allowedMultiPerPage(_ value: Int) -> Int {
         multiPerPageChoices.min { abs($0 - value) < abs($1 - value) } ?? defaultMultiPerPage
@@ -196,7 +284,7 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case selector, gridFraction, lanes, inspector, arrangement, multiPerPage, multiStyle, profileGridAspect, overlays
-        case safeZoneGuide, showReelGridCrop
+        case safeZoneGuide, showReelGridCrop, side, inspectorWidth
     }
 
     private struct NameKey: CodingKey {
@@ -248,6 +336,12 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         if let value = try? container.decodeIfPresent(Bool.self, forKey: .showReelGridCrop) {
             showReelGridCrop = value
         }
+        if let value = try? container.decodeIfPresent(LayoutSide.self, forKey: .side) {
+            side = value
+        }
+        if let value = try? container.decodeIfPresent(Double.self, forKey: .inspectorWidth) {
+            inspectorWidth = Self.clampedInspectorWidth(value)
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -267,6 +361,8 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         }
         try container.encode(value.safeZoneGuide, forKey: .safeZoneGuide)
         try container.encode(value.showReelGridCrop, forKey: .showReelGridCrop)
+        try container.encode(value.side, forKey: .side)
+        try container.encodeIfPresent(value.inspectorWidth, forKey: .inspectorWidth)
     }
 }
 
@@ -402,6 +498,15 @@ extension LayoutPreferences {
 
     public mutating func cycleSafeZoneGuide() {
         safeZoneGuide = safeZoneGuide.cycled
+    }
+
+    public mutating func setSide(_ side: LayoutSide) {
+        self.side = side
+    }
+
+    /// Sets a custom Inspector width (clamped to `inspectorWidthRange`), or `nil` for automatic sizing (`UX-288`).
+    public mutating func setInspectorWidth(_ width: Double?) {
+        inspectorWidth = width.flatMap(Self.clampedInspectorWidth)
     }
 
     public mutating func reset() {

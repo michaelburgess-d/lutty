@@ -32,6 +32,10 @@ final class MomentsController: ObservableObject {
     private var queuedCacheURLs: [URL] = []
     private var queuedCacheForceReload: Set<URL> = []
     private var activeAnalysisTargets: Set<URL> = []
+    private var userPaused = false
+    private var overridePause = false
+    private var currentPauseReason: AnalysisScheduler.PauseReason?
+    private var schedulerEventHandlerID: UUID?
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -54,6 +58,9 @@ final class MomentsController: ObservableObject {
         analysisTask?.cancel()
         cacheTask?.cancel()
         jobDelayTask?.cancel()
+        if let handlerID = schedulerEventHandlerID {
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
     }
 
     // MARK: - Queries
@@ -274,6 +281,30 @@ final class MomentsController: ObservableObject {
 
     // MARK: - Background Analysis
 
+    func pauseAnalysis() {
+        guard running else { return }
+        userPaused = true
+        overridePause = false
+        applyPauseState(.userPaused)
+    }
+
+    func resumeAnalysis(overrideSystem: Bool = false) {
+        guard running else { return }
+        userPaused = false
+        if overrideSystem {
+            overridePause = true
+        }
+        if overridePause {
+            applyPauseState(nil)
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self, self.running else { return }
+                let reason = await self.effectivePauseReason()
+                self.applyPauseState(reason, exportBusy: self.isExportBusy())
+            }
+        }
+    }
+
     func cancelAnalysis(restarting: Bool = false) {
         let wasRunning = running
         runToken = UUID()
@@ -282,12 +313,19 @@ final class MomentsController: ObservableObject {
         analysisTask = nil
         jobDelayTask?.cancel()
         jobDelayTask = nil
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
         if let jobID = activeJobID {
             workspace?.jobs.finish(jobID, state: .cancelled)
             activeJobID = nil
         }
         running = false
         paused = false
+        userPaused = false
+        overridePause = false
+        currentPauseReason = nil
         if !restarting && wasRunning && workspace?.folderAnalyzeSetting == true {
             workspace?.scheduleFolderAnalyze()
         }
@@ -308,6 +346,9 @@ final class MomentsController: ObservableObject {
         activeAnalysisTargets = Set(videos)
         running = true
         paused = false
+        userPaused = false
+        overridePause = false
+        currentPauseReason = nil
         completedCount = 0
         totalCount = videos.count
 
@@ -332,6 +373,12 @@ final class MomentsController: ObservableObject {
         let jobTitle = specs.count == 1
             ? "Find Moments · \(specs[0].url.lastPathComponent)"
             : "Find Moments (\(specs.count) clips)"
+        let jobScope = specs.count == 1
+            ? specs[0].url.lastPathComponent
+            : "\(specs.count) clips"
+        let dedupKey = specs.count == 1
+            ? "moments:\(specs[0].url.standardizedFileURL.path)"
+            : "moments:batch:\(specs.count)"
 
         // Show one cancellable `.analysis` job in Jobs only if the run exceeds 500 ms.
         jobDelayTask = Task { [weak self] in
@@ -341,51 +388,94 @@ final class MomentsController: ObservableObject {
                 return
             }
             guard let self, self.runToken == token, self.running, let workspace = self.workspace else { return }
-            let jobID = workspace.jobs.start(jobTitle, kind: .analysis,
-                                             detail: self.jobDetailText()) { [weak self] in
-                Task { @MainActor in self?.cancelAnalysis() }
-            }
+            let jobID = workspace.jobs.start(
+                jobTitle,
+                kind: .analysis,
+                detail: self.jobDetailText(),
+                scope: jobScope,
+                resumable: true,
+                sourceDestination: .mediaMoments,
+                deduplicationKey: dedupKey,
+                pauseControls: BackgroundJob.PauseControls(
+                    onPause: { [weak self] in self?.pauseAnalysis() },
+                    onResume: { [weak self] in self?.resumeAnalysis(overrideSystem: false) },
+                    onRunNow: { [weak self] in self?.resumeAnalysis(overrideSystem: true) }
+                ),
+                cancellation: { [weak self] in
+                    Task { @MainActor in self?.cancelAnalysis() }
+                }
+            )
             workspace.jobs.update(jobID, detail: self.jobDetailText(),
                                   completed: self.completedCount, total: self.totalCount)
             self.activeJobID = jobID
+            if let reason = self.currentPauseReason {
+                workspace.jobs.markPaused(jobID, reason: reason)
+            }
         }
 
         analysisTask = Task { [weak self] in
             guard let self else { return }
+            let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] _, event in
+                switch event {
+                case .paused, .resumed:
+                    Task { @MainActor [weak self] in
+                        guard let self, self.runToken == token, self.running else { return }
+                        let reason = await self.effectivePauseReason()
+                        guard self.runToken == token, self.running else { return }
+                        self.applyPauseState(reason, exportBusy: self.isExportBusy())
+                    }
+                default:
+                    break
+                }
+            }
+            if self.runToken == token && self.running {
+                self.schedulerEventHandlerID = handlerID
+            } else {
+                await AnalysisScheduler.shared.removeEventHandler(handlerID)
+                return
+            }
+
             var failedCount = 0
             var totalFound = 0
 
             for (index, spec) in specs.enumerated() {
                 guard !Task.isCancelled, self.runToken == token else { break }
 
-                // Pause cleanly while a clip plays or an export renders.
-                while let workspace = self.workspace, workspace.playing || workspace.exporting {
+                // Pause cleanly while user-paused, playing, exporting, or under scheduler system holds.
+                while !Task.isCancelled && self.runToken == token {
+                    let reason = await self.effectivePauseReason()
+                    let exportBusy = self.isExportBusy()
                     guard !Task.isCancelled, self.runToken == token else { break }
-                    if !self.paused {
-                        self.paused = true
-                        self.updateActiveJob()
+                    if reason == nil && !exportBusy {
+                        if self.paused || self.currentPauseReason != nil {
+                            self.applyPauseState(nil)
+                        }
+                        break
                     }
+                    self.applyPauseState(reason, exportBusy: exportBusy)
                     try? await Task.sleep(for: .milliseconds(250))
                 }
                 guard !Task.isCancelled, self.runToken == token else { break }
-                if self.paused {
-                    self.paused = false
-                    self.updateActiveJob()
-                }
 
                 let checkpointHandler: @Sendable () async throws -> Void = { [weak self] in
                     while true {
                         try Task.checkCancellation()
-                        let shouldPause = await MainActor.run { [weak self] () -> Bool in
-                            guard let self, self.runToken == token, let ws = self.workspace else { return false }
-                            let busy = ws.playing || ws.exporting
-                            if self.paused != busy {
-                                self.paused = busy
-                                self.updateActiveJob()
-                            }
-                            return busy
+                        guard let self else { return }
+                        let effective = await self.effectivePauseReason()
+                        let exportBusy = await MainActor.run { [weak self] in
+                            guard let self, self.runToken == token else { return false }
+                            return self.isExportBusy()
                         }
-                        if !shouldPause { break }
+                        let mustWait = effective != nil || exportBusy
+                        await MainActor.run { [weak self] in
+                            guard let self, self.runToken == token else { return }
+                            if mustWait {
+                                self.applyPauseState(effective, exportBusy: exportBusy)
+                            } else if self.paused || self.currentPauseReason != nil {
+                                self.applyPauseState(nil)
+                            }
+                        }
+                        if !mustWait { break }
                         try await Task.sleep(for: .milliseconds(250))
                     }
                 }
@@ -445,12 +535,20 @@ final class MomentsController: ObservableObject {
                 }
             }
 
+            if self.schedulerEventHandlerID == handlerID {
+                self.schedulerEventHandlerID = nil
+            }
+            await AnalysisScheduler.shared.removeEventHandler(handlerID)
+
             guard self.runToken == token else { return }
             self.jobDelayTask?.cancel()
             self.jobDelayTask = nil
             self.activeAnalysisTargets.removeAll()
             self.running = false
             self.paused = false
+            self.userPaused = false
+            self.overridePause = false
+            self.currentPauseReason = nil
             self.analysisTask = nil
 
             let summary: String
@@ -485,14 +583,48 @@ final class MomentsController: ObservableObject {
         }
     }
 
+    private func effectivePauseReason() async -> AnalysisScheduler.PauseReason? {
+        if userPaused { return .userPaused }
+        if overridePause { return nil }
+        if let systemReason = await AnalysisScheduler.shared.currentSystemPauseReason() {
+            return systemReason
+        }
+        if workspace?.playing == true { return .playbackActive }
+        return nil
+    }
+
+    private func isExportBusy() -> Bool {
+        !overridePause && workspace?.exporting == true
+    }
+
+    private func applyPauseState(_ reason: AnalysisScheduler.PauseReason?, exportBusy: Bool = false) {
+        let shouldBePaused = reason != nil || exportBusy
+        let stateChanged = paused != shouldBePaused || currentPauseReason != reason
+        paused = shouldBePaused
+        currentPauseReason = reason
+        guard let jobID = activeJobID else { return }
+        if let reason {
+            workspace?.jobs.markPaused(jobID, reason: reason)
+        } else if exportBusy {
+            workspace?.jobs.update(jobID, detail: "Paused while exporting", completed: completedCount, total: totalCount)
+        } else if stateChanged {
+            workspace?.jobs.markResumed(jobID, detail: jobDetailText())
+        }
+    }
+
     private func jobDetailText() -> String {
-        if paused { return "Paused while playing or exporting" }
+        if let currentPauseReason { return currentPauseReason.statusLine }
+        if paused { return "Paused while exporting" }
         return "\(completedCount) of \(totalCount)"
     }
 
     private func updateActiveJob() {
         guard let jobID = activeJobID else { return }
-        workspace?.jobs.update(jobID, detail: jobDetailText(), completed: completedCount, total: totalCount)
+        if let currentPauseReason {
+            workspace?.jobs.markPaused(jobID, reason: currentPauseReason)
+        } else {
+            workspace?.jobs.update(jobID, detail: jobDetailText(), completed: completedCount, total: totalCount)
+        }
     }
 
     private func notifyWorkspaceIfNeeded(affectsCurrentSelection: Bool) {

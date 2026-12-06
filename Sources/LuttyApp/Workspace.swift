@@ -121,6 +121,7 @@ final class Workspace: ObservableObject {
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
         model.onCommit = { [weak self] before, after, label, coalesces in
+            if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
         }
         return model
@@ -138,6 +139,15 @@ final class Workspace: ObservableObject {
         // completions never re-enter `record` initialization.
         _record = model
         configureCompositeBridge(model)
+        recordHistoryNoticeObserver = Publishers.Merge(
+            model.$undoLayoutTitle.dropFirst().map { _ in () },
+            model.composite.$project.dropFirst().map { _ in () }
+        )
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
+            }
+        }
         return model
     }
     /// Session-only Record tray scope & Composite filter state (WorkspaceRecordTray.swift).
@@ -171,19 +181,39 @@ final class Workspace: ObservableObject {
     /// goes through `changeLayout` (WorkspaceLayout.swift has the named operations).
     var layout: LayoutPreferences { layoutStore.current }
 
+    /// Whether the Inspector was hidden before arriving on an inspector-only tab (e.g. Settings) and
+    /// temporarily auto-revealed (`UX-289`). Cleared on departure, explicit Inspector toggle, or `resetLayout()`.
+    var inspectorAutoRevealed = false
+    /// Optional explicit per-visit lanes override while on a surface whose lanes start hidden (`UX-020`).
+    /// Cleared on tab switches and `resetLayout()`.
+    @Published var surfaceLanesOverride: Bool? = nil
+    /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
+    @Published var activeSettingsSection = SettingsSection.interface
+
     /// The app's one writer of the layout preferences (UI foundation slice D). Every control, menu, shortcut,
     /// Settings row, overlay and accessibility action applies a `LayoutPreferences` operation here, so there is no
     /// second writable copy: a capture session changes its in-memory `captureLayout`, otherwise the person's saved
     /// `LuttySettings.layout`. The value is normalized and written once, only when it changed. Layout is a setting,
     /// not an edit, so nothing here touches grade history or Automation.
     func changeLayout(_ change: (inout LayoutPreferences) -> Void) {
-        _ = layoutStore.change(change)
+        let previousInspector = layout.inspector
+        let previousLanes = layout.lanes
+        let changed = layoutStore.change(change)
+        guard changed else { return }
+        if layout.inspector != previousInspector {
+            inspectorAutoRevealed = false
+        }
+        if layout.lanes != previousLanes {
+            surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page.automationName) ? layout.lanes : nil
+        }
     }
     private var cropGuideObserver: AnyCancellable?
     private var brushDefaultsObserver: AnyCancellable?
     private var lastObservedBrushDefaults = LuttySettings.shared.brushDefaults
     var recordSectionObserver: AnyCancellable?
     var recordStatusObserver: AnyCancellable?
+    private var recordHistoryNoticeObserver: AnyCancellable?
+    private var workflowGraphNoticeObserver: AnyCancellable?
     private var recordTrayObserver: AnyCancellable?
     private var compositeReturnObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
@@ -288,7 +318,8 @@ final class Workspace: ObservableObject {
             hasStoredMoments: durationReady && hasStoredVisibleMoments,
             durationReady: durationReady,
             recordSection: activeRecordSection,
-            recordPhase: activeRecordPhase
+            recordPhase: activeRecordPhase,
+            lanesOverride: surfaceLanesOverride
         )
     }
 
@@ -314,7 +345,8 @@ final class Workspace: ObservableObject {
             media: PreviewMediaKind(url: selection),
             hasLibraryMedia: showsTraySelector,
             recordSection: activeRecordSection,
-            recordPhase: activeRecordPhase
+            recordPhase: activeRecordPhase,
+            lanesOverride: surfaceLanesOverride
         )).pictureAnchor
     }
 
@@ -463,7 +495,13 @@ final class Workspace: ObservableObject {
     @Published var editHistory = EditHistory(
         limit: LuttySettings.shared.historyMaxEntries,
         coalesceWindow: .milliseconds(LuttySettings.shared.historyCoalesceMs)
-    )
+    ) {
+        didSet {
+            if !applyingEditHistory, lastCommandNotice != nil {
+                lastCommandNotice = nil
+            }
+        }
+    }
     @Published var showEditHistory = false
     var applyingEditHistory = false
     var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
@@ -977,6 +1015,9 @@ final class Workspace: ObservableObject {
     }
 
     @Published var status = "Open a folder or drop files to start."
+    /// Transient last-command notice shown in `PreviewTray` (`"Layout reset"`, `"Undid: …"`, `"Redid: …"`,
+    /// `"Reverted edits on … — Undo restores"`), automatically cleared whenever a new edit commits (`UX-021`, `UX-131`).
+    @Published var lastCommandNotice: String? = nil
     @Published private(set) var clearingAnalysisCache = false
     @Published var previewLoadFailed = false
     @Published var matroskaOpenFailed = false
@@ -1263,6 +1304,17 @@ final class Workspace: ObservableObject {
         didSet {
             guard oldValue != page else { return }
             leavePreviewFullscreen()
+            if surfaceLanesOverride != nil { surfaceLanesOverride = nil }
+            let inspectorTransition = WorkspaceNavigationReducer.inspectorTransition(
+                from: oldValue.automationName,
+                to: page.automationName,
+                inspectorShown: layout.inspector,
+                inspectorAutoRevealed: inspectorAutoRevealed
+            )
+            inspectorAutoRevealed = inspectorTransition.inspectorAutoRevealed
+            if inspectorTransition.inspectorChanged {
+                _ = layoutStore.change { $0.setShown(inspectorTransition.inspectorShown, .inspector) }
+            }
             let profile = LuttyProfiler.active
             let pageName = page.automationName
             let trace = profile?.begin("tab.request", page: pageName, outcome: oldValue.automationName)
@@ -1659,6 +1711,12 @@ final class Workspace: ObservableObject {
         .sink { [weak self] _ in
             MainActor.assumeIsolated { self?.objectWillChange.send() }
         }
+        workflowGraphNoticeObserver = automation.$graphUndo.dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
+                }
+            }
         automation.onInvalidateDryRun = { [weak self] in
             guard let self else { return }
             self.workflowDryRunTask?.cancel()

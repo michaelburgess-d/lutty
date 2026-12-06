@@ -248,11 +248,12 @@ extension Workspace {
     }
 }
 
-/// Retired (plan 65 UX-009): this view's own Composite / Capture Undo pair merged into the Edit menu's single
-/// pair in `LuttyApp.swift` (`UnifiedHistoryMenuCommands`, replacing the system `.undoRedo` group), which keeps
-/// Composite routing through `Workspace.performHistory(_:)`. Only a forwarding shim remains so
-/// `WorkflowAwareHistoryMenuCommands` (`WorkspaceWorkflowGraph.swift`) keeps compiling until its owner removes
-/// that wrapper; `LuttyApp` no longer routes through either view.
+/// Retired (plan 65 UX-009, verified for plan 57 UX-023): this view's own Composite / Capture Undo pair merged
+/// into the Edit menu's single dynamic pair in `LuttyApp.swift` (`UnifiedHistoryMenuCommands`, replacing the
+/// system `.undoRedo` group), which routes all stacks (`edits`, `reel`, `composite`, `recordCapture`,
+/// `workflowGraph`) through `Workspace.performHistory(_:)` and preserves native text-field Undo (`"Undo Typing"`)
+/// while a text field has focus. Only a forwarding shim remains so `WorkflowAwareHistoryMenuCommands`
+/// (`WorkspaceWorkflowGraph.swift`) keeps compiling without duplicating Undo/Redo items.
 struct CompositeAwareHistoryMenuCommands: View {
     @ObservedObject var workspace: Workspace
 

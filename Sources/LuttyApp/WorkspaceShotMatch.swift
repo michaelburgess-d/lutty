@@ -330,6 +330,9 @@ extension Workspace {
                 "Shot Match",
                 kind: .media,
                 detail: "Matching to \(referenceName)",
+                scope: targetURL.lastPathComponent,
+                sourceDestination: .picture(file: targetURL, section: "styles.layers"),
+                deduplicationKey: "shot-match:\(targetURL.standardizedFileURL.path)",
                 cancellation: { [weak self] in self?.cancelShotMatch() }
             )
         }
@@ -455,6 +458,9 @@ extension Workspace {
             "Match Selected to \(referenceName)",
             kind: .media,
             detail: "0 of \(total)",
+            scope: "\(total) \(total == 1 ? "item" : "items")",
+            sourceDestination: .picture(file: selection ?? orderedTargets.first, section: "batch.match"),
+            deduplicationKey: "shot-match-batch:\(refURL.standardizedFileURL.path)",
             cancellation: { [weak self] in self?.cancelShotMatch() }
         )
         jobs.update(jobID, completed: 0, total: total)

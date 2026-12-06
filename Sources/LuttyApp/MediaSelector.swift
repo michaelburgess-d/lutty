@@ -1624,8 +1624,10 @@ private struct SelectorFilterPopover: View {
     }
 }
 
-/// View ▸ Media Selector: the selector's size, the same choice as its size toggle, the shortcuts and the CLI's
-/// `view selector`. A layout preference, so it is not undoable and Automation does not record it.
+/// View ▸ Media Selector (`UX-019`, `UX-023`): checkmarked selector size choices (`Hidden`, `Strip`, `Rows`,
+/// `Grid`), matching the preview tray toggle and the CLI's `view selector`. Pruned `Cycle Media Selector Size`
+/// and `Hide Media Selector` stay available via keyboard shortcuts and the command palette. A layout preference,
+/// so it is not undoable and Automation does not record it.
 struct MediaSelectorCommands: View {
     @ObservedObject var workspace: Workspace
 
@@ -1636,10 +1638,6 @@ struct MediaSelectorCommands: View {
             ForEach(SelectorSize.allCases, id: \.self) { size in
                 Text(MediaSelector.title(size)).tag(size)
             }
-        }
-        Button(ShortcutAction.cycleMediaSelector.title) { workspace.cycleSelectorSize() }
-        Button(workspace.layout.selector == .hidden ? "Show Media Selector" : "Hide Media Selector") {
-            workspace.toggleLayoutRegion(.selector)
         }
     }
 }

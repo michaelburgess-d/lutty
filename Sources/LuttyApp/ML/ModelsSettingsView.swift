@@ -177,6 +177,7 @@ extension ModelStoreController {
 private struct ModelSettingsRow: View {
     let model: ModelDescriptor
     @ObservedObject var controller: ModelStoreController
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var rowState = RowModel()
 
     @MainActor private final class RowModel: ObservableObject {
@@ -340,7 +341,7 @@ private struct ModelSettingsRow: View {
             confirmingRemove = true
         }
         .accessibilityLabel("Remove \(model.displayName)")
-        .popover(isPresented: $rowState.confirmingRemove, arrowEdge: .bottom) {
+        .popover(isPresented: $rowState.confirmingRemove, arrowEdge: popoverEdge) {
             let bytes = controller.rows[model.id]?.installedBytes ?? model.sizeBytes ?? 0
             VStack(alignment: .leading, spacing: 10) {
                 Text("Remove \(model.displayName) and free \(ModelFormat.bytes(bytes))? Existing edits stay intact.")

@@ -367,7 +367,7 @@ extension Workspace {
         switch action {
         case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
-             .settingsTab, .recordTab:
+             .settingsTab, .helpTab, .updatesTab, .recordTab:
             if let targetPage = ShortcutContext.shortcutPages[action],
                let destination = Page.allCases.first(where: { $0.automationName == targetPage }) {
                 page = destination

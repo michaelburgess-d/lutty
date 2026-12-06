@@ -218,6 +218,17 @@ final class MultiPreviewModel: ObservableObject {
         self.workspace = workspace
     }
 
+    deinit {
+        let id = ObjectIdentifier(self)
+        Task { @MainActor in
+            AnalysisPlaybackTracker.shared.setActive(false, for: .multiPreview(id))
+        }
+    }
+
+    private func syncMultiPreviewPlaybackWithScheduler() {
+        AnalysisPlaybackTracker.shared.setActive(pagePlaying, for: .multiPreview(ObjectIdentifier(self)))
+    }
+
     // MARK: Page
 
     /// Shows `files` (the current page, in order) in cells of `size` pixels. Starts Multi on first use.
@@ -231,10 +242,14 @@ final class MultiPreviewModel: ObservableObject {
         for url in newFiles where cells[url] == nil {
             let cell = MultiPreviewCellModel(url: url)
             cell.renderSize = size
-            cell.onPlayingChanged = { [weak self] in self?.objectWillChange.send() }
+            cell.onPlayingChanged = { [weak self] in
+                self?.objectWillChange.send()
+                self?.syncMultiPreviewPlaybackWithScheduler()
+            }
             cells[url] = cell
         }
         files = newFiles
+        syncMultiPreviewPlaybackWithScheduler()
         audio.keep(Set(newFiles))
         if size != cellSize {
             cellSize = size
@@ -273,6 +288,7 @@ final class MultiPreviewModel: ObservableObject {
         for cell in cells.values { cell.tearDown() }
         cells = [:]
         files = []
+        syncMultiPreviewPlaybackWithScheduler()
         cache.removeAll()
         preparedGrades = [:]
         workspace.displayedFrameStamp = nil

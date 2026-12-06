@@ -32,6 +32,7 @@ private extension TextPreset {
 
 struct TextPanel: View {
     @ObservedObject var workspace: Workspace
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var presets = Presets()
     @MainActor private final class Presets: ObservableObject {
         @Published var adjusting: UUID?
@@ -247,7 +248,7 @@ struct TextPanel: View {
             }
         }
         .popover(isPresented: Binding(get: { presets.adjusting == overlay.id }, set: { if !$0 { presets.adjusting = nil } }),
-                 arrowEdge: .leading) {
+                 arrowEdge: popoverEdge) {
             TextOverlayEditor(workspace: workspace, overlayID: overlay.id)
         }
     }

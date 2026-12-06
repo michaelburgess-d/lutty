@@ -123,27 +123,30 @@ public struct ShortcutContext: Equatable, Sendable {
         .pictureTab: "picture",
         .audioTab: "audio",
         .textTab: "text",
-        .exportTab: "export",
+        .recordTab: "record",
         .unifyTab: "unify",
         .batchTab: "batch",
+        .exportTab: "export",
+        .settingsTab: "settings",
+        .helpTab: "help",
         .generationTab: "generation",
         .automationTab: "automation",
+        .updatesTab: "updates",
         .workflowsTab: "automation",
-        .settingsTab: "settings",
-        .recordTab: "record",
     ]
 
-    /// Deterministic rail-order list of tab shortcuts (excluding the alternate `.workflowsTab` alias).
+    /// Deterministic rail-order list of tab shortcuts (excluding the alternate `.workflowsTab` alias;
+    /// `help` and `updates` are currently appended with extra palette keywords in `PaletteCatalog`).
     public static let canonicalTabShortcuts: [(action: ShortcutAction, page: String)] = [
         (.mediaTab, "media"),
         (.stylesTab, "looks"),
         (.pictureTab, "picture"),
         (.audioTab, "audio"),
         (.textTab, "text"),
-        (.exportTab, "export"),
         (.recordTab, "record"),
         (.unifyTab, "unify"),
         (.batchTab, "batch"),
+        (.exportTab, "export"),
         (.generationTab, "generation"),
         (.automationTab, "automation"),
         (.settingsTab, "settings"),
@@ -541,7 +544,7 @@ public struct ShortcutContext: Equatable, Sendable {
             nil
         case .openFolder, .importMedia, .importStyles,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab, .batchTab,
-             .settingsTab, .generationTab, .automationTab, .workflowsTab,
+             .settingsTab, .helpTab, .updatesTab, .generationTab, .automationTab, .workflowsTab,
              .recordTab, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
              .selectVisible, .clearSelection,
              .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,

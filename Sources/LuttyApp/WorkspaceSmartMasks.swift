@@ -73,6 +73,9 @@ final class SmartMaskSession: ObservableObject {
         var task: Task<Void, Never>?
         var jobDelayTask: Task<Void, Never>?
         var jobID: UUID?
+        var schedulerJobID: UUID?
+        var schedulerEventHandlerID: UUID?
+        var pendingPauseReason: AnalysisScheduler.PauseReason?
     }
 
     @Published var status: [UUID: TransientStatus] = [:]
@@ -143,6 +146,9 @@ final class SmartMaskSession: ObservableObject {
         }
         run.jobDelayTask?.cancel()
         run.task?.cancel()
+        if let handlerID = run.schedulerEventHandlerID {
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
         if let jobID = run.jobID {
             jobs?.finish(jobID, state: .cancelled)
         }
@@ -895,6 +901,8 @@ extension Workspace {
         )
 
         let jobTitle = "Track \(config.kind.title) Mask"
+        let canonicalAsset = asset.resolvingSymlinksInPath().standardizedFileURL
+        let dedupKey = "smartmask-track:\(asset.standardizedFileURL.path):\(layerID.uuidString)"
         let jobDelayTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard let self,
@@ -905,10 +913,28 @@ extension Workspace {
                 jobTitle,
                 kind: .analysis,
                 detail: progress?.stage ?? asset.lastPathComponent,
+                scope: asset.lastPathComponent,
+                resumable: true,
+                sourceDestination: .picture(file: asset, section: "styles.mask"),
+                deduplicationKey: dedupKey,
+                pauseControls: BackgroundJob.PauseControls(
+                    onPause: { [weak self] in
+                        self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .pause)
+                    },
+                    onResume: { [weak self] in
+                        self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .resume)
+                    },
+                    onRunNow: { [weak self] in
+                        self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .runNow)
+                    }
+                ),
                 cancellation: { [weak self] in self?.cancelSmartMaskTracking(layerID) }
             )
             if let fraction = progress?.fraction {
                 self.jobs.updateFraction(jobID, fraction: fraction, detail: progress?.stage)
+            }
+            if let paused = self.smartMaskSession.trackingRuns[layerID]?.pendingPauseReason {
+                self.jobs.markPaused(jobID, reason: paused)
             }
             self.smartMaskSession.trackingRuns[layerID]?.jobID = jobID
         }
@@ -919,6 +945,52 @@ extension Workspace {
 
         let task = Task { [weak self] in
             guard let self else { return }
+
+            let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] eventJobID, event in
+                switch event {
+                case .queued, .started, .paused, .resumed:
+                    break
+                default:
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.smartMaskSession.trackingRuns[layerID]?.runID == runID else { return }
+                    if self.smartMaskSession.trackingRuns[layerID]?.schedulerJobID == nil {
+                        let active = await AnalysisScheduler.shared.activeJobs()
+                        guard self.smartMaskSession.trackingRuns[layerID]?.runID == runID else { return }
+                        if active.contains(where: {
+                            $0.id == eventJobID
+                                && $0.title == jobTitle
+                                && $0.sourceURL.resolvingSymlinksInPath().standardizedFileURL == canonicalAsset
+                        }) {
+                            self.smartMaskSession.trackingRuns[layerID]?.schedulerJobID = eventJobID
+                        }
+                    }
+                    guard self.smartMaskSession.trackingRuns[layerID]?.schedulerJobID == eventJobID else { return }
+                    switch event {
+                    case .paused(let rawReason):
+                        let reason = rawReason.pauseReason
+                        self.smartMaskSession.trackingRuns[layerID]?.pendingPauseReason = reason
+                        if let uiJobID = self.smartMaskSession.trackingRuns[layerID]?.jobID {
+                            self.jobs.markPaused(uiJobID, reason: reason)
+                        }
+                    case .resumed:
+                        self.smartMaskSession.trackingRuns[layerID]?.pendingPauseReason = nil
+                        if let uiJobID = self.smartMaskSession.trackingRuns[layerID]?.jobID {
+                            self.jobs.markResumed(uiJobID)
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            if self.smartMaskSession.trackingRuns[layerID]?.runID == runID {
+                self.smartMaskSession.trackingRuns[layerID]?.schedulerEventHandlerID = handlerID
+            } else {
+                await AnalysisScheduler.shared.removeEventHandler(handlerID)
+                return
+            }
 
             let progressCallback: @Sendable (AnalysisProgress) -> Void = { [weak self] progress in
                 Task { @MainActor [weak self] in
@@ -958,6 +1030,8 @@ extension Workspace {
             } catch {
                 outcome = .failure(error)
             }
+
+            await AnalysisScheduler.shared.removeEventHandler(handlerID)
 
             guard self.smartMaskSession.trackingRuns[layerID]?.runID == runID else { return }
             let run = self.smartMaskSession.trackingRuns.removeValue(forKey: layerID)
@@ -1043,6 +1117,37 @@ extension Workspace {
 
     func cancelSmartMaskTracking(_ layerID: UUID) {
         smartMaskSession.cancelTracking(for: layerID, finishingJobs: jobs)
+    }
+
+    private enum SmartMaskSchedulerAction {
+        case pause, resume, runNow
+    }
+
+    private func controlSmartMaskTrackingScheduler(
+        layerID: UUID,
+        title: String,
+        canonicalAsset: URL,
+        action: SmartMaskSchedulerAction
+    ) {
+        let cachedID = smartMaskSession.trackingRuns[layerID]?.schedulerJobID
+        Task {
+            let targetID: UUID?
+            if let cachedID {
+                targetID = cachedID
+            } else {
+                let active = await AnalysisScheduler.shared.activeJobs()
+                targetID = active.first(where: {
+                    $0.title == title
+                        && $0.sourceURL.resolvingSymlinksInPath().standardizedFileURL == canonicalAsset
+                })?.id
+            }
+            guard let targetID else { return }
+            switch action {
+            case .pause: await AnalysisScheduler.shared.pause(jobID: targetID)
+            case .resume: await AnalysisScheduler.shared.resume(jobID: targetID)
+            case .runNow: await AnalysisScheduler.shared.runNow(jobID: targetID)
+            }
+        }
     }
 
     // MARK: - Background Matte Resolution

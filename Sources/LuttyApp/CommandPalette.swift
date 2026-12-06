@@ -32,6 +32,36 @@ enum NLETimelineCommand: String, CaseIterable, Sendable {
     var suggestedAction: String { "Run" }
 }
 
+/// View-only shell layout commands surfaced in the Command Palette (`⌘K`) (`UX-134`, `UX-022`).
+enum ShellLayoutCommand: String, CaseIterable, Sendable {
+    case inspectorLeft
+    case inspectorRight
+    case collapseAllSections
+    case expandAllSections
+
+    var entryID: String { "shell.layout.\(rawValue)" }
+
+    var title: String {
+        switch self {
+        case .inspectorLeft: "Move inspector to left"
+        case .inspectorRight: "Move inspector to right"
+        case .collapseAllSections: "Collapse All Sections"
+        case .expandAllSections: "Expand All Sections"
+        }
+    }
+
+    var keywords: [String] {
+        switch self {
+        case .inspectorLeft: ["inspector on left", "left-biased", "layout", "side", "rail", "sidebar"]
+        case .inspectorRight: ["inspector on right", "right-biased", "layout", "side", "rail", "sidebar"]
+        case .collapseAllSections: ["collapse", "sections", "fold", "close all", "inspector"]
+        case .expandAllSections: ["expand", "sections", "unfold", "open all", "inspector"]
+        }
+    }
+
+    var suggestedAction: String { "Run" }
+}
+
 /// What a palette row does when it runs. Each case calls an entry point the app already uses for the same
 /// command, so undo, Automation recording and enablement need no palette-specific handling.
 enum PaletteCommand: Sendable {
@@ -59,6 +89,8 @@ enum PaletteCommand: Sendable {
     case control(PaletteDestination)
     /// Runs an NLE timeline view control (zoom, fit, magnetic snapping). Changes no edits.
     case nleTimeline(NLETimelineCommand)
+    /// Runs a shell layout preference command (Inspector side, Collapse/Expand All Sections). Changes no edits.
+    case shellLayout(ShellLayoutCommand)
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -372,7 +404,8 @@ extension Workspace {
         case .recentFolder, .control:
             // A jump needs the palette gone to show the control it highlights.
             return true
-        case .tab, .style, .recipe, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media, .nleTimeline:
+        case .tab, .style, .recipe, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media, .nleTimeline,
+             .shellLayout:
             return false
         }
     }
@@ -422,6 +455,13 @@ extension Workspace {
             case .fit: fitTimeline()
             case .toggleSnapping: toggleTimelineSnapping()
             }
+        case .shellLayout(let command):
+            switch command {
+            case .inspectorLeft: setLayoutSide(.left)
+            case .inspectorRight: setLayoutSide(.right)
+            case .collapseAllSections: setAllSections(false, in: currentSectionScope)
+            case .expandAllSections: setAllSections(true, in: currentSectionScope)
+            }
         }
         return nil
     }
@@ -458,11 +498,13 @@ extension Workspace {
             currentPage: page.automationName,
             targetPage: target.automationName,
             isFullscreen: previewFullscreen,
-            inspectorShown: layout.isShown(.inspector)
+            inspectorShown: layout.isShown(.inspector),
+            inspectorAutoRevealed: inspectorAutoRevealed
         )
         if plan.shouldSwitchPage { page = target }
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
-        if plan.shouldRevealInspector { showLayoutRegion(.inspector) }
+        // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
+        if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
         paletteJump.begin(destination, page: target, selection: selection)
     }
 
@@ -568,6 +610,19 @@ extension Workspace {
             case .toggleSnapping:
                 return nil
             }
+        case .shellLayout(let shellCommand):
+            switch shellCommand {
+            case .inspectorLeft:
+                return layout.side == .left ? "Inspector is already on the left" : nil
+            case .inspectorRight:
+                return layout.side == .right ? "Inspector is already on the right" : nil
+            case .collapseAllSections:
+                if !layout.inspector { return "Inspector is hidden" }
+                return hasAnyExpandedSectionInCurrentScope ? nil : "All sections are already collapsed"
+            case .expandAllSections:
+                if !layout.inspector { return "Inspector is hidden" }
+                return allSectionsExpandedInCurrentScope ? "All sections are already expanded" : nil
+            }
         }
     }
 
@@ -618,6 +673,12 @@ extension Workspace {
             ("Revert Edits", ["reset edits"])
         case .resetPicture:
             ("Reset Adjustments", ["reset picture adjustments", "style controls", "picture controls"])
+        case .resetUI:
+            (entry.title, ["reset layout"])
+        case .toggleMediaSelector:
+            (entry.title, ["hide media selector", "show media selector"])
+        case .toggleInspector:
+            (entry.title, ["expand preview", "hide inspector", "show inspector"])
         default:
             nil
         }
@@ -652,6 +713,18 @@ extension Workspace {
                 disabledReason: paletteUnavailableReason(.nleTimeline(timelineCmd))
             )
             entries.append((entry, .nleTimeline(timelineCmd)))
+        }
+
+        for shellCmd in ShellLayoutCommand.allCases {
+            let entry = PaletteEntry(
+                id: shellCmd.entryID,
+                kind: .action,
+                title: shellCmd.title,
+                keywords: shellCmd.keywords,
+                suggestedAction: shellCmd.suggestedAction,
+                disabledReason: paletteUnavailableReason(.shellLayout(shellCmd))
+            )
+            entries.append((entry, .shellLayout(shellCmd)))
         }
 
         let tabPages = Page.allCases

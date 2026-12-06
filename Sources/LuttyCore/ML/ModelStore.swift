@@ -1011,6 +1011,8 @@ package actor ModelStore {
                         } else {
                             existingBytes = await Self.runOffActor { Self.directoryByteCount(at: installDir) }
                         }
+                        clearSavedResumes(forModelID: id)
+
                         return ModelInstallResult(
                             modelID: id,
                             version: existingVersion,
@@ -1116,23 +1118,37 @@ package actor ModelStore {
                         guard let fileURL = URL(string: file.url) else {
                             throw ModelStoreError.untrustedHost(file.url)
                         }
+                        let progressHandler: @Sendable (ModelDownloadProgress) -> Void = { fileProgress in
+                            transferCounter.record(bytesReceived: fileProgress.bytesReceived)
+                            let clamped = min(file.byteCount, max(0, fileProgress.bytesReceived))
+                            progress?(ModelInstallProgress(
+                                modelID: id,
+                                stage: .downloading,
+                                bytesDownloaded: baseBytes + clamped,
+                                totalBytes: totalBytes,
+                                componentName: component.name,
+                                fileIndex: currentFileNumber,
+                                totalFiles: totalFiles
+                            ))
+                        }
                         do {
-                            try await transport.download(
-                                url: fileURL,
-                                to: partialURL,
-                                expectedBytes: file.byteCount
-                            ) { fileProgress in
-                                transferCounter.record(bytesReceived: fileProgress.bytesReceived)
-                                let clamped = min(file.byteCount, max(0, fileProgress.bytesReceived))
-                                progress?(ModelInstallProgress(
+                            if let resumableTransport = transport as? URLSessionModelTransport {
+                                try await resumableTransport.downloadResumable(
+                                    key: nil,
                                     modelID: id,
-                                    stage: .downloading,
-                                    bytesDownloaded: baseBytes + clamped,
-                                    totalBytes: totalBytes,
-                                    componentName: component.name,
-                                    fileIndex: currentFileNumber,
-                                    totalFiles: totalFiles
-                                ))
+                                    displayTitle: model.displayName,
+                                    url: fileURL,
+                                    to: partialURL,
+                                    expectedBytes: file.byteCount,
+                                    onProgress: progressHandler
+                                )
+                            } else {
+                                try await transport.download(
+                                    url: fileURL,
+                                    to: partialURL,
+                                    expectedBytes: file.byteCount,
+                                    onProgress: progressHandler
+                                )
                             }
                         } catch let error as ModelStoreError {
                             switch error {
@@ -1395,6 +1411,8 @@ package actor ModelStore {
                     }
                 }
 
+                clearSavedResumes(forModelID: id)
+
                 return ModelInstallResult(
                     modelID: id,
                     version: package.version,
@@ -1410,6 +1428,50 @@ package actor ModelStore {
                 }
                 throw error
             }
+        }
+    }
+
+    /// Pauses any active download for `modelID`, persisting resume metadata and `resumeData` to disk.
+    @discardableResult
+    package func pauseDownload(modelID: String) async -> PersistedDownloadResume? {
+        if let paused = await transport.pauseDownload(modelID: modelID) {
+            return paused
+        }
+        guard let model = descriptor(for: modelID),
+              case .download(let package) = model.delivery else {
+            return nil
+        }
+        for component in package.components {
+            for (fileIndex, _) in component.files.enumerated() {
+                let partialURL = partialFileURL(id: modelID, version: package.version, component: component.name, fileIndex: fileIndex)
+                if let paused = await transport.pauseDownload(partialURL: partialURL) {
+                    return paused
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Pauses all active downloads (for app quit), persisting resume metadata and `resumeData` to disk.
+    @discardableResult
+    package func pauseAllDownloads() async -> [PersistedDownloadResume] {
+        await transport.pauseAllDownloads()
+    }
+
+    /// Lists persisted paused/interrupted download resumes stored on disk.
+    package nonisolated func savedResumes() -> [PersistedDownloadResume] {
+        transport.savedResumes()
+    }
+
+    /// Removes a persisted resume record from disk.
+    package nonisolated func clearSavedResume(forKey key: String) {
+        transport.clearSavedResume(forKey: key)
+    }
+
+    /// Removes all persisted resume records belonging to `modelID`.
+    package nonisolated func clearSavedResumes(forModelID modelID: String) {
+        for resume in transport.savedResumes() where resume.modelID == modelID {
+            transport.clearSavedResume(forKey: resume.key)
         }
     }
 
@@ -1486,6 +1548,7 @@ package actor ModelStore {
                 await Self.removeItemOffActor(at: removedDir)
             }
 
+            clearSavedResumes(forModelID: id)
             let didRemove = removedStagingDir != nil || removedAnyPartial
             return ModelRemoveResult(modelID: id, version: version, freedBytes: freed, didRemove: didRemove)
         }

@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 43)
+        #expect(all.count == 44)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -949,6 +949,7 @@ struct SettingsRegistryTests {
             "appearance.layout.gridFraction",
             "appearance.layout.showLanes",
             "appearance.layout.showInspector",
+            "appearance.layout.side",
             "appearance.layout.previewArrangement",
             "appearance.layout.multiPerPage",
             "appearance.layout.infoOverlayAnchor",
@@ -1035,6 +1036,17 @@ struct SettingsRegistryTests {
 
         let anchorChoices = SettingsRegistry.descriptor(for: "appearance.layout.infoOverlayAnchor")?.choices?.map(\.value)
         #expect(anchorChoices == OverlayAnchor.allCases.map(\.rawValue))
+
+        let sideDescriptor = try #require(SettingsRegistry.descriptor(for: "appearance.layout.side"))
+        #expect(sideDescriptor.defaultValue == .string(LayoutSide.right.rawValue))
+        #expect(sideDescriptor.choices?.map(\.value) == LayoutSide.allCases.map(\.rawValue))
+        let parsedLeft = try SettingsRegistry.parseCLIValue("LEFT", for: "appearance.layout.side")
+        #expect(parsedLeft == .string("left"))
+        let parsedRight = try SettingsRegistry.parseCLIValue("right", for: "appearance.layout.side")
+        #expect(parsedRight == .string("right"))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.parseCLIValue("center", for: "appearance.layout.side")
+        }
     }
 
     @Test func allDoubleDescriptorsHaveValidSliderSpecs() throws {

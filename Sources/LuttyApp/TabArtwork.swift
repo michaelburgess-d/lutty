@@ -108,34 +108,62 @@ struct LuttyPaneMasthead: View {
     }
 }
 
-/// Plan 57: the chevron at the trailing end of the rule under the masthead. It collapses every section of the
-/// current tab, or of the Settings subsection shown, while any is open by choice, and expands them all otherwise.
-/// It points down while it would collapse and right while it would expand, like each section's own chevron.
-/// Sections that are not mounted, such as a conditional one, follow too, through `Workspace.setAllSections`.
+/// Plan 57 / `UX-022`: the labelled Collapse All / Expand All button at the trailing end of the rule under the
+/// masthead. It collapses every section of the current tab (or of the active Settings subsection) while any is open
+/// by choice, and expands them all otherwise. Sections that are not mounted, such as a conditional one, follow too,
+/// through `Workspace.setAllSections`.
 struct LuttySectionsChevron: View {
     @ObservedObject var tracker: LuttySectionTracker
     let page: Page
     @EnvironmentObject private var workspace: Workspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var hover = HoverState()
+
+    @MainActor
+    private final class HoverState: ObservableObject {
+        @Published var isHovered = false
+    }
 
     var body: some View {
         let scope = tracker.scope(for: page)
         let action = tracker.action(in: scope)
+        let label = action.expands ? "Expand All" : "Collapse All"
+        let detail = action.expands
+            ? "Open every section on this tab."
+            : "Close every section on this tab. Reset UI reopens the starting section."
         Button {
-            withAnimation(.easeInOut(duration: 0.16)) { workspace.setAllSections(action.expands, in: scope) }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                workspace.setAllSections(action.expands, in: scope)
+            }
         } label: {
-            Image(systemName: action.systemImage)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(LuttyTheme.secondary)
-                .frame(width: 16, height: 16)
-                .padding(.leading, 6)
-                // The pane's colour behind the chevron, so the rule ends where it starts.
+            Text(label)
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.inspector)
+                        if hover.isHovered {
+                            LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius)
+                        }
+                    }
+                }
+                .padding(.leading, 4)
+                // The pane's opaque colour behind the pill lets the horizontal rule break cleanly around it.
                 .background(LuttyTheme.inspector)
+                // Expand hit target to >= 24 pt (`UX-202`) while keeping the visual pill compact.
+                .frame(minHeight: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .optionTooltip(action.title, detail: "\(action.expands ? "Opens" : "Closes") every section \(scope.name).")
+        .onHover { hover.isHovered = $0 }
+        .optionTooltip(action.title, detail: detail)
         .accessibilityLabel(action.title)
-        .accessibilityHint("\(action.expands ? "Opens" : "Closes") every section \(scope.name).")
+        .accessibilityHint(detail)
         .accessibilityIdentifier("lutty.inspector.allSections")
     }
 }
@@ -168,45 +196,162 @@ struct LuttyWordFit: Hashable {
 
     /// A grouped page title, at the pane title's size.
     static let title = LuttyWordFit(size: 23, width: .standard, gap: 8)
-    /// A switcher inside a pane, one step below its title.
-    static let pane = LuttyWordFit(size: 18, width: .standard, gap: 7)
+    /// A switcher inside a pane (e.g. Settings), sized so full glossary names wrap cleanly in two rows at 340 pt.
+    static let pane = LuttyWordFit(size: 15, width: .standard, gap: 6)
 }
 
-/// Choices written as plain words with light "|" separators, such as "Media | AI" or "Keys | UI | Edit | AI". Each
-/// word is a button that reads as title text: no background, border or pill. Every word keeps the same weight, so
-/// the row does not shift as the choice changes. The current word is the brightest and the others are dimmer. The
-/// grouped page titles and the Settings sections both use it.
+/// Choices written as words with light "|" separators, such as "Media | AI" or Settings' sub-page switcher
+/// (`UX-018`). Every word keeps the same weight so rows never shift as the choice changes. The active word shows a
+/// persistent accent underline; inactive words show an option-surface pill on hover, press or keyboard focus.
 struct LuttyWordSwitcher<Value: Hashable>: View {
     let words: [LuttyWord<Value>]
     let current: Value
     var fit = LuttyWordFit.title
+    /// When true, wraps cleanly across multiple rows without orphan separators at line breaks.
+    var wraps = false
     /// What VoiceOver reads as the current word's value.
     var currentValue = "Current"
     let select: (Value) -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            ForEach(words) { word in
-                if word.id != words.first?.id {
-                    Text("|")
-                        .font(.system(size: fit.size, weight: .light).width(fit.width))
-                        .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
-                        .accessibilityHidden(true)
+        Group {
+            if wraps {
+                WordSwitcherFlowLayout(rowSpacing: 2) {
+                    ForEach(words) { word in
+                        if word.id != words.first?.id {
+                            flowSeparator
+                        }
+                        LuttySwitcherWord(word: word, current: word.id == current, fit: fit,
+                                          currentValue: currentValue) {
+                            select(word.id)
+                        }
+                    }
                 }
-                LuttySwitcherWord(word: word, current: word.id == current, fit: fit, currentValue: currentValue) {
-                    select(word.id)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    ForEach(words) { word in
+                        if word.id != words.first?.id {
+                            separatorText
+                        }
+                        LuttySwitcherWord(word: word, current: word.id == current, fit: fit,
+                                          currentValue: currentValue) {
+                            select(word.id)
+                        }
+                    }
                 }
+                .fixedSize()
             }
         }
-        .fixedSize()
         // Each word's click area reaches the separators and 5pt above and below the text. The outer edge of that
         // area is taken back here, so the row still starts at the pane inset and keeps its text height.
         .padding(.horizontal, -fit.gap)
         .padding(.vertical, -LuttySwitcherWord<Value>.reach)
     }
+
+    private var separatorText: some View {
+        Text("|")
+            .font(.system(size: fit.size, weight: .light).width(fit.width))
+            .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
+            .accessibilityHidden(true)
+    }
+
+    /// Drops to zero size when `WordSwitcherFlowLayout` omits a separator at a line break.
+    private var flowSeparator: some View {
+        ViewThatFits(in: .horizontal) {
+            separatorText
+            Color.clear.frame(width: 0, height: 0)
+        }
+        .accessibilityHidden(true)
+    }
 }
 
-/// One word of a switcher. The pointer shows the word's tooltip; there is no hover state.
+/// Wraps alternating word and separator subviews across rows, suppressing separators that fall at a line break.
+private struct WordSwitcherFlowLayout: Layout {
+    var rowSpacing: CGFloat = 2
+
+    private struct Row {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(subviews: Subviews, maxWidth: CGFloat?) -> (rows: [Row], skipped: [Int]) {
+        guard !subviews.isEmpty else { return ([], []) }
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        var rows: [Row] = []
+        var skipped: [Int] = []
+        var current = Row()
+
+        var index = 0
+        while index < subviews.count {
+            if index == 0 {
+                let wordSize = sizes[0]
+                current.items.append((0, wordSize))
+                current.width = wordSize.width
+                current.height = wordSize.height
+                index += 1
+            } else {
+                let sepIndex = index
+                let wordIndex = index + 1
+                guard wordIndex < subviews.count else {
+                    skipped.append(sepIndex)
+                    break
+                }
+                let sepSize = sizes[sepIndex]
+                let wordSize = sizes[wordIndex]
+                let combinedWidth = current.width + sepSize.width + wordSize.width
+                if let maxWidth, !current.items.isEmpty, combinedWidth > maxWidth + 0.5 {
+                    rows.append(current)
+                    skipped.append(sepIndex)
+                    current = Row(items: [(wordIndex, wordSize)], width: wordSize.width, height: wordSize.height)
+                } else {
+                    current.items.append((sepIndex, sepSize))
+                    current.items.append((wordIndex, wordSize))
+                    current.width = combinedWidth
+                    current.height = max(current.height, max(sepSize.height, wordSize.height))
+                }
+                index += 2
+            }
+        }
+        if !current.items.isEmpty { rows.append(current) }
+        return (rows, skipped)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let (rows, _) = computeRows(subviews: subviews, maxWidth: maxWidth)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.reduce(0) { $0 + $1.height } + CGFloat(max(0, rows.count - 1)) * rowSpacing
+        return CGSize(width: maxWidth.map { min($0, width) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (rows, skipped) = computeRows(subviews: subviews, maxWidth: bounds.width)
+        for index in skipped {
+            subviews[index].place(at: bounds.origin, anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: 0, height: 0))
+        }
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.minX
+            for item in row.items {
+                let itemY = y + (row.height - item.size.height) / 2
+                subviews[item.index].place(at: CGPoint(x: x, y: itemY), anchor: .topLeading,
+                                           proposal: ProposedViewSize(item.size))
+                x += item.size.width
+            }
+            y += row.height + rowSpacing
+        }
+    }
+}
+
+@MainActor
+private final class SwitcherWordHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+/// One word of a switcher (`UX-018`): persistent accent underline when active, option-surface pill on hover/press
+/// when inactive, and keyboard-focusable with Space/Return activation.
 private struct LuttySwitcherWord<Value: Hashable>: View {
     static var reach: CGFloat { 5 }
 
@@ -218,26 +363,73 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
 
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.colorSchemeContrast) private var contrast
+    @StateObject private var hover = SwitcherWordHoverState()
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         let emphasise = differentiateWithoutColor || contrast == .increased
+        let highlighted = !current && (hover.isHovered || isFocused)
         Button(action: open) {
             Text(word.title)
                 .font(.system(size: fit.size, weight: .semibold).width(fit.width))
-                .underline(current && emphasise)
-                .foregroundStyle(current ? LuttyTheme.primary
+                .foregroundStyle(current || highlighted ? LuttyTheme.primary
                     : LuttyTheme.secondary.opacity(emphasise ? 1 : 0.72))
                 .lineLimit(1)
-                .padding(.horizontal, fit.gap)
-                .padding(.vertical, Self.reach)
-                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) {
+                    if current {
+                        Capsule()
+                            .fill(emphasise ? LuttyTheme.primary : LuttyTheme.accent)
+                            .frame(height: emphasise ? 2.5 : 2)
+                            .offset(y: 3)
+                            .accessibilityHidden(true)
+                    }
+                }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SwitcherWordButtonStyle(current: current, isHovered: hover.isHovered, isFocused: isFocused,
+                                             gap: fit.gap, reach: Self.reach))
+        .onHover { hover.isHovered = $0 }
+        .focusable()
+        .focused($isFocused)
+        .onKeyPress(keys: [.return, .space]) { press in
+            guard press.phase == .down else { return .ignored }
+            open()
+            return .handled
+        }
         .optionTooltip(word.title, detail: word.detail, action: word.shortcut)
         .accessibilityLabel(word.accessibilityTitle)
         .accessibilityValue(current ? currentValue : "")
         .accessibilityAddTraits(current ? [.isSelected, .isHeader] : [])
         .accessibilityIdentifier(word.identifier)
+    }
+}
+
+private struct SwitcherWordButtonStyle: ButtonStyle {
+    let current: Bool
+    let isHovered: Bool
+    let isFocused: Bool
+    let gap: CGFloat
+    let reach: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        let showPill = !current && (isHovered || configuration.isPressed || isFocused)
+        let inset: CGFloat = 2
+        configuration.label
+            .padding(.horizontal, max(2, gap - inset))
+            .padding(.vertical, max(2, reach - inset))
+            .background {
+                if showPill {
+                    ZStack {
+                        if configuration.isPressed {
+                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                                .fill(LuttyTheme.primary.opacity(0.08))
+                        }
+                        LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    }
+                }
+            }
+            .padding(.horizontal, inset)
+            .padding(.vertical, inset)
+            .contentShape(Rectangle())
     }
 }
 

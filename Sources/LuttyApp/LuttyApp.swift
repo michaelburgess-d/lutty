@@ -32,6 +32,20 @@ struct LuttyApp: App {
             .preferredColorScheme(.dark)
             .task {
                 LuttyProfiler.active?.monitorMainThread()
+                if CommandLine.arguments.contains("--capture-receipt") {
+                    let arguments = CommandLine.arguments
+                    let explicitSide: LayoutSide? = arguments.firstIndex(of: "--capture-side")
+                        .flatMap { index in arguments.indices.contains(index + 1) ? arguments[index + 1] : nil }
+                        .flatMap(LayoutSide.init(rawValue:))
+                    let resolvedSide = explicitSide
+                        ?? SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:))
+                    if let resolvedSide {
+                        workspace.changeLayout {
+                            $0.setSide(resolvedSide)
+                            $0.setInspectorWidth(nil)
+                        }
+                    }
+                }
                 await workspace.loadExamples()
                 appDelegate.workspace = workspace
                 await workspace.automation.load()
@@ -39,61 +53,556 @@ struct LuttyApp: App {
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
-            CommandMenu("Lutty Tools") {
-                Button("Empty Preview Cache", action: workspace.clearPreviewCache)
-                Button("Empty Analysis Cache", action: workspace.clearAnalysisCache)
-                    .disabled(workspace.clearingAnalysisCache)
-                    .help("Deletes saved on-device analysis results. Results already on screen stay; media is re-analysed only when a feature next needs it.")
-                Button("Model Licences…") { workspace.openModelSettings(showingLicences: true) }
-                Button("Copy Debug Info", action: workspace.copyDebugInfo)
-                    .disabled(!workspace.loadedExamples)
-                if let profile = LuttyProfiler.active {
-                    Button("Reveal Profiling Log") { NSWorkspace.shared.activateFileViewerSelecting([profile.url]) }
-                }
-                Divider()
-                Button("Quick Export", action: workspace.quickExport)
-                    .disabled(!workspace.loadedExamples)
-                Button("AI Generation") { workspace.page = .generation }
-                Button("Workflows") { workspace.page = .automation }
-                // Records on the current file, or on the Unify reel when Unify is open, from any tab.
-                WorkflowRecordingCommands(workspace: workspace, automation: workspace.automation)
-                Button("Settings…") { workspace.page = .settings }
+            CommandGroup(replacing: .appSettings) {
+                AppSettingsMenuCommands(workspace: workspace)
             }
-            CommandGroup(after: .toolbar) {
-                ViewingTransformMenu()
-                Divider()
-                // The media selector's size: Hidden, Strip, Rows or Grid, plus the cycle and hide shortcuts' commands.
-                MediaSelectorCommands(workspace: workspace)
-                Divider()
-                SafeZoneGuideCommands(workspace: workspace)
-                Divider()
-                // Inspector, timeline lanes, Single | Multi, the Info overlay and Reset Layout (PreviewOverlays.swift).
-                LayoutCommands(workspace: workspace)
-                // Reset Layout, then the section reset that plan 57 Slice C adds (WorkspaceResetUI.swift).
-                Button("Reset UI", action: workspace.resetUI)
-                    .help(Workspace.resetUIDetail)
+            CommandGroup(replacing: .newItem) {
+                FileMenuCommands(workspace: workspace, automation: workspace.automation)
             }
-            CommandGroup(replacing: .help) {
-                Button("Lutty Tutorials") { workspace.page = .help }
+            CommandGroup(replacing: .undoRedo) {
+                // The Edit menu's one Undo/Redo pair (plan 65 UX-009, plan 57 UX-023): one label convention,
+                // routing to media edits, the Unify reel, Composite, the Capture Layout Studio or Workflows ›
+                // Graph, and to the focused text field's own undo while typing, followed by Edit History and
+                // Revert Edits.
+                UnifiedHistoryMenuCommands(workspace: workspace)
             }
             CommandGroup(after: .pasteboard) {
                 EditClipboardCommands(workspace: workspace)
             }
-            CommandGroup(replacing: .undoRedo) {
-                // The Edit menu's one Undo/Redo pair (plan 65 UX-009): one label convention, routing to media
-                // edits, the Unify reel, Composite, the Capture Layout Studio or Workflows › Graph, and to the
-                // focused text field's own undo while typing.
-                UnifiedHistoryMenuCommands(workspace: workspace)
+            CommandGroup(after: .toolbar) {
+                ViewingTransformMenu()
+                Divider()
+                // View ▸ Media Selector (Hidden, Strip, Rows, Grid; pruned items removed per UX-019).
+                MediaSelectorCommands(workspace: workspace)
+                Divider()
+                SafeZoneGuideCommands(workspace: workspace)
+                Divider()
+                // Inspector, timeline lanes, Single | Multi, preview overlays (PreviewOverlays.swift).
+                LayoutCommands(workspace: workspace)
+                ViewSectionCommands(workspace: workspace)
+                Button("Reset UI", action: workspace.resetUI)
+                    .help(workspace.resetUIDetail)
             }
-            CommandGroup(replacing: .newItem) {
-                Button("Open Folder…", action: workspace.openFolder)
-                    .disabled(!workspace.loadedExamples)
-                Button("Add Media Files…", action: workspace.importMedia)
-                    .disabled(!workspace.loadedExamples)
-                Button("Import Styles…", action: workspace.importLooks)
-                    .disabled(!workspace.loadedExamples)
+            CommandMenu("Go") {
+                GoMenuCommands(workspace: workspace)
+            }
+            CommandMenu("Media") {
+                MediaMenuCommands(workspace: workspace, cull: workspace.cull)
+            }
+            CommandGroup(replacing: .help) {
+                HelpMenuCommands(workspace: workspace)
             }
         }
+    }
+}
+
+/// Converts a `ShortcutAction`'s primary binding from `ShortcutProfile` into a SwiftUI `KeyboardShortcut`
+/// for macOS menus (`UX-023`, `UX-024`). Non-Command shortcuts (unmodified single-key shortcuts such as
+/// `P`, `X`, `U`, `C`, `1`, `2`, `E` and Option-only chords such as `⌥C`) are never attached via
+/// `.keyboardShortcut` so they cannot hijack `ShortcutRouter` or focused text fields; they render as
+/// trailing label text via `singleKeyTitle(_:action:in:)`.
+enum MenuShortcutHelper {
+    static func keyboardShortcut(
+        for action: ShortcutAction?,
+        in profile: ShortcutProfile,
+        fallback: KeyboardShortcut? = nil
+    ) -> KeyboardShortcut? {
+        guard let action else { return fallback }
+        guard let chord = profile.bindings(for: action).first else { return nil }
+        guard chord.modifiers.contains(.command),
+              let key = keyEquivalent(for: chord.key) else {
+            return fallback
+        }
+        var modifiers: EventModifiers = []
+        if chord.modifiers.contains(.command) { modifiers.insert(.command) }
+        if chord.modifiers.contains(.option) { modifiers.insert(.option) }
+        if chord.modifiers.contains(.control) { modifiers.insert(.control) }
+        if chord.modifiers.contains(.shift) { modifiers.insert(.shift) }
+        return KeyboardShortcut(key, modifiers: modifiers)
+    }
+
+    static func historyShortcut(
+        for action: ShortcutAction,
+        in profile: ShortcutProfile,
+        standard: KeyboardShortcut
+    ) -> KeyboardShortcut {
+        keyboardShortcut(for: action, in: profile, fallback: standard) ?? standard
+    }
+
+    /// Appends the binding as trailing label text when the primary binding has no Command modifier
+    /// (unmodified single-key, Shift-only, Option-only, or Control-only) so it stays routed by
+    /// `ShortcutRouter` instead of `.keyboardShortcut`.
+    static func singleKeyTitle(_ title: String, action: ShortcutAction, in profile: ShortcutProfile) -> String {
+        guard let chord = profile.bindings(for: action).first,
+              !chord.modifiers.contains(.command) else {
+            return title
+        }
+        return "\(title)   \(chord.display)"
+    }
+
+    static func keyEquivalent(for key: String) -> KeyEquivalent? {
+        switch key {
+        case "space": KeyEquivalent.space
+        case "return": KeyEquivalent.return
+        case "escape": KeyEquivalent.escape
+        case "delete": KeyEquivalent.delete
+        case "forward-delete": KeyEquivalent.deleteForward
+        case "tab": KeyEquivalent.tab
+        case "left": KeyEquivalent.leftArrow
+        case "right": KeyEquivalent.rightArrow
+        case "up": KeyEquivalent.upArrow
+        case "down": KeyEquivalent.downArrow
+        case "home": KeyEquivalent.home
+        case "end": KeyEquivalent.end
+        case "page-up": KeyEquivalent.pageUp
+        case "page-down": KeyEquivalent.pageDown
+        default: key.count == 1 ? KeyEquivalent(Character(key)) : nil
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func menuShortcut(
+        _ action: ShortcutAction?,
+        in profile: ShortcutProfile,
+        fallback: KeyboardShortcut? = nil
+    ) -> some View {
+        if let shortcut = MenuShortcutHelper.keyboardShortcut(
+            for: action, in: profile, fallback: fallback
+        ) {
+            self.keyboardShortcut(shortcut)
+        } else {
+            self
+        }
+    }
+}
+
+/// Lutty app menu (`UX-023`): Settings…, Model Licences…, preview/analysis caches, and profiling log.
+private struct AppSettingsMenuCommands: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        Button("Settings…") {
+            workspace.page = .settings
+            workspace.showLayoutRegion(.inspector)
+        }
+            .menuShortcut(.settingsTab, in: settings.shortcuts,
+                          fallback: KeyboardShortcut(",", modifiers: .command))
+            .disabled(!workspace.loadedExamples)
+            .help(workspace.loadedExamples
+                  ? "Configure interface, editing tools, on-device models, AI generation, and keyboard shortcuts."
+                  : "Library is still loading.")
+        Divider()
+        Button("Model Licences…") { workspace.openModelSettings(showingLicences: true) }
+            .disabled(!workspace.loadedExamples)
+            .help(workspace.loadedExamples
+                  ? "View licences and acknowledgements for on-device models."
+                  : "Library is still loading.")
+        Button("Empty Preview Cache", action: workspace.clearPreviewCache)
+            .help("Clears cached preview thumbnails and frames. Media files and edits are untouched.")
+        let analysisAvailability = ActionAvailability.when(
+            !workspace.clearingAnalysisCache,
+            disabledReason: "Analysis cache is currently being cleared."
+        )
+        Button("Empty Analysis Cache", action: workspace.clearAnalysisCache)
+            .disabled(analysisAvailability.isDisabled)
+            .help(analysisAvailability.tooltip(
+                whenEnabled: "Deletes saved on-device analysis results. Results already on screen stay; media is re-analysed only when a feature next needs it."
+            ))
+        if let profile = LuttyProfiler.active {
+            Button("Reveal Profiling Log") { NSWorkspace.shared.activateFileViewerSelecting([profile.url]) }
+                .help("Show the active profiling log file in Finder.")
+        }
+    }
+}
+
+/// File menu (`UX-023`, `O-19`): open/import media and styles, payload-named Quick Export,
+/// Record Start/Stop Recording (`⌘↩`), and Workflows Record Steps.
+private struct FileMenuCommands: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var automation: AutomationWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
+        Button("Open Folder…", action: workspace.openFolder)
+            .menuShortcut(.openFolder, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Open a folder of photos and videos."))
+        Button("Add Media Files…", action: workspace.importMedia)
+            .menuShortcut(.importMedia, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Add photos or videos from disk to the current view."))
+        Button("Import Styles…", action: workspace.importLooks)
+            .menuShortcut(.importStyles, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Import .cube LUT style files into your style library."))
+
+        Divider()
+
+        let quickExportPresetName: String = if let last = workspace.workflow.lastExport {
+            last.isExportSet ? last.displayTitle : workspace.exportPresetTitle(for: last.preset)
+        } else {
+            workspace.exportPresetTitle(for: workspace.activeExportPresetID)
+        }
+        let quickExportAvailability = ActionAvailability.firstBlocker([
+            loaded,
+            .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first"),
+        ])
+        let quickExportEnabledDetail: String = if let last = workspace.workflow.lastExport {
+            "Export using \(quickExportPresetName) · \(last.destination?.path ?? "Beside source")."
+        } else {
+            "Open Export to confirm \(quickExportPresetName) and destination before exporting."
+        }
+        Button("Quick Export: \(quickExportPresetName)", action: workspace.quickExport)
+            .menuShortcut(.quickExport, in: settings.shortcuts)
+            .disabled(quickExportAvailability.isDisabled)
+            .help(quickExportAvailability.tooltip(whenEnabled: quickExportEnabledDetail))
+
+        Divider()
+
+        RecordingMenuCommand(workspace: workspace, settings: settings)
+
+        let recordStepsTitle: String = switch workspace.workflowRecordingCommand {
+        case .pause: "Pause Recording Steps"
+        case .recordCurrentFile: "Record Steps"
+        case .recordUnify: "Record Unify Steps"
+        case .recordComposite: "Record Composite Steps"
+        }
+        let recordStepsAvailability = ActionAvailability.firstBlocker([
+            loaded,
+            .from(disabledReason: workspace.workflowRecordingUnavailableReason),
+        ])
+        Button(recordStepsTitle, action: workspace.performWorkflowRecordingCommand)
+            .disabled(recordStepsAvailability.isDisabled)
+            .help(recordStepsAvailability.tooltip(
+                whenEnabled: workspace.workflowRecordingCommand == .pause
+                    ? "Pause recording workflow steps."
+                    : "Record edits as reusable workflow steps."
+            ))
+    }
+}
+
+/// File ▸ Start Recording / Stop Recording (`⌘↩`) without eagerly instantiating `RecordWorkspace` on launch.
+private struct RecordingMenuCommand: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var settings: LuttySettings
+
+    var body: some View {
+        let onRecordPage = workspace.page == .record
+        if let record = workspace.loadedRecord {
+            LoadedRecordingMenuCommand(record: record, settings: settings, onRecordPage: onRecordPage)
+        } else {
+            let reason = ActionAvailability.reason(
+                item: "Start Recording",
+                requirement: "open Record and enable a camera, microphone, or screen source first"
+            )
+            Button("Start Recording") { workspace.page = .record }
+                .disabled(true)
+                .menuShortcut(onRecordPage ? .startRecording : nil, in: settings.shortcuts)
+                .help(reason)
+        }
+    }
+}
+
+private struct LoadedRecordingMenuCommand: View {
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject var settings: LuttySettings
+    let onRecordPage: Bool
+
+    var body: some View {
+        let isActive = record.isRecording || record.phase.kind == .countdown
+        let inRecordScope = isActive || onRecordPage
+        let title = isActive ? "Stop Recording" : "Start Recording"
+        let availability = ActionAvailability.firstBlocker([
+            .when(inRecordScope, item: title, requirement: "open Record first"),
+            .when(
+                record.canToggleRecording,
+                disabledReason: record.recordUnavailableReason
+                    ?? ActionAvailability.reason(item: title, requirement: "choose a source in Record first")
+            ),
+        ])
+        Button(title, action: record.toggleRecording)
+            .disabled(availability.isDisabled)
+            .menuShortcut(inRecordScope ? .startRecording : nil, in: settings.shortcuts)
+            .help(availability.tooltip(
+                whenEnabled: isActive
+                    ? "Stop the active recording."
+                    : "Start recording the configured sources in Record."
+            ))
+    }
+}
+
+/// View menu additions (`UX-134`, `UX-022`): Inspector side toggle and Collapse All / Expand All Sections.
+private struct ViewSectionCommands: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let _ = (settings.expandedSections, settings.collapsedSections)
+        let layout = workspace.layout
+        Button(layout.side == .right ? "Inspector on Left" : "Inspector on Right") {
+            let nextSide: LayoutSide = layout.side == .right ? .left : .right
+            workspace.changeLayout { $0.setSide(nextSide) }
+        }
+        .help(layout.side == .right
+              ? "Move the navigation rail and Inspector to the left side of the window."
+              : "Move the navigation rail and Inspector to the right side of the window.")
+
+        let anyOpen = workspace.hasAnyExpandedSectionInCurrentScope
+        let inspectorVisible = layout.inspector
+        Button(anyOpen ? "Collapse All Sections" : "Expand All Sections") {
+            for scope in [workspace.currentSectionScope] {
+                workspace.setAllSections(!anyOpen, in: scope)
+            }
+        }
+        .disabled(!inspectorVisible)
+        .help(!inspectorVisible
+              ? "Inspector is hidden."
+              : (anyOpen
+                 ? "Close every section on this tab. Reset UI reopens the starting section."
+                 : "Open every section on this tab."))
+    }
+}
+
+/// Go menu (`UX-023`, `UX-024`): Command Palette… (`⌘K`), then all 14 destinations generated from `Page`.
+private struct GoMenuCommands: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
+        Button("Command Palette…", action: workspace.openCommandPalette)
+            .menuShortcut(.commandPalette, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Search commands, tabs, styles, and files."))
+
+        Divider()
+
+        ForEach(Array(Page.goMenuGroups.enumerated()), id: \.offset) { index, group in
+            if index > 0 {
+                Divider()
+            }
+            ForEach(group, id: \.self) { destination in
+                Button(destination.rawValue) {
+                    workspace.page = destination
+                }
+                .menuShortcut(
+                    (destination == .settings || destination == .help) ? nil : destination.shortcut,
+                    in: settings.shortcuts
+                )
+                .disabled(loaded.isDisabled)
+                .help(loaded.tooltip(whenEnabled: destination.detail))
+            }
+        }
+    }
+}
+
+/// Media menu (`UX-023`): triage marks, Cull Mode (`⌥C`), crop/zoom, frame capture, Enhance, and Revert Edits.
+/// Unmodified single-key shortcuts (`P`, `X`, `U`, `C`, `1`, `2`, `E`) render as trailing label text so they
+/// never hijack `ShortcutRouter` or focused text fields.
+private struct MediaMenuCommands: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var cull: CullController
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
+
+        Group {
+            let markAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.shortcutContext.markUnavailableReason),
+            ])
+            Button(MenuShortcutHelper.singleKeyTitle("Pick", action: .markPick, in: settings.shortcuts)) {
+                workspace.markCurrent(.pick)
+            }
+            .menuShortcut(.markPick, in: settings.shortcuts)
+            .disabled(markAvailability.isDisabled)
+            .help(markAvailability.tooltip(whenEnabled: "Mark the current file or selection as Pick."))
+
+            Button(MenuShortcutHelper.singleKeyTitle("Reject", action: .markReject, in: settings.shortcuts)) {
+                workspace.markCurrent(.reject)
+            }
+            .menuShortcut(.markReject, in: settings.shortcuts)
+            .disabled(markAvailability.isDisabled)
+            .help(markAvailability.tooltip(whenEnabled: "Mark the current file or selection as Reject."))
+
+            Button(MenuShortcutHelper.singleKeyTitle("Clear Mark", action: .clearMark, in: settings.shortcuts)) {
+                workspace.markCurrent(.unmarked)
+            }
+            .menuShortcut(.clearMark, in: settings.shortcuts)
+            .disabled(markAvailability.isDisabled)
+            .help(markAvailability.tooltip(whenEnabled: "Clear the Pick or Reject mark on the current file or selection."))
+
+            let cullAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.paletteUnavailableReason(.toggleCullMode)),
+            ])
+            Toggle(MenuShortcutHelper.singleKeyTitle("Cull Mode", action: .toggleCullMode, in: settings.shortcuts), isOn: Binding(
+                get: { cull.isCullMode },
+                set: { workspace.setCullMode($0) }
+            ))
+            .menuShortcut(.toggleCullMode, in: settings.shortcuts)
+            .disabled(cullAvailability.isDisabled)
+            .help(cullAvailability.tooltip(whenEnabled: "Toggle Cull mode on Media for burst grouping and triage."))
+        }
+
+        Divider()
+
+        Group {
+            let cropAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.paletteUnavailableReason(.crop)),
+            ])
+            let cropBaseTitle = workspace.cropEditing ? "Apply Crop" : "Edit Crop"
+            Button(MenuShortcutHelper.singleKeyTitle(cropBaseTitle, action: .crop, in: settings.shortcuts)) {
+                if workspace.cropEditing {
+                    workspace.finishCrop()
+                } else {
+                    workspace.beginCrop()
+                }
+            }
+            .menuShortcut(.crop, in: settings.shortcuts)
+            .disabled(cropAvailability.isDisabled)
+            .help(cropAvailability.tooltip(
+                whenEnabled: workspace.cropEditing
+                    ? "Apply the current crop to this file."
+                    : "Open the interactive crop frame on the current file."
+            ))
+
+            let zoomFitAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.paletteUnavailableReason(.zoomFit)),
+            ])
+            Button(MenuShortcutHelper.singleKeyTitle("Zoom to Fit", action: .zoomFit, in: settings.shortcuts)) {
+                workspace.fit()
+            }
+            .menuShortcut(.zoomFit, in: settings.shortcuts)
+            .disabled(zoomFitAvailability.isDisabled)
+            .help(zoomFitAvailability.tooltip(whenEnabled: "Fit the whole image inside the preview area."))
+
+            let zoomActualAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .when(!workspace.cropEditing, item: "Actual Size", requirement: "finish or cancel crop first"),
+                .from(disabledReason: workspace.paletteUnavailableReason(.zoomActual)),
+            ])
+            Button(MenuShortcutHelper.singleKeyTitle("Actual Size", action: .zoomActual, in: settings.shortcuts)) {
+                _ = workspace.performPaletteAction(.zoomActual)
+            }
+            .menuShortcut(.zoomActual, in: settings.shortcuts)
+            .disabled(zoomActualAvailability.isDisabled)
+            .help(zoomActualAvailability.tooltip(whenEnabled: "Zoom the preview to 100% pixel scale."))
+        }
+
+        Divider()
+
+        Group {
+            let saveFrameAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.paletteUnavailableReason(.grabFrame)),
+                .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
+                      disabledReason: "Needs a selected video clip."),
+            ])
+            Button("Save Frame…", action: workspace.saveCurrentFrame)
+                .menuShortcut(.grabFrame, in: settings.shortcuts)
+                .disabled(saveFrameAvailability.isDisabled)
+                .help(saveFrameAvailability.tooltip(whenEnabled: "Save the current video frame to disk at full resolution."))
+
+            let copyFrameAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.paletteUnavailableReason(.copyFrame)),
+                .when(workspace.selection != nil && workspace.isVideo && workspace.duration > 0,
+                      disabledReason: "Needs a selected video clip."),
+            ])
+            Button("Copy Frame", action: workspace.copyCurrentFrame)
+                .menuShortcut(.copyFrame, in: settings.shortcuts)
+                .disabled(copyFrameAvailability.isDisabled)
+                .help(copyFrameAvailability.tooltip(whenEnabled: "Copy the current video frame to the clipboard at full resolution."))
+
+            let enhanceAvailability = ActionAvailability.firstBlocker([
+                loaded,
+                .from(disabledReason: workspace.paletteUnavailableReason(.enhance)),
+            ])
+            Button(MenuShortcutHelper.singleKeyTitle("Enhance", action: .enhance, in: settings.shortcuts),
+                   action: workspace.enhanceCurrent)
+                .menuShortcut(.enhance, in: settings.shortcuts)
+                .disabled(enhanceAvailability.isDisabled)
+                .help(enhanceAvailability.tooltip(whenEnabled: "Run automatic colour and tone enhancement on the current file."))
+        }
+
+        Divider()
+
+        RevertEditsMenuButton(workspace: workspace, settings: settings, includeShortcut: false)
+    }
+}
+
+/// Shared Revert Edits menu item (`⌥⇧⌘R`) used in both Edit and Media menus (`UX-023`, `UXP-9`).
+/// Only the primary Edit menu item registers `.keyboardShortcut` so AppKit has no duplicate menu-highlight ambiguity.
+private struct RevertEditsMenuButton: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var settings: LuttySettings
+    var includeShortcut = true
+
+    var body: some View {
+        let availability = ActionAvailability.firstBlocker([
+            .when(workspace.loadedExamples, disabledReason: "Library is still loading."),
+            .when(workspace.selection != nil, item: "Revert Edits", requirement: "select media first"),
+            .when(workspace.selection.map { workspace.isEdited($0) } ?? false, disabledReason: "No edits to revert."),
+        ])
+        let fileName = workspace.selection?.lastPathComponent ?? "this file"
+        Button("Revert Edits", action: workspace.resetCurrentEdits)
+            .menuShortcut(includeShortcut ? .resetEdits : nil, in: settings.shortcuts)
+            .disabled(availability.isDisabled)
+            .help(availability.tooltip(
+                whenEnabled: "Revert edits on \(fileName) to its original look. Undo (⌘Z) restores them."
+            ))
+    }
+}
+
+/// Help menu (`UX-023`): replaces the single Tutorials item while preserving macOS native Help search.
+private struct HelpMenuCommands: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let loaded = ActionAvailability.when(workspace.loadedExamples, disabledReason: "Library is still loading.")
+        Button("Lutty Help") {
+            workspace.page = .help
+            workspace.showLayoutRegion(.inspector)
+        }
+            .menuShortcut(.helpTab, in: settings.shortcuts)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Open Lutty Help and guided tutorials."))
+        Button("Tutorials") {
+            workspace.openInspectorSection("help.tutorials")
+        }
+        .disabled(loaded.isDisabled)
+        .help(loaded.tooltip(whenEnabled: "Open step-by-step guided tutorials on bundled media."))
+        Button("What's New") {
+            workspace.page = .updates
+            workspace.showLayoutRegion(.inspector)
+        }
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "See what is new in each Lutty release."))
+        Button("Keyboard Shortcuts…") {
+            workspace.requestedSettingsSection = .shortcuts
+            if workspace.page != .settings { workspace.page = .settings }
+            workspace.showLayoutRegion(.inspector)
+        }
+        .disabled(loaded.isDisabled)
+        .help(loaded.tooltip(whenEnabled: "View and customise keyboard shortcuts in Settings."))
+        Button("Command Palette…", action: workspace.openCommandPalette)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Search commands, tabs, styles, and files."))
+
+        Divider()
+
+        Button("Copy Debug Info", action: workspace.copyDebugInfo)
+            .disabled(loaded.isDisabled)
+            .help(loaded.tooltip(whenEnabled: "Copy app version, system details, and workspace diagnostics to the clipboard."))
     }
 }
 
@@ -153,7 +662,7 @@ private final class TextUndoMenuTracker: ObservableObject {
     /// (editable or field editor, no marked IME text) so the menu and `⌘Z` always agree. Non-nil whenever
     /// such a field is editing, even with empty stacks: the field owns Undo while editing, so an empty
     /// stack shows a disabled "Undo" rather than falling back to the document's next edit.
-    nonisolated static func currentTextUndoManager() -> UndoManager? {
+    static func currentTextUndoManager() -> UndoManager? {
         guard let textView = NSApp.keyWindow?.firstResponder as? NSTextView,
               textView.isEditable || textView.isFieldEditor,
               !textView.hasMarkedText()
@@ -214,10 +723,17 @@ private final class TextUndoMenuTracker: ObservableObject {
 struct UnifiedHistoryMenuCommands: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var textUndo = TextUndoMenuTracker.shared
+    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         pair
         Button("Edit History…", action: workspace.openHistory)
+            .menuShortcut(.showHistory, in: settings.shortcuts)
+            .disabled(!workspace.loadedExamples)
+            .help(workspace.loadedExamples
+                  ? "Browse and step through the edit history for the current file."
+                  : "Library is still loading.")
+        RevertEditsMenuButton(workspace: workspace, settings: settings)
     }
 
     @ViewBuilder private var pair: some View {
@@ -284,43 +800,18 @@ private struct HistoryMenuPair: View {
     var body: some View {
         Button(undoTitle, action: undo)
             .disabled(!canUndo)
-            .keyboardShortcut(Self.menuShortcut(for: .undo, in: settings.shortcuts,
-                                              standard: KeyboardShortcut("z", modifiers: .command)))
+            .keyboardShortcut(MenuShortcutHelper.historyShortcut(
+                for: .undo, in: settings.shortcuts,
+                standard: KeyboardShortcut("z", modifiers: .command)
+            ))
+            .help(canUndo ? "Undo the last action." : "Nothing to undo.")
         Button(redoTitle, action: redo)
             .disabled(!canRedo)
-            .keyboardShortcut(Self.menuShortcut(for: .redo, in: settings.shortcuts,
-                                              standard: KeyboardShortcut("z", modifiers: [.command, .shift])))
-    }
-
-    private static func menuShortcut(for action: ShortcutAction, in profile: ShortcutProfile,
-                                     standard: KeyboardShortcut) -> KeyboardShortcut {
-        guard let chord = profile.bindings(for: action).first,
-              chord.modifiers.contains(.command),
-              let key = keyEquivalent(for: chord.key) else { return standard }
-        var modifiers: EventModifiers = []
-        if chord.modifiers.contains(.command) { modifiers.insert(.command) }
-        if chord.modifiers.contains(.option) { modifiers.insert(.option) }
-        if chord.modifiers.contains(.control) { modifiers.insert(.control) }
-        if chord.modifiers.contains(.shift) { modifiers.insert(.shift) }
-        return KeyboardShortcut(key, modifiers: modifiers)
-    }
-
-    private static func keyEquivalent(for key: String) -> KeyEquivalent? {
-        switch key {
-        case "space": KeyEquivalent.space
-        case "return": KeyEquivalent.return
-        case "escape": KeyEquivalent.escape
-        case "delete": KeyEquivalent.delete
-        case "left": KeyEquivalent.leftArrow
-        case "right": KeyEquivalent.rightArrow
-        case "up": KeyEquivalent.upArrow
-        case "down": KeyEquivalent.downArrow
-        case "home": KeyEquivalent.home
-        case "end": KeyEquivalent.end
-        case "page-up": KeyEquivalent.pageUp
-        case "page-down": KeyEquivalent.pageDown
-        default: key.count == 1 ? KeyEquivalent(Character(key)) : nil
-        }
+            .keyboardShortcut(MenuShortcutHelper.historyShortcut(
+                for: .redo, in: settings.shortcuts,
+                standard: KeyboardShortcut("z", modifiers: [.command, .shift])
+            ))
+            .help(canRedo ? "Redo the last undone action." : "Nothing to redo.")
     }
 }
 

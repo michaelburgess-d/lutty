@@ -3,6 +3,7 @@ import CoreGraphics
 public enum TooltipPlacement: Equatable, Sendable {
     case automatic
     case left
+    case right
 }
 
 public enum TooltipLayout {
@@ -12,7 +13,14 @@ public enum TooltipLayout {
 
     public static func maxWidth(for anchor: CGRect, in screen: CGRect, placement: TooltipPlacement) -> CGFloat? {
         let visible = screen.insetBy(dx: screenPadding, dy: screenPadding)
-        let available = placement == .left ? min(visible.maxX, anchor.minX - gap) - visible.minX : visible.width
+        let available: CGFloat = switch placement {
+        case .left:
+            min(visible.maxX, anchor.minX - gap) - visible.minX
+        case .right:
+            visible.maxX - max(visible.minX, anchor.maxX + gap)
+        case .automatic:
+            visible.width
+        }
         return available >= minimumWidth ? min(268, available) : nil
     }
 
@@ -25,6 +33,11 @@ public enum TooltipLayout {
         if placement == .left {
             let x = min(visible.maxX, anchor.minX - gap) - size.width
             guard x >= visible.minX - 0.5 else { return nil }
+            return CGRect(origin: CGPoint(x: x, y: centeredY), size: size)
+        }
+        if placement == .right {
+            let x = max(visible.minX, anchor.maxX + gap)
+            guard x + size.width <= visible.maxX + 0.5 else { return nil }
             return CGRect(origin: CGPoint(x: x, y: centeredY), size: size)
         }
 

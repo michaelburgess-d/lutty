@@ -21,10 +21,13 @@ struct RailIcon: View {
     /// an overlay inside the existing frame, so the rail's layout, hit area and identifiers are
     /// unchanged whether the dot is lit or not.
     var edited = false
+    /// Optional short caption drawn beneath the icon inside `LuttyTheme.railWidth` (`UX-017`: shown for the
+    /// selected tab in the resting rail). Nil keeps the exact icon-only frame.
+    var label: String? = nil
 
     var body: some View {
         let frame = compact ? Self.compactSize : Self.size
-        Image(systemName: symbol)
+        let glyph = Image(systemName: symbol)
             .font(.system(size: compact ? Self.compactGlyphSize : Self.glyphSize, weight: .medium))
             .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
             .opacity(dimmed ? 0.42 : 1)
@@ -41,6 +44,23 @@ struct RailIcon: View {
                         .accessibilityHidden(true)
                 }
             }
+        if let label, !label.isEmpty {
+            VStack(spacing: 2) {
+                glyph
+                Text(label)
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .padding(.horizontal, 2)
+                    .frame(maxWidth: LuttyTheme.railWidth)
+                    // The outer rail button owns the spoken name; keep the caption visual-only.
+                    .accessibilityHidden(true)
+            }
             .contentShape(Rectangle())
+        } else {
+            glyph
+                .contentShape(Rectangle())
+        }
     }
 }

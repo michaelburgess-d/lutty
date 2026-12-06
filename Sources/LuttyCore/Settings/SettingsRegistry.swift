@@ -408,6 +408,20 @@ public enum SettingsRegistry {
             legacyStorage: .preferencesV1("layout.inspector")
         ),
         SettingDescriptor(
+            key: "appearance.layout.side",
+            section: .appearance,
+            order: 95,
+            title: "Inspector side",
+            summary: "Places the Inspector and navigation rail on the right or left side of the window.",
+            searchTerms: ["layout", "side", "left", "right", "inspector", "rail", "bias", "handedness"],
+            kind: .choice([
+                SettingChoice(value: LayoutSide.right.rawValue, title: "Right", summary: "Preview on the left, Inspector and rail on the right."),
+                SettingChoice(value: LayoutSide.left.rawValue, title: "Left", summary: "Rail and Inspector on the left, preview on the right."),
+            ]),
+            defaultValue: .string(LayoutSide.right.rawValue),
+            legacyStorage: .preferencesV1("layout.side")
+        ),
+        SettingDescriptor(
             key: "appearance.layout.previewArrangement",
             section: .appearance,
             order: 100,
@@ -649,7 +663,7 @@ public enum SettingsRegistry {
         case .top: "Top"
         case .topTrailing: "Top Right"
         case .leading: "Left"
-        case .center: "Center"
+        case .center: "Centre"
         case .trailing: "Right"
         case .bottomLeading: "Bottom Left"
         case .bottom: "Bottom"

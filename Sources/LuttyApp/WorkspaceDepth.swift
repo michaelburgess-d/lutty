@@ -52,6 +52,9 @@ final class DepthSession: ObservableObject {
         var task: Task<Void, Never>?
         var jobDelayTask: Task<Void, Never>?
         var jobID: UUID?
+        var schedulerJobID: UUID?
+        var schedulerEventHandlerID: UUID?
+        var pendingPauseReason: AnalysisScheduler.PauseReason?
     }
 
     @Published var isPickingFocus = false
@@ -103,6 +106,9 @@ final class DepthSession: ObservableObject {
         videoAnalysisRun = nil
         run.jobDelayTask?.cancel()
         run.task?.cancel()
+        if let handlerID = run.schedulerEventHandlerID {
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
         if let jobID = run.jobID {
             jobs?.finish(jobID, state: .cancelled)
         }
@@ -1083,6 +1089,8 @@ extension Workspace {
         )
 
         let jobTitle = scope == .clip ? "Analyze Clip Depth" : "Analyze Shot Depth"
+        let canonicalAsset = asset.resolvingSymlinksInPath().standardizedFileURL
+        let dedupKey = "depth-analyze:\(asset.standardizedFileURL.path):\(scope == .clip ? "clip" : "shot")"
         let jobDelayTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard let self,
@@ -1093,10 +1101,28 @@ extension Workspace {
                 jobTitle,
                 kind: .analysis,
                 detail: progress?.stage ?? asset.lastPathComponent,
+                scope: asset.lastPathComponent,
+                resumable: true,
+                sourceDestination: .picture(file: asset, section: "picture.depth"),
+                deduplicationKey: dedupKey,
+                pauseControls: BackgroundJob.PauseControls(
+                    onPause: { [weak self] in
+                        self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .pause)
+                    },
+                    onResume: { [weak self] in
+                        self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .resume)
+                    },
+                    onRunNow: { [weak self] in
+                        self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .runNow)
+                    }
+                ),
                 cancellation: { [weak self] in self?.cancelVideoDepthAnalysis() }
             )
             if let fraction = progress?.fraction {
                 self.jobs.updateFraction(jobID, fraction: fraction, detail: progress?.detail.isEmpty == false ? progress?.detail : progress?.stage)
+            }
+            if let paused = self.depthSession.videoAnalysisRun?.pendingPauseReason {
+                self.jobs.markPaused(jobID, reason: paused)
             }
             self.depthSession.videoAnalysisRun?.jobID = jobID
         }
@@ -1108,6 +1134,52 @@ extension Workspace {
 
         let task = Task { [weak self] in
             guard let self else { return }
+
+            let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] eventJobID, event in
+                switch event {
+                case .queued, .started, .paused, .resumed:
+                    break
+                default:
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.depthSession.videoAnalysisRun?.runID == runID else { return }
+                    if self.depthSession.videoAnalysisRun?.schedulerJobID == nil {
+                        let active = await AnalysisScheduler.shared.activeJobs()
+                        guard self.depthSession.videoAnalysisRun?.runID == runID else { return }
+                        if active.contains(where: {
+                            $0.id == eventJobID
+                                && $0.featureID == "depth.map"
+                                && $0.sourceURL.resolvingSymlinksInPath().standardizedFileURL == canonicalAsset
+                        }) {
+                            self.depthSession.videoAnalysisRun?.schedulerJobID = eventJobID
+                        }
+                    }
+                    guard self.depthSession.videoAnalysisRun?.schedulerJobID == eventJobID else { return }
+                    switch event {
+                    case .paused(let rawReason):
+                        let reason = rawReason.pauseReason
+                        self.depthSession.videoAnalysisRun?.pendingPauseReason = reason
+                        if let uiJobID = self.depthSession.videoAnalysisRun?.jobID {
+                            self.jobs.markPaused(uiJobID, reason: reason)
+                        }
+                    case .resumed:
+                        self.depthSession.videoAnalysisRun?.pendingPauseReason = nil
+                        if let uiJobID = self.depthSession.videoAnalysisRun?.jobID {
+                            self.jobs.markResumed(uiJobID)
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            if self.depthSession.videoAnalysisRun?.runID == runID {
+                self.depthSession.videoAnalysisRun?.schedulerEventHandlerID = handlerID
+            } else {
+                await AnalysisScheduler.shared.removeEventHandler(handlerID)
+                return
+            }
 
             let progressCallback: @Sendable (AnalysisProgress) -> Void = { [weak self] progress in
                 Task { @MainActor [weak self] in
@@ -1146,6 +1218,8 @@ extension Workspace {
             } catch {
                 outcome = .failure(error)
             }
+
+            await AnalysisScheduler.shared.removeEventHandler(handlerID)
 
             guard self.depthSession.videoAnalysisRun?.runID == runID else { return }
             let run = self.depthSession.videoAnalysisRun
@@ -1194,6 +1268,35 @@ extension Workspace {
 
     func cancelVideoDepthAnalysis() {
         depthSession.cancelVideoAnalysis(finishingJobs: jobs)
+    }
+
+    private enum DepthSchedulerAction {
+        case pause, resume, runNow
+    }
+
+    private func controlDepthAnalysisScheduler(
+        canonicalAsset: URL,
+        action: DepthSchedulerAction
+    ) {
+        let cachedID = depthSession.videoAnalysisRun?.schedulerJobID
+        Task {
+            let targetID: UUID?
+            if let cachedID {
+                targetID = cachedID
+            } else {
+                let active = await AnalysisScheduler.shared.activeJobs()
+                targetID = active.first(where: {
+                    $0.featureID == "depth.map"
+                        && $0.sourceURL.resolvingSymlinksInPath().standardizedFileURL == canonicalAsset
+                })?.id
+            }
+            guard let targetID else { return }
+            switch action {
+            case .pause: await AnalysisScheduler.shared.pause(jobID: targetID)
+            case .resume: await AnalysisScheduler.shared.resume(jobID: targetID)
+            case .runNow: await AnalysisScheduler.shared.runNow(jobID: targetID)
+            }
+        }
     }
 
     var isVideoDepthFullyStabilized: Bool {

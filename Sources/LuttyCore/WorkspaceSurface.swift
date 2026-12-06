@@ -24,6 +24,43 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     public static let previewPages = stagePages + ["record", "batch", "generation", "automation", "settings", "help", "updates"]
     /// Every tab in rail order.
     public static let allPages = stagePages + ["record", "unify", "batch", "generation", "automation", "settings", "help", "updates"]
+    /// Tabs whose primary UI lives exclusively in the Inspector (`UX-289`). Navigating here while the Inspector
+    /// is hidden temporarily reveals it until the user navigates away to a preview tab.
+    public static let inspectorOnlyPages: Set<String> = ["settings"]
+    /// Destination tabs where clip timeline lanes start hidden on arrival without mutating the stored global
+    /// `LayoutPreferences.lanes` (`UX-020`).
+    public static let lanesStartHiddenPages: Set<String> = ["settings", "help", "updates"]
+
+    /// Whether `page` is an inspector-only tab (currently `"settings"`, `UX-289`).
+    public static func isInspectorOnly(page: String) -> Bool {
+        inspectorOnlyPages.contains(page)
+    }
+
+    /// Whether clip timeline lanes start hidden on `page` unless explicitly overridden for the visit (`UX-020`).
+    public static func lanesStartHidden(page: String) -> Bool {
+        lanesStartHiddenPages.contains(page)
+    }
+
+    /// Resolves effective lanes visibility for `page` without mutating `storedLanes` (`UX-020`).
+    ///
+    /// - Parameters:
+    ///   - page: Canonical automation page name.
+    ///   - storedLanes: The persisted global `LayoutPreferences.lanes` flag.
+    ///   - lanesOverride: Optional per-visit override set when the user explicitly toggles Timeline on a
+    ///     surface whose lanes start hidden (`settings`, `help`, or `updates`). Pass `nil` on normal tab arrival.
+    public static func effectiveLanes(
+        for page: String,
+        storedLanes: Bool,
+        lanesOverride: Bool? = nil
+    ) -> Bool {
+        if let lanesOverride {
+            return lanesOverride
+        }
+        if lanesStartHidden(page: page) {
+            return false
+        }
+        return storedLanes
+    }
 
     /// The surface for an automation page name, such as `looks` or `generation`.
     public init?(page: String) {
@@ -103,9 +140,20 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// The Media tab is the only tab whose primary content includes the still photo style shelf above the tray.
+    /// Media and Styles are the tabs whose primary content includes the still photo style shelf above the tray
+    /// in Single preview (`UX-020`).
     public static func hasPhotoStyleShelf(page: String) -> Bool {
-        page == "media"
+        page == "media" || page == "looks"
+    }
+
+    /// Whether the still photo style shelf shows for `page`, `media`, and `arrangement` (`UX-020`):
+    /// `true` only for a still image in Single preview on Media or Styles.
+    public static func hasPhotoStyleShelf(
+        page: String,
+        media: PreviewMediaKind,
+        arrangement: PreviewArrangement = .single
+    ) -> Bool {
+        hasPhotoStyleShelf(page: page) && media == .still && arrangement == .single
     }
 
     /// Resolves a canonical page name's surface, falling back to `.page` for any unknown name.

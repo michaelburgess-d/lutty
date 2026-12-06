@@ -211,8 +211,10 @@ final class ModelStoreController: ObservableObject {
 
     let models: [ModelDescriptor]
     private let store: ModelStore
-    private let jobs: BackgroundJobs
+    private var jobs: BackgroundJobs
     private var active: [String: ActiveDownload] = [:]
+    /// Jobs rows kept in `.paused` state after a user pause or relaunch restore, reused on Resume.
+    private var pausedJobIDs: [String: UUID] = [:]
     /// Download All's remaining models, in order. Only one runs at a time.
     private var bulkQueue: [String] = []
     private var bulkWorker: Task<Void, Never>?
@@ -237,12 +239,75 @@ final class ModelStoreController: ObservableObject {
         var task: Task<Void, Never>?
         var completions: [(token: UUID, run: @MainActor () -> Void)] = []
         var rateStart: (date: Date, bytes: Int64)?
+        var pausing = false
     }
 
     init(store: ModelStore = .shared, jobs: BackgroundJobs, models: [ModelDescriptor] = ModelManifest.models) {
         self.store = store
         self.jobs = jobs
         self.models = models
+        restorePausedDownloads()
+    }
+
+    /// Re-attaches `jobs` and restores any persisted paused downloads into the Jobs tray (`UX-208`, `UX-285`).
+    func attach(jobs: BackgroundJobs) {
+        self.jobs = jobs
+        restorePausedDownloads()
+    }
+
+    /// Surfaces downloads paused before quit as `"Resume Download"` rows in the Jobs tray (`UX-208`, `UX-285`).
+    func restorePausedDownloads() {
+        let resumes = store.savedResumes().filter { resume in
+            guard resume.hasSavedProgress else { return false }
+            if let modelID = resume.modelID, active[modelID] != nil {
+                return false
+            }
+            return true
+        }
+        guard !resumes.isEmpty else { return }
+        jobs.restorePausedDownloads(
+            from: resumes,
+            onResume: { [weak self] resume in
+                self?.resumePersistedDownload(resume)
+            },
+            onCancel: { [weak self] resume in
+                self?.cancelPersistedDownload(resume)
+            }
+        )
+        for resume in resumes {
+            guard let modelID = resume.modelID else { continue }
+            let dedupKey = "model-download:\(resume.key)"
+            if let restoredJob = jobs.entries.first(where: { $0.deduplicationKey == dedupKey && $0.state == .paused }) {
+                pausedJobIDs[modelID] = restoredJob.id
+            }
+        }
+    }
+
+    private func resumePersistedDownload(_ resume: PersistedDownloadResume) {
+        let dedupKey = "model-download:\(resume.key)"
+        let existingJobID = jobs.entries.first(where: { $0.deduplicationKey == dedupKey && $0.state.isInFlight })?.id
+        guard let modelID = resume.modelID else {
+            if let existingJobID {
+                jobs.finish(existingJobID, state: .failed, detail: "Unknown model for saved download.")
+            }
+            store.clearSavedResume(forKey: resume.key)
+            return
+        }
+        if let existingJobID {
+            pausedJobIDs[modelID] = existingJobID
+        }
+        _ = retry(modelID)
+    }
+
+    private func cancelPersistedDownload(_ resume: PersistedDownloadResume) {
+        store.clearSavedResume(forKey: resume.key)
+        if let modelID = resume.modelID {
+            pausedJobIDs[modelID] = nil
+        }
+        let dedupKey = "model-download:\(resume.key)"
+        if let existingJobID = jobs.entries.first(where: { $0.deduplicationKey == dedupKey && $0.state.isInFlight })?.id {
+            jobs.finish(existingJobID, state: .cancelled, detail: "Download cancelled")
+        }
     }
 
     // MARK: Reading
@@ -531,7 +596,18 @@ final class ModelStoreController: ObservableObject {
             }
             return nil
         }
-        active[id] = ActiveDownload(completions: completion.map { [(token, $0)] } ?? [])
+        let reusedJobID: UUID? = {
+            if let candidate = pausedJobIDs.removeValue(forKey: id),
+               jobs.entries.contains(where: { $0.id == candidate && $0.state.isInFlight }) {
+                return candidate
+            }
+            return jobs.entries.first(where: {
+                $0.kind == .modelDownload
+                    && $0.state == .paused
+                    && ($0.deduplicationKey == "model-download:\(id)" || $0.scope == id)
+            })?.id
+        }()
+        active[id] = ActiveDownload(jobID: reusedJobID, completions: completion.map { [(token, $0)] } ?? [])
         begin(id)
         return completion == nil ? nil : token
     }
@@ -571,8 +647,17 @@ final class ModelStoreController: ObservableObject {
         let running = active.values.contains { $0.task != nil }
         for (index, id) in ids.enumerated() {
             guard let model = descriptor(id) else { continue }
-            let job = BackgroundJob(title: model.displayName, kind: .modelDownload, state: .queued,
-                                    detail: "Waiting for the current download")
+            pausedJobIDs[id] = nil
+            let job = BackgroundJob(
+                title: model.displayName,
+                kind: .modelDownload,
+                state: .queued,
+                detail: "Waiting for the current download",
+                scope: model.displayName,
+                resumable: true,
+                sourceDestination: .models,
+                deduplicationKey: "model-download:\(model.id)"
+            )
             queued.append(job)
             active[id] = ActiveDownload(jobID: job.id)
             update(id) {
@@ -584,6 +669,14 @@ final class ModelStoreController: ObservableObject {
         jobs.queue(queued) { [weak self] jobID in
             guard let self, let id = self.active.first(where: { $0.value.jobID == jobID })?.key else { return }
             self.jobCancelled(id)
+        }
+        for (id, job) in zip(ids, queued) {
+            jobs.setPauseResumeHandlers(
+                job.id,
+                pause: { [weak self] in self?.pauseDownload(id) },
+                resume: { [weak self] in self?.resumeDownload(id) },
+                runNow: { [weak self] in self?.resumeDownload(id) }
+            )
         }
         bulkQueue += ids
         guard bulkWorker == nil else { return }
@@ -602,6 +695,91 @@ final class ModelStoreController: ObservableObject {
             if let download = active[id], download.task == nil { return id }
         }
         return nil
+    }
+
+    /// Pauses an active or queued download, persisting `URLSessionDownloadTask` resume data / partial progress.
+    func pauseDownload(_ id: String) {
+        guard var download = active[id] else { return }
+        download.pausing = true
+        active[id] = download
+        if let jobID = download.jobID {
+            pausedJobIDs[id] = jobID
+            jobs.markPaused(jobID, reason: .userPaused, detail: "Saving download progress…")
+        }
+        if download.task != nil {
+            let store = self.store
+            let token = download.token
+            Task { [weak self] in
+                let persisted = await store.pauseDownload(modelID: id)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if persisted == nil, let current = self.active[id], current.token == token {
+                        current.task?.cancel()
+                    }
+                }
+            }
+        } else {
+            bulkQueue.removeAll { $0 == id }
+            active[id] = nil
+            update(id) { $0.activity = nil }
+            if let jobID = download.jobID {
+                configurePausedJobHandlers(jobID: jobID, modelID: id)
+                jobs.markPaused(jobID, reason: .userPaused, detail: "Resume Download")
+            }
+        }
+    }
+
+    /// Resumes a paused model download from persisted resume data or partial bytes on disk.
+    func resumeDownload(_ id: String) {
+        _ = retry(id)
+    }
+
+    /// Pauses all in-flight downloads for app quit, persisting resume data to disk and awaiting cleanup up to `timeout`.
+    func pauseAllDownloadsAndWait(timeout: Duration = .seconds(2)) async {
+        let tasks = active.values.compactMap(\.task) + (bulkWorker.map { [$0] } ?? [])
+        bulkQueue.removeAll()
+        for id in Array(active.keys) {
+            if var download = active[id] {
+                download.pausing = true
+                active[id] = download
+                if download.task == nil {
+                    active[id] = nil
+                    update(id) { $0.activity = nil }
+                }
+            }
+        }
+        _ = await store.pauseAllDownloads()
+        for download in active.values {
+            download.task?.cancel()
+        }
+        bulkWorker?.cancel()
+        await waitForTasks(tasks, timeout: timeout)
+    }
+
+    private func pauseControls(for id: String) -> BackgroundJob.PauseControls {
+        BackgroundJob.PauseControls(
+            onPause: { [weak self] in self?.pauseDownload(id) },
+            onResume: { [weak self] in self?.resumeDownload(id) },
+            onRunNow: { [weak self] in self?.resumeDownload(id) }
+        )
+    }
+
+    private func configurePausedJobHandlers(jobID: UUID, modelID id: String) {
+        jobs.setPauseResumeHandlers(
+            jobID,
+            pause: { [weak self] in self?.pauseDownload(id) },
+            resume: { [weak self] in self?.resumeDownload(id) },
+            runNow: { [weak self] in self?.resumeDownload(id) }
+        )
+        jobs.setCancellation(jobID) { [weak self] in
+            self?.cancelPausedDownload(id, jobID: jobID)
+        }
+    }
+
+    private func cancelPausedDownload(_ id: String, jobID: UUID) {
+        pausedJobIDs[id] = nil
+        store.clearSavedResumes(forModelID: id)
+        jobs.finish(jobID, state: .cancelled, detail: "Download cancelled")
     }
 
     /// Cancels a download, or takes a queued one off Download All's queue. Partial bytes stay on disk.
@@ -624,6 +802,10 @@ final class ModelStoreController: ObservableObject {
     func cancelAllAndWait(timeout: Duration = .seconds(2)) async {
         let tasks = active.values.compactMap(\.task) + (bulkWorker.map { [$0] } ?? [])
         cancelAll()
+        await waitForTasks(tasks, timeout: timeout)
+    }
+
+    private func waitForTasks(_ tasks: [Task<Void, Never>], timeout: Duration) async {
         guard !tasks.isEmpty else { return }
 
         @MainActor
@@ -688,6 +870,12 @@ final class ModelStoreController: ObservableObject {
         if let jobID = download.jobID {
             jobs.run(jobID, detail: "Preparing download…")
             jobs.setCancellation(jobID) { [weak self] in self?.jobCancelled(id) }
+            jobs.setPauseResumeHandlers(
+                jobID,
+                pause: { [weak self] in self?.pauseDownload(id) },
+                resume: { [weak self] in self?.resumeDownload(id) },
+                runNow: { [weak self] in self?.resumeDownload(id) }
+            )
         }
         update(id) {
             $0.failure = nil
@@ -706,14 +894,22 @@ final class ModelStoreController: ObservableObject {
         }
         let free = try? await store.availableDiskSpace()
         if Task.isCancelled {
-            finishCancelled(id, token: token)
+            if active[id]?.token == token && active[id]?.pausing == true {
+                finishPaused(id, token: token)
+            } else {
+                finishCancelled(id, token: token)
+            }
             return
         }
         if let free {
             availableVolumeBytes = free
             let partialBytes = await store.partialBytes(for: id)
             if Task.isCancelled {
-                finishCancelled(id, token: token)
+                if active[id]?.token == token && active[id]?.pausing == true {
+                    finishPaused(id, token: token)
+                } else {
+                    finishCancelled(id, token: token)
+                }
                 return
             }
             let required = ModelStore.requiredDiskSpace(
@@ -726,9 +922,17 @@ final class ModelStoreController: ObservableObject {
             }
         }
         if var download = active[id], download.token == token, download.jobID == nil {
-            let jobID = jobs.start(model.displayName, kind: .modelDownload, detail: "Preparing download…") { [weak self] in
-                self?.jobCancelled(id)
-            }
+            let jobID = jobs.start(
+                model.displayName,
+                kind: .modelDownload,
+                detail: "Preparing download…",
+                scope: model.displayName,
+                resumable: true,
+                sourceDestination: .models,
+                deduplicationKey: "model-download:\(model.id)",
+                pauseControls: pauseControls(for: id),
+                cancellation: { [weak self] in self?.jobCancelled(id) }
+            )
             download.jobID = jobID
             active[id] = download
         }
@@ -751,7 +955,9 @@ final class ModelStoreController: ObservableObject {
         } catch {
             continuation.finish()
             pump.cancel()
-            if Task.isCancelled || error is CancellationError {
+            if active[id]?.token == token && active[id]?.pausing == true {
+                finishPaused(id, token: token)
+            } else if Task.isCancelled || error is CancellationError {
                 finishCancelled(id, token: token)
             } else {
                 finish(id, token: token, failure: failure(for: error, model: model))
@@ -798,6 +1004,7 @@ final class ModelStoreController: ObservableObject {
     private func finishInstalled(_ id: String, token: UUID, bytes: Int64, runCompletions: Bool) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
+        pausedJobIDs[id] = nil
         if let jobID = download.jobID {
             jobs.finish(jobID, detail: "Installed · \(ModelFormat.bytes(bytes))"
                         + (runCompletions ? "" : " · Finished before the cancel arrived"))
@@ -816,9 +1023,31 @@ final class ModelStoreController: ObservableObject {
         Task { await refresh(id) }
     }
 
+    private func finishPaused(_ id: String, token: UUID) {
+        guard let download = active[id], download.token == token else { return }
+        active[id] = nil
+        let savedBytes = rows[id]?.activity?.bytesDownloaded ?? 0
+        let totalBytes = descriptor(id)?.sizeBytes ?? 0
+        update(id) { $0.activity = nil }
+        if let jobID = download.jobID {
+            pausedJobIDs[id] = jobID
+            let detail: String
+            if savedBytes > 0 && totalBytes > 0 {
+                let pct = Int((min(1.0, max(0.0, Double(savedBytes) / Double(totalBytes))) * 100.0).rounded())
+                detail = "Resume Download · \(pct)% saved"
+            } else {
+                detail = "Resume Download"
+            }
+            configurePausedJobHandlers(jobID: jobID, modelID: id)
+            jobs.markPaused(jobID, reason: .userPaused, detail: detail)
+        }
+        Task { await refresh(id) }
+    }
+
     private func finishCancelled(_ id: String, token: UUID) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
+        pausedJobIDs[id] = nil
         if let jobID = download.jobID {
             jobs.finish(jobID, state: .cancelled, detail: "Download resumes where it stopped")
         }
@@ -829,6 +1058,7 @@ final class ModelStoreController: ObservableObject {
     private func finish(_ id: String, token: UUID, failure: ModelDownloadFailure) {
         guard let download = active[id], download.token == token else { return }
         active[id] = nil
+        pausedJobIDs[id] = nil
         if let jobID = download.jobID {
             jobs.finish(jobID, state: .failed, detail: Self.message(for: failure, model: descriptor(id)))
         }

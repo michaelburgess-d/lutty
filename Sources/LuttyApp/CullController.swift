@@ -82,6 +82,10 @@ final class CullController: ObservableObject {
     private var liveProgress = CullProgress()
     private var jobID: UUID?
     private var runID = UUID()
+    private var userPaused = false
+    private var overridePause = false
+    private var currentPauseReason: AnalysisScheduler.PauseReason?
+    private var schedulerEventHandlerID: UUID?
     /// The library the current or last run covered.
     private var analyzedMedia: [URL] = []
     private var pending: [URL: CullAnalysis] = [:]
@@ -178,6 +182,14 @@ final class CullController: ObservableObject {
                 }
             }
             .store(in: &subscriptions)
+    }
+
+    deinit {
+        analysisTask?.cancel()
+        jobDelay?.cancel()
+        if let handlerID = schedulerEventHandlerID {
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
     }
 
     // MARK: - Lookup
@@ -435,6 +447,9 @@ final class CullController: ObservableObject {
         guard !todo.isEmpty else { return }
         let run = UUID()
         runID = run
+        userPaused = false
+        overridePause = false
+        currentPauseReason = nil
         analysisTask = Task { [weak self] in await self?.analyze(todo, run: run) }
         jobDelay = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
@@ -470,10 +485,36 @@ final class CullController: ObservableObject {
     }
 
     private func analyze(_ todo: Set<URL>, run: UUID) async {
+        let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] _, event in
+            switch event {
+            case .paused, .resumed:
+                Task { @MainActor [weak self] in
+                    guard let self, run == self.runID, self.liveProgress.running else { return }
+                    let reason = await self.effectivePauseReason()
+                    guard run == self.runID, self.liveProgress.running else { return }
+                    self.applyPauseState(reason, exportBusy: self.isExportBusy())
+                }
+            default:
+                break
+            }
+        }
+        if run == runID && liveProgress.running {
+            schedulerEventHandlerID = handlerID
+        } else {
+            await AnalysisScheduler.shared.removeEventHandler(handlerID)
+            return
+        }
+
         var queue = CullAnalysisQueue(order: workspace?.visibleMedia ?? analyzedMedia, pending: todo)
         while !queue.isEmpty {
-            guard !Task.isCancelled, run == runID else { return }
-            guard await waitWhileBusy(run: run) else { return }
+            guard !Task.isCancelled, run == runID else {
+                await removeSchedulerEventHandler(handlerID)
+                return
+            }
+            guard await waitWhileBusy(run: run) else {
+                await removeSchedulerEventHandler(handlerID)
+                return
+            }
             let chunk = queue.next(limit: Self.chunkSize, around: workspace?.selection)
             guard !chunk.isEmpty else { break }
             var chunkProfiles: [URL: InputProfile] = [:]
@@ -491,13 +532,18 @@ final class CullController: ObservableObject {
                     inputProfileForURL: { immutableProfiles[$0] }
                 )
             } catch is CancellationError {
+                await removeSchedulerEventHandler(handlerID)
                 return
             } catch {
+                await removeSchedulerEventHandler(handlerID)
                 guard !Task.isCancelled, run == runID else { return }
                 failRun(error)
                 return
             }
-            guard !Task.isCancelled, run == runID else { return }
+            guard !Task.isCancelled, run == runID else {
+                await removeSchedulerEventHandler(handlerID)
+                return
+            }
             var received: [URL: CullAnalysis] = [:]
             for url in chunk {
                 analyzedInputProfiles[url] = chunkSnapshots[url]
@@ -505,29 +551,97 @@ final class CullController: ObservableObject {
             }
             receive(received)
         }
+        await removeSchedulerEventHandler(handlerID)
         guard run == runID else { return }
         finishRun()
     }
 
-    /// Waits while a clip plays or an export renders. False when the run was cancelled meanwhile.
-    private func waitWhileBusy(run: UUID) async -> Bool {
-        while let workspace, workspace.playing || workspace.exporting
-                || workspace.exportJobs.contains(where: { $0.status == .rendering }) {
-            if !liveProgress.paused {
-                flush(regroupImmediately: false)
-                liveProgress.paused = true
-                progress = liveProgress
-                updateJob()
-            }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, run == runID else { return false }
+    private func removeSchedulerEventHandler(_ handlerID: UUID) async {
+        if schedulerEventHandlerID == handlerID {
+            schedulerEventHandlerID = nil
         }
-        if liveProgress.paused {
-            liveProgress.paused = false
+        await AnalysisScheduler.shared.removeEventHandler(handlerID)
+    }
+
+    private func effectivePauseReason() async -> AnalysisScheduler.PauseReason? {
+        if userPaused { return .userPaused }
+        if overridePause { return nil }
+        if let systemReason = await AnalysisScheduler.shared.currentSystemPauseReason() {
+            return systemReason
+        }
+        if workspace?.playing == true { return .playbackActive }
+        return nil
+    }
+
+    private func isExportBusy() -> Bool {
+        guard !overridePause, let workspace else { return false }
+        return workspace.exporting || workspace.exportJobs.contains(where: { $0.status == .rendering })
+    }
+
+    private func applyPauseState(_ reason: AnalysisScheduler.PauseReason?, exportBusy: Bool = false) {
+        let shouldPause = reason != nil || exportBusy
+        let wasPaused = liveProgress.paused
+        let previousReason = currentPauseReason
+        if shouldPause && !wasPaused {
+            flush(regroupImmediately: false)
+        }
+        liveProgress.paused = shouldPause
+        currentPauseReason = reason
+        if progress != liveProgress {
             progress = liveProgress
-            updateJob()
         }
-        return true
+        guard let jobID, let workspace else { return }
+        if let reason {
+            workspace.jobs.markPaused(jobID, reason: reason)
+        } else if exportBusy {
+            workspace.jobs.update(jobID, detail: "Paused while exporting", completed: progress.completed, total: progress.total)
+        } else if wasPaused || previousReason != nil {
+            workspace.jobs.markResumed(jobID, detail: jobDetail)
+        }
+    }
+
+    func pauseAnalysis() {
+        guard liveProgress.running else { return }
+        userPaused = true
+        overridePause = false
+        applyPauseState(.userPaused)
+    }
+
+    func resumeAnalysis(overrideSystem: Bool = false) {
+        guard liveProgress.running else { return }
+        userPaused = false
+        if overrideSystem {
+            overridePause = true
+        }
+        if overridePause {
+            applyPauseState(nil)
+        } else {
+            let run = runID
+            Task { @MainActor [weak self] in
+                guard let self, run == self.runID, self.liveProgress.running else { return }
+                let reason = await self.effectivePauseReason()
+                guard run == self.runID, self.liveProgress.running else { return }
+                self.applyPauseState(reason, exportBusy: self.isExportBusy())
+            }
+        }
+    }
+
+    /// Waits while user-paused, playing, exporting, or under scheduler system holds. False when cancelled meanwhile.
+    private func waitWhileBusy(run: UUID) async -> Bool {
+        while true {
+            guard !Task.isCancelled, run == runID else { return false }
+            let reason = await effectivePauseReason()
+            let exportBusy = isExportBusy()
+            guard !Task.isCancelled, run == runID else { return false }
+            if reason == nil && !exportBusy {
+                if liveProgress.paused || currentPauseReason != nil {
+                    applyPauseState(nil)
+                }
+                return true
+            }
+            applyPauseState(reason, exportBusy: exportBusy)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
     }
 
     private func receive(_ results: [URL: CullAnalysis]) {
@@ -565,10 +679,17 @@ final class CullController: ObservableObject {
     private func finishRun() {
         liveProgress.running = false
         liveProgress.paused = false
+        userPaused = false
+        overridePause = false
+        currentPauseReason = nil
         flush(regroupImmediately: true)
         jobDelay?.cancel()
         jobDelay = nil
         analysisTask = nil
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
         if let jobID, let workspace {
             let failed = progress.failed
             workspace.jobs.finish(jobID, state: .completed,
@@ -580,10 +701,17 @@ final class CullController: ObservableObject {
     private func failRun(_ error: Error) {
         liveProgress.running = false
         liveProgress.paused = false
+        userPaused = false
+        overridePause = false
+        currentPauseReason = nil
         flush(regroupImmediately: true)
         jobDelay?.cancel()
         jobDelay = nil
         analysisTask = nil
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
         if let jobID, let workspace {
             workspace.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
         }
@@ -597,7 +725,14 @@ final class CullController: ObservableObject {
         analysisTask = nil
         jobDelay?.cancel()
         jobDelay = nil
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
         runID = UUID()
+        userPaused = false
+        overridePause = false
+        currentPauseReason = nil
         if liveProgress.running {
             liveProgress.running = false
             liveProgress.paused = false
@@ -615,19 +750,43 @@ final class CullController: ObservableObject {
     private func registerJob(run: UUID) {
         guard run == runID, liveProgress.running, jobID == nil, let workspace else { return }
         if progress != liveProgress { progress = liveProgress }
-        jobID = workspace.jobs.start("Cull Analysis", kind: .analysis, detail: jobDetail) { [weak self] in
-            self?.cancelAnalysis()
-        }
+        let scope = workspace.currentFolder?.lastPathComponent ?? "\(progress.total) items"
+        let dedupKey = "cull-analysis:\(workspace.currentFolder?.standardizedFileURL.path ?? "library")"
+        jobID = workspace.jobs.start(
+            "Cull Analysis",
+            kind: .analysis,
+            detail: jobDetail,
+            scope: scope,
+            resumable: true,
+            sourceDestination: .mediaCull,
+            deduplicationKey: dedupKey,
+            pauseControls: BackgroundJob.PauseControls(
+                onPause: { [weak self] in self?.pauseAnalysis() },
+                onResume: { [weak self] in self?.resumeAnalysis(overrideSystem: false) },
+                onRunNow: { [weak self] in self?.resumeAnalysis(overrideSystem: true) }
+            ),
+            cancellation: { [weak self] in
+                self?.cancelAnalysis()
+            }
+        )
         updateJob()
+        if let jobID, let reason = currentPauseReason {
+            workspace.jobs.markPaused(jobID, reason: reason)
+        }
     }
 
     private var jobDetail: String {
-        progress.paused ? "Paused while playing or exporting" : "\(progress.completed) of \(progress.total)"
+        if let currentPauseReason { return currentPauseReason.statusLine }
+        return progress.paused ? "Paused while exporting" : "\(progress.completed) of \(progress.total)"
     }
 
     private func updateJob() {
         guard let jobID, let workspace else { return }
-        workspace.jobs.update(jobID, detail: jobDetail, completed: progress.completed, total: progress.total)
+        if let currentPauseReason {
+            workspace.jobs.markPaused(jobID, reason: currentPauseReason)
+        } else {
+            workspace.jobs.update(jobID, detail: jobDetail, completed: progress.completed, total: progress.total)
+        }
     }
 
     // MARK: - Groups

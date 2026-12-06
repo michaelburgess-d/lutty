@@ -5,43 +5,46 @@ import UniformTypeIdentifiers
 
 /// The Settings inspector's sections. Each holds collapsible subsections (`LuttyDisclosure`).
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case shortcuts = "Shortcuts"
     case interface = "UI"
     case editing = "Editing"
     case models = "Models"
     case ai = "AI"
+    case shortcuts = "Shortcuts"
 
     var id: Self { self }
 
-    /// The short word the section switcher shows: "Keys | UI | Edit | Models | AI".
-    var word: String {
+    /// Stable suffix for `lutty.settings.section.*` accessibility identifiers (preserved across label updates).
+    var identifierKey: String {
         switch self {
-        case .shortcuts: "Keys"
-        case .interface: "UI"
-        case .editing: "Edit"
-        case .models: "Models"
-        case .ai: "AI"
+        case .interface: "interface"
+        case .editing: "editing"
+        case .models: "models"
+        case .ai: "ai"
+        case .shortcuts: "shortcuts"
         }
     }
 
-    /// The full name the section switcher reads aloud and shows in its tooltip.
+    /// Visible switcher label (`UX-018`): matches the glossary and accessibility name.
+    var word: String { title }
+
+    /// Full glossary name shown in the switcher, read aloud by VoiceOver, and shown in tooltips.
     var title: String {
         switch self {
-        case .shortcuts: "Shortcuts"
         case .interface: "Interface"
         case .editing: "Editing"
-        case .models: "Models"
-        case .ai: "AI"
+        case .models: "On-Device Models"
+        case .ai: "AI Generation"
+        case .shortcuts: "Shortcuts"
         }
     }
 
     var detail: String {
         switch self {
-        case .shortcuts: "Record, import and export keyboard shortcuts."
         case .interface: "Theme, tooltips, layout and developer options."
         case .editing: "Enhance, style previews, brush defaults, Remembered Tweaks, place names and media tools."
         case .models: "On-device models: downloads, disk use and licences."
         case .ai: "The models AI Generation offers."
+        case .shortcuts: "Record, import and export keyboard shortcuts."
         }
     }
 }
@@ -62,6 +65,8 @@ struct LuttySettingsPanel: View {
     /// Supplies the on-device models controller for Settings › Models.
     let models: ModelStoreController
     @ObservedObject private var settings = LuttySettings.shared
+    /// Shared workspace for effective-lanes toggle parity with PreviewTray and View ▸ Show Timeline.
+    @EnvironmentObject private var workspace: Workspace
     /// The inspector's section tracker, told which subsection the masthead chevron acts on (plan 57).
     @Environment(\.luttySectionTracker) private var sectionTracker
     @StateObject private var model = Model()
@@ -102,8 +107,8 @@ struct LuttySettingsPanel: View {
                 // The same words-as-title switcher as a grouped page title, such as "Media | AI".
                 LuttyWordSwitcher(words: SettingsSection.allCases.map { choice in
                     LuttyWord(choice, title: choice.word, accessibilityTitle: choice.title, detail: choice.detail,
-                              identifier: "lutty.settings.section." + choice.title.lowercased())
-                }, current: section, fit: .pane, currentValue: "Current section") { section = $0 }
+                              identifier: "lutty.settings.section." + choice.identifierKey)
+                }, current: section, fit: .pane, wraps: true, currentValue: "Current section") { section = $0 }
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel("Settings sections")
                     .accessibilityIdentifier("lutty.settings.sections")
@@ -237,12 +242,25 @@ struct LuttySettingsPanel: View {
                         cancelRecording()
                         model.includeExporter = true
                     }
-                    Button("Reset All", role: .destructive) {
+                    Button(
+                        settings.shortcuts.usesCurrentScheme
+                            ? "Reset All (Scheme \(ShortcutProfile.currentSchemeVersion))"
+                            : "Reset All to Scheme \(ShortcutProfile.currentSchemeVersion)",
+                        role: .destructive
+                    ) {
                         cancelRecording()
+                        model.pendingConflict = nil
                         settings.shortcuts = ShortcutProfile()
+                        model.message = "Shortcuts reset to factory defaults (Scheme \(ShortcutProfile.currentSchemeVersion))."
                     }
-                    .disabled(settings.shortcuts.overrides.isEmpty)
+                    .disabled(settings.shortcuts.overrides.isEmpty && settings.shortcuts.usesCurrentScheme)
                 }
+            }
+            if !settings.shortcuts.usesCurrentScheme {
+                Text("Using legacy Scheme \(settings.shortcuts.schemeVersion) defaults to preserve your custom shortcuts. Choose Reset All to switch to Scheme \(ShortcutProfile.currentSchemeVersion).")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let message = model.message {
                 Label(message, systemImage: "info.circle")
@@ -574,11 +592,12 @@ struct LuttySettingsPanel: View {
     }
 
     private func resetShortcut(_ action: ShortcutAction) {
-        let conflicting = Set(action.defaults.flatMap { settings.shortcuts.conflicts(for: $0, assigning: action) })
+        let defaults = action.defaults(forScheme: settings.shortcuts.schemeVersion)
+        let conflicting = Set(defaults.flatMap { settings.shortcuts.conflicts(for: $0, assigning: action) })
         if conflicting.isEmpty {
             settings.shortcuts.reset(action)
         } else {
-            let display = action.defaults.map(\.display).joined(separator: " / ")
+            let display = defaults.map(\.display).joined(separator: " / ")
             model.pendingConflict = Assignment(action: action, chord: nil, display: display,
                 conflicts: conflicting.sorted { $0.title < $1.title })
         }
@@ -706,15 +725,31 @@ struct LuttySettingsPanel: View {
         }
     }
 
-    /// The workspace layout (plan 56): the same preferences as the View menu, the shortcuts and the CLI's `view`
-    /// commands. A setting, not an edit, so changes are not undoable and Automation does not record them.
+    /// The workspace layout (plans 56 & 57, `UX-019`, `UX-134`): mirrors `Inspector`, `Timeline`, `Media Selector`,
+    /// and `Side` in the same order and wording as the View menu and preview tray. A setting, not an edit, so
+    /// changes are not undoable and Automation does not record them.
     private var layoutControls: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             let preferences = layout.current
+            LuttySettingToggleRow(key: "appearance.layout.showInspector",
+                                  isOn: layout.binding({ $0.isShown(.inspector) }, { $0.setShown($1, .inspector) }),
+                                  title: "Inspector")
+            LuttyRowNote("Hiding the Inspector hides these settings too. Bring it back with Show Inspector in the "
+                         + "preview tray, Expand Preview, View ▸ Show Inspector or \(shortcutHint(.toggleInspector)).")
+            LuttySettingToggleRow(key: "appearance.layout.showLanes",
+                                  isOn: Binding(
+                                      get: { workspace.columnRegions.effectiveLanes },
+                                      set: { next in
+                                          if next != workspace.columnRegions.effectiveLanes {
+                                              workspace.toggleLayoutRegion(.lanes)
+                                          }
+                                      }
+                                  ),
+                                  title: "Timeline")
             LuttySettingPickerRow(key: "appearance.layout.selector",
                                   selection: layout.binding({ $0.selector }, { $0.setSelector($1) }),
                                   choices: SelectorSize.allCases.map { .init($0, MediaSelector.title($0)) },
-                                  title: "Media selector")
+                                  title: "Media Selector")
             if preferences.selector == .grid {
                 LuttySettingSliderRow(key: "appearance.layout.gridFraction",
                                       value: layout.binding({ $0.gridFraction }, { $0.setGridFraction($1) }),
@@ -727,14 +762,11 @@ struct LuttySettingsPanel: View {
                 LuttyRowNote("The grid takes " + preferences.gridFraction.formatted(.percent.precision(.fractionLength(0)))
                              + " of the column. The preview keeps at least 120 points.")
             }
-            LuttySettingToggleRow(key: "appearance.layout.showLanes",
-                                  isOn: layout.binding({ $0.isShown(.lanes) }, { $0.setShown($1, .lanes) }),
-                                  title: "Timeline Lanes")
-            LuttySettingToggleRow(key: "appearance.layout.showInspector",
-                                  isOn: layout.binding({ $0.isShown(.inspector) }, { $0.setShown($1, .inspector) }),
-                                  title: "Inspector")
-            LuttyRowNote("Hiding the inspector hides these settings too. Bring it back with Expand Preview below the "
-                         + "preview, View ▸ Show Inspector or \(shortcutHint(.toggleInspector)).")
+            LuttySettingPickerRow(key: "appearance.layout.side",
+                                  selection: layout.binding({ $0.side }, { $0.setSide($1) }),
+                                  choices: [.init(.right, "Right"), .init(.left, "Left")],
+                                  title: "Side")
+                .accessibilityIdentifier("lutty.settings.layout.side")
             LuttySettingPickerRow(key: "appearance.layout.previewArrangement",
                                   selection: layout.binding({ $0.arrangement }, { $0.setArrangement($1) }),
                                   choices: [.init(.single, "Single"), .init(.multi, "Multi")],
@@ -1135,7 +1167,15 @@ private struct ShortcutRecorder: NSViewRepresentable {
                     self.receive?(logical)
                     return nil
                 }
-                guard let chord = ShortcutRouter.chord(event, physical: self.physical) else { return nil }
+                let shiftedSymbol: ShortcutChord? = if !self.physical,
+                    let shifted = ShortcutRouter.shiftedSymbolChord(event),
+                    shifted.modifiers.contains(.command),
+                    shifted.key == "?" {
+                    shifted
+                } else {
+                    nil
+                }
+                guard let chord = shiftedSymbol ?? ShortcutRouter.chord(event, physical: self.physical) else { return nil }
                 self.receive?(chord)
                 return nil
             }

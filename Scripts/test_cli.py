@@ -259,10 +259,17 @@ def grade_and_view(cli, root):
     for page in ["media", "looks", "picture", "text", "export", "batch", "generation", "automation", "settings"]:
         assert cli.call("view", "page", page)["page"] == page
         assert cli.call("grade", "show")["crop"] == "1:1"
-    # Workflows and Repeat are one page named "automation"; "workflows" and ⌘9 still reach it.
+    # Workflows and Repeat are one page named "automation"; Scheme 2 (UX-024) maps ⌥⌘8 to Workflows, ⌘9 to Export,
+    # ⌘? to Help, and ⌥⌘? to Updates.
     assert cli.call("view", "page", "workflows")["page"] == "automation"
-    workflow_key = '{"key":"9","command":true}'
+    workflow_key = '{"key":"8","command":true,"option":true}'
     assert cli.call("ui", "action", "key", "--value", workflow_key)["state"]["page"] == "automation"
+    export_key = '{"key":"9","command":true}'
+    assert cli.call("ui", "action", "key", "--value", export_key)["state"]["page"] == "export"
+    help_key = '{"key":"?","command":true}'
+    assert cli.call("ui", "action", "key", "--value", help_key)["state"]["page"] == "help"
+    updates_key = '{"key":"?","command":true,"option":true}'
+    assert cli.call("ui", "action", "key", "--value", updates_key)["state"]["page"] == "updates"
     import_key = '{"key":"i","command":true,"shift":true}'
     assert cli.call("ui", "action", "key", "--value", import_key)["state"]["shortcutAction"] == "importMedia"
     render = root / "viewer.png"
@@ -461,13 +468,14 @@ def preview_and_tutorial(cli, root):
     cli.call("media", "select", CHART)
     media_layout = cli.call("view", "layout", "--width", 900, "--height", 600)
     assert cli.call("view", "page", "help")["page"] == "help"
-    # Help shows the shared preview and tray, as the editing tabs do; its tutorials and feedback are in the inspector,
-    # which hides from Expand Preview like theirs (plan 57 D).
+    # Help shows the shared preview and tray, with clip timeline lanes starting hidden by default (plan 57 D / UX-020).
     help_layout = cli.call("view", "layout", "--width", 900, "--height", 600)
     assert help_layout["surface"] == "stage" and help_layout["showsInspector"] and help_layout["showsPreviewControls"]
     assert help_layout["traySelector"] == "choose" and help_layout["trayTransport"] == "clip"
-    for key in ("canvasHeight", "transportTop", "previewControlsTop", "trayTop", "trayHeight", "mediaSelectorTop"):
-        assert help_layout.get(key) == media_layout.get(key), key
+    assert not help_layout["lanes"] and not help_layout["showsLanes"] and help_layout["lanesCollapsed"]
+    assert help_layout["mediaSelectorTop"] == media_layout["mediaSelectorTop"]
+    assert help_layout["trayHeight"] == 34 + help_layout["filmstripHeight"]
+    assert help_layout["canvasHeight"] == help_layout["transportTop"] == help_layout["previewControlsTop"]
     assert not cli.call("view", "inspector", "off")["layout"]["inspector"]
     assert not cli.call("view", "layout", "--width", 900, "--height", 600)["showsInspector"]
     assert cli.call("view", "inspector", "on")["layout"]["inspector"]
@@ -572,8 +580,10 @@ def media_preview_layout(cli, root):
     assert playing["playing"] and playing["previewMode"] == "fullscreen"
     assert cli.call("ui", "action", "preview-double-click")["state"]["previewMode"] == "fullscreen"
     assert cli.call("ui", "action", "sequence", "--value", json.dumps([click, click]))["state"]["previewMode"] == "editor"
-    audio = cli.call("ui", "action", "key", "--value", '{"key":"0","command":true}')
+    audio = cli.call("ui", "action", "key", "--value", '{"key":"4","command":true}')
     assert audio["state"]["page"] == "audio"
+    # Hidden Scheme 1 compatibility alias (⌘0) still routes to Audio when unmapped.
+    assert cli.call("ui", "action", "key", "--value", '{"key":"0","command":true}')["state"]["page"] == "audio"
     assert cli.call("view", "page", "audio")["page"] == "audio"
     assert cli.call("ui", "action", "preview-double-click")["state"]["previewMode"] == "editor"
     cli.call("view", "page", "media")
@@ -635,11 +645,18 @@ def media_preview_layout(cli, root):
         assert tab["surface"] == "stage", page
         assert tab["showsPreviewControls"] and tab["previewControlsHeight"] == 0, page
         assert tab.get("previewControlsTop") == tab["transportTop"], page
-        if page in ("generation", "automation"):
-            assert tab["audioLaneTop"] == tab["timelineTop"] + 40, page
-            assert tab["audioLaneTop"] + 58 == tab["mediaSelectorTop"], page
-        for key in tray_keys:
-            assert tab[key] == video_grid[key], (page, key)
+        if page in ("settings", "help", "updates"):
+            # Plan 57 UX-020: Settings, Help, and Updates start with clip lanes hidden without mutating stored lanes.
+            assert not tab["lanes"] and not tab["showsLanes"] and tab["lanesCollapsed"], page
+            assert "timelineTop" not in tab and tab["mediaSelectorTop"] == video_grid["mediaSelectorTop"], page
+            assert tab["filmstripHeight"] == video_grid["filmstripHeight"], page
+            assert tab["trayHeight"] == 34 + tab["filmstripHeight"], page
+        else:
+            if page in ("generation", "automation"):
+                assert tab["audioLaneTop"] == tab["timelineTop"] + 40, page
+                assert tab["audioLaneTop"] + 58 == tab["mediaSelectorTop"], page
+            for key in tray_keys:
+                assert tab[key] == video_grid[key], (page, key)
     assert cli.call("view", "page", "unify")["page"] == "unify"
     unify = cli.call("view", "layout", "--width", 840, "--height", 700)
     assert unify["surface"] == "storyboard" and unify["trayTransport"] == "storyboard"
@@ -654,11 +671,12 @@ def media_preview_layout(cli, root):
         assert tab["trayTransport"] == "none" and "transportTop" not in tab, page
         assert tab["mediaSelectorTop"] == video_grid["mediaSelectorTop"], page
         assert tab["trayTop"] == tab["mediaSelectorTop"] and tab["trayHeight"] == tab["filmstripHeight"], page
-        assert tab["showsStyleCarousel"] == (page == "media"), page
+        # Plan 57 UX-020: still PhotoStyleCarousel shows on Media and Styles in Single preview.
+        assert tab["showsStyleCarousel"] == (page in ("media", "looks")), page
         assert tab["surface"] == "stage", page
         assert tab["showsPreviewControls"] and tab["previewControlsHeight"] == 34, page
         assert tab.get("previewControlsTop") == tab["canvasHeight"], page
-        if page != "media":
+        if page not in ("media", "looks"):
             assert tab["canvasHeight"] == layout["canvasHeight"] + layout["styleCarouselHeight"], page
     cli.call("view", "page", "unify")
     assert cli.call("view", "layout", "--width", 840, "--height", 700)["mediaSelectorTop"] == video_grid["mediaSelectorTop"]
@@ -731,6 +749,12 @@ def custom_layout(cli, root):
     assert default["filmstripHeight"] == 112 and default["timelineTop"] - default["transportTop"] == 34
     assert not default["selectorCollapsed"] and not default["lanesCollapsed"]
     assert default["showsPreviewControls"] and default["previewControlsTop"] == default["transportTop"]
+    assert default["side"] == "right" and default["inspectorWidth"] is None
+    assert default["statusTrays"] == "split"
+    info_area = default["infoArea"]
+    assert set(info_area.keys()) == {"identity", "scope", "applied", "mode", "progress", "recovery", "version"}, info_area
+    assert info_area["identity"]["fileName"] == clips[0].name and info_area["identity"]["muted"] is False
+    assert isinstance(info_area["version"], str) and info_area["version"]
 
     # The selector keeps its place on every tab, at every size. The grid takes its share of the column and the
     # canvas keeps at least 120 points.
@@ -757,10 +781,13 @@ def custom_layout(cli, root):
             reference = reference or tab
             assert tab["filmstripHeight"] == reference["filmstripHeight"], (size, page)
             assert abs(tab["trayTop"] + tab["trayHeight"] - 700) < 0.01, (size, page)
-            # The clip's lanes show on every tab but Unify, whose storyboard row is not a region, so only Unify with
-            # the selector hidden centres the picture.
-            assert tab["pictureAnchor"] == ("center" if size == "hidden" and page == "unify" else "bottom"), (size, page)
-            if page != "unify":
+            # Clip lanes start hidden on Settings/Help/Updates (UX-020) and Unify uses a storyboard row, so hiding the
+            # selector on those tabs centres the picture.
+            lanes_hidden_tab = page in ("unify", "settings", "help", "updates")
+            assert tab["pictureAnchor"] == ("center" if size == "hidden" and lanes_hidden_tab else "bottom"), (size, page)
+            if page in ("settings", "help", "updates"):
+                assert not tab["lanes"] and tab["lanesCollapsed"], (size, page)
+            if not lanes_hidden_tab:
                 for key in ("canvasHeight", "trayTop", "trayHeight", "transportTop", "timelineTop"):
                     assert tab[key] == reference[key], (size, page, key)
         cli.call("view", "page", "media")
@@ -974,6 +1001,69 @@ def custom_layout(cli, root):
     for key, value in default.items():
         assert restored[key] == value, key
 
+    # Wave 2 layout parity: --inspector-width (UX-288), appearance.layout.side (UX-134),
+    # per-surface effective lanes & infoArea on Settings/Help (UX-020 / UX-132), and Settings auto-reveal (UX-289).
+    cli.call("view", "layout-reset")
+    cli.call("view", "page", "media")
+    cli.call("media", "select", clips[0])
+    assert cli.call("view", "layout", "--width", 840, "--height", 700, "--inspector-width", "420")["inspectorWidth"] == 420
+    assert layout()["inspectorWidth"] == 420
+    assert cli.call("view", "layout", "--width", 840, "--height", 700, "--inspector-width", "200")["inspectorWidth"] == 300
+    assert cli.call("view", "layout", "--width", 840, "--height", 700, "--inspector-width", "680")["inspectorWidth"] == 520
+    assert cli.call("view", "layout", "--width", 840, "--height", 700, "--inspector-width", "auto")["inspectorWidth"] is None
+    assert layout()["inspectorWidth"] is None
+    cli.call("view", "layout", "--inspector-width", "wide", expected=("E_USAGE", 2))
+
+    # Left/right bias setting updates view layout side; reset-ui and view layout-reset restore right cleanly.
+    cli.call("settings", "set", "appearance.layout.side", "left", without_workspace=True)
+    assert layout()["side"] == "left"
+    assert cli.call("ui", "action", "reset-ui")["state"]["side"] == "right"
+    assert layout()["side"] == "left"
+    cli.call("view", "layout-reset")
+    assert layout()["side"] == "right"
+    cli.call("settings", "set", "appearance.layout.side", "left", without_workspace=True)
+    assert layout()["side"] == "left"
+    cli.call("settings", "reset", "appearance.layout.side", without_workspace=True)
+    assert layout()["side"] == "right"
+
+    # Settings and Help start with effective lanes hidden without mutating stored lanes, and explicit toggle overrides per visit.
+    cli.call("view", "lanes", "on")
+    cli.call("view", "page", "settings")
+    settings_layout = layout()
+    assert settings_layout["lanes"] is False and settings_layout["showsLanes"] is False and settings_layout["lanesCollapsed"] is True
+    assert settings_layout["infoArea"]["identity"]["muted"] is True
+    assert settings_layout["infoArea"]["scope"] is None and settings_layout["infoArea"]["applied"] == []
+    assert cli.call("view", "status")["layout"]["lanes"] is True
+    # Explicit view lanes toggle while on Settings reveals lanes for the visit.
+    cli.call("view", "lanes", "toggle")
+    settings_lanes_on = layout()
+    assert settings_lanes_on["lanes"] is True and settings_lanes_on["showsLanes"] is True
+    # Headless UI action toggle-lanes on Settings uses surfaceLanesOverride too.
+    headless_lanes_off = cli.call("ui", "action", "toggle-lanes")["state"]
+    assert headless_lanes_off["lanes"] is False
+    # Navigating away and back clears the per-visit lanes override.
+    cli.call("view", "page", "media")
+    assert layout()["lanes"] is True
+    cli.call("view", "page", "help")
+    help_lanes = layout()
+    assert help_lanes["lanes"] is False and help_lanes["showsLanes"] is False
+    assert help_lanes["infoArea"]["identity"]["muted"] is True and help_lanes["infoArea"]["scope"] is None
+    cli.call("view", "page", "updates")
+    updates_lanes = layout()
+    assert updates_lanes["lanes"] is False and updates_lanes["showsLanes"] is False
+    assert updates_lanes["infoArea"]["identity"]["muted"] is True and updates_lanes["infoArea"]["scope"] is None
+    cli.call("view", "page", "media")
+
+    # UX-289: visiting Settings with a hidden Inspector temporarily reveals it and leaving restores hidden state.
+    assert not cli.call("view", "inspector", "off")["layout"]["inspector"]
+    assert not layout()["showsInspector"]
+    cli.call("view", "page", "settings")
+    assert layout()["showsInspector"] is True
+    cli.call("view", "page", "media")
+    assert layout()["showsInspector"] is False
+    cli.call("view", "inspector", "on")
+    assert layout()["showsInspector"] is True
+
     # A workspace from before layout preferences keeps its gallery; invalid stored values fall back to defaults.
     rewrite_view(lambda view: (view.pop("layout", None), view.update(previewGallery="grid")))
     assert layout()["selector"] == "rows"
@@ -995,8 +1085,29 @@ def generation_contract(cli, root):
 
     cli.call("workspace", "init")
     assert cli.call("view", "page", "generation")["page"] == "generation"
-    assert any(action["id"] == "generationTab" and action["bindings"] == ["⌘7"]
-               for action in cli.call("shortcuts", "list", without_workspace=True)["actions"])
+    shortcuts_by_id = {
+        action["id"]: action["bindings"]
+        for action in cli.call("shortcuts", "list", without_workspace=True)["actions"]
+    }
+    expected_scheme2_tabs = {
+        "mediaTab": ["⌘1"],
+        "stylesTab": ["⌘2"],
+        "pictureTab": ["⌘3"],
+        "audioTab": ["⌘4"],
+        "textTab": ["⌘5"],
+        "recordTab": ["⌘6"],
+        "unifyTab": ["⌘7"],
+        "batchTab": ["⌘8"],
+        "exportTab": ["⌘9"],
+        "settingsTab": ["⌘,"],
+        "helpTab": ["⌘?"],
+        "generationTab": ["⌥⌘1"],
+        "automationTab": ["⌥⌘8"],
+        "updatesTab": ["⌥⌘?"],
+        "workflowsTab": [],
+    }
+    for action_id, expected_bindings in expected_scheme2_tabs.items():
+        assert shortcuts_by_id.get(action_id) == expected_bindings, (action_id, shortcuts_by_id.get(action_id))
     assert generate("jobs") == {"jobs": []}
     generate("submit", "missing.json", expected=("E_USAGE", 2))
     generate("submit", "missing.json", "--max-cost-usd", "0.2x", expected=("E_USAGE", 2))
@@ -6202,6 +6313,24 @@ def settings(cli, root):
         "editing.brush.defaultFeather",
     }.issubset(brush_search_keys), brush_search_keys
 
+    # Wave 2 settings: appearance.layout.side (UX-134) and appearance.notifications.longJobs (UX-254)
+    side_default = cli.call("settings", "get", "appearance.layout.side", without_workspace=True)
+    assert side_default["value"] == "right" and side_default["default"] == "right" and side_default["isOverridden"] is False
+    side_set = cli.call("settings", "set", "appearance.layout.side", "left", without_workspace=True)
+    assert side_set["oldValue"] == "right" and side_set["newValue"] == "left" and side_set["isOverridden"] is True
+    cli.call("settings", "set", "appearance.layout.side", "center", expected=("E_USAGE", 2), without_workspace=True)
+    assert cli.call("settings", "get", "appearance.layout.side", without_workspace=True)["value"] == "left"
+    cli.call("settings", "reset", "appearance.layout.side", without_workspace=True)
+    assert cli.call("settings", "get", "appearance.layout.side", without_workspace=True)["value"] == "right"
+
+    notify_default = cli.call("settings", "get", "appearance.notifications.longJobs", without_workspace=True)
+    assert notify_default["value"] is True and notify_default["default"] is True and notify_default["isOverridden"] is False
+    notify_set = cli.call("settings", "set", "appearance.notifications.longJobs", "false", without_workspace=True)
+    assert notify_set["oldValue"] is True and notify_set["newValue"] is False and notify_set["isOverridden"] is True
+    assert cli.call("settings", "get", "appearance.notifications.longJobs", without_workspace=True)["value"] is False
+    cli.call("settings", "reset", "appearance.notifications.longJobs", without_workspace=True)
+    assert cli.call("settings", "get", "appearance.notifications.longJobs", without_workspace=True)["value"] is True
+
     # Valid sets across types
     set_theme = cli.call("settings", "set", "appearance.theme", "graphite", without_workspace=True)
     assert set_theme["oldValue"] == "nearBlack" and set_theme["newValue"] == "graphite"
@@ -6389,15 +6518,22 @@ def settings(cli, root):
         ("appearance.layout.gridFraction", "0.6"),
         ("appearance.layout.showLanes", "false"),
         ("appearance.layout.showInspector", "false"),
+        ("appearance.layout.side", "left"),
         ("appearance.layout.previewArrangement", "multi"),
         ("appearance.layout.multiPerPage", "9"),
         ("appearance.layout.infoOverlayAnchor", "topTrailing"),
         ("appearance.layout.infoOverlayHidden", "false"),
         ("appearance.viewer.sdrViewingTransform", "bt1886"),
+        ("appearance.notifications.longJobs", "false"),
         ("appearance.viewer.surface", "8bit"),
     ]
     for key, value in parity_mutations:
         cli.call("settings", "set", key, value, without_workspace=True)
+
+    # Confirm appearance.layout.side override propagates into view layout alongside split status trays.
+    side_layout = cli.call("view", "layout", "--width", 800, "--height", 600)
+    assert side_layout["side"] == "left" and side_layout["statusTrays"] == "split", side_layout
+    assert set(side_layout["infoArea"].keys()) == {"identity", "scope", "applied", "mode", "progress", "recovery", "version"}
 
     after_render = root / "settings-parity-after.png"
     cli.call("view", "render", after_render, "--width", width, "--height", height)
@@ -7839,15 +7975,22 @@ def media_missing(cli, root):
     jobs_state = cli.call("ui", "action", "jobs")["state"]
     assert jobs_state["jobsTray"]["open"] is True
     assert jobs_state["jobsTray"]["activeCount"] == 0
+    assert jobs_state["jobsTray"]["pausedCount"] == 0
     assert jobs_state["jobsTray"]["failedCount"] == 0
+    assert jobs_state["jobsTray"]["jobs"] == []
 
     reset_state = cli.call("ui", "action", "reset-edits")["state"]
     assert reset_state.get("committedLook") is None
     assert any(entry["label"] == "Reset Edits" for entry in reset_state["history"])
 
+    # UX-021: `revert-edits` is accepted as an alias for canonical `reset-edits`.
+    revert_state = cli.call("ui", "action", "revert-edits")["state"]
+    assert revert_state.get("committedLook") is None
+    assert any(entry["label"] == "Reset Edits" for entry in revert_state["history"])
+
     tray_seq = cli.call("ui", "action", "sequence", "--value", json.dumps([
         {"action": "click-style", "value": {"style": "cool", "clicks": 1}},
-        {"action": "reset-edits", "value": None},
+        {"action": "revert-edits", "value": None},
         {"action": "history", "value": "on"},
         {"action": "jobs", "value": "on"},
     ]))["state"]
@@ -7866,7 +8009,7 @@ def media_missing(cli, root):
     assert unify_history["historyTray"]["document"] == "reel"
     assert unify_history["historyTray"]["canUndo"] is True
 
-    # `ui action jobs` counts waiting, rendering, and publishing as active alongside failed jobs.
+    # `ui action jobs` counts active, paused, and failed jobs and emits structured job rows (UX-285).
     ws_data = json.loads(cli.workspace.read_text())
     sample_file = str(replacement.resolve())
     ws_data["state"]["jobs"] = [
@@ -7875,13 +8018,37 @@ def media_missing(cli, root):
         {"id": "j3", "file": sample_file, "output": str(root / "out3.jpg"), "status": "publishing"},
         {"id": "j4", "file": sample_file, "output": str(root / "out4.jpg"), "status": "failed", "error": "Disk full"},
         {"id": "j5", "file": sample_file, "output": str(root / "out5.jpg"), "status": "done"},
+        {"id": "j6", "file": sample_file, "output": str(root / "out6.jpg"), "status": "paused", "metadata": {"pauseReason": "low-power-mode"}},
     ]
     cli.workspace.write_text(json.dumps(ws_data))
     seeded_jobs = cli.call("ui", "action", "jobs")["state"]["jobsTray"]
     assert seeded_jobs["open"] is True
     assert seeded_jobs["activeCount"] == 3, seeded_jobs
+    assert seeded_jobs["pausedCount"] == 1, seeded_jobs
     assert seeded_jobs["failedCount"] == 1, seeded_jobs
-    assert seeded_jobs["totalCount"] == 5, seeded_jobs
+    assert seeded_jobs["totalCount"] == 6, seeded_jobs
+    assert len(seeded_jobs["jobs"]) == 6, seeded_jobs
+    for row in seeded_jobs["jobs"]:
+        assert set(row.keys()) == {"id", "name", "scope", "state", "pauseReason", "progress", "source"}, row
+    paused_row = next(row for row in seeded_jobs["jobs"] if row["id"] == "j6")
+    assert paused_row["state"] == "paused" and paused_row["pauseReason"] == "low-power-mode", paused_row
+    assert paused_row["scope"] == replacement.name and paused_row["source"] == "export.queue", paused_row
+
+    # UX-208: `analysis status` exposes scheduler pauseReason/pausedCount/activeCount/pausedByReason,
+    # and `analysis resume --all` / `analysis run-now` round-trip cleanly.
+    analysis_st = cli.call("analysis", "status", without_workspace=True)
+    assert analysis_st["pauseReason"] in ("none", "low-power-mode", "thermal", "playing", "user"), analysis_st
+    assert isinstance(analysis_st["pausedCount"], int) and analysis_st["pausedCount"] >= 0, analysis_st
+    assert isinstance(analysis_st["activeCount"], int) and analysis_st["activeCount"] >= 0, analysis_st
+    assert isinstance(analysis_st["pausedByReason"], dict), analysis_st
+    resumed_all = cli.call("analysis", "resume", "--all", without_workspace=True)
+    assert resumed_all["resumedIDs"] == [] and resumed_all["resumedCount"] == 0, resumed_all
+    assert resumed_all["pauseReason"] in ("none", "low-power-mode", "thermal", "playing", "user"), resumed_all
+    run_now = cli.call("analysis", "run-now", "--reason", "low-power-mode", without_workspace=True)
+    assert run_now["resumedCount"] == 0 and run_now["reason"] == "low-power-mode", run_now
+    cli.call("analysis", "resume", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("analysis", "resume", "--reason", "bogus", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("analysis", "resume", "not-a-uuid", expected=("E_USAGE", 2), without_workspace=True)
 
 
 def stabilization(cli, root):

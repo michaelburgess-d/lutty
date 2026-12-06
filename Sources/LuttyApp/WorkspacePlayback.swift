@@ -7,10 +7,65 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Tracks active video playback across Workspace, Multi preview, Record Composite, and Record Review,
+/// publishing aggregated playback state to `AnalysisScheduler.shared.setPlaybackActive(_:)` (`UX-208`).
+@MainActor
+final class AnalysisPlaybackTracker {
+    static let shared = AnalysisPlaybackTracker()
+
+    enum Source: Hashable, Sendable {
+        case workspace(ObjectIdentifier)
+        case multiPreview(ObjectIdentifier)
+        case recordComposite(ObjectIdentifier)
+        case recordReview(ObjectIdentifier)
+    }
+
+    private var activeSources: Set<Source> = []
+    private var lastPublished = false
+    private var workspaceSubscriptions: [ObjectIdentifier: AnyCancellable] = [:]
+
+    func observe(workspace: Workspace) {
+        let id = ObjectIdentifier(workspace)
+        if workspaceSubscriptions[id] == nil {
+            workspaceSubscriptions[id] = workspace.$playing
+                .removeDuplicates()
+                .sink { [weak self, weak workspace] playing in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if workspace == nil {
+                            self.workspaceSubscriptions.removeValue(forKey: id)
+                            self.setActive(false, for: .workspace(id))
+                            return
+                        }
+                        self.setActive(playing, for: .workspace(id))
+                    }
+                }
+        }
+        setActive(workspace.playing, for: .workspace(id))
+    }
+
+    func setActive(_ active: Bool, for source: Source) {
+        if active {
+            activeSources.insert(source)
+        } else {
+            activeSources.remove(source)
+        }
+        let anyActive = !activeSources.isEmpty
+        guard anyActive != lastPublished else { return }
+        lastPublished = anyActive
+        Task {
+            await AnalysisScheduler.shared.setPlaybackActive(anyActive)
+        }
+    }
+}
+
 /// Video playback: the audio preview tap, timeline sections, transport, seeking,
 /// frame stepping and pulling decoded frames for the viewer.
 @MainActor
 extension Workspace {
+    func syncPlaybackActiveWithScheduler() {
+        AnalysisPlaybackTracker.shared.observe(workspace: self)
+    }
     func openAudioTools() {
         guard isVideo else { return }
         page = .audio
@@ -399,6 +454,7 @@ extension Workspace {
         }
         invalidateNavigation()
         playing = true
+        syncPlaybackActiveWithScheduler()
         if tutorials.run?.source == selection { tutorials.perform(.play) }
         if speed > 0 && playhead >= duration - 0.04,
            moments.playMomentsOnly,
@@ -430,6 +486,7 @@ extension Workspace {
     func stopTransport() {
         let wasBuffered = bufferedPlaybackActive
         playing = false
+        syncPlaybackActiveWithScheduler()
         lastMomentSkipTarget = nil
         steppedPlayback?.cancel()
         steppedPlayback = nil
@@ -444,6 +501,7 @@ extension Workspace {
     }
 
     func startTransport() {
+        syncPlaybackActiveWithScheduler()
         // While a seek is in flight or queued the player has not moved yet: Multi's cells would start from the old
         // time. `processSeek` starts the transport again when the seek lands, and the cells start with it.
         defer { if !seeking, queuedSeek == nil { multiPreviewTransportChanged() } }
@@ -498,6 +556,7 @@ extension Workspace {
                 guard self.player.rate == 0, !self.seeking, !self.scrubbing else { continue }
                 self.transportWatch = nil
                 self.playing = false
+                self.syncPlaybackActiveWithScheduler()
                 self.playhead = max(0, min(self.duration, self.player.currentTime().seconds))
                 self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
                 self.requestViewerRedraw()

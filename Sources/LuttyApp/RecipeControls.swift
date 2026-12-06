@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct RecipeControls: View {
     @ObservedObject var workspace: Workspace
     let batch: Bool
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var state = FormState()
 
     private final class FormState: ObservableObject {
@@ -48,7 +49,7 @@ struct RecipeControls: View {
                     state.saving = true
                 }
                 .disabled(workspace.selection == nil)
-                .popover(isPresented: $state.saving) { saveForm }
+                .popover(isPresented: $state.saving, arrowEdge: popoverEdge) { saveForm }
                 LuttyIconMenu(title: "Manage Recipes", systemImage: "ellipsis.circle") {
                     Button("Import Recipe…", action: importRecipe)
                     if let current {

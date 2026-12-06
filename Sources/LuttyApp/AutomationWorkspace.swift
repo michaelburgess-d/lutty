@@ -1338,10 +1338,10 @@ enum WorkflowRecordingCommand: Equatable, Sendable {
 
     var menuTitle: String {
         switch self {
-        case .pause: "Pause Workflow Recording"
-        case .recordCurrentFile: "Record Workflow"
-        case .recordUnify: "Record Unify Changes"
-        case .recordComposite: "Record Composite Changes"
+        case .pause: "Pause Recording Steps"
+        case .recordCurrentFile: "Record Steps"
+        case .recordUnify: "Record Unify Steps"
+        case .recordComposite: "Record Composite Steps"
         }
     }
 
@@ -1387,7 +1387,7 @@ extension Workspace {
     }
 
     /// Starts recording edits to `asset`, inserting new steps at `index` (at the end by default). The Workflows page
-    /// and the Lutty Tools command both start here, so recording on the tutorial's sample is its Record step.
+    /// and File ▸ Record Steps both start here, so recording on the tutorial's sample is its Record step.
     func beginWorkflowRecording(on asset: URL, at index: Int? = nil) {
         // The tutorial's next edit is a style click, which changes nothing, and so records no step, when the sample
         // already has that style alone (after Edit a Video, or an earlier run). Clear the style before recording.
@@ -1399,7 +1399,7 @@ extension Workspace {
         if automation.recordingAsset == asset, asset == tutorials.run?.source { tutorials.perform(.record) }
     }
 
-    /// Pauses the recording in progress. The Workflows page and the Lutty Tools command pause here; the recording
+    /// Pauses the recording in progress. The Workflows page and File ▸ Pause Recording Steps pause here; the recording
     /// badge, which has only the automation workspace, reports its pause to the tutorial itself.
     func pauseWorkflowRecording() {
         let recording = automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite

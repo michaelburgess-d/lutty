@@ -13,6 +13,7 @@ struct LayoutPreferencesTests {
         let defaults = LayoutPreferences.defaults
         #expect(defaults.selector == .strip && defaults.gridFraction == 0.45)
         #expect(defaults.lanes && defaults.inspector && defaults.arrangement == .single && defaults.multiPerPage == 4)
+        #expect(defaults.side == .right && defaults.inspectorWidth == nil)
         // Info is the only overlay: the preview's controls sit in a row below the preview.
         #expect(PreviewOverlay.allCases == [.info])
         #expect(defaults.placement(for: .info) == PreviewOverlayPlacement(anchor: .bottomLeading, hidden: true))
@@ -937,25 +938,36 @@ struct LayoutPreferencesTests {
         }
 
         // (f) Unnormalized LayoutPreferences (gridFraction: .nan, gridFraction: 0.99, multiPerPage: 7)
+        // Styles (`looks`) shows the still photo style shelf in Single preview (`UX-020`), reserving 132 pt.
         let nanGrid = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
             page: "looks", preferences: LayoutPreferences(selector: .grid, gridFraction: .nan, multiPerPage: 7),
             mode: .editor, media: .still, hasLibraryMedia: true
         ))
         #expect(nanGrid.preferences.gridFraction == 0.45 && nanGrid.preferences.multiPerPage == 6)
-        #expect(nanGrid.controlsRowHeight == 34 && nanGrid.styleCarouselHeight == 0)
-        #expect(nanGrid.filmstripHeight == 315 && nanGrid.canvasHeight == 351)
-        #expect(nanGrid.trayTop == 385 && nanGrid.mediaSelectorTop == 385 && nanGrid.trayHeight == 315)
-        #expect(nanGrid.columnHeight == 700)
+        #expect(nanGrid.controlsRowHeight == 34 && nanGrid.styleCarouselHeight == 132 && nanGrid.showsStyleCarousel)
+        #expect(nanGrid.filmstripHeight == 315 && nanGrid.canvasHeight == 219)
+        #expect(nanGrid.styleCarouselTop == 253 && nanGrid.trayTop == 385 && nanGrid.mediaSelectorTop == 385)
+        #expect(nanGrid.trayHeight == 315 && nanGrid.columnHeight == 700)
 
         let clampedGrid = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
             page: "looks", preferences: LayoutPreferences(selector: .grid, gridFraction: 0.99, multiPerPage: 7),
             mode: .editor, media: .still, hasLibraryMedia: true
         ))
         #expect(clampedGrid.preferences.gridFraction == 0.8 && clampedGrid.preferences.multiPerPage == 6)
-        #expect(clampedGrid.controlsRowHeight == 34 && clampedGrid.styleCarouselHeight == 0)
-        #expect(clampedGrid.filmstripHeight == 546 && clampedGrid.canvasHeight == 120)
-        #expect(clampedGrid.trayTop == 154 && clampedGrid.mediaSelectorTop == 154 && clampedGrid.trayHeight == 546)
-        #expect(clampedGrid.columnHeight == 700)
+        #expect(clampedGrid.controlsRowHeight == 34 && clampedGrid.styleCarouselHeight == 132 && clampedGrid.showsStyleCarousel)
+        #expect(clampedGrid.filmstripHeight == 414 && clampedGrid.canvasHeight == 120)
+        #expect(clampedGrid.styleCarouselTop == 154 && clampedGrid.trayTop == 286 && clampedGrid.mediaSelectorTop == 286)
+        #expect(clampedGrid.trayHeight == 414 && clampedGrid.columnHeight == 700)
+
+        // Picture has no photo style shelf, so the grid can grow to 546 pt leaving the 120 pt canvas minimum.
+        let clampedPictureGrid = PreviewLayout(in: size, inputs: PreviewLayout.Inputs(
+            page: "picture", preferences: LayoutPreferences(selector: .grid, gridFraction: 0.99, multiPerPage: 7),
+            mode: .editor, media: .still, hasLibraryMedia: true
+        ))
+        #expect(clampedPictureGrid.controlsRowHeight == 34 && clampedPictureGrid.styleCarouselHeight == 0)
+        #expect(clampedPictureGrid.filmstripHeight == 546 && clampedPictureGrid.canvasHeight == 120)
+        #expect(clampedPictureGrid.trayTop == 154 && clampedPictureGrid.mediaSelectorTop == 154)
+        #expect(clampedPictureGrid.trayHeight == 546 && clampedPictureGrid.columnHeight == 700)
     }
 
     @Test func tinyColumnKeepsInvariantsWhenSelectorOrStyleShelfCollapses() {
@@ -1013,5 +1025,129 @@ struct LayoutPreferencesTests {
                 }
             }
         }
+    }
+
+    // MARK: - UX-134: Left- or right-biased layout side
+
+    @Test func layoutSideDefaultsRoundTripsAndExposesInPreviewLayout() throws {
+        #expect(LayoutSide.allCases == [.right, .left])
+        #expect(LayoutPreferences.defaults.side == .right)
+
+        // Missing, null, or invalid `side` decodes cleanly to `.right`.
+        let missingSide = try decode(#"{"selector":"strip"}"#)
+        #expect(missingSide.side == .right)
+        let nullSide = try decode(#"{"side":null}"#)
+        #expect(nullSide.side == .right)
+        let invalidSide = try decode(#"{"side":"top"}"#)
+        #expect(invalidSide.side == .right)
+
+        // Round-trip `.left` and `.right`.
+        for side in LayoutSide.allCases {
+            var prefs = LayoutPreferences.defaults
+            prefs.setSide(side)
+            let encoded = try JSONEncoder().encode(prefs)
+            let jsonObj = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            #expect(jsonObj["side"] as? String == side.rawValue)
+            let decoded = try JSONDecoder().decode(LayoutPreferences.self, from: encoded)
+            #expect(decoded == prefs && decoded.side == side)
+
+            let regions = PreviewLayout.resolve(PreviewLayout.Inputs(page: "looks", preferences: prefs))
+            let measured = regions.measured(in: CGSize(width: 840, height: 700))
+            #expect(regions.side == side && measured.side == side)
+        }
+
+        // Reset restores `.right`.
+        var leftPrefs = LayoutPreferences(side: .left)
+        leftPrefs.reset()
+        #expect(leftPrefs.side == .right && leftPrefs == .defaults)
+    }
+
+    // MARK: - UX-288: Resizable Inspector width
+
+    @Test func inspectorWidthClampsDetentsFallsBackAndDecodesBackwardCompatibly() throws {
+        #expect(LayoutPreferences.defaults.inspectorWidth == nil)
+        #expect(LayoutPreferences.inspectorWidthRange == 300...520)
+        #expect(LayoutPreferences.inspectorWidthDetents == [340, 378])
+
+        // Backward-compatible decoding: missing, null, invalid -> nil; out-of-range -> clamped.
+        let missing = try decode(#"{"selector":"strip"}"#)
+        #expect(missing.inspectorWidth == nil)
+        let nullWidth = try decode(#"{"inspectorWidth":null}"#)
+        #expect(nullWidth.inspectorWidth == nil)
+        let invalidType = try decode(#"{"inspectorWidth":"wide"}"#)
+        #expect(invalidType.inspectorWidth == nil)
+        let tooNarrow = try decode(#"{"inspectorWidth":220}"#)
+        #expect(tooNarrow.inspectorWidth == 300)
+        let tooWide = try decode(#"{"inspectorWidth":680}"#)
+        #expect(tooWide.inspectorWidth == 520)
+        let validDecoded = try decode(#"{"inspectorWidth":424}"#)
+        #expect(validDecoded.inspectorWidth == 424)
+
+        // Round-trip for nil (omitted) and custom width.
+        let autoData = try JSONEncoder().encode(LayoutPreferences.defaults)
+        let autoObj = try #require(try JSONSerialization.jsonObject(with: autoData) as? [String: Any])
+        #expect(autoObj["inspectorWidth"] == nil)
+        let autoRoundTrip = try JSONDecoder().decode(LayoutPreferences.self, from: autoData)
+        #expect(autoRoundTrip.inspectorWidth == nil)
+
+        var custom = LayoutPreferences(inspectorWidth: 440)
+        let customData = try JSONEncoder().encode(custom)
+        let customObj = try #require(try JSONSerialization.jsonObject(with: customData) as? [String: Any])
+        #expect(customObj["inspectorWidth"] as? Double == 440)
+        let customRoundTrip = try JSONDecoder().decode(LayoutPreferences.self, from: customData)
+        #expect(customRoundTrip == custom && customRoundTrip.inspectorWidth == 440)
+
+        // Normalization & setInspectorWidth clamping and non-finite handling.
+        #expect(LayoutPreferences(inspectorWidth: 250).normalized().inspectorWidth == 300)
+        #expect(LayoutPreferences(inspectorWidth: 600).normalized().inspectorWidth == 520)
+        #expect(LayoutPreferences(inspectorWidth: .nan).normalized().inspectorWidth == nil)
+        #expect(LayoutPreferences(inspectorWidth: .infinity).normalized().inspectorWidth == nil)
+
+        custom.setInspectorWidth(280)
+        #expect(custom.inspectorWidth == 300)
+        custom.setInspectorWidth(550)
+        #expect(custom.inspectorWidth == 520)
+        custom.setInspectorWidth(.nan)
+        #expect(custom.inspectorWidth == nil)
+        custom.setInspectorWidth(410)
+        custom.reset()
+        #expect(custom.inspectorWidth == nil)
+
+        // Detent snapping around 340 and 378 pt.
+        #expect(LayoutPreferences.snappedInspectorWidth(335) == 340)
+        #expect(LayoutPreferences.snappedInspectorWidth(345) == 340)
+        #expect(LayoutPreferences.snappedInspectorWidth(347) == 347)
+        #expect(LayoutPreferences.snappedInspectorWidth(373) == 378)
+        #expect(LayoutPreferences.snappedInspectorWidth(384) == 378)
+        #expect(LayoutPreferences.snappedInspectorWidth(385) == 385)
+        #expect(LayoutPreferences.snappedInspectorWidth(240) == 300)
+        #expect(LayoutPreferences.snappedInspectorWidth(700) == 520)
+        #expect(LayoutPreferences.snappedInspectorWidth(338, tolerance: 0) == 338)
+        #expect(LayoutPreferences.snappedInspectorWidth(.nan) == nil)
+
+        // Automatic sizing matches 340...378 scaled from windowWidth - 480.
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 820) == 340)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 850) == 370)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: 1200) == 378)
+        #expect(LayoutPreferences.automaticInspectorWidth(windowWidth: .nan) == 340)
+
+        // Small-window fallback preserves stored custom width without mutating it.
+        let widePrefs = LayoutPreferences(inspectorWidth: 500)
+        #expect(widePrefs.effectiveInspectorWidth(in: 1200) == 500)
+        #expect(widePrefs.effectiveInspectorWidth(in: 980) == 500) // exact boundary: 980 - 500 == 480
+        #expect(widePrefs.effectiveInspectorWidth(in: 979) == 378) // below boundary -> automatic fallback
+        #expect(widePrefs.effectiveInspectorWidth(in: 820) == 340) // narrow window -> narrow automatic width
+        #expect(widePrefs.inspectorWidth == 500) // stored preference untouched
+
+        let narrowCustom = LayoutPreferences(inspectorWidth: 320)
+        #expect(narrowCustom.effectiveInspectorWidth(in: 820) == 320) // 820 - 320 == 500 >= 480 -> fits
+        #expect(narrowCustom.effectiveInspectorWidth(in: 760) == 340) // 760 - 320 == 440 < 480 -> automatic fallback
+
+        // PreviewLayout and Regions expose stored and effective width.
+        let regions = PreviewLayout.resolve(PreviewLayout.Inputs(page: "looks", preferences: widePrefs))
+        let measured = regions.measured(in: CGSize(width: 840, height: 700))
+        #expect(regions.inspectorWidth == 500 && measured.inspectorWidth == 500)
+        #expect(regions.effectiveInspectorWidth(in: 1200) == 500 && measured.effectiveInspectorWidth(in: 1200) == 500)
+        #expect(regions.effectiveInspectorWidth(in: 820) == 340 && measured.effectiveInspectorWidth(in: 820) == 340)
     }
 }

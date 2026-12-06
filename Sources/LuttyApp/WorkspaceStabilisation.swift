@@ -30,6 +30,9 @@ final class StabilisationSession: ObservableObject {
     var task: Task<Void, Never>?
     var jobDelayTask: Task<Void, Never>?
     var jobID: UUID?
+    var schedulerJobID: UUID?
+    var schedulerEventHandlerID: UUID?
+    var pendingPauseReason: AnalysisScheduler.PauseReason?
     var analysisRequestID: UInt64 = 0
     var solvingSynchronously = false
     var failedRollingShutterLevel: StabilisationSettings.RollingShutterLevel?
@@ -47,6 +50,12 @@ final class StabilisationSession: ObservableObject {
         task = nil
         jobDelayTask?.cancel()
         jobDelayTask = nil
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
+        schedulerJobID = nil
+        pendingPauseReason = nil
         if let id = jobID {
             jobs.finish(id, state: finishState)
             jobID = nil
@@ -791,25 +800,9 @@ extension Workspace {
 
             self.stabilisationSession.state = .analysing(progress: 0)
 
-            // Register in the Jobs tray only if analysis takes longer than 500 ms.
             let detail = includeRollingShutter ? "Analysing motion & rolling shutter" : "Analysing camera motion"
-            self.stabilisationSession.jobDelayTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(500))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, let self,
-                      self.stabilisationSession.analysisRequestID == requestID,
-                      self.stabilisationSession.isAnalysing else { return }
-                let id = self.jobs.start("Stabilise \(source.lastPathComponent)", kind: .media, detail: detail) { [weak self] in
-                    self?.cancelStabilisationAnalysis()
-                }
-                self.stabilisationSession.jobID = id
-                if case .analysing(let progress) = self.stabilisationSession.state, progress > 0 {
-                    self.jobs.updateFraction(id, fraction: progress)
-                }
-            }
+            let dedupKey = "stabilisation:\(source.standardizedFileURL.path)"
+            var installedHandlerID: UUID?
 
             let outcome: Result<StabilisationAnalyzer.AnalysisResult, Error>
             do {
@@ -828,6 +821,70 @@ extension Workspace {
                     priority: .interactive,
                     showInJobsTrayAfter: .milliseconds(500)
                 )
+                let schedulerJobID = jobRequest.id
+                self.stabilisationSession.schedulerJobID = schedulerJobID
+                self.stabilisationSession.pendingPauseReason = nil
+
+                let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] eventJobID, event in
+                    guard eventJobID == schedulerJobID else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.stabilisationSession.analysisRequestID == requestID else { return }
+                        switch event {
+                        case .paused(let rawReason):
+                            let reason = rawReason.pauseReason
+                            self.stabilisationSession.pendingPauseReason = reason
+                            if let id = self.stabilisationSession.jobID {
+                                self.jobs.markPaused(id, reason: reason)
+                            }
+                        case .resumed:
+                            self.stabilisationSession.pendingPauseReason = nil
+                            if let id = self.stabilisationSession.jobID {
+                                self.jobs.markResumed(id)
+                            }
+                        default:
+                            break
+                        }
+                    }
+                }
+                installedHandlerID = handlerID
+                self.stabilisationSession.schedulerEventHandlerID = handlerID
+
+                // Register in the Jobs tray only if analysis takes longer than 500 ms.
+                self.stabilisationSession.jobDelayTask = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(500))
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled, let self,
+                          self.stabilisationSession.analysisRequestID == requestID,
+                          self.stabilisationSession.isAnalysing else { return }
+                    let id = self.jobs.start(
+                        "Stabilise \(source.lastPathComponent)",
+                        kind: .analysis,
+                        detail: detail,
+                        scope: source.lastPathComponent,
+                        resumable: true,
+                        sourceDestination: .picture(file: source, section: "picture.stabilisation"),
+                        deduplicationKey: dedupKey,
+                        pauseControls: BackgroundJob.PauseControls(
+                            onPause: { Task { await AnalysisScheduler.shared.pause(jobID: schedulerJobID) } },
+                            onResume: { Task { await AnalysisScheduler.shared.resume(jobID: schedulerJobID) } },
+                            onRunNow: { Task { await AnalysisScheduler.shared.runNow(jobID: schedulerJobID) } }
+                        ),
+                        cancellation: { [weak self] in
+                            self?.cancelStabilisationAnalysis()
+                        }
+                    )
+                    self.stabilisationSession.jobID = id
+                    if case .analysing(let progress) = self.stabilisationSession.state, progress > 0 {
+                        self.jobs.updateFraction(id, fraction: progress)
+                    }
+                    if let paused = self.stabilisationSession.pendingPauseReason {
+                        self.jobs.markPaused(id, reason: paused)
+                    }
+                }
+
                 let result = try await AnalysisScheduler.shared.submit(jobRequest) { context in
                     try await StabilisationAnalyzer.shared.analyze(
                         source: source,
@@ -857,6 +914,17 @@ extension Workspace {
                 outcome = .success(result)
             } catch {
                 outcome = .failure(error)
+            }
+
+            if let handlerID = installedHandlerID {
+                if self.stabilisationSession.schedulerEventHandlerID == handlerID {
+                    self.stabilisationSession.schedulerEventHandlerID = nil
+                }
+                await AnalysisScheduler.shared.removeEventHandler(handlerID)
+            }
+            if self.stabilisationSession.analysisRequestID == requestID {
+                self.stabilisationSession.schedulerJobID = nil
+                self.stabilisationSession.pendingPauseReason = nil
             }
 
             guard !Task.isCancelled,

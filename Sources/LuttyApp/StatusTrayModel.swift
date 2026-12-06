@@ -4,11 +4,9 @@ import LuttyCore
 /// The typed input contract for the two split bottom trays (plan 65 UX-006, UXP-6; geometry in plan 58 UX-131/132).
 ///
 /// This file defines *what* the trays may show, never how they are laid out. Wave 2 (plans 57/58) splits the one
-/// `StatusLine` bar into a preview tray under the preview column and an info area under the inspector column; both
-/// render from a single `StatusTrayModel` built centrally here, so no call site writes ad-hoc status text and the
-/// precedence and lifetime rules exist exactly once. Until that geometry lands, today's `StatusLine` consumes the
-/// model's centre text, which already enforces the two quick-win rules: static tool instructions never reach a
-/// tray, and the current file's name is never suppressed.
+/// `StatusLine` bar into `PreviewTray` under the preview column and `InfoTray` under the inspector + rail column;
+/// both render from a single `StatusTrayModel` built centrally here, so no call site writes ad-hoc status text and
+/// the precedence and lifetime rules exist exactly once.
 ///
 /// The model lives in LuttyApp, not LuttyCore, because it is pure view state for the app's shell: nothing in the
 /// CLI, Automation or edit history consumes it (the CLI reports its own layout state), and its only Core input is
@@ -16,13 +14,32 @@ import LuttyCore
 
 // MARK: Preview tray
 
-/// One Show/Hide region toggle's state in the preview tray's left zone, in fixed order.
-struct TrayToggleState: Equatable, Sendable {
+/// One Show/Hide region toggle's state in the preview tray's left zone, in fixed order (`OA-1`, `OA-2`).
+struct TrayToggleState: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     var note = ""
     var shown = false
     var enabled = true
+    var symbol: String? = nil
+    var tooltipTitle: String? = nil
+    var detail: String = ""
+    var shortcut: ShortcutAction? = nil
+    var value: String? = nil
+
+    /// Default `Show Inspector` toggle added to the left zone when the Inspector is hidden (`OA-2`).
+    static let showInspector = TrayToggleState(
+        id: "inspector",
+        title: "Show Inspector",
+        note: "",
+        shown: false,
+        enabled: true,
+        symbol: "sidebar.right",
+        tooltipTitle: "Show Inspector",
+        detail: "Show the Inspector beside the preview again.",
+        shortcut: .toggleInspector,
+        value: "Hidden"
+    )
 }
 
 /// What the preview tray's middle zone names: the exact steps its Undo and Redo buttons will apply, worded by
@@ -31,115 +48,265 @@ struct LastCommandState: Equatable, Sendable {
     /// "Undo Split at 0:02.4 · Lavender.mov", or nil when there is nothing to undo.
     var undoTitle: String?
     var redoTitle: String?
-    /// The last command without its "Undo" prefix, for the read-out between the buttons; nil when history is empty.
+    /// The last command without its "Undo" prefix, for the read-out beside the buttons; nil when history is empty.
     var readout: String?
+    /// Tooltip detail for Undo (falls back to `undoTitle` when nil).
+    var undoDetail: String? = nil
+    /// Tooltip detail for Redo (falls back to `redoTitle` when nil).
+    var redoDetail: String? = nil
+
+    var canUndo: Bool { undoTitle != nil }
+    var canRedo: Bool { redoTitle != nil }
 }
 
-/// The preview tray (UX-131): controls under the preview column, ending at the preview's right edge.
+/// The preview tray (`UX-131`, `UX-021`): controls under the preview column, ending at the preview's inner edge.
 struct PreviewTrayModel: Equatable, Sendable {
-    /// The right zone's actions. Their order is the contract (`OA-1`): the window reset and the file reset stay
-    /// separated by Jobs and History.
-    enum RightAction: CaseIterable, Equatable, Sendable {
+    /// The right zone's actions. Their order is the contract (`OA-1`): `Reset UI` and `Revert Edits` stay
+    /// separated by `Jobs` and `History`, and internal Left / Middle / Right order never mirrors (`OA-4`).
+    enum RightAction: CaseIterable, Equatable, Hashable, Sendable {
         case resetUI, jobs, history, revertEdits
     }
 
-    /// Left: Timeline, then Media, then Inspector while the inspector is hidden, in the shell's fixed order.
+    /// Left: `Timeline`, then `Media` (no file-count note), then `Show Inspector` while the inspector is hidden.
     var left: [TrayToggleState] = []
-    /// Middle: Undo and Redo plus the last-command read-out.
+    /// Middle: `Undo` and `Redo` plus the live last-command read-out.
     var middle = LastCommandState()
-    /// Today's single bar still prints a centre status text; Wave 2 folds transient confirmations into the
-    /// read-out above and drops this. It never contains a tool hint (see `StatusTrayModel.isTransientToolHint`).
+    /// Legacy single-bar centre status text (kept while `StatusLine` transitions to `PreviewTray` in Batch 2).
+    /// Never contains a tool hint (see `StatusTrayModel.isTransientToolHint`).
     var centreStatusText = ""
     var rightOrder: [RightAction] = RightAction.allCases
+    /// Whether the Inspector column is currently visible. When false (`OA-2`), `Show Inspector` joins the left zone
+    /// and `InfoAreaModel.foldedSummary` folds into the middle zone.
+    var inspectorShown = true
+    /// Dynamic `Reset UI` tooltip naming any currently hidden regions (`UX-021`, `O-1`).
+    var resetUIDetail: String = Workspace.resetUIDetail
+    /// Current file's short name, for the `Revert Edits` tooltip.
+    var selectedFileName: String? = nil
+    /// Whether the selected file has committed edits that `Revert Edits` can revert.
+    var canRevertEdits = false
+    /// Optional Back to Composite return pill label when editing a Composite source on another tab.
+    var compositeReturnLabel: String? = nil
+
+    /// Specific `O-18` / `UX-021` tooltip for `Revert Edits`.
+    var revertEditsDetail: String {
+        guard canRevertEdits, let name = selectedFileName, !name.isEmpty else {
+            return "No edits to revert"
+        }
+        return "Revert edits on \(name) to its original look. Undo (⌘Z) restores them."
+    }
 }
 
 // MARK: Info area
 
-/// The info area's five fixed state slots (UX-132), plus the recovery/error channel and the first-run tip slot.
-/// Each slot is omitted when empty. When space is short they win in this order, for VoiceOver announcements too:
+/// The info area's five fixed state slots (`UX-132`), plus the recovery/error override, the first-run tip slot,
+/// and the lowest-precedence running version (`UX-209`). Each slot is omitted when empty. When space is short
+/// they win in this order, for VoiceOver traversal too:
 ///
-///     Mode > Recovery/error > Progress > Applied > Identity/Scope
+///     Mode > Recovery > Progress > Applied > Identity > Scope > Tip > Version
 ///
-/// The filename is middle-truncated before any count is dropped (a Wave 2 rendering rule; the model keeps the
-/// parts separate so it can).
-enum InfoSlotKind: CaseIterable, Equatable, Sendable {
-    case mode, recovery, progress, applied, identity, scope, tip
+/// The filename is middle-truncated before any count is dropped; `Version` drops first.
+enum InfoSlotKind: CaseIterable, Equatable, Hashable, Sendable {
+    case mode, recovery, progress, applied, identity, scope, tip, version
 
     /// Higher precedence first.
-    static let precedenceOrder: [InfoSlotKind] = [.mode, .recovery, .progress, .applied, .identity, .scope, .tip]
+    static let precedenceOrder: [InfoSlotKind] = [
+        .mode, .recovery, .progress, .applied, .identity, .scope, .tip, .version,
+    ]
+
+    /// VoiceOver sort priority: higher values are read first (`Mode > Recovery > Progress > Applied > Identity > Scope > Tip > Version`).
+    var accessibilitySortPriority: Double {
+        switch self {
+        case .mode: 8
+        case .recovery: 7
+        case .progress: 6
+        case .applied: 5
+        case .identity: 4
+        case .scope: 3
+        case .tip: 2
+        case .version: 1
+        }
+    }
 }
 
-/// What the current file is: its name, its key facts ("0:08 · 3840×2160 · HDR" — supplied by the Media tab in a
-/// later wave), and whether it carries edits (the dot from UXP-3).
+/// What the current file is: its short name, key format/media facts (e.g. `"Rec.709 · 0:08 · 3840×2160"` or
+/// `"RAW · 5472×3648"`), whether it carries edits (the dot from `UXP-3`), and whether it renders muted
+/// (Settings and Help tabs, `UX-132`).
 struct InfoIdentity: Equatable, Sendable {
     var fileName: String
-    var detail: String?
+    var detail: String? = nil
     var isEdited = false
+    /// True on destination tabs (`Settings`, `Help`) where the open file is secondary context.
+    var muted = false
 }
 
-/// What an action will touch, in UXP-5's words: selected and shown counts, and whether a filter is active.
+/// What an action will touch, in `UXP-5` / `UXP-3`'s words: selected and shown counts, total library count,
+/// and whether a filter is active.
 struct InfoScope: Equatable, Sendable {
     var selectedCount = 0
     var shownCount: Int?
-    /// The whole folder's file count for an "x of y shown" line, when the folder model provides one.
+    /// The whole library's file count for an `"x of y shown"` line.
     var totalCount: Int?
     var filtered = false
 
-    /// "3 selected · 12 of 240 shown · Filtered". Empty when nothing is counted or filtered.
-    var summary: String {
+    /// The count portions excluding the clickable `"Filtered"` chip: e.g. `"3 selected · 12 of 240 shown"`.
+    var countSummary: String {
         var parts: [String] = []
         if selectedCount > 0 { parts.append("\(selectedCount) selected") }
         if let shownCount {
             parts.append(totalCount.map { "\(shownCount) of \($0) shown" } ?? "\(shownCount) shown")
         }
+        return parts.joined(separator: " · ")
+    }
+
+    /// `"3 selected · 12 of 240 shown · Filtered"`. Empty when nothing is counted or filtered.
+    var summary: String {
+        var parts: [String] = []
+        let counts = countSummary
+        if !counts.isEmpty { parts.append(counts) }
         if filtered { parts.append("Filtered") }
         return parts.joined(separator: " · ")
     }
+
+    var isEmpty: Bool { summary.isEmpty }
 }
 
 /// One segment of the compact Edits summary. `sectionID` is the registry id the segment jumps to when clicked
-/// (through the same `openInspectorSection` path as the palette); the summary generator itself is UX-004's work.
+/// (through the same `openInspectorSection` path as the palette).
 struct InfoAppliedSegment: Equatable, Sendable {
     var title: String
     var sectionID: String?
 }
 
-/// The mode that owns the pointer, mirroring the on-canvas mode bar (UXP-4), or the Automation recording state.
+/// The mode that owns the pointer, mirroring the on-canvas mode bar (`UXP-4`), or the Automation recording state
+/// (`Record Steps`, `UX-132`).
 struct InfoMode: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case tool
+        case recording
+    }
+
     var name: String
-    var detail: String?
+    var detail: String? = nil
+    var kind: Kind = .tool
+    /// Recorded step count while `kind == .recording`, for `"Recording · 4 steps"`.
+    var recordedStepCount: Int? = nil
+    /// Hover tooltip description kept separate from `detail` so tool-mode tooltips never expand `displayLabel`.
+    var tooltipDetail: String? = nil
+
+    var isRecording: Bool { kind == .recording }
+
+    /// Concise visible label for the mode chip or recording badge.
+    var displayLabel: String {
+        if isRecording {
+            if let count = recordedStepCount, count > 0 {
+                let unit = count == 1 ? "step" : "steps"
+                return "\(name) · \(count) \(unit)"
+            }
+            return name
+        }
+        if let detail, !detail.isEmpty {
+            return "\(name) · \(detail)"
+        }
+        return name
+    }
 }
 
-/// One line of background progress, with its fraction when the job reports one. Clicking opens Jobs in Wave 2.
+/// One line of background progress, with its fraction when the job reports one. Clicking opens Jobs.
 struct InfoProgress: Equatable, Sendable {
     var summary: String
     var fraction: Double?
+    var isPaused = false
 }
 
 struct InfoAreaModel: Equatable, Sendable {
-    var identity: InfoIdentity?
-    var scope: InfoScope?
-    var applied: [InfoAppliedSegment] = []
-    var mode: InfoMode?
-    var progress: InfoProgress?
-    /// Recovery and error lines, which outrank everything except an active mode.
-    var recoveryMessages: [String] = []
-    /// The dismissible first-run tip (UX-129); lowest precedence, and never a tool instruction.
-    var tip: String?
+    /// Condensed info-area summary folded into `PreviewTray`'s middle zone while the Inspector is hidden (`OA-2`).
+    /// Preserves Identity, Mode (both Recording and canvas tool mode when simultaneous), and any active Recovery
+    /// warning; omits Version, Tip, Scope, and Applied.
+    struct FoldedSummary: Equatable, Sendable {
+        var identityName: String?
+        var isEdited = false
+        var recordingLabel: String? = nil
+        var recordingDetail: String? = nil
+        var toolModeLabel: String? = nil
+        var recoveryMessage: String? = nil
+        var recoveryDetail: String? = nil
 
-    func hasContent(_ kind: InfoSlotKind) -> Bool {
-        switch kind {
-        case .mode: return mode != nil
-        case .recovery: return !recoveryMessages.isEmpty
-        case .progress: return progress != nil
-        case .applied: return !applied.isEmpty
-        case .identity: return identity != nil
-        case .scope: return scope.map { !$0.summary.isEmpty } ?? false
-        case .tip: return tip != nil
+        var isRecording: Bool { recordingLabel?.isEmpty == false }
+
+        var modeLabel: String? {
+            let parts = [recordingLabel, toolModeLabel].compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+
+        var isEmpty: Bool {
+            (identityName?.isEmpty ?? true)
+                && (recordingLabel?.isEmpty ?? true)
+                && (toolModeLabel?.isEmpty ?? true)
+                && (recoveryMessage?.isEmpty ?? true)
+        }
+
+        /// Single-line textual summary: `"Lavender.mp4 · Recording · 4 steps · Cropping"`. Never includes Version.
+        var text: String {
+            [identityName, recordingLabel, toolModeLabel, recoveryMessage]
+                .compactMap { value -> String? in
+                    guard let value, !value.isEmpty else { return nil }
+                    return value
+                }
+                .joined(separator: " · ")
         }
     }
 
-    /// The populated slots in precedence order, for rendering and VoiceOver alike.
+    var identity: InfoIdentity?
+    var scope: InfoScope?
+    var applied: [InfoAppliedSegment] = []
+    /// Active canvas tool mode (`Crop`, `Retouch`, `Painting`, etc.) or recording mode.
+    var mode: InfoMode?
+    /// Active Automation recording state (`Record Steps`). Stored separately so recording can show alongside a
+    /// canvas tool mode without losing either, and can stay visible on Settings/Help (`UX-132`).
+    var recordingMode: InfoMode? = nil
+    var progress: InfoProgress?
+    /// Recovery and error lines, which outrank everything except an active mode and temporarily replace `Applied`.
+    var recoveryMessages: [String] = []
+    /// The dismissible first-run tip (`UX-129`); lower precedence than state slots, never a tool instruction.
+    var tip: String?
+    /// Running version token (`UX-209`), e.g. `"v0.10.0"` or `"dev (228)"`. Lowest precedence — drops first.
+    var versionLabel: String? = nil
+    /// Hover tooltip for `versionLabel`, e.g. `"Lutty 0.10.0 (228) · Release — Click for What’s New & About"`.
+    var versionTooltip: String? = nil
+
+    /// The active recording mode, whether supplied via `recordingMode` or via `mode` with `kind == .recording`.
+    var effectiveRecordingMode: InfoMode? {
+        if let recordingMode { return recordingMode }
+        if let mode, mode.isRecording { return mode }
+        return nil
+    }
+
+    /// The active non-recording canvas tool mode, if any.
+    var effectiveToolMode: InfoMode? {
+        guard let mode, !mode.isRecording else { return nil }
+        return mode
+    }
+
+    /// Whether Recovery is actively overriding the `Applied` slot (`UX-132`).
+    var isRecoveryOverridingApplied: Bool { !recoveryMessages.isEmpty }
+
+    func hasContent(_ kind: InfoSlotKind) -> Bool {
+        switch kind {
+        case .mode: return effectiveToolMode != nil || effectiveRecordingMode != nil
+        case .recovery: return !recoveryMessages.isEmpty
+        case .progress: return progress != nil
+        case .applied: return recoveryMessages.isEmpty && !applied.isEmpty
+        case .identity: return identity != nil
+        case .scope: return scope.map { !$0.isEmpty } ?? false
+        case .tip: return tip.map { !$0.isEmpty } ?? false
+        case .version: return versionLabel.map { !$0.isEmpty } ?? false
+        }
+    }
+
+    /// The populated slots in strict precedence order, for compression dropping and VoiceOver traversal.
     var orderedPresentKinds: [InfoSlotKind] {
         InfoSlotKind.precedenceOrder.filter { hasContent($0) }
     }
@@ -149,14 +316,73 @@ struct InfoAreaModel: Equatable, Sendable {
         Array(orderedPresentKinds.prefix(max(0, limit)))
     }
 
-    /// The Applied slot's one line: "Teal & Amber · 2 brushes · 9:16 crop".
+    /// The Applied slot's one line: `"Teal & Amber · 2 brushes · 9:16 crop"`.
     var appliedText: String {
         applied.map(\.title).joined(separator: " · ")
     }
 
-    /// The single truncated line the info area collapses into while the inspector is hidden: identity and mode.
+    /// Condensed `Identity · Mode` + active `Recovery` summary for `PreviewTray` when the Inspector is hidden (`OA-2`).
+    /// Always omits `Version` and `Tip`.
+    var foldedSummary: FoldedSummary {
+        FoldedSummary(
+            identityName: identity?.fileName,
+            isEdited: identity?.isEdited ?? false,
+            recordingLabel: effectiveRecordingMode?.displayLabel,
+            recordingDetail: effectiveRecordingMode?.tooltipDetail ?? effectiveRecordingMode?.detail,
+            toolModeLabel: effectiveToolMode?.displayLabel,
+            recoveryMessage: recoveryMessages.first,
+            recoveryDetail: recoveryMessages.isEmpty ? nil : recoveryMessages.joined(separator: "\n")
+        )
+    }
+
+    /// The single truncated line the info area collapses into while the inspector is hidden: identity, mode, recovery.
     var collapsedLine: String {
-        [identity?.fileName, mode?.name].compactMap { $0 }.joined(separator: " · ")
+        foldedSummary.text
+    }
+
+    /// All active slots formatted as plain lines for the hover tooltip when the single-line tray compresses (`UX-132`).
+    var fullTooltipLines: [String] {
+        var lines: [String] = []
+        if let recording = effectiveRecordingMode {
+            lines.append("Recording: \(recording.displayLabel)")
+        }
+        if let tool = effectiveToolMode {
+            lines.append("Mode: \(tool.displayLabel)")
+        }
+        for message in recoveryMessages where !message.isEmpty {
+            lines.append("Attention: \(message)")
+        }
+        if let progress {
+            if let fraction = progress.fraction {
+                let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+                lines.append("Progress: \(progress.summary) (\(percent)%)")
+            } else {
+                lines.append("Progress: \(progress.summary)")
+            }
+        }
+        if !applied.isEmpty {
+            lines.append("Edits: \(appliedText)")
+        }
+        if let identity {
+            var parts = [identity.fileName]
+            if let detail = identity.detail, !detail.isEmpty { parts.append(detail) }
+            if identity.isEdited { parts.append("Edited") }
+            lines.append("File: \(parts.joined(separator: " · "))")
+        }
+        if let scope, !scope.isEmpty {
+            lines.append("Scope: \(scope.summary)")
+        }
+        if let tip, !tip.isEmpty {
+            lines.append("Tip: \(tip)")
+        }
+        if let versionLabel, !versionLabel.isEmpty {
+            lines.append(versionTooltip ?? "Lutty \(versionLabel)")
+        }
+        return lines
+    }
+
+    var fullTooltip: String {
+        fullTooltipLines.joined(separator: "\n")
     }
 }
 
@@ -166,11 +392,9 @@ struct StatusTrayModel: Equatable, Sendable {
     var preview = PreviewTrayModel()
     var info = InfoAreaModel()
 
-    /// The static tool instructions that must never appear in either tray (UXP-6). They are written to the shared
+    /// The static tool instructions that must never appear in either tray (`UXP-6`). They are written to the shared
     /// status string by their tool today (Retouch's begin and tool-selection messages) and stay true, if at all,
-    /// only inside the tool's own section or mode bar. The match is deliberately narrow — the instructional
-    /// messages only — so a tool's result and error lines, which also travel the status string for now, are not
-    /// silently swallowed; the full lifetime rules land with the two-tray geometry in Wave 2.
+    /// only inside the tool's own section or mode bar.
     static let toolHintPrefixes = [
         "Retouch: ", "Retouch tool: ",
         "Donor source set.", "Donor source ready.",
@@ -200,33 +424,95 @@ extension Workspace {
         status = selection?.lastPathComponent ?? ""
     }
 
-    /// The one place the trays' inputs are gathered, called by the shell on every render. Fields with no central
-    /// source yet stay empty rather than inventing one: the identity key facts (the Media tab's read-outs) are a
-    /// later wave, and the scope has no whole-folder total here. The Applied slot reuses UX-004's derived edits
-    /// line over the current file's committed grade, the same projection the tab headers read.
-    func statusTrayModel(regions: LuttyCore.PreviewLayout.Regions, recovery: [String]) -> StatusTrayModel {
+    /// The one place both split trays' inputs are gathered, called by the shell on every render.
+    ///
+    /// - Enforces `OA-1` / `OA-2` left toggles (`Timeline`, `Media` without file-count note, plus `Show Inspector`
+    ///   whenever the Inspector is hidden).
+    /// - Builds live `LastCommandState` across the active `historyDocument` (media edits, pending Auto Frame,
+    ///   Unify reel, Composite, Capture Layout Studio, and Workflows Graph).
+    /// - Populates `InfoScope.totalCount` from `fileScopeCounts.total` and omits `Scope` when unfiltered with no
+    ///   multi-selection so library trivia never leaks into the tray.
+    /// - Enforces Settings/Help tab honesty (`UX-132`): muted `Identity` (if a file is open) + `Mode` (if
+    ///   Automation recording is running) + `Version` only.
+    func statusTrayModel(
+        regions: LuttyCore.PreviewLayout.Regions,
+        recovery: [String],
+        bundle: Bundle = .main
+    ) -> StatusTrayModel {
         var model = StatusTrayModel()
-        model.preview.left = statusToggles(for: regions).map {
-            TrayToggleState(id: $0.id, title: $0.title, note: $0.note, shown: $0.shown, enabled: $0.enabled)
+        model.preview.inspectorShown = regions.showsInspector
+        model.preview.resetUIDetail = Self.resetUIDetail(for: regions)
+        model.preview.selectedFileName = selection?.lastPathComponent
+        model.preview.canRevertEdits = selection.map { isEdited($0) } ?? false
+        model.preview.compositeReturnLabel = (page != .record && compositeReturn.isActive)
+            ? (compositeReturn.returnLabel ?? "Composite") : nil
+
+        // Left zone (`OA-1`, `OA-2`): strip file-count note from Media and always offer Show Inspector when hidden.
+        var leftToggles = statusToggles(for: regions).map { toggle -> TrayToggleState in
+            let sanitizedNote: String = if toggle.id == "media" {
+                regions.selectorEligible ? "" : toggle.note
+            } else {
+                toggle.note
+            }
+            if toggle.id == "inspector", !regions.showsInspector {
+                return TrayToggleState(
+                    id: toggle.id,
+                    title: "Show Inspector",
+                    note: "",
+                    shown: false,
+                    enabled: toggle.enabled,
+                    symbol: "sidebar.right",
+                    tooltipTitle: "Show Inspector",
+                    detail: toggle.detail,
+                    shortcut: toggle.shortcut,
+                    value: "Hidden"
+                )
+            }
+            return TrayToggleState(
+                id: toggle.id,
+                title: toggle.title,
+                note: sanitizedNote,
+                shown: toggle.shown,
+                enabled: toggle.enabled,
+                symbol: toggle.symbol,
+                tooltipTitle: toggle.tooltipTitle,
+                detail: toggle.detail,
+                shortcut: toggle.shortcut,
+                value: toggle.value
+            )
         }
-        let undoEntry = editHistory.availability(.undo).entry
-        let redoEntry = editHistory.availability(.redo).entry
-        model.preview.middle = LastCommandState(
-            undoTitle: undoEntry.map { EditHistoryLabelFormatter.title(for: .undo, entry: $0) },
-            redoTitle: redoEntry.map { EditHistoryLabelFormatter.title(for: .redo, entry: $0) },
-            readout: EditHistoryLabelFormatter.lastCommandReadout(for: undoEntry)
-        )
-        // No filename suppression: the idle status text is the current file's name, and identity is a destination
-        // of the info area, not a blank. Only tool hints are withheld, at the input, once.
+        if !regions.showsInspector, !leftToggles.contains(where: { $0.id == "inspector" }) {
+            leftToggles.append(.showInspector)
+        }
+        model.preview.left = leftToggles
+
+        // Middle zone (`UX-131`, `UX-009`): Undo/Redo + live last-command read-out for the active document.
+        model.preview.middle = currentLastCommandState
         model.preview.centreStatusText = StatusTrayModel.trayText(forStatus: status)
 
-        model.info.identity = selection.map { url in
-            InfoIdentity(fileName: url.lastPathComponent, detail: nil, isEdited: isEdited(url))
-        }
-        model.info.recoveryMessages = recovery
+        // Version (`UX-209`): lowest precedence on every tab.
+        let appVersion = AppVersion(bundle: bundle)
+        model.info.versionLabel = appVersion.displayLabel
+        model.info.versionTooltip = appVersion.detailTooltip
 
-        // Settings and Help are destination tabs: the info area shows Identity only there.
-        guard page != .settings, page != .help else { return model }
+        // Recording state (`UX-132`): visible on every tab, including Settings and Help.
+        model.info.recordingMode = currentRecordingInfoMode
+
+        let isReferenceTab = page == .settings || page == .help || page == .updates
+        model.info.identity = selection.map { url in
+            InfoIdentity(
+                fileName: url.lastPathComponent,
+                detail: isReferenceTab ? nil : currentIdentityDetail(for: url),
+                isEdited: isEdited(url),
+                muted: isReferenceTab
+            )
+        }
+
+        // Settings, Help, and Updates are destination tabs (`UX-132`): omit Scope, Applied, and tool Mode, showing only
+        // muted Identity (if a file is open) + Mode (if recording) + Version.
+        guard !isReferenceTab else { return model }
+
+        model.info.recoveryMessages = recovery
 
         if let selection {
             let line = EditSummaryGenerator.editsLine(for: editSummaryInput(for: selection))
@@ -234,34 +520,256 @@ extension Workspace {
                 InfoAppliedSegment(title: $0.title, sectionID: $0.sectionID)
             }
         }
-        model.info.scope = InfoScope(
-            selectedCount: batchSelection.count,
-            shownCount: trayMedia.count,
-            totalCount: nil,
+
+        let counts = fileScopeCounts
+        let scopeShownCount: Int? = (libraryFiltersActive || trayMedia.count != counts.total) ? trayMedia.count : nil
+        let scope = InfoScope(
+            selectedCount: counts.selected,
+            shownCount: scopeShownCount,
+            totalCount: counts.total,
             filtered: libraryFiltersActive
         )
-        model.info.mode = currentInfoMode
-        if exporting {
-            model.info.progress = InfoProgress(summary: "Exporting", fraction: nil)
-        } else if jobs.activeCount > 0 {
-            let count = jobs.activeCount
-            model.info.progress = InfoProgress(
-                summary: count == 1 ? "1 background job running" : "\(count) background jobs running",
-                fraction: nil
-            )
-        }
+        model.info.scope = scope.isEmpty ? nil : scope
+
+        model.info.mode = currentCanvasToolMode
+        model.info.progress = currentInfoProgress
         return model
     }
 
-    /// The pointer-owning mode for the info area's Mode slot, in the mode bar's words. Naming a mode here never
-    /// enters or leaves one; it only mirrors the mode the tabs already manage.
-    private var currentInfoMode: InfoMode? {
-        if retouchEditing { return InfoMode(name: "Retouch", detail: nil) }
-        if brushEditing { return InfoMode(name: "Painting", detail: nil) }
-        if cropEditing { return InfoMode(name: "Cropping", detail: nil) }
-        if automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite {
-            return InfoMode(name: "Recording steps", detail: nil)
+    // MARK: Private builders
+
+    private var currentLastCommandState: LastCommandState {
+        switch historyDocument {
+        case .reel:
+            let undoTitle = unify.canUndo ? (unify.undoTitle ?? "Undo Unify Change") : nil
+            let redoTitle = unify.canRedo ? (unify.redoTitle ?? "Redo Unify Change") : nil
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0). Grade edits are undone on their own tabs." }
+                    ?? "No Unify change to undo.",
+                redoDetail: redoTitle.map { "\($0). Grade edits are redone on their own tabs." }
+                    ?? "No Unify change to redo."
+            )
+        case .composite:
+            let composite = record.composite
+            let undoTitle = composite.canUndo ? (composite.undoTitle ?? "Undo Composite Change") : nil
+            let redoTitle = composite.canRedo ? (composite.redoTitle ?? "Redo Composite Change") : nil
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0)." } ?? "No Composite change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No Composite change to redo."
+            )
+        case .recordCapture:
+            let undoTitle = record.canUndoLayout ? (record.undoLayoutTitle ?? "Undo Layout Change") : nil
+            let redoTitle = record.canRedoLayout ? (record.redoLayoutTitle ?? "Redo Layout Change") : nil
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0)." } ?? "No Layout change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No Layout change to redo."
+            )
+        case .workflowGraph:
+            let undoTitle = automation.canUndoGraph ? (automation.undoGraphTitle ?? "Undo Graph Change") : nil
+            let redoTitle = automation.canRedoGraph ? (automation.redoGraphTitle ?? "Redo Graph Change") : nil
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: Self.commandReadout(fromUndoTitle: undoTitle, notice: lastCommandNotice),
+                undoDetail: undoTitle.map { "\($0)." } ?? "No graph change to undo.",
+                redoDetail: redoTitle.map { "\($0)." } ?? "No graph change to redo."
+            )
+        case .edits:
+            let hasPendingAutoFrameUndo = cropEditing && autoFrameUndo != nil
+            let undo = editHistory.availability(.undo)
+            let redo = editHistory.availability(.redo)
+            let undoTitle: String? = if hasPendingAutoFrameUndo {
+                "Undo Auto Frame"
+            } else if undo.canApply, let entry = undo.entry {
+                EditHistoryLabelFormatter.title(for: .undo, entry: entry)
+            } else {
+                nil
+            }
+            let redoTitle: String? = if redo.canApply, let entry = redo.entry {
+                EditHistoryLabelFormatter.title(for: .redo, entry: entry)
+            } else {
+                nil
+            }
+            let undoDetail: String = if hasPendingAutoFrameUndo {
+                "Restore the crop from before the Auto Frame suggestion."
+            } else {
+                undo.reason
+                    ?? undo.entry.map { "\(EditHistoryLabelFormatter.title(for: .undo, entry: $0))." }
+                    ?? "No edits to undo."
+            }
+            let redoDetail: String = redo.reason
+                ?? redo.entry.map { "\(EditHistoryLabelFormatter.title(for: .redo, entry: $0))." }
+                ?? "No edits to redo."
+            let readout: String? = if let notice = lastCommandNotice, !notice.isEmpty {
+                notice
+            } else if hasPendingAutoFrameUndo {
+                "Auto Frame"
+            } else if let entry = undo.entry {
+                Self.editReadout(for: entry)
+            } else {
+                nil
+            }
+            return LastCommandState(
+                undoTitle: undoTitle,
+                redoTitle: redoTitle,
+                readout: readout,
+                undoDetail: undoDetail,
+                redoDetail: redoDetail
+            )
+        }
+    }
+
+    private static func editReadout(for entry: EditHistoryEntry) -> String? {
+        let normalized = entry.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "reset edits" || normalized == "revert edits" {
+            if entry.media.count == 1 {
+                return "Reverted edits on \(entry.media[0].lastPathComponent) — Undo restores"
+            }
+            return "Reverted edits — Undo restores"
+        }
+        return EditHistoryLabelFormatter.lastCommandReadout(for: entry)
+    }
+
+    private static func commandReadout(fromUndoTitle undoTitle: String?, notice: String?) -> String? {
+        if let notice, !notice.isEmpty { return notice }
+        guard let undoTitle, !undoTitle.isEmpty else { return nil }
+        if undoTitle.hasPrefix("Undo ") {
+            let trimmed = String(undoTitle.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? undoTitle : trimmed
+        }
+        return undoTitle
+    }
+
+    private var currentCanvasToolMode: InfoMode? {
+        if retouchEditing {
+            return InfoMode(
+                name: "Retouch",
+                detail: nil,
+                kind: .tool,
+                tooltipDetail: "Retouch mode is active. Click to leave Retouch."
+            )
+        }
+        if brushEditing {
+            return InfoMode(
+                name: "Painting",
+                detail: nil,
+                kind: .tool,
+                tooltipDetail: "Style brush mode is active. Click to leave Painting."
+            )
+        }
+        if cropEditing {
+            return InfoMode(
+                name: "Cropping",
+                detail: nil,
+                kind: .tool,
+                tooltipDetail: "Crop mode is active. Click to focus Picture › Crop."
+            )
         }
         return nil
+    }
+
+    private var currentRecordingInfoMode: InfoMode? {
+        let stepCount = automation.draft.allSteps.count
+            + automation.draft.unify.count
+            + automation.draft.audioMatch.count
+            + automation.draft.composite.count
+        if let asset = automation.recordingAsset {
+            return InfoMode(
+                name: "Recording",
+                detail: "Recording steps for \(asset.lastPathComponent). Click to pause recording.",
+                kind: .recording,
+                recordedStepCount: stepCount
+            )
+        }
+        if automation.recordingUnify {
+            return InfoMode(
+                name: "Recording",
+                detail: "Recording Unify steps. Click to pause recording.",
+                kind: .recording,
+                recordedStepCount: stepCount
+            )
+        }
+        if automation.recordingComposite {
+            return InfoMode(
+                name: "Recording",
+                detail: "Recording Composite steps. Click to pause recording.",
+                kind: .recording,
+                recordedStepCount: stepCount
+            )
+        }
+        return nil
+    }
+
+    private var currentInfoProgress: InfoProgress? {
+        let activeEntries = jobs.entries.filter { $0.state.isActive }
+        let fractions = activeEntries.compactMap(\.fraction)
+        let combinedFraction: Double? = fractions.isEmpty
+            ? nil
+            : fractions.reduce(0, +) / Double(fractions.count)
+        if exporting {
+            let exportFraction = activeEntries.first(where: { $0.kind == .export })?.fraction ?? combinedFraction
+            return InfoProgress(summary: "Exporting", fraction: exportFraction, isPaused: false)
+        }
+        let activeCount = activeEntries.count
+        if activeCount > 0 {
+            return InfoProgress(
+                summary: activeCount == 1 ? "1 job" : "\(activeCount) jobs",
+                fraction: combinedFraction,
+                isPaused: false
+            )
+        }
+        let pausedCount = jobs.entries.count(where: { $0.state == .paused })
+        if pausedCount > 0 {
+            return InfoProgress(
+                summary: "\(pausedCount) paused",
+                fraction: nil,
+                isPaused: true
+            )
+        }
+        return nil
+    }
+
+    private func currentIdentityDetail(for url: URL) -> String? {
+        var parts: [String] = []
+        let video = GradeEngine.isVideo(url)
+        let formatTag: String? = switch grade.input {
+        case .hlg: "HLG · HDR"
+        case .pq: "PQ · HDR"
+        case .slog3Cine: "S-Log3 Cine"
+        case .slog3Gamut3: "S-Log3"
+        case .appleLog: "Apple Log"
+        case .cameraRaw: "RAW"
+        case .display: isRawStill ? "RAW" : (video ? "Rec.709" : nil)
+        }
+        if let formatTag { parts.append(formatTag) }
+        if video, sourceDuration.isFinite, sourceDuration > 0 {
+            parts.append(Self.compactDuration(sourceDuration))
+        }
+        if sourceSize.width > 0, sourceSize.height > 0 {
+            let w = Int(sourceSize.width.rounded())
+            let h = Int(sourceSize.height.rounded())
+            parts.append("\(w)×\(h)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func compactDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
     }
 }
