@@ -4,6 +4,10 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Per-Subheading Inspector Resets** — Added compact reset buttons to collapsible subheadings across Styles, Picture, Audio, Text, Media, Record, Export, Batch, AI Generation, and Settings to restore just each section's edits or controls.
+- **Stabilisation at End of Picture** — Moved Stabilisation to the bottom of Picture and kept it visible and greyed out for still photos.
+- **Three-Zone Status Bar with Undo/Redo** — Grouped Show/Hide toggles on the far left, centred status and progress in the middle, and placed Resets, Jobs, History, and live Undo/Redo on the far right.
+- **Record Tab Crash Fix** — Fixed a stack-overflow crash when opening the Record tab with a saved Composite project in the library.
 - **Live Stream & Virtual Display** — Go On Air in Record › Stream onto a dedicated `Lutty Stream` virtual display (or secondary display / output window fallback) with live layout switching, preview-only safe-area guides, Connect to… steps, and optional simultaneous raw recording.
 - **Default Brush Settings & Streamlined Styles Inspector** — Configure default mask brush size, hardness, and feather in Settings › Editing › Brushes, and edit layers, masks, and adjustments from a unified single-context Styles inspector.
 - **Single-Recording Composite & Regions** — Carve screen, camera, and ignored regions from one meeting or screen recording across stretches with shared playback, clean-up presets, resolution warnings, and Hide Others masking.

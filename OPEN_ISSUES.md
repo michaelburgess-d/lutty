@@ -9,6 +9,24 @@ This file tracks the v0.3.0 backlog and its verification. The numbered sections 
 - Audio Match now has Batch (`batch.audio` / **Match Audio…**), Audio **Match to…** (`audio.match`), CLI (`audio profile`, `audio match`, `highPassHz` in recipes), and Automation v10 stored-value replay wired and verified with synthetic fast, media, and prototype CLI tests on `main`; real-footage live listening, speech fallback on real footage, non-unit-speed subrange/preroll checks, and live GUI verification remain open. Capture now has its camera/microphone AVFoundation adapter, macOS 14+ ScreenCaptureKit adapter, embedded system audio MOV muxing, and `RecordLiveCaptureCoordinator` multi-stream sync verified with synthetic fast/media tests on `main`; Record UI/CLI (see [Record capture tab](#record-capture-tab)); Composite handover and real-hardware permission/TCC, target closure/disconnect, long-take drift, sleep and abrupt-termination recovery checks remain open.
 - Continue on the Mac mini using the [development handoff](Plans/development-resume.md). Both debug builds/tests and the pinned release toolchain now target `mjb.mini`'s CLT 27.2 / Swift 6.4.2.1.9 / SDK `26B118` setup.
 
+### Record Crash Fix, 3-Zone Status Bar, Picture Stabilisation & Per-Subheading Resets
+
+- **Delivered (`146323e` on `main`, verified headlessly):**
+  - **Record Tab Crash Fix (`Workspace.swift`, `WorkspaceComposite.swift`):** Replaced `lazy var record` with explicit `_record` backing storage stored before `configureCompositeBridge(_:)` and passed/captured `[weak composite]` in `sourceEditsProvider` / `prefetchLibraryFiles` completions so saved Composite projects cannot trigger re-entrant lazy initialization stack overflow (`SIGSEGV`).
+  - **3-Zone Status Bar & Live Undo/Redo (`WorkspaceView.swift`, `HistoryBar.swift`):** Placed Show/Hide toggles (`Timeline`, `Media`, `Inspector`) on the far left, centred status/recovery/export progress in the middle, and `Reset Edits`, `Reset UI`, `Jobs`, `History`, and live `Undo`/`Redo` on the far right across all four `HistoryDocument` modes plus pending Auto Frame undo.
+  - **Picture › Stabilisation Placement & Photo State (`PicturePanel.swift`, `LuttySectionRegistry.swift`, `StabilisationControls.swift`):** Moved `Stabilisation` to the end of `Picture` and kept it visible (disabled, dimmed to `0.45`, `"Video only"` detail and tooltip) when a photo or no media is selected.
+  - **Per-Subheading Reset Icons (`LuttyDisclosure.swift`, `WorkspaceSectionResets.swift`, `LuttyCore` partial resets, `SectionResetTests.swift`):** Added `.resetAction(...)` (`arrow.counterclockwise`, `lutty.disclosure.reset.<id>`) to collapsible inspector sections and groups across Styles, Picture, Audio, Text, Media, Record (Capture, Composite, Stream), Export, Batch, AI Generation, and Settings, with discrete undoable edits and `6/6` `SectionResetTests` unit tests (`Unify` left untouched per repo conventions).
+- **Verification on `mjb.mini` (`146323e`):**
+  - `python3 Scripts/test_section_inventory.py --self-test`: `135 registered ids, 136 used, 0 problems`; `9/9` self-test cases caught.
+  - `LUTTY_NATIVE_DEBUG=1 Scripts/build.sh all`: passed (`38.80s`, `0` errors, `0` Swift warnings).
+  - `LUTTY_NATIVE_DEBUG=1 Scripts/test.sh fast`: Phase 1 parallel `1,183` tests in `115` suites (`33.033s`, including `6/6` `SectionResetTests`), Phase 2 serial `633` tests in `52` suites (`37.158s`), `0` failures.
+  - `LUTTY_PARITY_STRICT=1 python3 Scripts/test_cli.py --cli .build/debug/lutty-cli`: `53 passed, 0 pending, 0 failed` (`cli_parity` strict `257/257`, `0` mismatches).
+- **Live GUI checks still open:**
+  1. Open the **Record** tab with an existing saved Composite project in the library and verify it opens cleanly without crashing and restores the saved project.
+  2. Verify **3-zone status bar** alignment and responsive widths (`< 1040 pt` compact notes, `< 940 pt` icon-only `Undo`/`Redo`), plus live `Undo`/`Redo` state across Edits (including pending Auto Frame suggestion), Unify, Record › Composite, and Record › Capture Layout Studio.
+  3. Verify **Picture › Stabilisation** appears at the bottom of Picture, greys out cleanly with `"Video only"` detail and tooltip for photos, and works normally for videos.
+  4. Spot-check **per-subheading reset icons** across tabs (header alignment before the section chevron, hover highlight, disabled dimming at defaults, and discrete single-step Undo/Redo).
+
 ### Workstream 3D: Brush, Layers, Masks & Adjustments UI Overhaul & Default Brush Settings (Plan 34)
 
 - **Delivered (`ws3/d-brush-layers-ui`, Plan 34 Slices 1–3 + style-brush `[` / `]` shortcut routing — `xhigh`-reviewed & verified headlessly):**
