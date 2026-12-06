@@ -7439,17 +7439,17 @@
     {
       "id": "stream sizes",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "stream status",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "stream help",
       "inCapabilities": true,
-      "inCLIdoc": false
+      "inCLIdoc": true
     },
     {
       "id": "settings list",

@@ -135,10 +135,9 @@ The Capture preview becomes a full-size, real-time compositor: live camera and s
 
 ### The virtual display
 
-- **One file owns it.** `VirtualDisplay.swift` creates and removes the display behind a small protocol. Everything else asks for "a display of this size" and gets either a screen or "not available".
-- **Checked at run time.** The interface is looked up when needed. If it is missing or creation fails, Stream falls back without crashing.
-- **Declared in a small C target**, as the bundled RNNoise code is, so the private names are in one place.
-- **Created only while on air**, at one fixed mode, non-Retina, with the chosen size and rate.
+- **One file owns it.** `VirtualDisplay.swift` creates and removes the display behind `StreamDisplayProvider` (`StreamFormat.swift`). Everything else asks for a display or fallback route without touching runtime CoreGraphics internals.
+- **Pure-Swift runtime lookup.** Uses `NSClassFromString` / Objective-C runtime IMPs (`Unmanaged<AnyObject>` retained ownership) strictly inside `VirtualDisplay.swift` and `StreamVirtualDisplayProbe` — zero private framework links and zero `CVirtualDisplay` C target or `Package.swift` changes. Each size/rate pair uses a deterministic `serialNum` so macOS 26 WindowServer never restores a stale cached mode across re-creation. If runtime lookup or bounds confirmation fails, Stream falls back cleanly without crashing.
+- **Created only while on air**, at one fixed mode, non-Retina (`hiDPI = 0`), with the chosen size and rate.
 - **Excluded from Capture.** The virtual display never appears in the list of screens to record, which also prevents a feedback loop.
 - **Lutty does not capture it.** Lutty draws the picture itself, so it needs no screen recording permission for Stream. That permission is only needed in Capture, for recording a real screen as a source.
 
@@ -155,19 +154,19 @@ The compositor runs from the display's refresh. Late source frames repeat the pr
 - `Sources/LuttyApp/Record/LiveCompositor.swift` — full-size real-time composition and delivery to outputs.
 - `Sources/LuttyApp/Record/StreamPanel.swift`, `StreamWorkspace.swift` — the subtab, programme view, switching controls and On Air state.
 - `Sources/LuttyApp/Record/OutputWindow.swift` — the borderless window that fills a display, and the windowed fallback.
-- `Sources/LuttyApp/Record/VirtualDisplay.swift` — create, place and remove the display; pointer guard.
-- `Sources/CVirtualDisplay/` — the small C target declaring the interface.
-- `Sources/LuttyCore/Record/StreamFormat.swift` — size presets, rates and the Connect to… steps, as data.
+- `Sources/LuttyApp/Record/VirtualDisplay.swift` — pure-Swift ObjC runtime `CGVirtualDisplay` creation, per-mode serials, corner placement, teardown, and multi-monitor `StreamPointerGuard`.
+- `Sources/LuttyCore/Record/StreamFormat.swift` — size presets, custom even validation, Connect to… guides, `StreamDisplayPlacement`, `StreamOutputRouter`, `StreamVirtualDisplayExclusion`, `StreamVirtualDisplayProbe`, and `StreamFrameDeliveryHub`.
+- `Sources/LuttyCLI/StreamCommands.swift` — `stream sizes`, `stream status`, and `stream help APP`.
 
-### Existing files to change
+### Existing files changed
 
 | File | Change |
 |---|---|
-| `Package.swift` | The `CVirtualDisplay` target. |
-| `Sources/LuttyApp/Record/RecordWorkspace.swift` | The Stream section, the shared project's output size, the on-air indicator on the subtab bar. |
-| `Sources/LuttyApp/Record/RecordCapture.swift` | Leave the virtual display out of the screen list. |
-| `Sources/LuttyApp/ExportAppDelegate.swift` | Going off air cleanly on quit. |
-| `Sources/LuttyCLI/Contract.swift` | The commands below. |
+| `Sources/LuttyApp/Record/RecordWorkspace.swift`, `RecordStage.swift`, `RecordPanel.swift`, `CompositeWorkspace.swift` | The Stream subtab, shared canvas size/rate sync, red On Air dot on the subtab bar, `Record too` instant start/stop & `onVideoFrame` taps, cue routing. |
+| `Sources/LuttyCore/Record/RecordScreenCaptureAdapter.swift` | Exclude Lutty's virtual display from Capture display & app lists and filter resolution. |
+| `Sources/LuttyCore/Record/RecordMonitorPolicy.swift`, `RecordCameraPreview.swift`, `RecordScreenPreview.swift` | Keep live camera/screen feeds running across app switches while On Air (including `.review` after stopping a take) and forward zero-copy frames up to 4K/60fps. |
+| `Sources/LuttyApp/ExportAppDelegate.swift` | Going off air synchronously and cleanly on quit so the virtual display is always removed. |
+| `Sources/LuttyCLI/Contract.swift`, `LuttyCLI.swift`, `UIActions.swift`, `Workspace.swift` | The `stream` CLI commands and `ui action stream.*` controls + Command Palette jump. |
 
 ## CLI contract
 
@@ -197,10 +196,10 @@ lutty-cli stream help APP
 
 ## Stages
 
-0. **Spike.** From an ad hoc signed test app, create a 1920 × 1080 virtual display on macOS 14, 15 and the current release. Confirm no entitlement is needed, share it from Zoom and Teams, and note the received frame rate. If this fails, stage 1 ships with the real-display and window fallbacks only, and the route is reconsidered.
-1. **Stream.** The live compositor, the subtab, the virtual display with size presets, On Air, the fallbacks, Connect to…. Needs plan 82 stages 1 and 3.
-2. **Live switching and Record too.** Layout, focus and content controls on air; recording raw streams and cues at the same time.
-3. **Matrix and polish.** Fill in the compatibility table; tune Connect to… from what it shows; the safe-area guide.
+0. **Spike (passed on `mjb.mini`, macOS 26 / CLT 27.2, ad-hoc build):** Confirmed pure-Swift `NSClassFromString("CGVirtualDisplay")` works without entitlements or a C target, with balanced `Unmanaged` retain counts and per-mode `serialNum` creating `1920×1080 @ 30 Hz` (`scale = 1.0`) and disappearing cleanly on release (`Scripts/stream_check.py --probe-virtual-display`).
+1. **Stream (implemented & verified headlessly):** The live compositor (`LiveCompositor.swift`), subtab & Programme UI (`StreamPanel.swift`/`StreamStage`, `StreamWorkspace.swift`), pure-Swift virtual display (`VirtualDisplay.swift`) with real-display and output-window fallbacks (`OutputWindow.swift`), Connect to… guides, CLI (`stream sizes|status|help`), and `StreamTests` / `stream_cli` tests.
+2. **Live switching and Record too (implemented & verified headlessly):** Layout (`1`–`9`), focus (`Tab`), Content audio/video playback, `⌃⌥` cues, and simultaneous raw capture (`Record too` with instant start, `.starting` teardown, `.review` live video continuity, and `onVideoFrame` taps).
+3. **Matrix and polish (safe-area guide landed; manual matrix checks open in `OPEN_ISSUES.md`):** Preview-only 5%/10% safe-area guide overlay is implemented; live Zoom, Teams, Google Meet, and Slack huddles compatibility measurements and macOS display arrangement checks remain open for interactive testing on a desktop GUI session.
 
 Not scheduled: a virtual camera, and a virtual microphone for the mixed sound.
 
