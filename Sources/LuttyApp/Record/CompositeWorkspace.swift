@@ -259,6 +259,9 @@ final class CompositeWorkspace: ObservableObject {
         playback.$isPlaying.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
+        playback.$playbackRate.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &playbackCancellables)
         playback.$isLoading.removeDuplicates().dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &playbackCancellables)
@@ -294,8 +297,11 @@ final class CompositeWorkspace: ObservableObject {
     func togglePlayback() { playback.togglePlayback() }
     func play() { playback.play() }
     func pause() { playback.pause() }
+    func stop() { playback.stop() }
     func seek(to seconds: Double) { playback.seek(to: seconds) }
     func stepFrames(_ delta: Int) { playback.stepFrames(delta) }
+    func changeSpeed(by steps: Int) { playback.changeSpeed(by: steps) }
+    func shuttle(direction: Double, fast: Bool) { playback.shuttle(direction: direction, fast: fast) }
 
     var activeSceneAtPlayhead: CompositeScene? {
         project.scene(at: currentTime) ?? project.scenes.first
@@ -1124,6 +1130,314 @@ final class CompositeWorkspace: ObservableObject {
         probeAllSources()
     }
 
+    /// Adds one media URL to Composite using `CompositeProject.inferSourceRole` when `preferredRole == nil`,
+    /// optionally assigning it to a specific layout slot on the active scene in ONE undoable commit.
+    @discardableResult
+    func addSourceURL(
+        _ url: URL,
+        preferredRole: CompositeSourceRole? = nil,
+        assignToSlotRole: CompositeSlotRole? = nil
+    ) -> CompositeSource? {
+        let standardized = url.standardizedFileURL
+        guard standardized.isFileURL, FileManager.default.fileExists(atPath: standardized.path) else {
+            return nil
+        }
+        let isStill = MediaFormats.isStill(standardized)
+        let isVideo = MediaFormats.isVideo(standardized)
+        let isAudioOnly = !isStill && !isVideo
+
+        let targetRole: CompositeSourceRole
+        if let preferredRole {
+            targetRole = preferredRole
+        } else if let slotRole = assignToSlotRole {
+            switch slotRole {
+            case .camera:
+                targetRole = .camera
+            case .background:
+                targetRole = .background
+            case .focus, .secondary:
+                targetRole = isStill ? .content : .screen
+            case .card:
+                targetRole = CompositeProject.inferSourceRole(for: standardized, existingSources: project.sources)
+            }
+        } else {
+            targetRole = CompositeProject.inferSourceRole(for: standardized, existingSources: project.sources)
+        }
+
+        let targetSceneID = selectedScene?.id ?? project.scenes.first?.id
+        var resultSource: CompositeSource?
+
+        let commitLabel = assignToSlotRole != nil ? "Assign Source to Slot" : "Add Source"
+        commit(commitLabel) { proj in
+            let assignedSource: CompositeSource
+            if (preferredRole != nil || assignToSlotRole != nil),
+               let existingIdx = proj.sources.firstIndex(where: {
+                   $0.region == nil && $0.resolvedURL(relativeTo: self.baseDirectory).standardizedFileURL == standardized
+               }) {
+                proj.sources[existingIdx].role = targetRole
+                assignedSource = proj.sources[existingIdx]
+            } else {
+                let existingIDs = Set(proj.sources.map(\.id))
+                let id = CompositeProject.uniqueSourceID(for: targetRole, existing: existingIDs)
+                let label = standardized.deletingPathExtension().lastPathComponent
+                let created = CompositeSource(
+                    id: id,
+                    path: standardized.path,
+                    role: targetRole,
+                    label: label,
+                    offsetSeconds: 0,
+                    durationSeconds: nil,
+                    isStillImage: isStill,
+                    hasAudio: isAudioOnly || isVideo
+                )
+                proj = proj.addingSource(created)
+                assignedSource = created
+            }
+            if targetRole == .background {
+                Self.promoteBackgroundSource(id: assignedSource.id, in: &proj)
+            }
+            resultSource = assignedSource
+
+            if proj.scenes.isEmpty {
+                proj.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
+            }
+            if let slotRole = assignToSlotRole {
+                let sceneIdx = targetSceneID.flatMap { sid in proj.scenes.firstIndex(where: { $0.id == sid }) } ?? 0
+                if proj.scenes.indices.contains(sceneIdx) {
+                    switch slotRole {
+                    case .camera:
+                        proj.scenes[sceneIdx].cameraSourceID = assignedSource.id
+                    case .focus:
+                        proj.scenes[sceneIdx].focusSourceID = assignedSource.id
+                    case .secondary:
+                        proj.scenes[sceneIdx].secondarySourceID = assignedSource.id
+                    case .background, .card:
+                        break
+                    }
+                }
+            }
+        }
+
+        if let resultSource {
+            selectedSourceID = resultSource.id
+            probeAllSources()
+        }
+        return resultSource
+    }
+
+    /// Adds one or more dropped media URLs in ONE undoable commit, assigning the first file to `assignFirstToSlotRole`
+    /// when provided and inferring smart roles for any additional dropped files.
+    func addSourceURLs(_ urls: [URL], assignFirstToSlotRole: CompositeSlotRole?) {
+        let validURLs: [URL] = urls.compactMap { raw in
+            let standardized = raw.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard standardized.isFileURL,
+                  FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir),
+                  !isDir.boolValue else { return nil }
+            return standardized
+        }
+        guard !validURLs.isEmpty else { return }
+        if validURLs.count == 1, let only = validURLs.first {
+            addSourceURL(only, assignToSlotRole: assignFirstToSlotRole)
+            return
+        }
+
+        let targetSceneID = selectedScene?.id ?? project.scenes.first?.id
+        var lastSourceID: String?
+        let label = assignFirstToSlotRole != nil ? "Assign Sources to Slot" : "Add \(validURLs.count) Sources"
+        commit(label) { proj in
+            for (index, standardized) in validURLs.enumerated() {
+                let isStill = MediaFormats.isStill(standardized)
+                let isVideo = MediaFormats.isVideo(standardized)
+                let isAudioOnly = !isStill && !isVideo
+                let slotRole = index == 0 ? assignFirstToSlotRole : nil
+
+                let targetRole: CompositeSourceRole
+                if let slotRole {
+                    switch slotRole {
+                    case .camera: targetRole = .camera
+                    case .background: targetRole = .background
+                    case .focus, .secondary: targetRole = isStill ? .content : .screen
+                    case .card: targetRole = CompositeProject.inferSourceRole(for: standardized, existingSources: proj.sources)
+                    }
+                } else {
+                    targetRole = CompositeProject.inferSourceRole(for: standardized, existingSources: proj.sources)
+                }
+
+                let assignedSource: CompositeSource
+                if let existingIdx = proj.sources.firstIndex(where: {
+                    $0.region == nil && $0.resolvedURL(relativeTo: self.baseDirectory).standardizedFileURL == standardized
+                }) {
+                    if slotRole != nil {
+                        proj.sources[existingIdx].role = targetRole
+                    }
+                    assignedSource = proj.sources[existingIdx]
+                } else {
+                    let existingIDs = Set(proj.sources.map(\.id))
+                    let id = CompositeProject.uniqueSourceID(for: targetRole, existing: existingIDs)
+                    let name = standardized.deletingPathExtension().lastPathComponent
+                    let created = CompositeSource(
+                        id: id,
+                        path: standardized.path,
+                        role: targetRole,
+                        label: name,
+                        offsetSeconds: 0,
+                        durationSeconds: nil,
+                        isStillImage: isStill,
+                        hasAudio: isAudioOnly || isVideo
+                    )
+                    proj = proj.addingSource(created)
+                    assignedSource = created
+                }
+
+                if targetRole == .background {
+                    Self.promoteBackgroundSource(id: assignedSource.id, in: &proj)
+                }
+                lastSourceID = assignedSource.id
+
+                if proj.scenes.isEmpty {
+                    proj.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
+                }
+                if let slotRole {
+                    let sceneIdx = targetSceneID.flatMap { sid in proj.scenes.firstIndex(where: { $0.id == sid }) } ?? 0
+                    if proj.scenes.indices.contains(sceneIdx) {
+                        switch slotRole {
+                        case .camera: proj.scenes[sceneIdx].cameraSourceID = assignedSource.id
+                        case .focus: proj.scenes[sceneIdx].focusSourceID = assignedSource.id
+                        case .secondary: proj.scenes[sceneIdx].secondarySourceID = assignedSource.id
+                        case .background, .card: break
+                        }
+                    }
+                }
+            }
+        }
+        if let lastSourceID {
+            selectedSourceID = lastSourceID
+            probeAllSources()
+        }
+    }
+
+    /// Places `sourceID` ahead of any earlier `.background` source so `CompositePlanner` renders it immediately.
+    private static func promoteBackgroundSource(id sourceID: String, in project: inout CompositeProject) {
+        guard let currentIdx = project.sources.firstIndex(where: { $0.id == sourceID }),
+              let firstBgIdx = project.sources.firstIndex(where: { $0.role == .background }),
+              currentIdx > firstBgIdx else {
+            return
+        }
+        let moved = project.sources.remove(at: currentIdx)
+        project.sources.insert(moved, at: firstBgIdx)
+    }
+
+    /// Adds non-duplicate media URLs in ONE undoable commit using `CompositeProject.inferSourceRole`,
+    /// optionally fitting the active scene to `CompositeProject.recommendedStarterLayoutID`.
+    func addSourceFilesWithSmartRoles(_ urls: [URL], fitStarterLayout: Bool) {
+        let validURLs = urls
+            .map(\.standardizedFileURL)
+            .filter { $0.isFileURL && FileManager.default.fileExists(atPath: $0.path) }
+        guard !validURLs.isEmpty else { return }
+
+        let baseDir = baseDirectory
+        let existingPaths = Set(project.sources.map { $0.resolvedURL(relativeTo: baseDir).standardizedFileURL.path })
+        var seenInBatch: Set<String> = []
+        let uniqueNewURLs = validURLs.filter { url in
+            !existingPaths.contains(url.path) && seenInBatch.insert(url.path).inserted
+        }
+        let wasEmpty = project.sources.isEmpty
+
+        guard !uniqueNewURLs.isEmpty else {
+            if let first = validURLs.first, let existing = sources(matching: first).first {
+                selectedSourceID = existing.id
+            }
+            return
+        }
+
+        var accumulatedSources = project.sources
+        var existingIDs = Set(accumulatedSources.map(\.id))
+        var createdSources: [CompositeSource] = []
+
+        for standardized in uniqueNewURLs {
+            let isStill = MediaFormats.isStill(standardized)
+            let isVideo = MediaFormats.isVideo(standardized)
+            let isAudioOnly = !isStill && !isVideo
+            let role = CompositeProject.inferSourceRole(for: standardized, existingSources: accumulatedSources)
+            let id = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
+            existingIDs.insert(id)
+            let label = standardized.deletingPathExtension().lastPathComponent
+            let src = CompositeSource(
+                id: id,
+                path: standardized.path,
+                role: role,
+                label: label,
+                offsetSeconds: 0,
+                durationSeconds: nil,
+                isStillImage: isStill,
+                hasAudio: isAudioOnly || isVideo
+            )
+            accumulatedSources.append(src)
+            createdSources.append(src)
+        }
+
+        let targetSceneID = selectedScene?.id ?? project.scenes.first?.id
+        commit(createdSources.count == 1 ? "Add Source" : "Add \(createdSources.count) Sources") { proj in
+            for src in createdSources {
+                proj = proj.addingSource(src)
+            }
+            if proj.scenes.isEmpty {
+                proj.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
+            }
+            if fitStarterLayout || wasEmpty {
+                let starterID = CompositeProject.recommendedStarterLayoutID(for: proj.sources)
+                let idx = targetSceneID.flatMap { sid in proj.scenes.firstIndex(where: { $0.id == sid }) } ?? 0
+                if proj.scenes.indices.contains(idx) {
+                    proj.scenes[idx].layoutID = starterID
+                    proj.scenes[idx].customLayout = nil
+                    if starterID != "title-card" {
+                        proj.scenes[idx].titleCard = nil
+                    }
+                }
+            }
+        }
+        selectedSourceID = createdSources.last?.id
+        probeAllSources()
+    }
+
+    func resolvedURL(for source: CompositeSource) -> URL {
+        source.resolvedURL(relativeTo: baseDirectory).standardizedFileURL
+    }
+
+    func sources(matching url: URL) -> [CompositeSource] {
+        let targetPath = url.standardizedFileURL.path
+        return project.sources.filter { resolvedURL(for: $0).path == targetPath }
+    }
+
+    func primaryRoleBadge(for url: URL) -> String? {
+        guard let first = sources(matching: url).first else { return nil }
+        return CompositeProject.badgeTitle(for: first.role, hasRegion: first.region != nil)
+    }
+
+    func removeSources(matching url: URL) {
+        let matchingIDs = sources(matching: url).map(\.id)
+        guard !matchingIDs.isEmpty else { return }
+        let baseDir = baseDirectory
+        commit(matchingIDs.count == 1 ? "Remove Source" : "Remove Sources") { proj in
+            for id in matchingIDs {
+                proj = proj.removingSourceRebalancingSingleRecordingAudio(id: id, baseDirectory: baseDir)
+            }
+        }
+    }
+
+    var focusedSourceURL: URL? {
+        selectedSource.map { resolvedURL(for: $0) }
+    }
+
+    /// Re-fetches per-file Lutty edit overrides and invalidates Composite preview caches so grades or trims
+    /// applied in Styles/Picture/Audio render live immediately upon returning to `Record › Composite`.
+    func refreshSourceEditsAndInvalidateIfNeeded() {
+        guard !project.sources.isEmpty else { return }
+        replan(notifyPersistence: false)
+        playback.invalidateSourceCaches()
+    }
+
     func removeSource(id sourceID: String) {
         let baseDir = baseDirectory
         commit("Remove Source") { proj in
@@ -1136,6 +1450,9 @@ final class CompositeWorkspace: ObservableObject {
               project.sources[idx].role != role else { return }
         commit("Change Source Role") { proj in
             proj.sources[idx].role = role
+            if role == .background {
+                Self.promoteBackgroundSource(id: sourceID, in: &proj)
+            }
         }
     }
 

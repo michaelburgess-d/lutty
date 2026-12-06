@@ -512,8 +512,11 @@ private struct MediaTile: View {
             MediaVersionsMenu(workspace: workspace, versions: workspace.versions, url: url)
             Divider()
             Button("Quick Look Original", systemImage: "eye") { workspace.toggleQuickLookOriginal(url) }
+            if workspace.batchSelection.count >= 2 {
+                Button("Compose Selected in Record › Composite…") { workspace.composeSelectedInComposite() }
+            }
             if MediaFormats.isVideo(url) {
-                Button("Open in Composite") { workspace.openInComposite(url) }
+                Button("Open in Composite (Regions…)") { workspace.openInComposite(url) }
             }
             Divider()
             EditClipboardMenuItems(workspace: workspace, source: url,

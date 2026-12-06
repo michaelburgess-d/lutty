@@ -284,6 +284,13 @@ struct RecordLayoutPreview: View {
             if let visualBorder = slot.visualBorder, !visualBorder.isEmpty {
                 visualBorderOverlay(visualBorder, in: slotSize, slotOpacity: slot.opacity)
             }
+
+            // Brief accent pulse when an attachment was just assigned to this slot from MediaSelector
+            if record.highlightedDropSlotRole == slot.role {
+                RecordSlotShape(shape: slot.shape)
+                    .strokeBorder(LuttyTheme.accent, lineWidth: 2.5)
+                    .allowsHitTesting(false)
+            }
         }
     }
 

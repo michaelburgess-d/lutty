@@ -128,7 +128,7 @@ struct BatchPanel: View {
                             action: workspace.cullFolder)
                 .accessibilityIdentifier("lutty.batch.cullFolder")
         }
-        // The section's one hand-off, so it is last and carries its title.
+        // The section's hand-offs to Unify and Record › Composite.
         LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
                         detail: count == 0 ? "Select files first."
                             : "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of the Unify reel in "
@@ -136,6 +136,12 @@ struct BatchPanel: View {
                         showsTitle: true, action: workspace.makeReelFromSelection)
             .disabled(count == 0)
             .accessibilityIdentifier("lutty.batch.makeReel")
+        LuttyIconButton(title: "Compose Selected in Record › Composite…", systemImage: "rectangle.3.group",
+                        detail: count < 2 ? "Select 2 or more files to compose together in Record › Composite."
+                            : "Add the \(count) selected files to Record › Composite with smart roles and fit the best starter layout.",
+                        showsTitle: true, action: workspace.composeSelectedInComposite)
+            .disabled(count < 2)
+            .accessibilityIdentifier("lutty.batch.composeInRecord")
     }
 
     /// The file in the preview and whether it is selected, with the same toggle as its check in the grid.

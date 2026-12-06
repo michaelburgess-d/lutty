@@ -113,21 +113,17 @@ extension Workspace {
     }
 
     /// What Undo and Redo change on the current tab: the reel on Unify, the Composite project in
-    /// Record › Composite, the Capture Layout Studio in Record › Capture (while idle), and the selected media's edits elsewhere.
+    /// Record › Composite / Stream, the Capture Layout Studio in Record › Capture (while idle), and the selected media's edits elsewhere.
     /// The rail arrows, the Edit menu and the keyboard shortcuts all route through this.
     var historyDocument: HistoryDocument {
         if page == .automation, automation.viewMode == .graph {
             return .workflowGraph
         }
-        if page == .record, let rec = RecordWorkspace.loaded {
-            if rec.section == .composite {
-                return .composite
-            }
-            if rec.section == .capture && rec.phase == .idle {
-                return .recordCapture
-            }
-        }
-        return page.surface.historyDocument
+        return WorkspaceSurface.historyDocument(
+            page: page.automationName,
+            recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil,
+            recordPhase: page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        )
     }
 
     /// Undo or redo on the current tab's history. The labelled history browser still applies edits explicitly.

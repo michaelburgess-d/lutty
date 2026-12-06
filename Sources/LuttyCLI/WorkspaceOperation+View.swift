@@ -170,6 +170,10 @@ extension WorkspaceOperation {
         let hasMoments = state.current.map {
             state.moments(for: $0).moments.contains { $0.state != .dismissed }
         } ?? false
+        let recordSection: RecordSection? = state.view.page == "record"
+            ? (RecordSection(rawValue: state.view.recordSection ?? "capture") ?? .capture)
+            : nil
+        let recordPhase: RecordPhaseKind? = state.view.page == "record" ? .idle : nil
         return PreviewLayout.Inputs(
             page: state.view.page,
             preferences: state.view.layoutPreferences,
@@ -177,24 +181,58 @@ extension WorkspaceOperation {
             media: PreviewMediaKind(url: source),
             hasLibraryMedia: !state.files.isEmpty,
             hasStoredMoments: hasMoments,
-            durationReady: true
+            durationReady: true,
+            recordSection: recordSection,
+            recordPhase: recordPhase
         )
     }
 
     func previewLayout() async throws -> [String: Any] {
         let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
         let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
+        let effectivePage: String
+        if let rawPage = command["page"] {
+            let normalized = WorkspaceState.ViewState.page(named: rawPage)
+            effectivePage = try command.choice(normalized, from: WorkspaceState.ViewState.pages, label: "page")
+        } else {
+            effectivePage = state.view.page
+        }
+        let requestedRecordSection: RecordSection? = try command["record-section"].map { raw in
+            let chosen = try command.choice(raw.lowercased(), from: RecordSection.allCases.map(\.rawValue), label: "record-section")
+            return RecordSection(rawValue: chosen) ?? .capture
+        }
+        let requestedRecordPhase: RecordPhaseKind? = try command["record-phase"].map { raw in
+            let chosen = try command.choice(raw.lowercased(), from: RecordPhaseKind.allCases.map(\.rawValue), label: "record-phase")
+            return RecordPhaseKind(rawValue: chosen) ?? .idle
+        }
+        if (requestedRecordSection != nil || requestedRecordPhase != nil) && effectivePage != "record" {
+            throw CLIError.usage("--record-section and --record-phase require --page record (or an active record page).")
+        }
+        var effectiveInputs = columnLayoutInputs
+        effectiveInputs.page = effectivePage
+        if effectivePage == "record" {
+            effectiveInputs.recordSection = requestedRecordSection
+                ?? RecordSection(rawValue: state.view.recordSection ?? "capture")
+                ?? .capture
+            effectiveInputs.recordPhase = requestedRecordPhase ?? .idle
+        } else {
+            effectiveInputs.recordSection = nil
+            effectiveInputs.recordPhase = nil
+        }
         // Every tab shares one left-hand column: its content above one tray. `--width` and `--height` are the
         // column dimensions directly (never reduced by inspector width).
-        let preview = PreviewLayout(in: CGSize(width: width, height: height), inputs: columnLayoutInputs)
+        let preview = PreviewLayout(in: CGSize(width: width, height: height), inputs: effectiveInputs)
         let preferences = preview.preferences
         let gallery = state.view.gallery
         var layout: [String: Any] = [
-            "page": state.view.page, "surface": preview.surface.rawValue, "previewMode": preview.mode.rawValue,
+            "page": effectivePage, "surface": preview.surface.rawValue, "previewMode": preview.mode.rawValue,
             "showsInspector": preview.showsInspector,
             "showsRail": preview.showsRail, "showsFilmstrip": preview.showsSelector,
             "showsTransport": preview.showsTransport, "trayTransport": preview.transport.rawValue,
             "traySelector": preview.selectorRole.rawValue,
+            "selectorRole": preview.selectorRole.rawValue,
+            "showsLanes": preview.showsLanes,
+            "lanesHeight": preview.lanesHeight,
             "showsStyleCarousel": preview.showsStyleCarousel,
             "previewGallery": gallery.rawValue,
             // `canvasHeight` is the primary content above the tray: the preview canvas on every stage tab (editing
@@ -210,6 +248,10 @@ extension WorkspaceOperation {
             // the tray shows the lanes or the selector, `center` otherwise and in full screen. `view render` uses it.
             "pictureAnchor": preview.pictureAnchor.rawValue,
         ]
+        if effectivePage == "record" {
+            layout["recordSection"] = (effectiveInputs.recordSection ?? .capture).rawValue
+            layout["recordPhase"] = (effectiveInputs.recordPhase ?? .idle).rawValue
+        }
         if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
         layout["selector"] = preview.selector.rawValue
         if preview.selector == .grid { layout["gridFraction"] = preferences.gridFraction }

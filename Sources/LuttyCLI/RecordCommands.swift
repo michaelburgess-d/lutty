@@ -11,7 +11,7 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 enum RecordCommands {
-    static func run(_ command: Invocation) async throws -> Any {
+    static func run(_ command: Invocation, workspace: String? = nil) async throws -> Any {
         switch command.command.id {
         case "record devices":
             return await devices()
@@ -25,6 +25,8 @@ enum RecordCommands {
             return try sessionShow(command)
         case "record session recover":
             return try await sessionRecover(command)
+        case "record attach":
+            return try await attach(command, workspace: workspace)
         default:
             throw CLIError.usage("Unknown record command: \(command.command.id).")
         }
@@ -894,6 +896,137 @@ enum RecordCommands {
         }
 
         return try formatTakeInspection(inspection, folderURL: folderURL)
+    }
+
+    // MARK: - record attach
+
+    private static func attach(_ command: Invocation, workspace: String?) async throws -> [String: Any] {
+        guard let workspace else {
+            throw CLIError.usage("Provide --workspace FILE before record attach.")
+        }
+        guard let rawSlot = command["slot"] else {
+            throw CLIError.usage("--slot background|content|content1|content2|overlay|clear is required.")
+        }
+        let slot = try command.choice(
+            rawSlot.lowercased(),
+            from: ["background", "content", "content1", "content2", "overlay", "clear"],
+            label: "slot"
+        )
+
+        let lock = try await WorkspaceLock.acquire(workspace)
+        var state = try lock.load()
+
+        let before = state.recordAttachments ?? WorkspaceState.RecordAttachmentsState()
+        var after = before
+        let isClearFlag = command["clear"] != nil
+        var resolvedFile: String? = nil
+
+        if slot == "clear" {
+            if command["file"] != nil {
+                throw CLIError.usage("Do not combine --slot clear with --file.")
+            }
+            after = WorkspaceState.RecordAttachmentsState()
+        } else if isClearFlag {
+            switch slot {
+            case "background":
+                if command["file"] != nil {
+                    throw CLIError.usage("Do not combine --clear with --file for --slot background.")
+                }
+                after.background = nil
+            case "content":
+                if command["file"] != nil {
+                    throw CLIError.usage("Do not combine --clear with --file for --slot content.")
+                }
+                after.content1 = nil
+                after.content2 = nil
+            case "content1":
+                if command["file"] != nil {
+                    throw CLIError.usage("Do not combine --clear with --file for --slot content1.")
+                }
+                after.content1 = nil
+            case "content2":
+                if command["file"] != nil {
+                    throw CLIError.usage("Do not combine --clear with --file for --slot content2.")
+                }
+                after.content2 = nil
+            case "overlay":
+                if let rawFile = command["file"] {
+                    let targetPath = WorkspaceState.path(rawFile)
+                    resolvedFile = targetPath
+                    after.overlays.removeAll { $0 == targetPath }
+                } else {
+                    after.overlays = []
+                }
+            default:
+                break
+            }
+        } else {
+            guard let targetPath = command["file"].map(WorkspaceState.path) ?? state.current else {
+                throw CLIError.failed("E_MEDIA", "Provide --file PATH or select media in the workspace first.")
+            }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: targetPath, isDirectory: &isDir), !isDir.boolValue else {
+                throw CLIError.failed("E_MEDIA", "Attachment file not found: \(targetPath).")
+            }
+            let fileURL = URL(fileURLWithPath: targetPath)
+            guard MediaFormats.isStill(fileURL) || MediaFormats.isVideo(fileURL) else {
+                throw CLIError.failed("E_MEDIA", "Unsupported record attachment format '\(fileURL.lastPathComponent)'. Choose a still image or video.")
+            }
+            resolvedFile = targetPath
+            switch slot {
+            case "background":
+                after.background = targetPath
+            case "content1":
+                after.content1 = targetPath
+            case "content2":
+                after.content2 = targetPath
+            case "content":
+                if after.content1 == nil || after.content1 == targetPath {
+                    after.content1 = targetPath
+                } else if after.content2 == nil {
+                    after.content2 = targetPath
+                } else {
+                    after.content1 = targetPath
+                }
+            case "overlay":
+                guard MediaFormats.isStill(fileURL) else {
+                    throw CLIError.failed("E_MEDIA", "Image overlays require a still image.")
+                }
+                if !after.overlays.contains(targetPath) {
+                    after.overlays.append(targetPath)
+                }
+            default:
+                break
+            }
+        }
+
+        var historyRecorded = false
+        if after != before {
+            state.recordAttachments = (after == WorkspaceState.RecordAttachmentsState()) ? nil : after
+            let label = (slot == "clear" || isClearFlag) ? "Clear Record Attachments" : "Attach Record Media"
+            try WorkspaceHistory.recordRecordAttachments(
+                command: command.command.id,
+                label: label,
+                before: before,
+                after: after,
+                in: &state
+            )
+            try lock.save(state)
+            historyRecorded = true
+        }
+
+        let attachmentsPayload: [String: Any] = [
+            "background": after.background ?? NSNull(),
+            "content1": after.content1 ?? NSNull(),
+            "content2": after.content2 ?? NSNull(),
+            "overlays": after.overlays,
+        ]
+        return [
+            "slot": slot,
+            "file": resolvedFile ?? NSNull(),
+            "attachments": attachmentsPayload,
+            "historyRecorded": historyRecorded,
+        ]
     }
 
     private static func formatTakeInspection(

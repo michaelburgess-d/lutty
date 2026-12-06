@@ -141,6 +141,8 @@ struct WorkspaceState: Codable {
     var view = ViewState()
     var transport = Transport()
     var stream: StreamState? = nil
+    var compositeProject: CompositeProject? = nil
+    var recordAttachments: RecordAttachmentsState? = nil
     var jobs: [Job] = []
     var pausedExportVolumes: Set<String>?
     /// Saved quick export configuration. A malformed value falls back to nil rather than failing the workspace.
@@ -153,7 +155,7 @@ struct WorkspaceState: Codable {
     enum CodingKeys: String, CodingKey {
         case folder, files, dropped, selected, current, looks, customStyles, decisions, history, momentsByFile, filter, view, transport, jobs
         case recentFolders, folderDefaults, inheritedDefaults, pausedExportVolumes, marks, cameraLogTags, enhanceByFile, placeNames
-        case postNotes, profileGridOrder, stream
+        case postNotes, profileGridOrder, stream, compositeProject, recordAttachments
         case storedLastExport = "lastExport"
     }
 
@@ -284,6 +286,13 @@ struct WorkspaceState: Codable {
         var outputMode = "automatic"
 
         var formatted: String { "\(width)×\(height)" }
+    }
+
+    struct RecordAttachmentsState: Codable, Equatable {
+        var background: String? = nil
+        var content1: String? = nil
+        var content2: String? = nil
+        var overlays: [String] = []
     }
 
     struct Job: Codable {

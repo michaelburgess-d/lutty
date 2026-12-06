@@ -4,6 +4,8 @@
 
 > **Owner decision (5 December 2026).** Queue this plan into `-NEXT` so `Capture`, `Composite` (including Plan 81 Single-Recording Regions), and `Stream` integrate directly with `MediaSelector`, `WorkspaceTray`, `PreviewLayout`, `ShortcutContext`, and the future shared Visual NLE Timeline ([plan 62](62-visual-nle-timeline-NEXT.md)).
 
+> **Status (6 December 2026 — Workstream 3E, `ws3/e-record-tray-timeline`):** Stages 1–4 implemented, independently `xhigh`-reviewed (all 19 findings + 7 test gaps resolved), and verified headlessly (see `OPEN_ISSUES.md` for measured verification results and open live GUI checks). Design note: `WorkspaceSurface.historyDocument(page: "record", recordSection: .stream, recordPhase: .idle)` routes to `.recordCapture` (and `.edits` when non-idle) so attachment and layout edits made via `MediaSelector` or `StreamStage` drops undo/redo directly with `⌘Z`/`⇧⌘Z` against the shared `RecordWorkspace` undo stack.
+
 ## 1. Current Disconnects (Codebase Audit)
 
 Per [plan 56](56-one-preview-area-and-custom-layout.md) and [plan 57](57-sections-reset-and-layout-fixes-NEXT.md), every rail tab renders its primary content above the single shared `WorkspaceTray` (`Sources/LuttyApp/WorkspaceTray.swift`) inside the left column. On `Record`, however, `WorkspaceSurface` and `PreviewLayout` still treat `record` identically to a still/video editing tab (`WorkspaceSurface.init(page: "record") -> .stage`), causing five structural mismatches:

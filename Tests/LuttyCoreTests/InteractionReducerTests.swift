@@ -52,6 +52,8 @@ struct InteractionReducerTests {
             #expect(scopes.contains(.asset) == editingTabs.contains(page), "page \(page) .asset mismatch")
             if page == "unify" {
                 #expect(!scopes.contains(.video), "unify without plan must omit .video even if isVideo")
+            } else if page == "record" {
+                #expect(!scopes.contains(.video), "record idle capture must omit .video even if isVideo")
             } else {
                 #expect(scopes.contains(.video), "page \(page) with isVideo must include .video")
             }

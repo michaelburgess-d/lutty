@@ -718,10 +718,71 @@ struct WorkspaceHistory: Codable {
         fileprivate var changedDomains: [DecisionDomain] { deltas.map(\.domain) }
     }
 
+    struct CompositeProjectPatch: Codable, Equatable {
+        let before: CompositeProject?
+        let after: CompositeProject?
+        let projectFilePath: String?
+        let hasDistinctWorkspaceBefore: Bool
+        let workspaceBefore: CompositeProject?
+
+        private enum CodingKeys: String, CodingKey {
+            case before, after, projectFilePath, hasDistinctWorkspaceBefore, workspaceBefore
+        }
+
+        init(
+            before: CompositeProject?,
+            after: CompositeProject?,
+            projectFilePath: String? = nil,
+            workspaceBefore: CompositeProject?? = nil
+        ) {
+            self.before = before
+            self.after = after
+            self.projectFilePath = projectFilePath
+            if let workspaceBefore, workspaceBefore != before {
+                self.hasDistinctWorkspaceBefore = true
+                self.workspaceBefore = workspaceBefore
+            } else {
+                self.hasDistinctWorkspaceBefore = false
+                self.workspaceBefore = nil
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            before = try container.decodeIfPresent(CompositeProject.self, forKey: .before)
+            after = try container.decodeIfPresent(CompositeProject.self, forKey: .after)
+            projectFilePath = try container.decodeIfPresent(String.self, forKey: .projectFilePath)
+            hasDistinctWorkspaceBefore = try container.decodeIfPresent(Bool.self, forKey: .hasDistinctWorkspaceBefore) ?? false
+            workspaceBefore = try container.decodeIfPresent(CompositeProject.self, forKey: .workspaceBefore)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(before, forKey: .before)
+            try container.encodeIfPresent(after, forKey: .after)
+            try container.encodeIfPresent(projectFilePath, forKey: .projectFilePath)
+            if hasDistinctWorkspaceBefore {
+                try container.encode(true, forKey: .hasDistinctWorkspaceBefore)
+                try container.encodeIfPresent(workspaceBefore, forKey: .workspaceBefore)
+            }
+        }
+
+        var effectiveWorkspaceBefore: CompositeProject? {
+            hasDistinctWorkspaceBefore ? workspaceBefore : before
+        }
+    }
+
+    struct RecordAttachmentsPatch: Codable, Equatable {
+        let before: WorkspaceState.RecordAttachmentsState
+        let after: WorkspaceState.RecordAttachmentsState
+    }
+
     enum Kind {
         case field(Field, [Patch])
         case compound(scope: EditScope, label: String, patches: [CompoundPatch],
                       isFullReset: Bool = false, removedLooks: [RemovedLook] = [])
+        case compositeProject(scope: EditScope, label: String, patch: CompositeProjectPatch)
+        case recordAttachments(scope: EditScope, label: String, patch: RecordAttachmentsPatch)
     }
 
     struct Entry: Codable {
@@ -731,6 +792,7 @@ struct WorkspaceHistory: Codable {
 
         private enum CodingKeys: String, CodingKey {
             case sequence, command, field, patches, scope, label, compoundPatches, isFullReset, removedLooks
+            case compositeProjectPatch, recordAttachmentsPatch
         }
 
         init(sequence: Int, command: String, field: Field, patches: [Patch]) {
@@ -747,11 +809,33 @@ struct WorkspaceHistory: Codable {
                              isFullReset: isFullReset, removedLooks: removedLooks)
         }
 
+        init(sequence: Int, command: String, scope: EditScope, label: String, compositeProjectPatch: CompositeProjectPatch) {
+            self.sequence = sequence
+            self.command = command
+            kind = .compositeProject(scope: scope, label: label, patch: compositeProjectPatch)
+        }
+
+        init(sequence: Int, command: String, scope: EditScope, label: String, recordAttachmentsPatch: RecordAttachmentsPatch) {
+            self.sequence = sequence
+            self.command = command
+            kind = .recordAttachments(scope: scope, label: label, patch: recordAttachmentsPatch)
+        }
+
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             sequence = try container.decode(Int.self, forKey: .sequence)
             command = try container.decode(String.self, forKey: .command)
-            if let compoundPatches = try container.decodeIfPresent([CompoundPatch].self, forKey: .compoundPatches) {
+            if let compositePatch = try container.decodeIfPresent(CompositeProjectPatch.self, forKey: .compositeProjectPatch) {
+                let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
+                let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
+                let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
+                kind = .compositeProject(scope: scope, label: label, patch: compositePatch)
+            } else if let attachmentsPatch = try container.decodeIfPresent(RecordAttachmentsPatch.self, forKey: .recordAttachmentsPatch) {
+                let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
+                let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
+                let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
+                kind = .recordAttachments(scope: scope, label: label, patch: attachmentsPatch)
+            } else if let compoundPatches = try container.decodeIfPresent([CompoundPatch].self, forKey: .compoundPatches) {
                 let rawScope = try container.decodeIfPresent(String.self, forKey: .scope)
                 let scope = rawScope.flatMap(EditScope.init(rawValue:)) ?? .media
                 let label = try container.decodeIfPresent(String.self, forKey: .label) ?? command
@@ -780,6 +864,14 @@ struct WorkspaceHistory: Codable {
                 try container.encode(patches, forKey: .compoundPatches)
                 if isFullReset { try container.encode(true, forKey: .isFullReset) }
                 if !removedLooks.isEmpty { try container.encode(removedLooks, forKey: .removedLooks) }
+            case .compositeProject(let scope, let label, let patch):
+                try container.encode(scope.rawValue, forKey: .scope)
+                try container.encode(label, forKey: .label)
+                try container.encode(patch, forKey: .compositeProjectPatch)
+            case .recordAttachments(let scope, let label, let patch):
+                try container.encode(scope.rawValue, forKey: .scope)
+                try container.encode(label, forKey: .label)
+                try container.encode(patch, forKey: .recordAttachmentsPatch)
             }
         }
 
@@ -787,6 +879,8 @@ struct WorkspaceHistory: Codable {
             switch kind {
             case .field(let field, _): field.scope
             case .compound(let scope, _, _, _, _): scope
+            case .compositeProject(let scope, _, _): scope
+            case .recordAttachments(let scope, _, _): scope
             }
         }
 
@@ -794,6 +888,7 @@ struct WorkspaceHistory: Codable {
             switch kind {
             case .field(_, let patches): patches.map(\.file)
             case .compound(_, _, let patches, _, _): patches.map(\.file)
+            case .compositeProject, .recordAttachments: []
             }
         }
 
@@ -820,7 +915,7 @@ struct WorkspaceHistory: Codable {
                 guard let patch = patches.first(where: { $0.file == file }),
                       case .styles(let layers) = patch.before else { return [] }
                 return Set((layers ?? []).compactMap(\.styleKey))
-            case .field:
+            case .field, .compositeProject, .recordAttachments:
                 return []
             case .compound(_, _, let patches, _, _):
                 guard let patch = patches.first(where: { $0.file == file }) else { return [] }
@@ -831,10 +926,25 @@ struct WorkspaceHistory: Codable {
         var summary: [String: Any] {
             switch kind {
             case .field(let field, let patches):
-                ["sequence": sequence, "command": command, "scope": field.scope.rawValue, "files": patches.map(\.file)]
+                return ["sequence": sequence, "command": command, "scope": field.scope.rawValue, "files": patches.map(\.file)]
             case .compound(let scope, let label, let patches, _, _):
-                ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
-                 "files": patches.map(\.file)]
+                return ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
+                        "files": patches.map(\.file)]
+            case .compositeProject(let scope, let label, let patch):
+                var result: [String: Any] = [
+                    "sequence": sequence,
+                    "command": command,
+                    "label": label,
+                    "scope": scope.rawValue,
+                    "files": patch.projectFilePath.map { [$0] } ?? [] as [String],
+                ]
+                if let projectFilePath = patch.projectFilePath {
+                    result["projectPath"] = projectFilePath
+                }
+                return result
+            case .recordAttachments(let scope, let label, _):
+                return ["sequence": sequence, "command": command, "label": label, "scope": scope.rawValue,
+                        "files": [] as [String]]
             }
         }
 
@@ -851,6 +961,8 @@ struct WorkspaceHistory: Codable {
                 }
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
+            case .compositeProject, .recordAttachments:
+                break
             }
         }
 
@@ -867,6 +979,8 @@ struct WorkspaceHistory: Codable {
                 kind = .compound(scope: scope, label: label, patches: patches,
                                  isFullReset: isFullReset, removedLooks: removedLooks)
                 return true
+            case .compositeProject, .recordAttachments:
+                return true
             }
         }
 
@@ -876,6 +990,8 @@ struct WorkspaceHistory: Codable {
                 field == .timeline && patches.contains { $0.file == file }
             case .compound(_, _, let patches, _, _):
                 patches.contains { $0.file == file && $0.deltas.contains { $0.domain == .timeline } }
+            case .compositeProject, .recordAttachments:
+                false
             }
         }
 
@@ -902,6 +1018,8 @@ struct WorkspaceHistory: Codable {
                 return FileFootprint(domains: domains, touchesMoments: patch.changesMoments,
                                      touchesMarks: false, touchesNotes: false,
                                      changesTimedText: changesTimedText, isFullReset: isFullReset)
+            case .compositeProject, .recordAttachments:
+                return nil
             }
         }
 
@@ -965,6 +1083,10 @@ struct WorkspaceHistory: Codable {
             "The saved \(field.scope.title) values changed after this edit."
         case .compound(_, let label, _, _, _):
             "Undo “\(label)” first because it changes the same edits."
+        case .compositeProject(_, let label, _):
+            "Undo “\(label)” first because it changes the same Composite project."
+        case .recordAttachments(_, let label, _):
+            "Undo “\(label)” first because it changes the same Record attachments."
         }
     }
 
@@ -1093,6 +1215,45 @@ struct WorkspaceHistory: Codable {
             }
         }
         undone.removeAll()
+    }
+
+    static func recordCompositeProject(
+        command: String,
+        label: String,
+        before: CompositeProject?,
+        after: CompositeProject?,
+        projectFilePath: String?,
+        workspaceBefore: CompositeProject?? = nil,
+        in state: inout WorkspaceState
+    ) throws {
+        var history = state.history ?? WorkspaceHistory()
+        let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+        guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+        history.sequence = nextSequence
+        let patch = CompositeProjectPatch(
+            before: before,
+            after: after,
+            projectFilePath: projectFilePath,
+            workspaceBefore: workspaceBefore
+        )
+        history.append(Entry(sequence: history.sequence, command: command, scope: .media, label: label, compositeProjectPatch: patch))
+        state.history = history
+    }
+
+    static func recordRecordAttachments(
+        command: String,
+        label: String,
+        before: WorkspaceState.RecordAttachmentsState,
+        after: WorkspaceState.RecordAttachmentsState,
+        in state: inout WorkspaceState
+    ) throws {
+        var history = state.history ?? WorkspaceHistory()
+        let (nextSequence, overflow) = history.sequence.addingReportingOverflow(1)
+        guard !overflow else { throw CLIError.failed("E_HISTORY", "Workspace edit history is out of sequence numbers.") }
+        history.sequence = nextSequence
+        let patch = RecordAttachmentsPatch(before: before, after: after)
+        history.append(Entry(sequence: history.sequence, command: command, scope: .media, label: label, recordAttachmentsPatch: patch))
+        state.history = history
     }
 
     static func recording(command: Invocation, output: Any, before: WorkspaceState, after: inout WorkspaceState) throws {
@@ -1226,7 +1387,8 @@ struct WorkspaceHistory: Codable {
         // A change outside this journal can invalidate the assumptions of a pending redo.
         if after.history?.undone.isEmpty == false,
            decisionsDiffer(before, after) || before.momentsByFile != after.momentsByFile ||
-               before.marks != after.marks || before.postNotes != after.postNotes || before.looks != after.looks {
+               before.marks != after.marks || before.postNotes != after.postNotes || before.looks != after.looks ||
+               before.compositeProject != after.compositeProject || before.recordAttachments != after.recordAttachments {
             after.history?.undone.removeAll()
         }
     }
@@ -1262,6 +1424,12 @@ struct WorkspaceHistory: Codable {
         var next = state
         let registered = Set(state.files)
         let sequences = Set(entries.map(\.sequence))
+        enum PendingCompositeFileState {
+            case exists(CompositeProject)
+            case absent
+        }
+        var simulatedCompositeFiles: [String: PendingCompositeFileState] = [:]
+        var pendingCompositeFileOrder: [String] = []
         for entry in entries {
             switch entry.kind {
             case .field(let field, let patches):
@@ -1350,6 +1518,67 @@ struct WorkspaceHistory: Codable {
                         next.looks.removeAll { paths.contains($0.path) }
                     }
                 }
+            case .compositeProject(_, _, let patch):
+                if direction == .undo,
+                   let later = history.applied.first(where: { candidate in
+                       guard candidate.sequence > entry.sequence && !sequences.contains(candidate.sequence) else { return false }
+                       if case .compositeProject(_, _, let otherPatch) = candidate.kind {
+                           return otherPatch.projectFilePath == patch.projectFilePath || otherPatch.projectFilePath == nil || patch.projectFilePath == nil
+                       }
+                       return false
+                   }) {
+                    throw CLIError.failed("E_HISTORY", conflictMessage(for: later))
+                }
+                let expectedWorkspace = direction == .undo ? patch.after : patch.effectiveWorkspaceBefore
+                guard next.compositeProject == expectedWorkspace else {
+                    throw CLIError.failed("E_HISTORY", "The saved Composite project changed after this edit.")
+                }
+                if let filePath = patch.projectFilePath {
+                    let url = URL(fileURLWithPath: filePath)
+                    let expectedFile = direction == .undo ? patch.after : patch.before
+                    let currentFileState: PendingCompositeFileState
+                    if let simulated = simulatedCompositeFiles[filePath] {
+                        currentFileState = simulated
+                    } else if FileManager.default.fileExists(atPath: url.path) {
+                        guard let currentOnDisk = try? CompositeProject.load(from: url) else {
+                            throw CLIError.failed("E_HISTORY", "The saved Composite project file changed after this edit.")
+                        }
+                        currentFileState = .exists(currentOnDisk)
+                    } else {
+                        currentFileState = .absent
+                    }
+                    if let expectedFile {
+                        guard case .exists(let currentOnDisk) = currentFileState, currentOnDisk == expectedFile else {
+                            throw CLIError.failed("E_HISTORY", "The saved Composite project file changed after this edit.")
+                        }
+                    } else {
+                        guard case .absent = currentFileState else {
+                            throw CLIError.failed("E_HISTORY", "The saved Composite project file changed after this edit.")
+                        }
+                    }
+                    let targetFile = direction == .undo ? patch.before : patch.after
+                    if simulatedCompositeFiles[filePath] == nil {
+                        pendingCompositeFileOrder.append(filePath)
+                    }
+                    simulatedCompositeFiles[filePath] = targetFile.map { .exists($0) } ?? .absent
+                }
+                next.compositeProject = direction == .undo ? patch.effectiveWorkspaceBefore : patch.after
+            case .recordAttachments(_, _, let patch):
+                if direction == .undo,
+                   let later = history.applied.first(where: { candidate in
+                       guard candidate.sequence > entry.sequence && !sequences.contains(candidate.sequence) else { return false }
+                       if case .recordAttachments = candidate.kind { return true }
+                       return false
+                   }) {
+                    throw CLIError.failed("E_HISTORY", conflictMessage(for: later))
+                }
+                let expected = direction == .undo ? patch.after : patch.before
+                let current = next.recordAttachments ?? WorkspaceState.RecordAttachmentsState()
+                guard current == expected else {
+                    throw CLIError.failed("E_HISTORY", "The saved Record attachments changed after this edit.")
+                }
+                let target = direction == .undo ? patch.before : patch.after
+                next.recordAttachments = (target == WorkspaceState.RecordAttachmentsState()) ? nil : target
             }
         }
         if let current = next.current, entries.contains(where: { $0.changesTimeline(for: current) }) {
@@ -1366,6 +1595,27 @@ struct WorkspaceHistory: Codable {
                 } else { nil }
                 try Task.checkCancellation()
                 if let duration { next.transport.time = min(next.transport.time, duration) }
+            }
+        }
+        // Apply external Composite project file writes/removals only after EVERY entry validated cleanly.
+        for filePath in pendingCompositeFileOrder {
+            guard let finalState = simulatedCompositeFiles[filePath] else { continue }
+            let url = URL(fileURLWithPath: filePath)
+            switch finalState {
+            case .exists(let targetFile):
+                do {
+                    try targetFile.save(to: url)
+                } catch {
+                    throw CLIError.failed("E_IO", "Could not restore Composite project '\(filePath)': \(error.localizedDescription)")
+                }
+            case .absent:
+                if FileManager.default.fileExists(atPath: url.path) {
+                    do {
+                        try FileManager.default.removeItem(at: url)
+                    } catch {
+                        throw CLIError.failed("E_IO", "Could not remove Composite project '\(filePath)': \(error.localizedDescription)")
+                    }
+                }
             }
         }
         if direction == .undo {

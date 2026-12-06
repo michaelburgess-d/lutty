@@ -45,11 +45,53 @@ extension Workspace {
                 self.scheduleLibraryWrite()
             }
         }
-        recordSectionObserver = Publishers.CombineLatest(recordWorkspace.$section, recordWorkspace.$phase)
-            .removeDuplicates { lhs, rhs in lhs.0 == rhs.0 && lhs.1 == rhs.1 }
+        recordWorkspace.onCaptureStarting = { [weak self] in
+            guard let self else { return }
+            if self.playing {
+                self.stopTransport()
+                self.invalidateNavigation()
+            }
+        }
+        var previousRecordSection = recordWorkspace.section
+        recordSectionObserver = Publishers.CombineLatest3(
+            recordWorkspace.$section,
+            recordWorkspace.$phase,
+            recordWorkspace.$sessionTakeMediaURLs
+        )
+        .removeDuplicates { lhs, rhs in lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2 }
+        .dropFirst()
+        .sink { [weak self, weak composite] section, _, _ in
+            if section == .composite && previousRecordSection != .composite {
+                self?.dismissCompositeReturnBanner()
+                composite?.refreshSourceEditsAndInvalidateIfNeeded()
+            }
+            previousRecordSection = section
+            self?.objectWillChange.send()
+        }
+        let attachmentChanges = Publishers.Merge4(
+            recordWorkspace.$background.removeDuplicates().dropFirst().map { _ in () },
+            recordWorkspace.$content1.removeDuplicates().dropFirst().map { _ in () },
+            recordWorkspace.$content2.removeDuplicates().dropFirst().map { _ in () },
+            recordWorkspace.$activeLayout
+                .map { layout -> [String] in
+                    (layout.customParts ?? []).compactMap { part in
+                        if case let .image(path, _) = part.content { return path }
+                        return nil
+                    }
+                }
+                .removeDuplicates()
+                .dropFirst()
+                .map { _ in () }
+        )
+        let compositeSourceCountChanges = composite.$project
+            .map { $0.sources.count }
+            .removeDuplicates()
             .dropFirst()
+            .map { _ in () }
+        recordStatusObserver = Publishers.Merge(attachmentChanges, compositeSourceCountChanges)
             .sink { [weak self] _ in
-                self?.objectWillChange.send()
+                guard let self, self.page == .record, self.columnRegions.selectorCollapsed else { return }
+                self.objectWillChange.send()
             }
         if let saved = libraryGlobal.compositeProjects?.first {
             let sourceURLs = compositeSourceURLs(from: [saved])
@@ -141,16 +183,21 @@ extension Workspace {
         let baseDir = activeComposite.baseDirectory
         var unloadedSources: [URL] = []
         for source in sources {
-            let url = source.resolvedURL(relativeTo: baseDir)
+            let url = source.resolvedURL(relativeTo: baseDir).standardizedFileURL
             let key = LibraryPathKey.normalizedFilePath(url.path)
             if saveEnabled, !loadedLibraryFiles.contains(key) {
                 unloadedSources.append(url)
             }
-            let hasSavedEdit = (url == selection)
-                || decisions[url] != nil
+            let matchingDecisionURL: URL? = decisions[url] != nil
+                ? url
+                : decisions.keys.first(where: { $0.standardizedFileURL == url })
+            let matchesSelection = (url == selection?.standardizedFileURL)
+            let hasSavedEdit = matchesSelection
+                || matchingDecisionURL != nil
                 || librarySlice.edits[key] != nil
             guard hasSavedEdit else { continue }
-            let resolved = resolvedGrade(for: url)
+            let lookupURL = matchesSelection ? (selection ?? url) : (matchingDecisionURL ?? url)
+            let resolved = resolvedGrade(for: lookupURL)
             let duration = activeComposite.sourceDurations[source.id]
                 ?? source.durationSeconds.map { TimelineEdits.roundedTime($0) }
             let sourceOverrides = CompositeSourceEditOverrides.from(
@@ -171,7 +218,7 @@ extension Workspace {
 
     /// True when the Record › Composite subtab is active.
     var isCompositeActive: Bool {
-        page == .record && record.section == .composite
+        page == .record && (loadedRecord?.section ?? .capture) == .composite
     }
 
     /// Switches to Record › Composite and opens `url` in Single-Recording Composite region detection (Plan 81).

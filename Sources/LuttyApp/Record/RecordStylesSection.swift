@@ -217,6 +217,7 @@ struct RecordLayoutStudioAdapter {
     let onAssignSource: ((CompositeSlotRole, String?) -> Void)?
     let onSetFocusRegion: ((CompositeRect?) -> Void)?
     let sourceSizeForPart: (String) -> CGSize?
+    var onDropMediaOnSlot: (@MainActor @Sendable ([URL], CompositeSlot?, CGPoint) -> Void)? = nil
 
     var aspectClass: CompositeAspectClass {
         CompositeAspectClass.classify(

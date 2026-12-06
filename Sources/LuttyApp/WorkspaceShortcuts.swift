@@ -35,6 +35,8 @@ extension Workspace {
     /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
     var shortcutContext: ShortcutContext {
         let cullOn = cull.isCullMode
+        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
+        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
         return ShortcutContext(
             page: page.automationName,
             hasSelection: selection != nil,
@@ -65,7 +67,13 @@ extension Workspace {
             shotMatchRunning: shotMatchState.isRunning,
             canEditActiveShotMatch: canEditActiveShotMatch,
             hasCaption: selection != nil && !currentPostNotes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            hasLastShareableExport: !lastShareableExportOutputs.isEmpty
+            hasLastShareableExport: !lastShareableExportOutputs.isEmpty,
+            recordSection: activeRecordSection,
+            recordPhase: activeRecordPhase,
+            compositeHasDuration: (loadedRecord?.composite.duration ?? 0) > 0,
+            recordReviewHasMedia: loadedRecord?.reviewPlayback.isLoaded ?? false,
+            hasBatchSelection: !batchSelection.isEmpty,
+            hasCompositeReturnTarget: compositeReturn.isActive
         )
     }
 
@@ -166,9 +174,9 @@ extension Workspace {
                 }
             }
         }
-        // Composite live vision-mixer keys: plain Tab cycles focus ONLY while playing (preserving keyboard
-        // focus navigation when paused), and Play/Pause (`Space`) drives Composite playback without `.video` scope.
-        if event.type == .keyDown, !event.isARepeat, isCompositeActive,
+        // Composite live vision-mixer Tab key: plain Tab cycles focus ONLY while playing (preserving
+        // keyboard focus navigation when paused).
+        if event.type == .keyDown, isCompositeActive,
            !LuttySettings.shared.isRecordingShortcut,
            let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
            window.attachedSheet == nil, NSApp.modalWindow == nil {
@@ -177,15 +185,8 @@ extension Workspace {
                 || textual?.hasMarkedText() == true
             if !editingText {
                 let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 48, mods.isEmpty, record.composite.isPlaying {
+                if !event.isARepeat, event.keyCode == 48, mods.isEmpty, record.composite.isPlaying {
                     record.composite.cycleFocus()
-                    return true
-                }
-                if !(window.firstResponder is NSControl),
-                   let logical = ShortcutRouter.chord(event, physical: false),
-                   LuttySettings.shared.shortcuts.bindings(for: .playPause).contains(logical),
-                   record.composite.canTogglePlayback {
-                    record.composite.togglePlayback()
                     return true
                 }
             }
@@ -236,6 +237,38 @@ extension Workspace {
             performShortcut(match.action)
             return true
         }
+        // Composite transport fallback: runs AFTER `.composite` / active scopes so custom transport bindings
+        // never shadow `1`–`9`, `n`, or `b`, while routing Space / J / K / L / , / . / [ / ] deterministically
+        // without enabling clip `.video` editing scope.
+        if event.type == .keyDown, isCompositeActive,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window.isKeyWindow, !(window is NSPanel), !window.isSheet,
+           window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            let logical = ShortcutRouter.chord(event, physical: false)
+            let controlOwnsKey = window.firstResponder is NSControl
+                && logical.map {
+                    ($0.modifiers.isEmpty || $0.modifiers == .shift)
+                        && ["space", "return", "left", "right", "up", "down"].contains($0.key)
+                } == true
+            if !editingText, logical?.isReserved != true, !controlOwnsKey {
+                let chords = [
+                    ShortcutRouter.chord(event, physical: true),
+                    logical,
+                ].compactMap { $0 }
+                let profile = LuttySettings.shared.shortcuts
+                for action in ShortcutContext.orderedTransportActions {
+                    let bindings = profile.bindings(for: action)
+                    if chords.contains(where: { bindings.contains($0) }), canPerformShortcut(action) {
+                        if event.isARepeat && !action.repeats { return true }
+                        performTransportShortcut(action)
+                        return true
+                    }
+                }
+            }
+        }
         // Unmodified Return keeps a selected suggested moment without requiring Tab focus on the lane marker,
         // while preserving Media's `openInPicture` and Crop's `commitCrop`.
         if event.type == .keyDown, !event.isARepeat, [36, 76].contains(event.keyCode),
@@ -257,6 +290,18 @@ extension Workspace {
     }
 
     func canPerformShortcut(_ action: ShortcutAction) -> Bool {
+        if action == .toggleTimelineLanes {
+            return columnRegions.transport.supportsLanes
+        }
+        if ShortcutContext.transportActions.contains(action) {
+            return switch columnRegions.transport {
+            case .clip: isVideo
+            case .storyboard: action == .playPause && unify.canTogglePlayback
+            case .composite: loadedRecord?.composite.canTogglePlayback ?? false
+            case .recordReview: loadedRecord?.reviewPlayback.isLoaded ?? false
+            case .none: false
+            }
+        }
         let context = shortcutContext
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
@@ -369,19 +414,15 @@ extension Workspace {
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
-        case .playPause:
-            if page == .unify { unify.togglePlayback() }
-            else if isCompositeActive { record.composite.togglePlayback() }
-            else { togglePlayback() }
-        case .stop: stopTransport(); invalidateNavigation()
-        case .previousFrame: step(-1)
-        case .nextFrame: step(1)
-        case .slower: changePreviewSpeed(by: -1)
-        case .faster: changePreviewSpeed(by: 1)
-        case .shuttleReverse: shuttle(direction: -1, fast: false)
-        case .shuttleForward: shuttle(direction: 1, fast: false)
-        case .fastReverse: shuttle(direction: -1, fast: true)
-        case .fastForward: shuttle(direction: 1, fast: true)
+        case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,
+             .shuttleReverse, .shuttleForward, .fastReverse, .fastForward:
+            performTransportShortcut(action)
+        case .addSelectionToComposite:
+            composeSelectedInComposite()
+        case .returnToComposite:
+            returnToCompositeFromEditor()
+        case .switchTrayToTakes:
+            toggleTrayTakesScope()
         case .zoomFit: fit()
         case .zoomActual: zoomToActual()
         case .toggleZoom: if zoom == 1 { zoomToActual() } else { fit() }
@@ -529,6 +570,31 @@ extension Workspace {
         if brushEditing, action == .smallerRetouchBrush || action == .largerRetouchBrush {
             return nil
         }
+        if ShortcutContext.transportActions.contains(action) {
+            return switch columnRegions.transport {
+            case .none:
+                "Only available while previewing media, Review, or Composite"
+            case .storyboard:
+                action == .playPause
+                    ? (unify.canTogglePlayback ? nil : "Needs a planned reel")
+                    : "On Unify only Play or Pause works"
+            case .composite:
+                (loadedRecord?.composite.canTogglePlayback ?? false) ? nil : "Add a source in Composite first"
+            case .recordReview:
+                (loadedRecord?.reviewPlayback.isLoaded ?? false) ? nil : "No playable take loaded"
+            case .clip:
+                isVideo ? nil : "Needs a video"
+            }
+        }
+        if action == .toggleTimelineLanes {
+            guard !columnRegions.transport.supportsLanes else { return nil }
+            if page == .record {
+                return loadedRecord?.section == .stream
+                    ? "Not used while streaming."
+                    : "Not used while setting up Capture."
+            }
+            return "Needs a video clip, Review, or Composite"
+        }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
             if page == .unify, action.scope == .video { return "Needs a planned reel" }
@@ -595,6 +661,9 @@ extension Workspace {
             "Only in Record › Composite"
         case .compositeNextFocus: "Add a source in Composite first"
         case .compositeCutScene: "Needs a Composite timeline with duration"
+        case .addSelectionToComposite: "Select media first"
+        case .returnToComposite: "Open a Composite source in the editor first"
+        case .switchTrayToTakes: "Only on the Record tab"
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty
@@ -644,7 +713,7 @@ extension Workspace {
         chooseMedia(next, modifiers: extending ? .shift : [])
     }
 
-    private func shuttle(direction: Double, fast: Bool) {
+    func shuttle(direction: Double, fast: Bool) {
         let rates = fast ? [4.0, 8] : [1.0, 1.5, 2, 3]
         let current = speed * direction
         speed = direction * (rates.first { $0 > current } ?? rates[0])
