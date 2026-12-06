@@ -139,13 +139,6 @@ struct AudioMatchBanner: View {
     }
 }
 
-/// A hairline between a sheet's header, body and footer.
-struct AudioMatchDivider: View {
-    var body: some View {
-        LuttyDivider()
-    }
-}
-
 /// Track pickers for clips with more than one candidate mono or stereo track.
 struct AudioMatchTrackChoices: View {
     let choices: [AudioMatchTrackChoice]

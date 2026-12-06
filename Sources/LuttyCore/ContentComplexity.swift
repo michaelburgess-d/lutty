@@ -32,7 +32,7 @@ public enum ContentComplexity {
         let asset: AVAsset
     }
 
-    private struct Key: Hashable {
+    private struct Key: Hashable, Sendable {
         let path: String
         let modified: Date?
         let size: Int?
@@ -40,7 +40,34 @@ public enum ContentComplexity {
         let efficient: Bool
     }
 
-    private static let cache = OSAllocatedUnfairLock(initialState: [Key: Double]())
+    private struct ComplexityCacheState: Sendable {
+        static let capacity = 32
+        var values: [Key: Double] = [:]
+        var order: [Key] = []
+
+        subscript(key: Key) -> Double? {
+            values[key]
+        }
+
+        mutating func insert(_ value: Double, for key: Key) {
+            if values[key] != nil {
+                values[key] = value
+                if let index = order.firstIndex(of: key) {
+                    order.remove(at: index)
+                    order.append(key)
+                }
+                return
+            }
+            values[key] = value
+            order.append(key)
+            while values.count > Self.capacity, !order.isEmpty {
+                let oldest = order.removeFirst()
+                values.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    private static let cache = OSAllocatedUnfairLock(initialState: ComplexityCacheState())
 
     /// The complexity multiplier for a clip, 1 for typical footage, or nil when the encoder cannot
     /// run a constant-quality probe (for example on a Mac without hardware constant-quality support).
@@ -59,8 +86,7 @@ public enum ContentComplexity {
         guard let bitsPerPixel = bits, let reference = referenceBitsPerPixel[efficientCodec] else { return nil }
         let value = min(range.upperBound, max(range.lowerBound, bitsPerPixel / reference))
         cache.withLock { cache in
-            if cache.count > 32 { cache.removeAll() }
-            cache[key] = value
+            cache.insert(value, for: key)
         }
         return value
     }

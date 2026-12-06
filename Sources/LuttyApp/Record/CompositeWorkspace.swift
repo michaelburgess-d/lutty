@@ -224,58 +224,45 @@ final class CompositeWorkspace: ObservableObject {
     @Published var focusRegionDraft = CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70)
     private var focusRegionOriginal: CompositeRect?
     private var offsetDragBaselineProject: CompositeProject?
-    private var waveformLoadTask: Task<Void, Never>?
-    private var audioSyncTask: Task<Void, Never>?
+    private let teardownBag = KeyedTaskBag()
+    private var waveformLoadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("waveformLoad", task: waveformLoadTask) }
+    }
+    private var audioSyncTask: Task<Void, Never>? {
+        didSet { teardownBag.track("audioSync", task: audioSyncTask) }
+    }
 
     private var undoStack: [HistorySnapshot] = []
     private var redoStack: [HistorySnapshot] = []
     private var studioDragBaselineProject: CompositeProject?
     private let maxUndoDepth = 100
 
-    private final class RegionTaskTeardownBox: @unchecked Sendable {
-        private let lock = OSAllocatedUnfairLock()
-        private var detectionTask: Task<Void, Never>?
-        private var frameTask: Task<Void, Never>?
-
-        func setDetectionTask(_ task: Task<Void, Never>?) {
-            lock.lock()
-            let previous = detectionTask
-            detectionTask = task
-            lock.unlock()
-            previous?.cancel()
-        }
-
-        func setFrameTask(_ task: Task<Void, Never>?) {
-            lock.lock()
-            let previous = frameTask
-            frameTask = task
-            lock.unlock()
-            previous?.cancel()
-        }
-
-        func tearDown() {
-            lock.lock()
-            let d = detectionTask
-            let f = frameTask
-            detectionTask = nil
-            frameTask = nil
-            lock.unlock()
-            d?.cancel()
-            f?.cancel()
-        }
-    }
-
     private var playbackCancellables: Set<AnyCancellable> = []
     private var loadedProjectDirectory: URL?
-    private var probeTask: Task<Void, Never>?
-    private var exportTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>? {
+        didSet { teardownBag.track("probe", task: probeTask) }
+    }
+    private var exportTask: Task<Void, Never>? {
+        didSet { teardownBag.track("export", task: exportTask) }
+    }
     private var exportJobID: UUID?
-    private let regionTaskBox = RegionTaskTeardownBox()
     private var regionDetectionTask: Task<Void, Never>? {
-        didSet { regionTaskBox.setDetectionTask(regionDetectionTask) }
+        didSet {
+            if let task = regionDetectionTask {
+                teardownBag.replace("regionDetection", task: task)
+            } else {
+                teardownBag.cancel("regionDetection")
+            }
+        }
     }
     private var regionFrameTask: Task<Void, Never>? {
-        didSet { regionTaskBox.setFrameTask(regionFrameTask) }
+        didSet {
+            if let task = regionFrameTask {
+                teardownBag.replace("regionFrame", task: task)
+            } else {
+                teardownBag.cancel("regionFrame")
+            }
+        }
     }
     private var regionDetectionGeneration: UInt64 = 0
     private var regionFrameGeneration: UInt64 = 0
@@ -348,7 +335,7 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     deinit {
-        regionTaskBox.tearDown()
+        teardownBag.cancelAll()
     }
 
     // MARK: - Playback & Active State Accessors
@@ -2282,7 +2269,7 @@ final class CompositeWorkspace: ObservableObject {
         let jobID = jobs.start(jobTitle, kind: .composite, detail: "Preparing…")
         exportJobID = jobID
 
-        let work = Task.detached(priority: .userInitiated) { [jobs] () -> Result<CompositionExportResult, Error> in
+        let work = Task.detached(priority: .userInitiated) { [weak self, jobs] () -> Result<CompositionExportResult, Error> in
             do {
                 let result = try await CompositeRender.export(
                     plan: targetPlan,
@@ -2290,13 +2277,16 @@ final class CompositeWorkspace: ObservableObject {
                     baseDirectory: effectiveBase,
                     sourceEdits: edits,
                     tokenContext: context,
-                    progress: { fraction in
+                    progress: { [weak self] fraction in
                         await MainActor.run {
                             jobs.updateFraction(
                                 jobID,
                                 fraction: fraction,
                                 detail: "\(Int((fraction * 100).rounded()))%"
                             )
+                            if let self, abs(fraction - self.exportProgress) >= 0.005 || fraction >= 1.0 {
+                                self.exportProgress = fraction
+                            }
                         }
                     }
                 )
@@ -2311,18 +2301,11 @@ final class CompositeWorkspace: ObservableObject {
         }
 
         exportTask = Task { @MainActor [weak self] in
-            // Mirror live fraction from BackgroundJobs for local inspector bar while running.
-            let mirror = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    if let self, let entry = self.jobs.entries.first(where: { $0.id == jobID }),
-                       let frac = entry.fraction {
-                        self.exportProgress = frac
-                    }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
+            let outcome = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
             }
-            let outcome = await work.value
-            mirror.cancel()
             guard let self else { return }
             self.isExporting = false
             self.exportTask = nil

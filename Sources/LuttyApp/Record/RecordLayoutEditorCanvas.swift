@@ -273,8 +273,6 @@ struct RecordLayoutEditorCanvas: View {
             if allowKeyboardCapture && studio.isEditable {
                 RecordStudioKeyMonitorView(
                     isEnabled: true,
-                    suppressTabKey: suppressTabKey,
-                    hasSelectedPart: studio.selectedPartID != nil,
                     onKeyEvent: handleKeyEvent
                 )
                 .frame(width: 0, height: 0)
@@ -1176,8 +1174,6 @@ struct RecordLayoutEditorCanvas: View {
 /// carefully yielding whenever a text field, modal sheet, or panel has keyboard focus.
 private struct RecordStudioKeyMonitorView: NSViewRepresentable {
     let isEnabled: Bool
-    let suppressTabKey: Bool
-    let hasSelectedPart: Bool
     let onKeyEvent: @MainActor (NSEvent) -> Bool
 
     @MainActor

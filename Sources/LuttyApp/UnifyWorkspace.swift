@@ -113,8 +113,6 @@ final class UnifyWorkspace: ObservableObject {
             scheduleRefresh()
         }
     }
-    @Published var browserKind = MediaKind.all
-    @Published var browserQuery = ""
     @Published private(set) var status = Status.empty
     /// True from the moment a refresh is scheduled (including the 160 ms debounce) until planning settles or fails.
     @Published private(set) var pendingRefresh = false
@@ -131,7 +129,7 @@ final class UnifyWorkspace: ObservableObject {
     @Published private(set) var hoveredTemplate: UnifyStyle?
     @Published private(set) var hoverPreviewStill: CGImage?
     /// Flips true once per session when the first file is added, revealing Reel and Template once (O-1).
-    @Published private(set) var didAutoRevealAfterFirstAdd = false
+    private(set) var didAutoRevealAfterFirstAdd = false
     /// Signature of an orientation-mismatch suggestion the user dismissed in the storyboard header.
     @Published private var dismissedOrientationMismatchKey: String?
     @Published private(set) var draft = Draft.none
@@ -197,22 +195,55 @@ final class UnifyWorkspace: ObservableObject {
     private static let retainedRevisions = 2
     private static let retainedUnselected = 24
     private static let retainedSoundtracks = 3
-    private var refreshTask: Task<Void, Never>?
-    private var thumbnailTask: Task<Void, Never>?
-    private var stillTask: Task<Void, Never>?
-    private var hoverPreviewTask: Task<Void, Never>?
-    private var draftTask: Task<Void, Never>?
+    private let teardownBag = KeyedTaskBag()
+    private var refreshTask: Task<Void, Never>? {
+        didSet { teardownBag.track("refresh", task: refreshTask) }
+    }
+    private var thumbnailTask: Task<Void, Never>? {
+        didSet { teardownBag.track("thumbnail", task: thumbnailTask) }
+    }
+    private var stillTask: Task<Void, Never>? {
+        didSet { teardownBag.track("still", task: stillTask) }
+    }
+    private var hoverPreviewTask: Task<Void, Never>? {
+        didSet { teardownBag.track("hoverPreview", task: hoverPreviewTask) }
+    }
+    private var draftTask: Task<Void, Never>? {
+        didSet { teardownBag.track("draft", task: draftTask) }
+    }
     private var draftJob: UUID?
     /// The draft job that plays when it finishes. Pausing or leaving Unify withdraws it.
     private var autoplay = PendingAutoplay()
     /// The draft on screen, confirmed by identity; only that exact file is ever deleted.
     private var currentDraft: UnifyDraftStore.Draft?
     private var draftSignature: Signature?
-    private var exportTasks: [UUID: Task<Void, Never>] = [:]
+    private var exportTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(exportTasks.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("exportTasks")
+            } else {
+                teardownBag.storeCleanup("exportTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     /// Observers passed to `chooseExportDestination`, by export id, until the export ends.
     private var exportObservers: [UUID: ExportObserver] = [:]
     /// Draft renders by job until they finish, including discarded ones still removing their files.
-    private var draftTasks: [UUID: Task<Void, Never>] = [:]
+    private var draftTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(draftTasks.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("draftTasks")
+            } else {
+                teardownBag.storeCleanup("draftTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     /// A still render is under way, so the frame on screen may be for an earlier time or storyboard.
     private var stillPending = false
     /// Every storyboard poster has been rendered or has failed.
@@ -236,6 +267,7 @@ final class UnifyWorkspace: ObservableObject {
             [weak self] time in
             MainActor.assumeIsolated { self?.playerDidTick(time) }
         }
+        teardownBag.storeTimeObserver("timeObserver", token: timeObserver, on: player)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                                                              object: nil, queue: .main) { [weak self] note in
             // Other players post this too; only the draft's item counts.
@@ -245,6 +277,11 @@ final class UnifyWorkspace: ObservableObject {
                 self.draftDidPlayToEnd()
             }
         }
+        teardownBag.storeNotificationObserver("endObserver", token: endObserver)
+    }
+
+    deinit {
+        teardownBag.cancelAll()
     }
 
     // MARK: Selection

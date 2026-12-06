@@ -71,10 +71,17 @@ final class CullController: ObservableObject {
     /// The Eye Loupe's face crops for one file, indexed to match the top-3 faces without shifting on nil crops.
     @Published private(set) var faceCrops: (url: URL, images: [CGImage?])?
 
+    private let teardownBag = KeyedTaskBag()
     private(set) var membership: [URL: CullGroup] = [:]
-    private var analysisTask: Task<Void, Never>?
-    private var jobDelay: Task<Void, Never>?
-    private var groupingTask: Task<Void, Never>?
+    private var analysisTask: Task<Void, Never>? {
+        didSet { teardownBag.track("analysis", task: analysisTask) }
+    }
+    private var jobDelay: Task<Void, Never>? {
+        didSet { teardownBag.track("jobDelay", task: jobDelay) }
+    }
+    private var groupingTask: Task<Void, Never>? {
+        didSet { teardownBag.track("grouping", task: groupingTask) }
+    }
     private var groupingPending = false
     private var groupingRevision: UInt64 = 0
     private var lastRegroup = Date.distantPast
@@ -85,17 +92,42 @@ final class CullController: ObservableObject {
     private var userPaused = false
     private var overridePause = false
     private var currentPauseReason: AnalysisScheduler.PauseReason?
-    private var schedulerEventHandlerID: UUID?
+    private var schedulerEventHandlerID: UUID? {
+        didSet {
+            if let handlerID = schedulerEventHandlerID {
+                teardownBag.storeCleanup("schedulerEventHandler") {
+                    Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+                }
+            } else {
+                teardownBag.removeCleanup("schedulerEventHandler")
+            }
+        }
+    }
     /// The library the current or last run covered.
     private var analyzedMedia: [URL] = []
     private var pending: [URL: CullAnalysis] = [:]
     private var lastFlush = Date.distantPast
     private var subscriptions: Set<AnyCancellable> = []
-    private var prefetchTask: Task<Void, Never>?
-    private var previewTasks: [URL: (token: UUID, task: Task<Void, Never>)] = [:]
+    private var prefetchTask: Task<Void, Never>? {
+        didSet { teardownBag.track("prefetch", task: prefetchTask) }
+    }
+    private var previewTasks: [URL: (token: UUID, task: Task<Void, Never>)] = [:] {
+        didSet {
+            let handles = previewTasks.values.map(\.task)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("previewTasks")
+            } else {
+                teardownBag.storeCleanup("previewTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     private var previewOrder: [URL] = []
     private var analyzedInputProfiles: [URL: ProfileSnapshot] = [:]
-    private var faceCropTask: Task<Void, Never>?
+    private var faceCropTask: Task<Void, Never>? {
+        didSet { teardownBag.track("faceCrop", task: faceCropTask) }
+    }
     private var faceCropRequestedURL: URL?
     private var faceCropFrameRevision: Int?
     private var dataRevision: UInt64 = 0
@@ -185,11 +217,7 @@ final class CullController: ObservableObject {
     }
 
     deinit {
-        analysisTask?.cancel()
-        jobDelay?.cancel()
-        if let handlerID = schedulerEventHandlerID {
-            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
-        }
+        teardownBag.cancelAll()
     }
 
     // MARK: - Lookup

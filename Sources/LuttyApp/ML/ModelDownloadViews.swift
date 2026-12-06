@@ -1,11 +1,11 @@
 import LuttyCore
 import SwiftUI
 
-// Plan 00 stage 5: the building blocks every ML feature uses. `OnDeviceBadge` and `CloudServiceBadge` are the
-// only two "where it runs" markers (Plan 65 UX-201: On-Device / Cloud, never bare "local", "AI" or "ML", and
-// engine detail lives in the badge tooltip rather than in ad-hoc captions). `InlineModelDownloadPrompt`
-// downloads a missing model in place under the control that needs it, and `ModelActionButton` runs its action
-// at once when the model is ready, or opens the prompt and runs the action automatically once the model installs.
+// Plan 00 stage 5: the building blocks every ML feature uses. `OnDeviceBadge` is the "where it runs" marker
+// (Plan 65 UX-201: On-Device, never bare "local", "AI" or "ML", and engine detail lives in the badge tooltip
+// rather than in ad-hoc captions). `InlineModelDownloadPrompt` downloads a missing model in place under the
+// control that needs it, and `ModelActionButton` runs its action at once when the model is ready, or opens
+// the prompt and runs the action automatically once the model installs.
 
 /// The capsule that marks a feature as running on this Mac. Pass `detail` to name the engine or model in the
 /// tooltip, such as "Camera motion is analysed with Vision registration."
@@ -33,28 +33,6 @@ struct OnDeviceBadge: View {
             .accessibilityLabel(detail.map { "On-Device. Runs on this Mac. \($0)" }
                                 ?? "On-Device. Runs on this Mac.")
             .optionTooltip("Runs on This Mac", detail: tooltipDetail)
-    }
-}
-
-/// The capsule that marks a feature as running in the cloud, beside `OnDeviceBadge` in the same header slot.
-struct CloudServiceBadge: View {
-    var service: String = "OpenRouter"
-
-    var body: some View {
-        Label("Cloud · \(service)", systemImage: "cloud")
-            .labelStyle(OnDeviceBadgeLabelStyle())
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(LuttyTheme.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(LuttyTheme.raised, in: Capsule())
-            .overlay(Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 1))
-            .fixedSize()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Cloud. \(service). Sends your prompt and approved reference media to "
-                                + "\(service) after cost review.")
-            .optionTooltip("Cloud · \(service)",
-                           detail: "Sends your prompt and approved reference media to \(service) after cost review.")
     }
 }
 

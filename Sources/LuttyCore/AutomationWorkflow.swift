@@ -2011,10 +2011,6 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             (overlay.end.map { $0.isFinite && $0 > (overlay.start ?? 0) } ?? true)
     }
 
-    private static func validLayerAdjustments(_ adjustments: PictureAdjustments) -> Bool {
-        adjustments.hasValidBounds && adjustments.vignette == 0 && !adjustments.hasDepthEffects
-    }
-
     private static var pictureFields: [(name: String, keyPath: WritableKeyPath<PictureAdjustments, Double>, range: ClosedRange<Double>)] {
         [
             ("exposure", \.exposure, -4...4), ("contrast", \.contrast, -1...1),

@@ -2,7 +2,7 @@ import Foundation
 import LuttyCore
 import Testing
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.fastTest, .timeLimit(.minutes(1)))
 struct SectionResetTests {
     @Test func pictureAdjustmentsPartialResetsIsolateGroups() {
         var adjustments = PictureAdjustments()

@@ -917,36 +917,6 @@ private struct RecordingStatusStage: View {
     }
 }
 
-/// Composite and Stream until plans 80 and 83 arrive. After a take, says where it is saved.
-private struct RecordComingSoon: View {
-    let symbol: String
-    let title: String
-    let message: String
-    let take: RecordTakeSummary?
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 34)).foregroundStyle(LuttyTheme.secondary)
-                .accessibilityHidden(true)
-            Text(title).font(LuttyTheme.titleFont).accessibilityAddTraits(.isHeader)
-            Text(message)
-                .font(LuttyTheme.bodyFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .frame(maxWidth: 440)
-            if let take {
-                Text("Your latest recording, \(take.title) of “\(take.name)”, is saved in its session folder. It "
-                     + "will open here already in sync.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(maxWidth: 440)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .padding(22)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// Honest audio level meter (UX-291, UX-290):
 /// - Fast attack, ~300 ms release ballistics
 /// - 1.5 s peak-hold tick

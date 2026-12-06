@@ -180,11 +180,3 @@ public struct ActionAvailability: Equatable, Hashable, Sendable {
         return true
     }
 }
-
-/// Hide-or-disable presentation policy for unavailable controls and groups (`O-20`, `UXP-9`, `UX-010`).
-public enum UnavailablePresentation: Equatable, Hashable, Sendable {
-    /// Keep the control visible and disabled with its reason (e.g. Stabilisation on a still: `"Video only"`).
-    case disableInPlace(reason: String)
-    /// Replace an entire group whose target object does not exist with one explanatory line (e.g. `"No audio track"`).
-    case replaceGroup(message: String)
-}

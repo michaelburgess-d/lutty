@@ -6,7 +6,7 @@ import MapKit
 import Testing
 @testable import LuttyCore
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.fastTest, .timeLimit(.minutes(1)))
 struct MediaPlacesTests {
 
     // MARK: - Coordinate Rounding, Validation & Fallbacks

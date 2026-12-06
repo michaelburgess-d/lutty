@@ -76,6 +76,7 @@ fast_serial_patterns=(
     RecordLiveCaptureSync
     RecordScreenCaptureAdapterTests
     RecordCaptureWriterTests
+    RecordPlanTests
     AudioInfrastructureTests
     AudioMatchProfilerTests
     AudioDeliveryMediaTests
@@ -83,6 +84,14 @@ fast_serial_patterns=(
     ExportPipelineTests
     ExportPublicationTests
     ExportJobOutcomeTests
+    ExportSetsTests
+    CarouselExportTests
+    PhotoExportPresetsTests
+    ReelCoverTests
+    DepthEffectsTests
+    RetouchBrushesTests
+    StabilisationTests
+    StyleControls
     EditorJobPoliciesTests
     FrameRateGeometryTests
     HDRColorTests
@@ -122,7 +131,6 @@ fast_serial_patterns=(
     exportPreviewAtViewerSize
     complexityProbeDeadline
     autoFrame
-    visionRegistrationAndOpticalFlowSignsMatchCoordinateConvention
 )
 
 IFS='|'

@@ -295,31 +295,7 @@ struct MomentHeatStripView: View {
     }
 }
 
-/// Transport Moments menu button (`TransportView` / `WorkspaceTray`).
-struct TransportMomentsMenu: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject private var moments: MomentsController
-
-    init(workspace: Workspace) {
-        self.workspace = workspace
-        _moments = ObservedObject(wrappedValue: workspace.moments)
-    }
-
-    var body: some View {
-        LuttyIconMenu(
-            title: moments.playMomentsOnly ? "Moments · Playing Moments Only" : "Moments",
-            systemImage: moments.playMomentsOnly ? "sparkles.rectangle.stack.fill" : "sparkles"
-        ) {
-            MomentActionMenuItems(workspace: workspace, moments: moments)
-        }
-        .accessibilityLabel("Moments")
-        .optionTooltip("Moments",
-                       detail: "Find moments, play only moment ranges, or cut the clip down to moments.",
-                       action: .findMoments)
-    }
-}
-
-/// Shared menu items mounted in `TransportMomentsMenu` and `TimelineEditor`'s Timeline Sections menu.
+/// Shared menu items mounted in `TimelineEditor`'s Timeline Sections menu.
 /// Every item's enabled state and its reason come from the one `ActionAvailability` per action
 /// (`UX-010`): the reason rides in the item's help tag and, for Keep Only, inline in parentheses.
 /// When one cause — no moments yet — blocks the playback group, a single unselectable header

@@ -280,20 +280,7 @@ struct LuttyCLI {
             return ["jobs": try json(jobs), "failures": jobs.filter { $0.status == "failed" }.count]
         }
         let path = WorkspaceState.path(workspace)
-        if id == "media list" ||
-            (id == "media versions" && MediaVersionsCommands.isReadOnly(command)) ||
-            (id == "media places" && command["resolve"] == nil && command["clear"] == nil) ||
-            id == "media moments analyze" || id == "media moments list" || id == "picture retouch list" ||
-            (id == "picture retouch find-dust" && command["accept"] == nil) ||
-            id == "auto bias save-from" || id == "picture show" || (id == "picture stabilize" && command["status"] != nil) ||
-            id == "text list" || id == "style layers list" || id == "style custom list" || id == "mask status" || id == "mask export" || id == "history list" ||
-            id == "notes get" ||
-            id == "audio profile" || id == "grade match show" || id == "export preflight" ||
-            id == "media cull analyze" || id == "media cull list" || id == "media cull groups" ||
-            (["edit copy-from", "edit enhance", "picture set", "picture reset", "audio match", "export quick",
-              "export split",
-              "grade match apply", "grade match set", "grade match remove",
-              "media cull auto-pick", "media cull reject-flagged", "media moments keep-only"].contains(id) && command["dry-run"] != nil) {
+        if isReadOnlySnapshot(command) {
             let snapshot = try WorkspaceLock.loadSnapshot(at: URL(fileURLWithPath: path))
             return try await WorkspaceOperation(command: command, state: snapshot).run().0
         }
@@ -399,6 +386,71 @@ struct LuttyCLI {
             }
         }
         return result
+    }
+
+    private static let readOnlySnapshotCommands: Set<String> = [
+        "media list",
+        "media moments analyze",
+        "media moments list",
+        "picture retouch list",
+        "auto bias save-from",
+        "picture show",
+        "text list",
+        "style layers list",
+        "style custom list",
+        "mask status",
+        "mask export",
+        "depth status",
+        "depth analyze",
+        "depth export",
+        "timeline inspect",
+        "history list",
+        "notes get",
+        "audio profile",
+        "grade match show",
+        "export preflight",
+        "media cull analyze",
+        "media cull list",
+        "media cull groups",
+    ]
+
+    private static let dryRunSnapshotCommands: Set<String> = [
+        "look apply",
+        "style auto",
+        "depth blur",
+        "depth haze",
+        "edit copy-from",
+        "edit enhance",
+        "picture set",
+        "picture reset",
+        "picture auto-frame",
+        "audio match",
+        "export quick",
+        "export split",
+        "grade match apply",
+        "grade match set",
+        "grade match remove",
+        "media cull auto-pick",
+        "media cull reject-flagged",
+        "media moments keep-only",
+    ]
+
+    private static func isReadOnlySnapshot(_ command: Invocation) -> Bool {
+        let id = command.command.id
+        if readOnlySnapshotCommands.contains(id) { return true }
+        if command["dry-run"] != nil, dryRunSnapshotCommands.contains(id) { return true }
+        switch id {
+        case "media versions":
+            return MediaVersionsCommands.isReadOnly(command)
+        case "media places":
+            return command["resolve"] == nil && command["clear"] == nil
+        case "picture retouch find-dust":
+            return command["accept"] == nil
+        case "picture stabilize":
+            return command["status"] != nil
+        default:
+            return false
+        }
     }
 
     private static func finalizeExportHandoff(

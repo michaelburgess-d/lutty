@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.fastTest, .timeLimit(.minutes(1)))
 struct MediaVersionsTests {
     private let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
 

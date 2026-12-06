@@ -187,22 +187,35 @@ package final class SystemResourceMonitor: @unchecked Sendable {
         onChange: @escaping @Sendable () -> Void
     ) {
         self.center = notificationCenter
-        let powerToken = ObserverToken(raw: notificationCenter.addObserver(
+        start(onChange: onChange)
+    }
+
+    internal init(notificationCenter: NotificationCenter = .default) {
+        self.center = notificationCenter
+    }
+
+    internal func start(onChange: @escaping @Sendable () -> Void) {
+        let powerToken = ObserverToken(raw: center.addObserver(
             forName: .NSProcessInfoPowerStateDidChange,
             object: nil,
             queue: nil
         ) { _ in
             onChange()
         })
-        let thermalToken = ObserverToken(raw: notificationCenter.addObserver(
+        let thermalToken = ObserverToken(raw: center.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
             object: nil,
             queue: nil
         ) { _ in
             onChange()
         })
-        observers.withLock { list in
+        let previous = observers.withLock { list -> [ObserverToken] in
+            let old = list
             list = [powerToken, thermalToken]
+            return old
+        }
+        for token in previous {
+            center.removeObserver(token.raw)
         }
     }
 
@@ -514,7 +527,7 @@ package actor AnalysisScheduler {
     private var effectiveThermalState: ProcessInfo.ThermalState
     private var thermalResumeTask: Task<Void, Never>?
     private var thermalCooldownToken: UInt64 = 0
-    private nonisolated(unsafe) var resourceMonitor: SystemResourceMonitor?
+    private let resourceMonitor: SystemResourceMonitor?
 
     private var entries: [String: JobEntry] = [:]
     private var drainingWorkers: [UUID: ModelWeightClass] = [:]
@@ -539,8 +552,10 @@ package actor AnalysisScheduler {
         self.resourceState = initial
         self.effectiveThermalState = initial.thermalState
 
-        if observeSystemNotifications {
-            self.resourceMonitor = SystemResourceMonitor { [weak self] in
+        let monitor = observeSystemNotifications ? SystemResourceMonitor() : nil
+        self.resourceMonitor = monitor
+        if let monitor {
+            monitor.start { [weak self] in
                 Task {
                     await self?.refreshSystemPowerAndThermalState()
                 }

@@ -633,32 +633,6 @@ struct TrayIconButton: View {
     }
 }
 
-/// A plain icon menu sharing `TrayIconGlyph` metrics, tooltip, and accessibility semantics with `TrayIconButton`.
-/// Uses `.menuStyle(.button).buttonStyle(.plain)` so disabled opacity applies once without template-rendering tint loss.
-struct TrayIconMenu<Content: View>: View {
-    let title: String
-    let systemImage: String
-    var detail = ""
-    var shortcut: ShortcutAction?
-    var active = false
-    var size = TrayIconButton.rowSize
-    @ViewBuilder let content: () -> Content
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        Menu(content: content) {
-            TrayIconGlyph(systemImage: systemImage, active: active, size: size)
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .opacity(enabled ? 1 : 0.4)
-        .accessibilityLabel(title)
-        .optionTooltip(title, detail: detail, action: shortcut)
-    }
-}
-
 /// Shared secondary/caption description text under an inspector control.
 struct LuttyRowNote: View {
     let text: String

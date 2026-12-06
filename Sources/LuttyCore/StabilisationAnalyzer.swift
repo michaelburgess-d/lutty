@@ -103,19 +103,15 @@ public actor StabilisationAnalyzer {
         }
     }
 
-    private struct InFlightEntry {
-        let id: UUID
-        let generation: UInt64
-        let task: Task<StabilisationMotionTrack, Error>
-        let progressHub: ProgressHub
-        let checkpointHub: CheckpointHub
-        var waiters: Int
+    private struct AnalysisHubs: Sendable {
+        let progress: ProgressHub
+        let checkpoint: CheckpointHub
     }
 
     private let cache: AnalysisCache?
     private var memoryCache: [String: StabilisationMotionTrack] = [:]
     private var memoryOrder: [String] = []
-    private var inFlight: [String: InFlightEntry] = [:]
+    private let inFlight = SingleFlightGroup<String, StabilisationMotionTrack>()
     private var digestGeneration: [String: UInt64] = [:]
 
     package init(cache: AnalysisCache? = .shared) {
@@ -195,82 +191,53 @@ public actor StabilisationAnalyzer {
             memoryCache.removeValue(forKey: digest)
             memoryOrder.removeAll { $0 == digest }
             digestGeneration[digest, default: 0] &+= 1
-            if let superseded = inFlight.removeValue(forKey: digest) {
-                superseded.task.cancel()
-            }
+            inFlight.cancel(for: digest)
         }
 
-        let waiterID = UUID()
-        if !force, var existing = inFlight[digest] {
-            existing.waiters += 1
-            existing.progressHub.add(id: waiterID, handler: progress)
-            existing.checkpointHub.add(id: waiterID, handler: checkpoint)
-            inFlight[digest] = existing
-            let track = try await awaitInFlight(
-                digest: digest,
-                entryID: existing.id,
-                waiterID: waiterID,
-                progressHub: existing.progressHub,
-                checkpointHub: existing.checkpointHub,
-                task: existing.task
-            )
-            let elapsed = Self.milliseconds(since: started)
-            return AnalysisResult(track: track, cached: false, elapsedMilliseconds: elapsed)
-        }
-
-        let progressHub = ProgressHub()
-        progressHub.add(id: waiterID, handler: progress)
-        let checkpointHub = CheckpointHub()
-        checkpointHub.add(id: waiterID, handler: checkpoint)
-        let entryID = UUID()
         let generation = digestGeneration[digest, default: 0]
         let cacheToUse = self.cache
 
-        let task = Task.detached(priority: .userInitiated) { [weak self] () throws -> StabilisationMotionTrack in
-            let track = try await Self.analyzeUncached(
-                source: source,
-                includeRollingShutter: includeRollingShutter,
-                progress: { fraction in
-                    await progressHub.broadcast(fraction)
-                },
-                checkpoint: {
-                    try await checkpointHub.checkpoint()
-                }
-            )
-            // Persist inside the shared completion path before returning to ANY waiter so
-            // cancelling Caller 1 never drops memory/disk cache persistence for Caller 2.
-            let stillCurrent = await self?.isCurrentGeneration(generation, for: digest) ?? true
-            if stillCurrent, SourceFingerprint(source) == fingerprint {
-                if let cacheToUse {
-                    Self.writeTrackToDiskCache(track, for: key, cache: cacheToUse)
-                }
-                await self?.finishInFlightSuccess(
-                    track: track,
-                    digest: digest,
-                    entryID: entryID,
-                    generation: generation
+        let track = try await inFlight.run(
+            key: digest,
+            coalesce: !force,
+            priority: .userInitiated,
+            makeContext: {
+                AnalysisHubs(progress: ProgressHub(), checkpoint: CheckpointHub())
+            },
+            onJoin: { waiterID, hubs in
+                hubs.progress.add(id: waiterID, handler: progress)
+                hubs.checkpoint.add(id: waiterID, handler: checkpoint)
+            },
+            onLeave: { waiterID, hubs in
+                hubs.progress.remove(id: waiterID)
+                hubs.checkpoint.remove(id: waiterID)
+            },
+            operation: { [weak self] hubs in
+                let track = try await Self.analyzeUncached(
+                    source: source,
+                    includeRollingShutter: includeRollingShutter,
+                    progress: { fraction in
+                        await hubs.progress.broadcast(fraction)
+                    },
+                    checkpoint: {
+                        try await hubs.checkpoint.checkpoint()
+                    }
                 )
-            } else {
-                await self?.clearInFlightIfMatching(digest: digest, entryID: entryID)
+                // Persist inside the shared completion path before returning to ANY waiter so
+                // cancelling Caller 1 never drops memory/disk cache persistence for Caller 2.
+                let stillCurrent = await self?.isCurrentGeneration(generation, for: digest) ?? true
+                if stillCurrent, SourceFingerprint(source) == fingerprint {
+                    if let cacheToUse {
+                        Self.writeTrackToDiskCache(track, for: key, cache: cacheToUse)
+                    }
+                    await self?.storeInMemoryIfCurrent(
+                        track: track,
+                        digest: digest,
+                        generation: generation
+                    )
+                }
+                return track
             }
-            return track
-        }
-        inFlight[digest] = InFlightEntry(
-            id: entryID,
-            generation: generation,
-            task: task,
-            progressHub: progressHub,
-            checkpointHub: checkpointHub,
-            waiters: 1
-        )
-
-        let track = try await awaitInFlight(
-            digest: digest,
-            entryID: entryID,
-            waiterID: waiterID,
-            progressHub: progressHub,
-            checkpointHub: checkpointHub,
-            task: task
         )
         let elapsed = Self.milliseconds(since: started)
         return AnalysisResult(track: track, cached: false, elapsedMilliseconds: elapsed)
@@ -280,77 +247,13 @@ public actor StabilisationAnalyzer {
         digestGeneration[digest, default: 0] == generation
     }
 
-    private func finishInFlightSuccess(
+    private func storeInMemoryIfCurrent(
         track: StabilisationMotionTrack,
         digest: String,
-        entryID: UUID,
         generation: UInt64
     ) {
         if digestGeneration[digest, default: 0] == generation {
             storeInMemory(track, digest: digest)
-        }
-        if inFlight[digest]?.id == entryID {
-            inFlight[digest] = nil
-        }
-    }
-
-    private func clearInFlightIfMatching(digest: String, entryID: UUID) {
-        if inFlight[digest]?.id == entryID {
-            inFlight[digest] = nil
-        }
-    }
-
-    private func awaitInFlight(
-        digest: String,
-        entryID: UUID,
-        waiterID: UUID,
-        progressHub: ProgressHub,
-        checkpointHub: CheckpointHub,
-        task: Task<StabilisationMotionTrack, Error>
-    ) async throws -> StabilisationMotionTrack {
-        let released = OSAllocatedUnfairLock(initialState: false)
-        func claimRelease() -> Bool {
-            released.withLock { already in
-                if already { return false }
-                already = true
-                return true
-            }
-        }
-        do {
-            let track = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                progressHub.remove(id: waiterID)
-                checkpointHub.remove(id: waiterID)
-                if claimRelease() {
-                    Task { await self.releaseWaiter(digest: digest, entryID: entryID) }
-                }
-            }
-            progressHub.remove(id: waiterID)
-            checkpointHub.remove(id: waiterID)
-            if claimRelease() {
-                releaseWaiter(digest: digest, entryID: entryID)
-            }
-            try Task.checkCancellation()
-            return track
-        } catch {
-            progressHub.remove(id: waiterID)
-            checkpointHub.remove(id: waiterID)
-            if claimRelease() {
-                releaseWaiter(digest: digest, entryID: entryID)
-            }
-            throw error
-        }
-    }
-
-    private func releaseWaiter(digest: String, entryID: UUID) {
-        guard var entry = inFlight[digest], entry.id == entryID else { return }
-        entry.waiters -= 1
-        if entry.waiters <= 0 {
-            inFlight[digest] = nil
-            entry.task.cancel()
-        } else {
-            inFlight[digest] = entry
         }
     }
 

@@ -741,32 +741,41 @@ extension Workspace {
                     && !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path))
             }
             : []
-        func finish(_ parsed: [StyleImportOutcome]) {
+        func finish(on workspace: Workspace, _ parsed: [StyleImportOutcome]) {
             guard isCurrent?() != false else { return }
             prepareMedia?()
-            finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
-                      styleOnly: styleOnly, dates: mediaDates)
+            workspace.finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
+                                styleOnly: styleOnly, dates: mediaDates)
             completion?()
         }
 
         let previousImport = styleImportTask
         let followsStyleImport = previousImport != nil && (!styles.isEmpty || !unloadedMedia.isEmpty || completion != nil)
         guard followsStyleImport || !unloadedMedia.isEmpty || styles.contains(where: { !importedLooks.contains($0) }) else {
-            finish([])
+            finish(on: self, [])
             return
         }
         // Preserve request order while file parsing and library slice loads run away from the main actor.
         pendingStyleImports += 1
-        styleImportTask = Task {
-            await previousImport?.value
-            if !unloadedMedia.isEmpty, isCurrent?() != false {
-                await loadLibrarySlice(forFiles: unloadedMedia)
+        styleImportTask = Task { [weak self] in
+            var decremented = false
+            defer {
+                if !decremented, let self {
+                    self.pendingStyleImports = max(0, self.pendingStyleImports - 1)
+                    if self.pendingStyleImports == 0 { self.styleImportTask = nil }
+                }
             }
-            var knownStyles = importedLooks
+            await previousImport?.value
+            guard !Task.isCancelled else { return }
+            if !unloadedMedia.isEmpty, isCurrent?() != false {
+                await self?.loadLibrarySlice(forFiles: unloadedMedia)
+            }
+            guard !Task.isCancelled, let initialKnown = self?.importedLooks else { return }
+            var knownStyles = initialKnown
             let library = Array(knownStyles) + ordered
             var parsed: [StyleImportOutcome] = []
             for url in styles where !knownStyles.contains(url) {
-                guard isCurrent?() != false else { break }
+                guard !Task.isCancelled, isCurrent?() != false else { break }
                 // Record the revision from before the read so a concurrent on-disk change is reloaded later.
                 let revision = UnifyFileFingerprint.resolved(url)
                 do {
@@ -777,9 +786,12 @@ extension Workspace {
                     parsed.append((url, revision, .failure(error)))
                 }
             }
-            pendingStyleImports -= 1
-            if pendingStyleImports == 0 { styleImportTask = nil }
-            finish(parsed)
+            guard let self else { return }
+            decremented = true
+            self.pendingStyleImports = max(0, self.pendingStyleImports - 1)
+            if self.pendingStyleImports == 0 { self.styleImportTask = nil }
+            guard !Task.isCancelled else { return }
+            finish(on: self, parsed)
         }
     }
     private typealias StyleImportOutcome = (URL, UnifyFileFingerprint?, Result<Cube, any Error>)

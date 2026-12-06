@@ -1481,7 +1481,7 @@ final class ExportRecentPresetsStore: ObservableObject {
     @Published private(set) var recentVideoPresetIDs: [String]
     @Published private(set) var hasExportedSet: Bool
     @Published var lastPrintSize: ExportPrintSize {
-        didSet { UserDefaults.standard.set(lastPrintSize.rawValue, forKey: Self.lastPrintSizeKey) }
+        didSet { defaults.set(lastPrintSize.rawValue, forKey: Self.lastPrintSizeKey) }
     }
 
     private let defaults: UserDefaults

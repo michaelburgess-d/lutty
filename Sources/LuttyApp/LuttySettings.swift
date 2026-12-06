@@ -1,6 +1,9 @@
 import AppKit
 import LuttyCore
+import os
 import SwiftUI
+
+private let settingsLogger = Logger(subsystem: "com.lutty.app", category: "LuttySettings")
 
 struct TooltipPreferences: Codable, Equatable {
     enum Visibility: String, CaseIterable, Codable, Identifiable {
@@ -322,7 +325,7 @@ final class LuttySettings: ObservableObject {
         }
     }
 
-    @Published var lastCountedLongClipPath: String? {
+    var lastCountedLongClipPath: String? {
         didSet {
             guard !syncingFromStore, lastCountedLongClipPath != oldValue else { return }
             save()
@@ -1376,8 +1379,11 @@ final class LuttySettings: ObservableObject {
                                     lastCountedLongClipPath: lastCountedLongClipPath,
                                     hasHiddenRegionOnce: hasHiddenRegionOnce ? true : nil,
                                     hasCompletedInitialEdit: hasCompletedInitialEdit ? true : nil)
-        if let data = try? JSONEncoder().encode(stored) {
+        do {
+            let data = try JSONEncoder().encode(stored)
             defaults.set(data, forKey: storageKey)
+        } catch {
+            settingsLogger.error("Failed to encode LuttySettings: \(error.localizedDescription, privacy: .public)")
         }
     }
 }
@@ -1516,25 +1522,5 @@ struct LuttyOptionSurface: View {
                 shape.strokeBorder(LuttyTheme.divider, lineWidth: 1)
             }
         }
-    }
-}
-
-struct LuttyOptionLabel: View {
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        VStack(spacing: 2) {
-            Text(title)
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.92)
-            Text(subtitle)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(2)
-        }
-        .multilineTextAlignment(.center)
     }
 }

@@ -304,7 +304,10 @@ final class Workspace: ObservableObject {
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
     private var previewTransition: PreviewTransition?
-    private var previewTransitionTimeout: Task<Void, Never>?
+    private var previewTransitionTimeout: Task<Void, Never>? {
+        didSet { teardownBag.track("previewTransitionTimeout", task: previewTransitionTimeout) }
+    }
+    let teardownBag = KeyedTaskBag()
 
     private enum PreviewTransition { case entering, leaving }
 
@@ -635,7 +638,15 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    var folderScan: Task<(urls: [URL], dates: [URL: Date]), Error>?
+    var folderScan: Task<(urls: [URL], dates: [URL: Date]), Error>? {
+        didSet {
+            if let task = folderScan {
+                teardownBag.storeCleanup("folderScan") { task.cancel() }
+            } else {
+                teardownBag.removeCleanup("folderScan")
+            }
+        }
+    }
     var folderScanRequest = 0
     var requestedFolder: URL?
     var mediaDates: [URL: Date] = [:]
@@ -775,7 +786,9 @@ final class Workspace: ObservableObject {
     }
     private var pendingStylePreviewID: UUID?
     var hasPendingStylePreview: Bool { pendingStylePreviewID != nil }
-    private var styleHoverTask: Task<Void, Never>?
+    private var styleHoverTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleHoverTask", task: styleHoverTask) }
+    }
     @Published var selectedStyleLayer: UUID? {
         didSet {
             if let picking = depthSession.depthMaskPickLayerID, picking != selectedStyleLayer {
@@ -806,7 +819,9 @@ final class Workspace: ObservableObject {
     @Published var styleAutoRunning = false
     /// The last Auto Style Controls result, kept so the panel can explain each value.
     @Published var styleAutoReport: StyleAutoReport?
-    var styleAutoTask: Task<Void, Never>?
+    var styleAutoTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleAutoTask", task: styleAutoTask) }
+    }
     /// Set while Auto Style Controls commits, so a recording stores the method and controls, not the numbers.
     var recordedStyleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)?
     var recordedEnhance: EnhanceRecording?
@@ -1231,9 +1246,13 @@ final class Workspace: ObservableObject {
     @Published var batchApplyKind = BatchApplyKind.enhance
     var batchWorkflowWatch: AnyCancellable?
     var workflowGraphWatch: AnyCancellable?
-    var workflowDryRunTask: Task<Void, Never>?
+    var workflowDryRunTask: Task<Void, Never>? {
+        didSet { teardownBag.track("workflowDryRunTask", task: workflowDryRunTask) }
+    }
     var workflowDryRunToken = 0
-    var workflowNodePreviewTask: Task<Void, Never>?
+    var workflowNodePreviewTask: Task<Void, Never>? {
+        didSet { teardownBag.track("workflowNodePreviewTask", task: workflowNodePreviewTask) }
+    }
     var workflowNodePreviewToken = 0
     @Published var batchTarget = ExportTarget.custom
     @Published var batchConformHighFPS = HighFPSConform.BatchOption.off
@@ -1354,9 +1373,22 @@ final class Workspace: ObservableObject {
     @Published var selectedExportSetID: UUID?
     @Published var batchExportSetID: UUID?
     @Published var exportJobProgress: [UUID: Double] = [:]
-    var exportTasks: [UUID: Task<Void, Never>] = [:]
+    var exportTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(exportTasks.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("exportTasks")
+            } else {
+                teardownBag.storeCleanup("exportTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
-    @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)?
+    @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)? {
+        didSet { teardownBag.track("exportPreparation", task: exportPreparation?.task) }
+    }
     var pausedExportVolumes: Set<String> = []
     var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
     var activeCoverExportDestinations: Set<URL> = []
@@ -1369,8 +1401,12 @@ final class Workspace: ObservableObject {
     @Published var audioWaveform: StereoWaveform?
     @Published var audioChannelCount = 0
     @Published var audioLaneStatus = "Reading audio…"
-    var waveformTask: Task<Void, Never>?
-    var audioMixTask: Task<Void, Never>?
+    var waveformTask: Task<Void, Never>? {
+        didSet { teardownBag.track("waveformTask", task: waveformTask) }
+    }
+    var audioMixTask: Task<Void, Never>? {
+        didSet { teardownBag.track("audioMixTask", task: audioMixTask) }
+    }
     @Published var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
     @Published var measuringLoudness = false
     /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
@@ -1397,7 +1433,9 @@ final class Workspace: ObservableObject {
 
     // MARK: Shot suggestions (WorkspaceShotDetection.swift). Session-only, in exact source time, never saved.
     @Published var shots = ShotSuggestionState()
-    var shotTask: Task<Void, Never>?
+    var shotTask: Task<Void, Never>? {
+        didSet { teardownBag.track("shotTask", task: shotTask) }
+    }
     var shotRequest = 0
     var shotMarkerFocused = false
     var styleLayerRowFocused = false
@@ -1664,17 +1702,25 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    var steppedPlayback: Task<Void, Never>?
-    var keyMonitor: Any?
+    var steppedPlayback: Task<Void, Never>? {
+        didSet { teardownBag.track("steppedPlayback", task: steppedPlayback) }
+    }
+    var keyMonitor: Any? {
+        didSet { teardownBag.storeEventMonitor("keyMonitor", token: keyMonitor) }
+    }
     let shortcuts = ShortcutRouter()
-    var shortcutFocusObserver: NSObjectProtocol?
+    var shortcutFocusObserver: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("shortcutFocusObserver", token: shortcutFocusObserver) }
+    }
     var viewportSize = CGSize.zero
     let viewerMetrics = ViewerMetrics()
     @Published var scrubbing = false
     var queuedSeek: (time: CMTime, precise: Bool)?
     /// The selected clip's frame timeline. A failed read is not kept, so the next split or step reads again.
     let timelineLoad = SharedAsyncLoad<VideoFrameTimeline>()
-    var stepTask: Task<Void, Never>?
+    var stepTask: Task<Void, Never>? {
+        didSet { teardownBag.track("stepTask", task: stepTask) }
+    }
     var stepPosition: CMTime?
     var accumulatedSteps = 0
     var navigationRevision = 0
@@ -1704,7 +1750,9 @@ final class Workspace: ObservableObject {
     var stillSourceScale: CGFloat = 1
     /// The RAW still developed at full resolution, used where the viewer magnifies the reduced preview.
     var fullResolutionStill: (url: URL, lensCorrection: Bool, input: InputProfile, image: CIImage)?
-    var fullResolutionStillTask: Task<Void, Never>?
+    var fullResolutionStillTask: Task<Void, Never>? {
+        didSet { teardownBag.track("fullResolutionStillTask", task: fullResolutionStillTask) }
+    }
     /// The input `stillImage` was developed for: Display, or `cameraRaw` for a RAW developed as scene light.
     var stillInput = InputProfile.display
     var orientation = CGAffineTransform.identity
@@ -1718,14 +1766,18 @@ final class Workspace: ObservableObject {
     /// Reverse play through `ReverseFrameBuffer`, which drives `lastPixels` itself.
     var bufferedPlaybackActive = false
     /// Notices when native reverse or fast play stops at the start of the timeline.
-    var transportWatch: Task<Void, Never>?
+    var transportWatch: Task<Void, Never>? {
+        didSet { teardownBag.track("transportWatch", task: transportWatch) }
+    }
     var videoFrameRate = 30.0
     @Published var nativeSourceFPS = 30.0
     var sourceFrameDuration: CMTime? = nil
     @Published var hasAudioTrack = false
     @Published var showingSegmentSpeedPopover = false
     @Published var loadedExamples = false
-    var loadExamplesTask: Task<Void, Never>?
+    var loadExamplesTask: Task<Void, Never>? {
+        didSet { teardownBag.track("loadExamplesTask", task: loadExamplesTask) }
+    }
     var captureReceipt: URL?
     var captureContent: URL?
     var needsContentSnapshot: Bool { captureContent != nil }
@@ -1747,14 +1799,20 @@ final class Workspace: ObservableObject {
     @Published var captureImage: NSImage?
     var decisions: [URL: Grade] = [:]
     var importedLooks: Set<URL> = []
-    var styleImportTask: Task<Void, Never>?
+    var styleImportTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleImportTask", task: styleImportTask) }
+    }
     var pendingStyleImports = 0
     var styleFiles: [UUID: URL] = [:]
     /// The on-disk revision each imported style was parsed from. See `reloadChangedStyleFiles()`.
     var styleRevisions = StyleFileRevisions()
-    var styleReloadTask: Task<Void, Never>?
+    var styleReloadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleReloadTask", task: styleReloadTask) }
+    }
     var styleReloadRequested = false
-    var styleFileObservation: NSObjectProtocol?
+    var styleFileObservation: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("styleFileObservation", token: styleFileObservation) }
+    }
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
     var sampleMissingFiles: [URL] = []
@@ -1769,12 +1827,27 @@ final class Workspace: ObservableObject {
     var pendingLibraryMutations = LibraryMutationBatch()
     var inFlightLibraryMutations: LibraryMutationBatch? = nil
     var loadedLibraryFiles: Set<String> = []
-    var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:]
+    var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:] {
+        didSet {
+            let handles = libraryBookmarkTasks.values.map(\.task)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("libraryBookmarkTasks")
+            } else {
+                teardownBag.storeCleanup("libraryBookmarkTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     var activeSamplesDirectory: URL? = nil
-    var missingReconcileTask: Task<Void, Never>? = nil
+    var missingReconcileTask: Task<Void, Never>? = nil {
+        didSet { teardownBag.track("missingReconcileTask", task: missingReconcileTask) }
+    }
     @Published var checkingMissingFiles = false
     @Published var libraryMarksLoaded = false
-    var writeLibraryTask: Task<Void, Never>?
+    var writeLibraryTask: Task<Void, Never>? {
+        didSet { teardownBag.track("writeLibraryTask", task: writeLibraryTask) }
+    }
     var flushingLibrary = false
     var libraryRevision = 0
     var savedLibraryRevision = 0
@@ -1782,10 +1855,14 @@ final class Workspace: ObservableObject {
     @Published var libraryWriteError: String?
     var saveEnabled = false
     var switchingMedia = false
-    var loadTask: Task<Void, Never>?
+    var loadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("loadTask", task: loadTask) }
+    }
     private var playerObservation: Any?
     private var playerRateObservation: NSKeyValueObservation?
-    var endObservation: NSObjectProtocol?
+    var endObservation: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("endObservation", token: endObservation) }
+    }
     var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
     /// A Sony RAW still, which can develop with macOS's rendering or as linear scene light.
     var isRawStill: Bool { selection.map { !GradeEngine.isVideo($0) && $0.pathExtension.lowercased() == "arw" } ?? false }
@@ -2018,11 +2095,30 @@ final class Workspace: ObservableObject {
                 self.enforcePlayMomentsOnlyIfNeeded(at: position)
             }
         }
+        teardownBag.storeTimeObserver("playerObservation", token: playerObservation, on: player)
+        let workspaceID = ObjectIdentifier(self)
+        teardownBag.storeCleanup("analysisPlaybackTracker") {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    AnalysisPlaybackTracker.shared.unregister(workspaceID: workspaceID)
+                }
+            } else {
+                Task { @MainActor in
+                    AnalysisPlaybackTracker.shared.unregister(workspaceID: workspaceID)
+                }
+            }
+        }
         loadExportSets()
         loadUserExportPresets()
     }
 
-    var autoFrameTask: Task<Void, Never>?
+    deinit {
+        teardownBag.cancelAll()
+    }
+
+    var autoFrameTask: Task<Void, Never>? {
+        didSet { teardownBag.track("autoFrameTask", task: autoFrameTask) }
+    }
     var autoFrameRequest = 0
     /// The draft from before the last applied suggestion, so Undo can step back without discarding the whole crop.
     var autoFrameUndo: Grade?
@@ -2070,8 +2166,12 @@ final class Workspace: ObservableObject {
         get { enhanceStore.spinner }
         set { enhanceStore.spinner = newValue }
     }
-    var enhanceTask: Task<Void, Never>?
-    var enhanceSpinnerTask: Task<Void, Never>?
+    var enhanceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("enhanceTask", task: enhanceTask) }
+    }
+    var enhanceSpinnerTask: Task<Void, Never>? {
+        didSet { teardownBag.track("enhanceSpinnerTask", task: enhanceSpinnerTask) }
+    }
     /// Bumped by every run and cancel, so a superseded result can tell it belongs to nobody.
     var enhanceRequest = 0
     /// Batch Enhance (WorkspaceBatchEnhance.swift): progress and the last run's summary, then its run and request.
@@ -2084,7 +2184,9 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    var batchEnhanceTask: Task<Void, Never>?
+    var batchEnhanceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("batchEnhanceTask", task: batchEnhanceTask) }
+    }
     var batchEnhanceRequest = 0
     /// Enhance on Open (WorkspaceFolderEnhance.swift): the open folder's setting, its one serial run and request,
     /// the run's Jobs row, a re-check for files added mid-run, the pause while other work runs, and per-session
@@ -2093,7 +2195,9 @@ final class Workspace: ObservableObject {
         get { enhanceStore.folderEnabled }
         set { enhanceStore.folderEnabled = newValue }
     }
-    var folderEnhanceTask: Task<Void, Never>?
+    var folderEnhanceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("folderEnhanceTask", task: folderEnhanceTask) }
+    }
     var folderEnhanceRequest = 0
     var folderEnhanceJob: UUID?
     var folderEnhanceRecheck = false
@@ -2103,7 +2207,9 @@ final class Workspace: ObservableObject {
     /// Analyse on Open (WorkspaceFolderAnalyze.swift): the open folder's setting, its background runner task,
     /// request token, Jobs row, folder watcher, pending recheck URLs, and Combine pause waiter.
     @Published var folderAnalyzeEnabled = false
-    var folderAnalyzeTask: Task<Void, Never>?
+    var folderAnalyzeTask: Task<Void, Never>? {
+        didSet { teardownBag.track("folderAnalyzeTask", task: folderAnalyzeTask) }
+    }
     var folderAnalyzeRequest = 0
     var folderAnalyzeJob: UUID?
     var folderAnalyzePendingURLs: [URL] = []

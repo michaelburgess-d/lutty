@@ -156,8 +156,20 @@ struct MediaPanel: View {
                     workspace.searchFocusRequest = nil
                     DispatchQueue.main.async { searchFocused = true }
                 }
-            LuttySegments(title: "Media kind", selection: $workspace.mediaKind,
-                          choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
+            LuttySegments(
+                title: "Media kind",
+                selection: $workspace.mediaKind,
+                choices: MediaKind.allCases.map { .init($0, $0.rawValue) },
+                showsTitle: true,
+                symbol: { $0.symbol },
+                detail: { kind in
+                    switch kind {
+                    case .all: "Show all photos and videos in the folder."
+                    case .still: "Show only photos and still images."
+                    case .video: "Show only video clips."
+                    }
+                }
+            )
             MediaSortPicker(workspace: workspace)
                 .paletteTarget(.mediaSort)
             MediaGroupPicker(workspace: workspace)

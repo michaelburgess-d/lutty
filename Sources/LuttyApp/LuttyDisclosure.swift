@@ -38,8 +38,6 @@ struct LuttyDisclosure<Content: View>: View {
     var expanded: Binding<Bool>?
     /// One-shot expand trigger (`IDEAS #1`): expands the section once when flipping true, without locking collapse.
     var revealed = false
-    /// Retained as a no-op compatibility property while call sites remove explicit `.helpTopic(...)` hooks (Plan 100).
-    var helpTopic: String? = nil
     private var accessory: AnyView?
     private var resetConfig: ResetConfig?
     @ViewBuilder let content: () -> Content
@@ -62,12 +60,10 @@ struct LuttyDisclosure<Content: View>: View {
         let action: () -> Void
     }
 
-    /// `locked` and `helpTopic` are retained as no-op compatibility parameters while panel call sites drop them.
     init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
          level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
-         expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false,
-         helpTopic: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        _ = locked
+         expanded: Binding<Bool>? = nil, revealed: Bool = false,
+         @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.id = id
         self.systemImage = systemImage
@@ -77,14 +73,7 @@ struct LuttyDisclosure<Content: View>: View {
         self.defaultExpanded = defaultExpanded
         self.expanded = expanded
         self.revealed = revealed
-        self.helpTopic = helpTopic
         self.content = content
-    }
-
-    /// No-op compatibility modifier retained while panels strip explicit `.helpTopic(...)` calls (Plan 100).
-    func helpTopic(_ topic: String?) -> LuttyDisclosure {
-        _ = topic
-        return self
     }
 
     /// Controls at the end of the title row while expanded, before any reset button and chevron.

@@ -1180,47 +1180,6 @@ struct AutomationRunReport: View {
     }
 }
 
-/// The in-window recording indicator. It shows on every tab while recording and pauses it.
-struct AutomationRecordingBadge: View {
-    @ObservedObject var automation: AutomationWorkspace
-    @Environment(\.guidedTutorials) private var tutorials
-
-    var body: some View {
-        if let detail {
-            LuttyIconButton(title: "Pause Recording Steps", systemImage: "pause.circle.fill", detail: detail,
-                            prominent: true, action: pause)
-                .tutorialTarget(.pause)
-        }
-    }
-
-    private var detail: String? {
-        if let asset = automation.recordingAsset {
-            return "Recording steps on \(asset.lastPathComponent). Click to pause."
-        }
-        if automation.recordingUnify { return "Recording Unify steps. Click to pause." }
-        return automation.recordingComposite ? "Recording Composite steps. Click to pause." : nil
-    }
-
-    /// Pauses as `Workspace.pauseWorkflowRecording()` does. The badge has only the automation workspace, so it
-    /// reports the pause to the tutorial itself.
-    private func pause() {
-        automation.pause()
-        tutorials?.perform(.pause)
-    }
-}
-
-/// The menu bar's app-wide record command (File ▸ Record Steps). It records on the current file, or on the Unify reel when
-/// Unify is open, and pauses a recording in progress, without visiting the Workflows page.
-struct WorkflowRecordingCommands: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var automation: AutomationWorkspace
-
-    var body: some View {
-        Button(workspace.workflowRecordingCommand.menuTitle, action: workspace.performWorkflowRecordingCommand)
-            .disabled(!workspace.loadedExamples || workspace.workflowRecordingUnavailableReason != nil)
-    }
-}
-
 enum AutomationRunPurpose: Equatable, Sendable {
     case preview, apply
 }

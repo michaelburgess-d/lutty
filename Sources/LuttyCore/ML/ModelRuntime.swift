@@ -419,8 +419,20 @@ public actor ModelRuntime {
     private let modelLoader: @Sendable (URL, MLModelConfiguration) async throws -> MLModel
     private let leaseRegistry: ModelLeaseRegistry
     private let memoryPressureHandler: (@Sendable (MemoryPressureLevel) async -> Void)?
+    private final class MemoryPressureSourceHandle: @unchecked Sendable {
+        let source: any DispatchSourceMemoryPressure
+
+        init(_ source: any DispatchSourceMemoryPressure) {
+            self.source = source
+        }
+
+        func cancel() {
+            source.cancel()
+        }
+    }
+
     private let memoryPressureSequence = OSAllocatedUnfairLock<UInt64>(initialState: 0)
-    private nonisolated(unsafe) var memoryPressureSource: (any DispatchSourceMemoryPressure)?
+    private let memoryPressureSource: MemoryPressureSourceHandle?
 
     private var defaultComputePreference: ModelComputePreference?
     private var residents: [ResidentKey: ResidentEntry] = [:]
@@ -459,7 +471,7 @@ public actor ModelRuntime {
                 eventMask: [.normal, .warning, .critical],
                 queue: .global(qos: .utility)
             )
-            self.memoryPressureSource = source
+            self.memoryPressureSource = MemoryPressureSourceHandle(source)
             let sequenceLock = self.memoryPressureSequence
             source.setEventHandler { [weak self, weak source] in
                 guard let self, let source else { return }
@@ -481,6 +493,8 @@ public actor ModelRuntime {
                 }
             }
             source.resume()
+        } else {
+            self.memoryPressureSource = nil
         }
     }
 
@@ -492,6 +506,9 @@ public actor ModelRuntime {
         }
         for load in inFlightLoads.values {
             load.task?.cancel()
+            for waiter in load.waiters.values {
+                waiter.cancel()
+            }
         }
     }
 

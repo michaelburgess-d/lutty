@@ -15,27 +15,6 @@ import SwiftUI
 /// `@MainActor` while providing reactive UI state for `StreamStage` and `StreamPanel`.
 @MainActor
 final class StreamWorkspace: ObservableObject {
-    private final class TeardownBox: @unchecked Sendable {
-        private let lock = OSAllocatedUnfairLock()
-        private var elapsedTask: Task<Void, Never>?
-
-        func setElapsedTask(_ task: Task<Void, Never>?) {
-            lock.lock()
-            let previous = elapsedTask
-            elapsedTask = task
-            lock.unlock()
-            previous?.cancel()
-        }
-
-        func tearDown() {
-            lock.lock()
-            let task = elapsedTask
-            elapsedTask = nil
-            lock.unlock()
-            task?.cancel()
-        }
-    }
-
     weak var record: RecordWorkspace?
 
     let compositor = LiveCompositor()
@@ -45,7 +24,7 @@ final class StreamWorkspace: ObservableObject {
     private let displayBackend: StreamDisplayBackend
     private let outputRouter = StreamOutputRouter()
     private let streamHotKeys = RecordGlobalHotKeys()
-    private let teardownBox = TeardownBox()
+    private let teardownBag = KeyedTaskBag()
 
     // MARK: - Published UI State (discrete changes only — never per-frame)
 
@@ -151,11 +130,26 @@ final class StreamWorkspace: ObservableObject {
             .store(in: &settingsCancellables)
 
         loadingPreferences = false
+        let pointerGuard = self.pointerGuard
+        let streamHotKeys = self.streamHotKeys
+        teardownBag.storeCleanup("streamResources") {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    pointerGuard.deactivate()
+                    streamHotKeys.stop()
+                }
+            } else {
+                Task { @MainActor in
+                    pointerGuard.deactivate()
+                    streamHotKeys.stop()
+                }
+            }
+        }
         syncCompositorConfiguration()
     }
 
     deinit {
-        teardownBox.tearDown()
+        teardownBag.cancelAll()
         compositor.stop()
     }
 
@@ -412,7 +406,7 @@ final class StreamWorkspace: ObservableObject {
         onAirElapsedSeconds = 0
         lastCueFeedback = nil
 
-        teardownBox.setElapsedTask(nil)
+        teardownBag.cancel("elapsed")
         pointerGuard.deactivate()
         streamHotKeys.stop()
         appliedCueProfile = nil
@@ -878,7 +872,7 @@ final class StreamWorkspace: ObservableObject {
                 }
             }
         }
-        teardownBox.setElapsedTask(task)
+        teardownBag.replace("elapsed", task: task)
     }
 
     private func syncOutputToComposite() {

@@ -701,43 +701,6 @@ struct MatchLayerCard: View {
     }
 }
 
-// MARK: - Media selector menu
-
-/// Shot Match commands in a media selector tile's context menu.
-struct ShotMatchTileMenuItems: View {
-    @ObservedObject var workspace: Workspace
-    let url: URL
-
-    var body: some View {
-        let current = workspace.selection
-        let matchTargetTitle: String = {
-            if workspace.isEditingShotPicture, let shot = workspace.activeShotPictureShot {
-                return "Match Shot \(shot.index) to This"
-            }
-            return "Match Current File to This"
-        }()
-        Button("Use as Match Reference") {
-            workspace.openMatchPicker(pendingReference: url)
-        }
-        .disabled(current == nil || !workspace.canEditActiveShotMatch || workspace.shotMatchState.isRunning)
-        .help("Choose this item as the reference in the Match to… picker.")
-        Button(matchTargetTitle) {
-            workspace.matchCurrent(to: .file(url: url))
-        }
-        .disabled(current == nil || current == url || !workspace.canEditActiveShotMatch
-                  || workspace.shotMatchState.isRunning)
-        .help("Compute and apply a Match Layer on the item in the preview, using this item as the reference.")
-        if workspace.batchSelection.count >= 2 {
-            Button("Match All Selected to This") {
-                workspace.matchSelectedMedia(to: .file(url: url), targets: workspace.batchSelection)
-            }
-            .disabled(!workspace.canMatchSelection(to: url) || workspace.shotMatchState.isRunning)
-            .help("Match every selected item to this reference frame. One Undo restores them all.")
-            .accessibilityLabel("Match All Selected to This")
-        }
-    }
-}
-
 // MARK: - Batch
 
 /// Batch's Match section: match the selection to the current item or a still, or clear their matches. Progress and

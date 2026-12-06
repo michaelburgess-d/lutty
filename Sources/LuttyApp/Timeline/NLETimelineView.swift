@@ -1014,8 +1014,6 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
     var onBodyDoubleClick: ((Double) -> Void)? = nil
     var onBodyDoubleClickItem: ((NLEVideoItem) -> Void)? = nil
     var onBodySecondaryClick: ((Double) -> Void)? = nil
-    var itemContextMenu: ((NLEVideoItem) -> AnyView)? = nil
-    var emptyLaneContextMenu: (() -> AnyView)? = nil
     var itemNativeMenu: (@MainActor (NLEVideoItem) -> NSMenu?)? = nil
     var emptyLaneNativeMenu: (@MainActor () -> NSMenu?)? = nil
     @ViewBuilder var coverageOverlay: () -> CoverageOverlay
@@ -1048,8 +1046,6 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         onBodyDoubleClick: ((Double) -> Void)? = nil,
         onBodyDoubleClickItem: ((NLEVideoItem) -> Void)? = nil,
         onBodySecondaryClick: ((Double) -> Void)? = nil,
-        itemContextMenu: ((NLEVideoItem) -> AnyView)? = nil,
-        emptyLaneContextMenu: (() -> AnyView)? = nil,
         itemNativeMenu: (@MainActor (NLEVideoItem) -> NSMenu?)? = nil,
         emptyLaneNativeMenu: (@MainActor () -> NSMenu?)? = nil,
         @ViewBuilder coverageOverlay: @escaping () -> CoverageOverlay,
@@ -1077,8 +1073,6 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         self.onBodyDoubleClick = onBodyDoubleClick
         self.onBodyDoubleClickItem = onBodyDoubleClickItem
         self.onBodySecondaryClick = onBodySecondaryClick
-        self.itemContextMenu = itemContextMenu
-        self.emptyLaneContextMenu = emptyLaneContextMenu
         self.itemNativeMenu = itemNativeMenu
         self.emptyLaneNativeMenu = emptyLaneNativeMenu
         self.coverageOverlay = coverageOverlay
@@ -1120,7 +1114,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .fill(LuttyTheme.canvas.opacity(0.6))
                 .frame(width: contentWidth, height: height)
-                .nleContextMenu(native: emptyLaneNativeMenu, fallback: emptyLaneContextMenu)
+                .nleContextMenu(native: emptyLaneNativeMenu)
 
             // 2. Proportional video items (visuals + inset upper-body gesture surface, badges strictly above)
             ForEach(items) { item in
@@ -1349,7 +1343,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
         bodyHeight: CGFloat,
         accessibilityLabel: String
     ) -> some View {
-        let hasContextMenu = itemNativeMenu != nil || itemContextMenu != nil
+        let hasContextMenu = itemNativeMenu != nil
         let singleHandler: (EditorClicks.Click) -> Void = { click in
             // Control-click belongs to the context menu when present; never treat it as a scrub click (`IDEAS #4`).
             if hasContextMenu, click.modifiers.contains(.control) { return }
@@ -1388,8 +1382,7 @@ struct NLEVideoLaneView<CoverageOverlay: View, SuggestedCutsOverlay: View>: View
                 )
             }
             .nleContextMenu(
-                native: itemNativeMenu.map { build in { @MainActor in build(item) } },
-                fallback: itemContextMenu.map { build in { build(item) } }
+                native: itemNativeMenu.map { build in { @MainActor in build(item) } }
             )
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabel)
@@ -2629,7 +2622,6 @@ struct NLEOverlayLaneView: View {
     let onSelectItem: (String) -> Void
     var onMoveOverlay: ((String, Double) -> Void)? = nil
     var onTrimOverlay: ((String, NLETrimEdge, Double) -> Void)? = nil
-    var itemContextMenu: ((NLEOverlayItem) -> AnyView)? = nil
     var itemNativeMenu: (@MainActor (NLEOverlayItem) -> NSMenu?)? = nil
 
     @Environment(\.displayScale) private var displayScale
@@ -2763,8 +2755,7 @@ struct NLEOverlayLaneView: View {
                         }
                 )
                 .nleContextMenu(
-                    native: itemNativeMenu.map { build in { @MainActor in build(item) } },
-                    fallback: itemContextMenu.map { build in { build(item) } }
+                    native: itemNativeMenu.map { build in { @MainActor in build(item) } }
                 )
                 .offset(x: rect.minX, y: yPos)
                 .accessibilityElement(children: .ignore)
@@ -2902,7 +2893,6 @@ struct NLEAudioLaneView: View {
     var canToggleBypass: Bool = true
     var silentSpans: [NLETimeRange] = []
     var showsSourceTag: Bool = true
-    var laneContextMenu: (() -> AnyView)? = nil
     var laneNativeMenu: (@MainActor () -> NSMenu?)? = nil
     @ObservedObject var state: NLETimelineViewState
     let interaction: NLETimelineActionHandler
@@ -2982,7 +2972,7 @@ struct NLEAudioLaneView: View {
             .frame(width: contentWidth, height: drawHeight, alignment: .topLeading)
             .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
             .contentShape(Rectangle())
-            .nleContextMenu(native: laneNativeMenu, fallback: laneContextMenu)
+            .nleContextMenu(native: laneNativeMenu)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($isDraggingScrub) { _, dragging, _ in
@@ -3389,20 +3379,14 @@ private final class NLEScrubGestureState: ObservableObject {
 
 private extension View {
     /// Attaches a native AppKit `NSMenu` context menu when `native` is provided (immune to 60 fps
-    /// playhead redraws collapsing open submenus, `IDEAS #4`), falling back to SwiftUI `.contextMenu`
-    /// only when a legacy `AnyView` builder is supplied.
+    /// playhead redraws collapsing open submenus, `IDEAS #4`).
     @MainActor
     @ViewBuilder
     func nleContextMenu(
-        native: (@MainActor () -> NSMenu?)? = nil,
-        fallback: (() -> AnyView)? = nil
+        native: (@MainActor () -> NSMenu?)? = nil
     ) -> some View {
         if let native {
             self.luttyContextMenu(makeMenu: native)
-        } else if let fallback {
-            self.contextMenu {
-                fallback()
-            }
         } else {
             self
         }

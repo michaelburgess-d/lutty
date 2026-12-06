@@ -86,7 +86,7 @@ struct LuttyStatusPill: View {
 
 typealias LuttyPill = LuttyStatusPill
 
-/// Semantic severity for inline banners (`LuttyBanner` / `LuttyInlineNotice`).
+/// Semantic severity for inline banners (`LuttyBanner`).
 enum LuttyNoticeSeverity: Sendable {
     case info
     case warning
@@ -198,8 +198,6 @@ struct LuttyBanner: View {
         .accessibilityElement(children: .contain)
     }
 }
-
-typealias LuttyInlineNotice = LuttyBanner
 
 /// What belongs here, and the first action that fills it. Use for empty lanes, lists and sections.
 struct LuttyEmptyState<Actions: View>: View {

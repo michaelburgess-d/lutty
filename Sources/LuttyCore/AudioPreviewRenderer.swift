@@ -82,17 +82,267 @@ final class AudioPreviewRenderer: @unchecked Sendable {
         var meterCount = 0
     }
 
+    /// Producer/ring state box separated from `AudioPreviewRenderer` so the background `Thread`
+    /// never retains `AudioPreviewRenderer`. If the owner drops `AudioPreviewRenderer` without
+    /// calling `stop()`, `AudioPreviewRenderer.deinit` signals `core.stop()`, waking the producer
+    /// thread so it exits cleanly before `Core.deinit` frees `ring`.
+    private final class Core: @unchecked Sendable {
+        let channels: Int
+        let capacity: Int
+        let lead: Int
+        let ring: UnsafeMutablePointer<Float>
+        let state: OSAllocatedUnfairLock<State>
+        let wake = DispatchSemaphore(value: 0)
+        let readyCondition = NSCondition()
+        let issueLock = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let statsLock = OSAllocatedUnfairLock(initialState: Stats())
+
+        init(channels: Int, capacity: Int, lead: Int) {
+            self.channels = channels
+            self.capacity = capacity
+            self.lead = lead
+            ring = .allocate(capacity: capacity * channels)
+            ring.initialize(repeating: 0, count: capacity * channels)
+            state = OSAllocatedUnfairLock(initialState: State(meters: Array(repeating: MeterEntry(),
+                                                                             count: AudioPreviewRenderer.meterCapacity)))
+        }
+
+        deinit {
+            ring.deinitialize(count: capacity * channels)
+            ring.deallocate()
+        }
+
+        func signalReady() {
+            readyCondition.lock()
+            readyCondition.broadcast()
+            readyCondition.unlock()
+        }
+
+        func stop() {
+            state.withLock { $0.stopped = true }
+            wake.signal()
+            signalReady()
+        }
+
+        func waitUntilReady(frames: Int, timeout: Double) -> Bool {
+            let requiredFrames = Int64(frames)
+            let deadline = Date(timeIntervalSinceNow: max(0, timeout))
+            readyCondition.lock()
+            defer { readyCondition.unlock() }
+            while true {
+                let check = state.withLock { state -> (ready: Bool, stopped: Bool) in
+                    let ready = state.active == state.requested
+                        && (state.ended || state.failed || state.end - state.origin >= requiredFrames)
+                    return (ready, state.stopped)
+                }
+                if check.ready { return true }
+                if check.stopped { return false }
+                if !readyCondition.wait(until: deadline) {
+                    return state.withLock { state in
+                        state.active == state.requested
+                            && (state.ended || state.failed || state.end - state.origin >= requiredFrames)
+                    }
+                }
+            }
+        }
+
+        func waitForProgress(until deadline: Date, afterEnd targetEnd: Int64) -> Bool {
+            readyCondition.lock()
+            defer { readyCondition.unlock() }
+            let check = state.withLock { state -> (changed: Bool, stopped: Bool) in
+                let changed = state.active == state.requested
+                    && (state.ended || state.failed || state.end > targetEnd)
+                return (changed, state.stopped)
+            }
+            if check.changed { return true }
+            if check.stopped { return false }
+            return readyCondition.wait(until: deadline)
+        }
+
+        func produce(feed: AudioPreviewFeed, chain: AudioPreviewChain) {
+            var reader: AudioPreviewFeedReader?
+            var generation: UInt64 = 0
+            var requestTime = 0.0
+            var firstReady = true
+            // Processed frames not yet in the ring, interleaved, starting at `pendingStart`.
+            var pending: [Float] = []
+            var pendingRead = 0
+            var pendingStart: Int64 = 0
+            var sourceDone = false
+            let channels = self.channels
+
+            func pendingFrames() -> Int { (pending.count / channels) - pendingRead }
+
+            while true {
+                let snapshot = state.withLock { state in
+                    (stopped: state.stopped, requested: state.requested, frame: state.requestedFrame,
+                     end: state.end, read: max(state.readPosition, state.origin), ended: state.ended)
+                }
+                if snapshot.stopped { break }
+
+                if snapshot.requested != generation {
+                    AudioPreviewRenderer.retire(reader)
+                    reader = nil
+                    pending.removeAll(keepingCapacity: true)
+                    pendingRead = 0
+                    pendingStart = snapshot.frame
+                    sourceDone = false
+                    generation = snapshot.requested
+                    requestTime = CACurrentMediaTime()
+                    firstReady = false
+                    chain.restart()
+                    var failed = false
+                    do {
+                        reader = try feed.start(at: snapshot.frame)
+                    } catch {
+                        failed = true
+                        issueLock.withLock { $0 = "Preview could not read audio ahead: \(error.localizedDescription)" }
+                    }
+                    let run = generation
+                    let startFailed = failed
+                    state.withLock { state in
+                        guard state.requested == run else { return }
+                        state.active = run
+                        state.origin = snapshot.frame
+                        state.end = snapshot.frame
+                        state.ended = false
+                        state.failed = startFailed
+                        state.meterCount = 0
+                    }
+                    signalReady()
+                    statsLock.withLock { $0.runs += 1 }
+                    continue
+                }
+
+                // Move pending frames into the ring while there is room.
+                if pendingFrames() > 0 {
+                    let room = Int(snapshot.read + Int64(capacity) - snapshot.end)
+                    let count = min(room, pendingFrames())
+                    if count > 0 {
+                        let target = pendingStart + Int64(pendingRead)
+                        pending.withUnsafeBufferPointer { buffer in
+                            write(buffer.baseAddress! + pendingRead * channels, frames: count, at: target)
+                        }
+                        pendingRead += count
+                        let run = generation
+                        let published = state.withLock { state -> Bool in
+                            guard state.active == run, state.requested == run else { return false }
+                            state.end = target + Int64(count)
+                            return true
+                        }
+                        if published {
+                            signalReady()
+                            if !firstReady {
+                                firstReady = true
+                                let elapsed = CACurrentMediaTime() - requestTime
+                                statsLock.withLock { $0.slowestStart = max($0.slowestStart, elapsed) }
+                            }
+                        }
+                        if pendingFrames() == 0 {
+                            pendingStart += Int64(pending.count / channels)
+                            pending.removeAll(keepingCapacity: true)
+                            pendingRead = 0
+                        }
+                        continue
+                    }
+                    _ = wake.wait(timeout: .now() + .milliseconds(4))
+                    continue
+                }
+
+                if sourceDone {
+                    if !snapshot.ended {
+                        let run = generation
+                        state.withLock { state in
+                            if state.active == run, state.requested == run { state.ended = true }
+                        }
+                        signalReady()
+                    }
+                    _ = wake.wait(timeout: .now() + .milliseconds(20))
+                    continue
+                }
+
+                // Render only as far ahead as `lead`.
+                guard snapshot.end < snapshot.read + Int64(lead), let current = reader else {
+                    _ = wake.wait(timeout: .now() + .milliseconds(4))
+                    continue
+                }
+
+                let sink: AudioPreviewSink = { [self] samples, start, reading in
+                    let frames = samples.count / channels
+                    guard frames > 0 else { return }
+                    let expected = pendingStart + Int64(pending.count / channels)
+                    var skip = 0
+                    if start > expected {
+                        // A hole the chain did not fill plays as silence.
+                        pending.append(contentsOf: repeatElement(0, count: Int(start - expected) * channels))
+                    } else if start < expected {
+                        skip = Int(min(Int64(frames), expected - start))
+                    }
+                    guard skip < frames else { return }
+                    pending.append(contentsOf: samples[(skip * channels)...])
+                    if let reading {
+                        publishMeter(reading, at: start + Int64(skip), generation: generation)
+                    }
+                }
+                do {
+                    chain.refreshParameters()
+                    let more = try current.next { samples, start in
+                        try chain.render(samples, at: start, into: sink)
+                    }
+                    if !more {
+                        try chain.finish(into: sink)
+                        AudioPreviewRenderer.retire(current)
+                        reader = nil
+                        sourceDone = true
+                    }
+                } catch {
+                    issueLock.withLock { $0 = "Preview could not render processed audio: \(error.localizedDescription)" }
+                    AudioPreviewRenderer.retire(current)
+                    reader = nil
+                    let run = generation
+                    state.withLock { state in
+                        if state.active == run { state.failed = true }
+                    }
+                    signalReady()
+                }
+            }
+            AudioPreviewRenderer.retire(reader)
+            reader = nil
+            signalReady()
+            withExtendedLifetime((feed, chain)) {}
+        }
+
+        private func write(_ source: UnsafePointer<Float>, frames: Int, at start: Int64) {
+            var written = 0
+            while written < frames {
+                let slot = Int((start + Int64(written)) % Int64(capacity))
+                let count = min(frames - written, capacity - slot)
+                (ring + slot * channels).update(from: source + written * channels, count: count * channels)
+                written += count
+            }
+        }
+
+        private func publishMeter(_ reading: AudioMeterReading, at frame: Int64, generation: UInt64) {
+            state.withLock { state in
+                guard state.active == generation else { return }
+                let capacity = AudioPreviewRenderer.meterCapacity
+                if state.meterCount == capacity {
+                    state.meterHead = (state.meterHead + 1) % capacity
+                    state.meterCount -= 1
+                }
+                state.meters[(state.meterHead + state.meterCount) % capacity] = MeterEntry(frame: frame, reading: reading)
+                state.meterCount += 1
+            }
+        }
+    }
+
     static let meterCapacity = 64
 
     let channels: Int
     let capacity: Int
     /// Frames the renderer keeps ready beyond the slice the tap read last.
     let lead: Int
-    private let ring: UnsafeMutablePointer<Float>
-    private let state: OSAllocatedUnfairLock<State>
-    private let wake = DispatchSemaphore(value: 0)
-    private let issueLock = OSAllocatedUnfairLock<String?>(initialState: nil)
-    private let statsLock = OSAllocatedUnfairLock(initialState: Stats())
+    private let core: Core
 
     struct Stats: Sendable, Equatable {
         /// Runs started: the first slice, and each seek or jump outside the ring.
@@ -106,32 +356,33 @@ final class AudioPreviewRenderer: @unchecked Sendable {
 
     /// `maxFrames` is the largest slice the tap will ask for.
     init(channels: Int, maxFrames: Int, latencyFrames: Int, minimumLead: Int = 0) {
-        self.channels = max(1, channels)
-        lead = max(minimumLead, 2 * max(1, maxFrames) + 2_048)
-        capacity = lead + 2 * max(1, maxFrames) + max(0, latencyFrames) + 8_192
-        ring = .allocate(capacity: capacity * self.channels)
-        ring.initialize(repeating: 0, count: capacity * self.channels)
-        state = OSAllocatedUnfairLock(initialState: State(meters: Array(repeating: MeterEntry(),
-                                                                         count: Self.meterCapacity)))
+        let resolvedChannels = max(1, channels)
+        let resolvedLead = max(minimumLead, 2 * max(1, maxFrames) + 2_048)
+        let resolvedCapacity = resolvedLead + 2 * max(1, maxFrames) + max(0, latencyFrames) + 8_192
+        self.channels = resolvedChannels
+        self.lead = resolvedLead
+        self.capacity = resolvedCapacity
+        self.core = Core(channels: resolvedChannels, capacity: resolvedCapacity, lead: resolvedLead)
     }
 
     deinit {
-        ring.deinitialize(count: capacity * channels)
-        ring.deallocate()
+        core.stop()
     }
 
-    var issue: String? { issueLock.withLock { $0 } }
-    var stats: Stats { statsLock.withLock { $0 } }
+    var issue: String? { core.issueLock.withLock { $0 } }
+    var stats: Stats { core.statsLock.withLock { $0 } }
 
     // MARK: Producer
 
     /// Starts the renderer's thread. It runs until `stop`, then releases `feed` and `chain` on that thread.
     func start(feed: AudioPreviewFeed, chain: AudioPreviewChain, initialFrame: Int64) {
         request(initialFrame)
-        // The thread owns the feed and the chain from here on.
+        // The thread owns the feed and the chain from here on, and retains only `core`
+        // so `AudioPreviewRenderer` can always deallocate and stop the thread if unprepare is skipped.
         let owned = Owned(feed: feed, chain: chain)
-        let thread = Thread { [self] in
-            produce(feed: owned.feed, chain: owned.chain)
+        let core = self.core
+        let thread = Thread {
+            core.produce(feed: owned.feed, chain: owned.chain)
         }
         thread.name = "Lutty audio preview"
         thread.qualityOfService = .userInteractive
@@ -143,168 +394,12 @@ final class AudioPreviewRenderer: @unchecked Sendable {
     /// whose callback takes longer than its slice lasts.
     @discardableResult
     func waitUntilReady(frames: Int, timeout: Double) -> Bool {
-        let deadline = CACurrentMediaTime() + timeout
-        while CACurrentMediaTime() < deadline {
-            let ready = state.withLock { state in
-                state.active == state.requested
-                    && (state.ended || state.failed || state.end - state.origin >= Int64(frames))
-            }
-            if ready { return true }
-            usleep(500)
-        }
-        return false
+        core.waitUntilReady(frames: frames, timeout: timeout)
     }
 
     /// Asks the thread to finish. Never blocks.
     func stop() {
-        state.withLock { $0.stopped = true }
-        wake.signal()
-    }
-
-    private func produce(feed: AudioPreviewFeed, chain: AudioPreviewChain) {
-        var reader: AudioPreviewFeedReader?
-        var generation: UInt64 = 0
-        var requestTime = 0.0
-        var firstReady = true
-        // Processed frames not yet in the ring, interleaved, starting at `pendingStart`.
-        var pending: [Float] = []
-        var pendingRead = 0
-        var pendingStart: Int64 = 0
-        var sourceDone = false
-        let channels = self.channels
-
-        func pendingFrames() -> Int { (pending.count / channels) - pendingRead }
-
-        while true {
-            let snapshot = state.withLock { state in
-                (stopped: state.stopped, requested: state.requested, frame: state.requestedFrame,
-                 end: state.end, read: max(state.readPosition, state.origin), ended: state.ended)
-            }
-            if snapshot.stopped { break }
-
-            if snapshot.requested != generation {
-                Self.retire(reader)
-                reader = nil
-                pending.removeAll(keepingCapacity: true)
-                pendingRead = 0
-                pendingStart = snapshot.frame
-                sourceDone = false
-                generation = snapshot.requested
-                requestTime = CACurrentMediaTime()
-                firstReady = false
-                chain.restart()
-                var failed = false
-                do {
-                    reader = try feed.start(at: snapshot.frame)
-                } catch {
-                    failed = true
-                    issueLock.withLock { $0 = "Preview could not read audio ahead: \(error.localizedDescription)" }
-                }
-                let run = generation
-                let startFailed = failed
-                state.withLock { state in
-                    guard state.requested == run else { return }
-                    state.active = run
-                    state.origin = snapshot.frame
-                    state.end = snapshot.frame
-                    state.ended = false
-                    state.failed = startFailed
-                    state.meterCount = 0
-                }
-                statsLock.withLock { $0.runs += 1 }
-                continue
-            }
-
-            // Move pending frames into the ring while there is room.
-            if pendingFrames() > 0 {
-                let room = Int(snapshot.read + Int64(capacity) - snapshot.end)
-                let count = min(room, pendingFrames())
-                if count > 0 {
-                    let target = pendingStart + Int64(pendingRead)
-                    pending.withUnsafeBufferPointer { buffer in
-                        write(buffer.baseAddress! + pendingRead * channels, frames: count, at: target)
-                    }
-                    pendingRead += count
-                    let run = generation
-                    let published = state.withLock { state -> Bool in
-                        guard state.active == run, state.requested == run else { return false }
-                        state.end = target + Int64(count)
-                        return true
-                    }
-                    if published, !firstReady {
-                        firstReady = true
-                        let elapsed = CACurrentMediaTime() - requestTime
-                        statsLock.withLock { $0.slowestStart = max($0.slowestStart, elapsed) }
-                    }
-                    if pendingFrames() == 0 {
-                        pendingStart += Int64(pending.count / channels)
-                        pending.removeAll(keepingCapacity: true)
-                        pendingRead = 0
-                    }
-                    continue
-                }
-                _ = wake.wait(timeout: .now() + .milliseconds(4))
-                continue
-            }
-
-            if sourceDone {
-                if !snapshot.ended {
-                    let run = generation
-                    state.withLock { state in
-                        if state.active == run, state.requested == run { state.ended = true }
-                    }
-                }
-                _ = wake.wait(timeout: .now() + .milliseconds(20))
-                continue
-            }
-
-            // Render only as far ahead as `lead`.
-            guard snapshot.end < snapshot.read + Int64(lead), let current = reader else {
-                _ = wake.wait(timeout: .now() + .milliseconds(4))
-                continue
-            }
-
-            let sink: AudioPreviewSink = { [self] samples, start, reading in
-                let frames = samples.count / channels
-                guard frames > 0 else { return }
-                let expected = pendingStart + Int64(pending.count / channels)
-                var skip = 0
-                if start > expected {
-                    // A hole the chain did not fill plays as silence.
-                    pending.append(contentsOf: repeatElement(0, count: Int(start - expected) * channels))
-                } else if start < expected {
-                    skip = Int(min(Int64(frames), expected - start))
-                }
-                guard skip < frames else { return }
-                pending.append(contentsOf: samples[(skip * channels)...])
-                if let reading {
-                    publishMeter(reading, at: start + Int64(skip), generation: generation)
-                }
-            }
-            do {
-                chain.refreshParameters()
-                let more = try current.next { samples, start in
-                    try chain.render(samples, at: start, into: sink)
-                }
-                if !more {
-                    try chain.finish(into: sink)
-                    Self.retire(current)
-                    reader = nil
-                    sourceDone = true
-                }
-            } catch {
-                issueLock.withLock { $0 = "Preview could not render processed audio: \(error.localizedDescription)" }
-                Self.retire(current)
-                reader = nil
-                let run = generation
-                state.withLock { state in
-                    if state.active == run { state.failed = true }
-                }
-            }
-        }
-        Self.retire(reader)
-        reader = nil
-        withExtendedLifetime((feed, chain)) {}
+        core.stop()
     }
 
     private final class Owned: @unchecked Sendable {
@@ -330,42 +425,19 @@ final class AudioPreviewRenderer: @unchecked Sendable {
         DispatchQueue.global(qos: .utility).async { retired.reader.cancel() }
     }
 
-    private func write(_ source: UnsafePointer<Float>, frames: Int, at start: Int64) {
-        var written = 0
-        while written < frames {
-            let slot = Int((start + Int64(written)) % Int64(capacity))
-            let count = min(frames - written, capacity - slot)
-            (ring + slot * channels).update(from: source + written * channels, count: count * channels)
-            written += count
-        }
-    }
-
-    private func publishMeter(_ reading: AudioMeterReading, at frame: Int64, generation: UInt64) {
-        state.withLock { state in
-            guard state.active == generation else { return }
-            let capacity = Self.meterCapacity
-            if state.meterCount == capacity {
-                state.meterHead = (state.meterHead + 1) % capacity
-                state.meterCount -= 1
-            }
-            state.meters[(state.meterHead + state.meterCount) % capacity] = MeterEntry(frame: frame, reading: reading)
-            state.meterCount += 1
-        }
-    }
-
     // MARK: Consumer (real-time thread)
 
     /// Starts a new run at `frame` unless the current run can serve it. Never blocks.
     @discardableResult
     func request(_ frame: Int64) -> Bool {
-        let started = state.withLockIfAvailable { state -> Bool in
+        let started = core.state.withLockIfAvailable { state -> Bool in
             state.requested &+= 1
             state.requestedFrame = frame
             state.readPosition = frame
             state.meterCount = 0
             return true
         } ?? false
-        wake.signal()
+        core.wake.signal()
         return started
     }
 
@@ -390,7 +462,7 @@ final class AudioPreviewRenderer: @unchecked Sendable {
         guard frames > 0 else { return result }
         var lockFailures = 0
         while true {
-            let attempt = state.withLockIfAvailable { state -> (Read, Bool)? in
+            let attempt = core.state.withLockIfAvailable { state -> (Read, Bool)? in
                 // Can the requested run serve this slice? Reads move forward only, and a new stream
                 // is served only by a run that starts exactly at its first frame and has not been read.
                 var usable = state.requestedFrame <= start && state.readPosition <= start
@@ -428,13 +500,13 @@ final class AudioPreviewRenderer: @unchecked Sendable {
                 while copied < read.frames {
                     let slot = Int((start + Int64(copied)) % Int64(capacity))
                     let count = min(read.frames - copied, capacity - slot)
-                    (destination + copied * channels).update(from: ring + slot * channels, count: count * channels)
+                    (destination + copied * channels).update(from: core.ring + slot * channels, count: count * channels)
                     copied += count
                 }
             }
             break
         }
-        wake.signal()
+        core.wake.signal()
         return result
     }
 
@@ -468,16 +540,22 @@ final class AudioPreviewRenderer: @unchecked Sendable {
         guard frames > 0 else { return 0 }
         var result = read(start: start, frames: frames, newStream: newStream, into: scratch, meter: meter)
         if let deadline {
-            while result.frames < frames, !result.silentAfter, !result.failed, CACurrentMediaTime() < deadline {
-                usleep(500)
+            while result.frames < frames, !result.silentAfter, !result.failed {
+                let remaining = deadline - CACurrentMediaTime()
+                if remaining <= 0 { break }
+                let progressed = core.waitForProgress(
+                    until: Date(timeIntervalSinceNow: remaining),
+                    afterEnd: start + Int64(result.frames)
+                )
                 result = read(start: start, frames: frames, newStream: false, into: scratch, meter: meter)
+                if !progressed { break }
             }
         }
         let processed = result.failed ? 0 : (result.silentAfter ? frames : result.frames)
         let usesSource = processed < frames
         if usesSource {
             // Count frames actually delivered from the fallback after any reader-side retry.
-            statsLock.withLockIfAvailable { stats in
+            core.statsLock.withLockIfAvailable { stats in
                 stats.missingFrames += frames - processed
                 stats.missingSlices += 1
             }
@@ -506,13 +584,13 @@ final class AudioPreviewRenderer: @unchecked Sendable {
     /// as the player does while it completes a seek.
     /// The renderer moves on to that frame now, so the first slice after the seek is ready.
     func expect(_ frame: Int64) {
-        let usable = state.withLockIfAvailable { state -> Bool in
+        let usable = core.state.withLockIfAvailable { state -> Bool in
             let usable = state.requestedFrame <= frame && state.readPosition <= frame
                 && frame <= max(state.end, state.readPosition) + Int64(capacity / 2)
             if usable { state.readPosition = frame }
             return usable
         } ?? true
-        if usable { wake.signal() } else { request(frame) }
+        if usable { core.wake.signal() } else { request(frame) }
     }
 }
 

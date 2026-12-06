@@ -2126,25 +2126,6 @@ private struct SelectorFilterPopover: View {
     }
 }
 
-/// View ▸ Media Selector (`UX-019`, `UX-023`, `UX-037`): checkmarked selector size choices (`Hidden`, `Strip`,
-/// `Grid`), matching the preview tray toggle and the CLI's `view selector`. Pruned `Cycle Media Selector Size`
-/// and `Hide Media Selector` stay available via keyboard shortcuts and the command palette. A layout preference,
-/// so it is not undoable and Automation does not record it.
-struct MediaSelectorCommands: View {
-    @ObservedObject var workspace: Workspace
-
-    var body: some View {
-        Picker("Media Selector", selection: Binding(
-            get: { workspace.layout.selector == .rows ? .strip : workspace.layout.selector },
-            set: { workspace.setSelectorSize($0) }
-        )) {
-            ForEach([SelectorSize.hidden, .strip, .grid], id: \.self) { size in
-                Text(MediaSelector.title(size)).tag(size)
-            }
-        }
-    }
-}
-
 /// The selector's own view state: whether the filter popover is open, tile popovers, one-time large-folder hint,
 /// reveal-current triggers, and the grid's resize drag.
 @MainActor

@@ -29,19 +29,31 @@ final class AnalysisPlaybackTracker {
         if workspaceSubscriptions[id] == nil {
             workspaceSubscriptions[id] = workspace.$playing
                 .removeDuplicates()
-                .sink { [weak self, weak workspace] playing in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        if workspace == nil {
-                            self.workspaceSubscriptions.removeValue(forKey: id)
-                            self.setActive(false, for: .workspace(id))
-                            return
+                .sink(
+                    receiveCompletion: { [weak self] _ in
+                        if Thread.isMainThread {
+                            MainActor.assumeIsolated {
+                                self?.unregister(workspaceID: id)
+                            }
+                        } else {
+                            Task { @MainActor [weak self] in
+                                self?.unregister(workspaceID: id)
+                            }
                         }
-                        self.setActive(playing, for: .workspace(id))
+                    },
+                    receiveValue: { [weak self] playing in
+                        MainActor.assumeIsolated {
+                            self?.setActive(playing, for: .workspace(id))
+                        }
                     }
-                }
+                )
         }
         setActive(workspace.playing, for: .workspace(id))
+    }
+
+    func unregister(workspaceID id: ObjectIdentifier) {
+        workspaceSubscriptions.removeValue(forKey: id)
+        setActive(false, for: .workspace(id))
     }
 
     func setActive(_ active: Bool, for source: Source) {

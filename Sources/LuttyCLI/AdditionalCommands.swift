@@ -57,6 +57,10 @@ enum AdditionalCommands {
         if let marks = state.marks { referenced.formUnion(marks.keys) }
         if let enhance = state.enhanceByFile { referenced.formUnion(enhance.keys) }
         if let inherited = state.inheritedDefaults { referenced.formUnion(inherited.keys) }
+        if let postNotes = state.postNotes { referenced.formUnion(postNotes.keys) }
+        if let orders = state.profileGridOrder {
+            for list in orders.values { referenced.formUnion(list) }
+        }
         return referenced
     }
 
@@ -108,38 +112,7 @@ enum AdditionalCommands {
         guard !FileManager.default.fileExists(atPath: old) else {
             throw CLIError.failed("E_MEDIA", "\(old) exists on disk. Use workspace relink instead.")
         }
-        let new = WorkspaceState.path(command.arguments[1])
-        let url = URL(fileURLWithPath: new)
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              FileManager.default.isReadableFile(atPath: new), MediaFiles.isMedia(url),
-              GradeEngine.isVideo(url) == GradeEngine.isVideo(URL(fileURLWithPath: old)) else {
-            throw CLIError.failed("E_MEDIA", "Use a readable replacement of the same media kind.")
-        }
-        let result = ["old": old, "new": new]
-        guard old != new else { return (result, nil) }
-        guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
-              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
-              state.marks?[new] == nil, state.history?.references(new) != true else {
-            throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
-        }
-
-        var defaults = state.inheritedDefaults?.removeValue(forKey: old) ?? Defaults()
-        if GradeEngine.isVideo(url), defaults.input == nil {
-            defaults.input = PreviewMedia.defaultInput(for: URL(fileURLWithPath: old), inherited: nil).rawValue
-        }
-        if state.inheritedDefaults == nil { state.inheritedDefaults = [:] }
-        state.inheritedDefaults?[new] = defaults
-        if let decision = state.decisions.removeValue(forKey: old) { state.decisions[new] = decision }
-        state.history?.relink(from: old, to: new)
-        if let moments = state.momentsByFile?.removeValue(forKey: old) { state.momentsByFile?[new] = moments }
-        if let record = state.enhanceByFile?.removeValue(forKey: old) { state.enhanceByFile?[new] = record }
-        if let mark = state.marks?.removeValue(forKey: old) { state.marks?[new] = mark }
-        state.files = state.files.map { $0 == old ? new : $0 }
-        if !state.files.contains(new) { state.files.append(new) }
-        state.dropped = state.dropped.map { $0 == old ? new : $0 }
-        state.selected = state.selected.map { $0 == old ? new : $0 }
-        if state.current == old { state.current = new }
-        return (result, state)
+        return try relinkAsset(from: old, to: command.arguments[1], in: &state)
     }
 
     private static func mediaMissingDismiss(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
@@ -176,6 +149,14 @@ enum AdditionalCommands {
             state.momentsByFile?.removeValue(forKey: target)
             state.enhanceByFile?.removeValue(forKey: target)
             state.marks?.removeValue(forKey: target)
+            state.postNotes?.removeValue(forKey: target)
+            if var orders = state.profileGridOrder {
+                for (folderKey, list) in orders {
+                    let filtered = list.filter { $0 != target }
+                    orders[folderKey] = filtered.isEmpty ? nil : filtered
+                }
+                state.profileGridOrder = orders.isEmpty ? nil : orders
+            }
             state.cameraLogTags?.removeValue(forKey: target)
         }
         if state.history?.isEmpty == true { state.history = nil }
@@ -183,6 +164,7 @@ enum AdditionalCommands {
         if state.momentsByFile?.isEmpty == true { state.momentsByFile = nil }
         if state.enhanceByFile?.isEmpty == true { state.enhanceByFile = nil }
         if state.marks?.isEmpty == true { state.marks = nil }
+        if state.postNotes?.isEmpty == true { state.postNotes = nil }
         if state.cameraLogTags?.isEmpty == true { state.cameraLogTags = nil }
         let remaining = missingPaths(in: state)
         return (["dismissed": targets, "remaining": remaining], targets.isEmpty ? nil : state)
@@ -248,7 +230,11 @@ enum AdditionalCommands {
 
     private static func relink(_ command: Invocation, state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
         let old = try state.item(command.arguments[0])
-        let new = WorkspaceState.path(command.arguments[1])
+        return try relinkAsset(from: old, to: command.arguments[1], in: &state)
+    }
+
+    private static func relinkAsset(from old: String, to rawNew: String, in state: inout WorkspaceState) throws -> (Any, WorkspaceState?) {
+        let new = WorkspaceState.path(rawNew)
         let url = URL(fileURLWithPath: new)
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               FileManager.default.isReadableFile(atPath: new), MediaFiles.isMedia(url),
@@ -258,7 +244,8 @@ enum AdditionalCommands {
         let result = ["old": old, "new": new]
         guard old != new else { return (result, nil) }
         guard !state.files.contains(new), state.decisions[new] == nil, state.inheritedDefaults?[new] == nil,
-              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil, state.postNotes?[new] == nil,
+              state.momentsByFile?[new] == nil, state.enhanceByFile?[new] == nil,
+              state.marks?[new] == nil, state.postNotes?[new] == nil,
               state.history?.references(new) != true else {
             throw CLIError.failed("E_MEDIA", "The replacement already has a workspace reference.")
         }

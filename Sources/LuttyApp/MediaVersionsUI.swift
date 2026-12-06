@@ -43,53 +43,6 @@ struct MediaVersionMemberPill: View {
     }
 }
 
-/// Right-click context menu items for any tile belonging to a clip-version stack.
-struct MediaVersionsMenu: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var versions: MediaVersionsController
-    let url: URL
-
-    var body: some View {
-        if let stack = versions.stack(for: url) {
-            let member = versions.member(for: url)
-            let isKeeper = versions.isKeeper(url)
-            let hasDuplicates = stack.members.contains { MediaVersions.isFlaggedDuplicate($0, in: stack) }
-            let confirmedTrims = versions.confirmedTrimMembers(in: stack)
-
-            Divider()
-            Button("Pick Keeper", systemImage: "film.stack") {
-                workspace.pickVersionKeeper(for: url)
-            }
-            .disabled(!workspace.libraryMarksLoaded || workspace.workflow.mark(for: stack.keeperURL) == .pick)
-
-            if hasDuplicates {
-                Button("Reject Duplicates in Stack", systemImage: "xmark.circle") {
-                    workspace.rejectVersionDuplicates(inStackOf: url)
-                }
-                .disabled(!workspace.libraryMarksLoaded)
-            }
-
-            Button("Reject Other Versions", systemImage: "minus.circle") {
-                workspace.rejectOtherVersions(keeping: url)
-            }
-            .disabled(!workspace.libraryMarksLoaded)
-
-            if let member, member.isConfirmedTrim, member.range?.isValid == true {
-                Button("Add Trim Moment to Keeper", systemImage: "bookmark.fill") {
-                    workspace.addTrimMoment(for: url)
-                }
-            } else if isKeeper, !confirmedTrims.isEmpty {
-                Button(
-                    confirmedTrims.count == 1 ? "Add Trim Moment to Keeper" : "Add \(confirmedTrims.count) Trim Moments to Keeper",
-                    systemImage: "bookmark.fill"
-                ) {
-                    workspace.addConfirmedTrimMoments(inStackOf: url)
-                }
-            }
-        }
-    }
-}
-
 /// Compact inline controls for clip-version stacking and Reject Flagged inside existing Media and Batch sections.
 struct MediaVersionsBar: View {
     @ObservedObject var workspace: Workspace
