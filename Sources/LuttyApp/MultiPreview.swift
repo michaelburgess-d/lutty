@@ -63,7 +63,7 @@ struct MultiPreview: View {
         let hasVideoOnPage = pageFiles.contains { GradeEngine.isVideo($0) }
         let layoutChromeHeight: CGFloat = cleanExternalOutput
             ? 0
-            : MultiPreviewCellView.captionBarHeight + (hasVideoOnPage ? MultiPreviewCellView.playbackBarHeight : 0)
+            : MultiPreviewCellView.captionBarHeight + (hasVideoOnPage ? MultiPreviewCellView.hairlineHeight : 0)
         return GeometryReader { geometry in
             let grid = MultiPreviewLayout(
                 in: geometry.size,
@@ -86,7 +86,7 @@ struct MultiPreview: View {
             } else {
                 CGSize(width: outerCellSize.width,
                        height: max(1, outerCellSize.height - MultiPreviewCellView.captionBarHeight
-                                   - MultiPreviewCellView.playbackBarHeight))
+                                   - MultiPreviewCellView.hairlineHeight))
             }
             let cellSize = MultiPreviewCell.renderSize(points: stillPicturePoints, scale: displayScale)
             let videoCellSize = MultiPreviewCell.renderSize(points: videoPicturePoints, scale: displayScale)
@@ -212,6 +212,7 @@ struct MultiNeedsSelectionView: View {
 @MainActor
 private struct MultiPreviewCellView: View {
     static let playbackBarHeight: CGFloat = 36
+    static let hairlineHeight: CGFloat = 3
     static let captionBarHeight: CGFloat = 24
 
     @ObservedObject var workspace: Workspace
@@ -228,35 +229,42 @@ private struct MultiPreviewCellView: View {
     }
 
     var body: some View {
+        let showPlaybackBar = cell.isVideo && !cleanExternalOutput && (isCurrent || hover.isHovered || cell.playing)
         VStack(spacing: 0) {
-            ZStack {
-                LuttyTheme.canvas
-                if let image = cell.image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                } else if let failure = cell.failure {
-                    VStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle")
-                        Text(failure)
-                            .font(LuttyTheme.captionFont)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(3)
+            ZStack(alignment: .bottom) {
+                ZStack {
+                    LuttyTheme.canvas
+                    if let image = cell.image {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                    } else if let failure = cell.failure {
+                        VStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text(failure)
+                                .font(LuttyTheme.captionFont)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                        }
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(10)
+                    } else {
+                        ProgressView().controlSize(.small)
                     }
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .padding(10)
-                } else {
-                    ProgressView().controlSize(.small)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: choose)
+
+                if showPlaybackBar {
+                    playbackBar
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .contentShape(Rectangle())
-            .onTapGesture(perform: choose)
 
-            if cell.isVideo && !cleanExternalOutput {
-                playbackBar
+            if cell.isVideo && !cleanExternalOutput && !showPlaybackBar {
+                progressHairline
             }
 
             if !cleanExternalOutput {
@@ -285,72 +293,63 @@ private struct MultiPreviewCellView: View {
         .accessibilityIdentifier("lutty.stage.multiPreview.cell")
     }
 
+    private var progressHairline: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Rectangle().fill(LuttyTheme.divider)
+                if progress > 0 {
+                    Rectangle()
+                        .fill(LuttyTheme.accent)
+                        .frame(width: geometry.size.width * progress)
+                }
+            }
+        }
+        .frame(height: Self.hairlineHeight)
+        .accessibilityHidden(true)
+    }
+
     private var captionBar: some View {
-        let summary = workspace.editsLineSummary(for: cell.url, maxLength: 36).text
+        let summary = workspace.editsLineSummary(for: cell.url, maxLength: 80).text
+        let tooltipDetail = [
+            isCurrent ? "Current — the timeline and inspector edit this file." : nil,
+            summary.isEmpty ? nil : summary,
+        ].compactMap { $0 }.joined(separator: "\n")
         return HStack(spacing: 6) {
             Text(cell.name)
                 .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if !summary.isEmpty {
-                Text("·")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.6))
-                Text(summary)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
             Spacer(minLength: 4)
             if isCurrent {
-                ViewThatFits(in: .horizontal) {
-                    currentBadge("Current — the timeline and inspector edit this file")
-                    currentBadge("Current — edits apply here")
-                    currentBadge("Current")
-                }
+                Text("Current")
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, 8)
         .frame(height: Self.captionBarHeight)
         .background(LuttyTheme.rail)
         .overlay(alignment: .top) {
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
         }
+        .accessibilityValue(summary)
+        .optionTooltip(cell.name, detail: tooltipDetail)
     }
 
-    private func currentBadge(_ label: String) -> some View {
-        Text(label)
-            .font(LuttyTheme.captionFont.weight(.medium))
-            .foregroundStyle(LuttyTheme.accent)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    /// Dedicated solid-surface playback bar placed cleanly BELOW the video frame (`IDEAS #8`).
+    /// Playback bar revealed on hover, current selection, or active playback.
     private var playbackBar: some View {
         HStack(spacing: LuttyTheme.rowSpacing) {
-            Button {
+            TrayIconButton(
+                title: cell.playing ? "Pause \(cell.name)" : "Play \(cell.name)",
+                systemImage: cell.playing ? "pause.fill" : "play.fill",
+                detail: cell.playing ? "Pause only this clip." : "Play only this clip.",
+                size: LuttyTheme.trayControlSize
+            ) {
                 model.toggleCellPlayback(cell.url)
-            } label: {
-                Image(systemName: cell.playing ? "pause.fill" : "play.fill")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .frame(width: 28, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.raised)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .strokeBorder(LuttyTheme.divider, lineWidth: 1)
-                    }
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(cell.playing ? "Pause only this clip." : "Play only this clip.")
-            .accessibilityLabel(cell.playing ? "Pause \(cell.name)" : "Play \(cell.name)")
             .accessibilityIdentifier("lutty.stage.multiPreview.cell.playPause")
 
             MultiPreviewScrubber(
@@ -377,30 +376,18 @@ private struct MultiPreviewCellView: View {
                             .font(LuttyTheme.captionFont.weight(.semibold))
                     }
                 }
-                .foregroundStyle(cell.audioChosen ? LuttyTheme.accent : (cell.audible ? LuttyTheme.primary : LuttyTheme.secondary))
-                .padding(.horizontal, cell.audioChosen ? 7 : 4)
-                .frame(minWidth: 28, minHeight: 28)
-                .background {
-                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .fill(cell.audioChosen ? LuttyTheme.accent.opacity(0.22) : LuttyTheme.raised)
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                        .strokeBorder(cell.audioChosen ? LuttyTheme.accent.opacity(0.65) : LuttyTheme.divider, lineWidth: 1)
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LuttyButtonStyle(prominent: cell.audioChosen, compact: true))
             .fixedSize()
-            .help("Solo Audio — Hear only this clip. Option-click to mix it in or out.")
+            .optionTooltip("Solo Audio", detail: "Hear only this clip. Option-click to mix it in or out.")
             .accessibilityLabel(cell.audible ? "Solo Audio on for \(cell.name)" : "Solo Audio off for \(cell.name)")
             .accessibilityIdentifier("lutty.stage.multiPreview.cell.solo")
         }
         .padding(.horizontal, 8)
         .frame(height: Self.playbackBarHeight)
-        .background(LuttyTheme.inspector)
+        .background(LuttyTheme.inspector.opacity(0.94))
         .overlay(alignment: .top) {
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Playback controls for \(cell.name)")

@@ -31,7 +31,7 @@ struct WorkflowNodeInspectorView: View {
             if let node = selectedNode {
                 nodeHeader(node)
                 nodeRoutedSummary(node)
-                Divider()
+                LuttyDivider()
                 nodeConfiguration(node)
             } else {
                 emptySelectionView
@@ -74,7 +74,7 @@ struct WorkflowNodeInspectorView: View {
 
     private func nodeHeader(_ node: WorkflowNode) -> some View {
         let preflight = node.preflightStatus
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
                 Text(node.inspectorMastheadTitle)
                     .font(LuttyTheme.captionFont.weight(.semibold))
@@ -83,7 +83,7 @@ struct WorkflowNodeInspectorView: View {
                 Spacer(minLength: 4)
                 if preflight != .bypassed {
                     Text(preflight.displayTitle)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(LuttyTheme.microFont.weight(.medium))
                         .foregroundStyle(preflightColor(preflight))
                         .lineLimit(1)
                 }
@@ -123,22 +123,22 @@ struct WorkflowNodeInspectorView: View {
 
                     Spacer(minLength: 0)
 
-                    LuttyIconButton(
-                        title: "Duplicate",
-                        systemImage: "plus.square.on.square",
-                        detail: "Duplicate this node (⌘D)."
+                    LuttyIconMenu(
+                        title: "Node Actions",
+                        systemImage: "ellipsis",
+                        detail: "Duplicate or delete this node."
                     ) {
-                        automation.duplicateGraphNode(node.id)
-                    }
-                    .disabled(!editable)
-
-                    LuttyIconButton(
-                        title: "Delete and Reconnect",
-                        systemImage: "trash",
-                        detail: "Remove this node and heal upstream to downstream connections (⌫).",
-                        role: .destructive
-                    ) {
-                        automation.deleteGraphNode(node.id, healConnections: true)
+                        Button {
+                            automation.duplicateGraphNode(node.id)
+                        } label: {
+                            Label("Duplicate (⌘D)", systemImage: "plus.square.on.square")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            automation.deleteGraphNode(node.id, healConnections: true)
+                        } label: {
+                            Label("Delete and Reconnect (⌫)", systemImage: "trash")
+                        }
                     }
                     .disabled(!editable)
                 }
@@ -155,30 +155,21 @@ struct WorkflowNodeInspectorView: View {
                 .map(\.file)
             let branchLine = graph.branchDryRunSummary(for: node, in: report)
             let stale = automation.dryRunStale
-            Button {
-                workspace.selectRoutedWorkflowFiles(paths, branchLabel: "Reached", nodeTitle: node.displayTitle)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(LuttyTheme.accent)
-                    Text(branchLine ?? "\(count) of \(report.totalItems) \(report.totalItems == 1 ? "file" : "files") reach this node")
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if !paths.isEmpty {
-                        Text(stale ? "Stale · Select" : "Select")
-                            .font(LuttyTheme.captionFont.weight(.semibold))
-                            .foregroundStyle(stale ? .orange : LuttyTheme.accent)
+            HStack(spacing: 6) {
+                Text(branchLine ?? "\(count) of \(report.totalItems) \(report.totalItems == 1 ? "file" : "files") reach this node")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if !paths.isEmpty {
+                    Button(stale ? "Stale · Select" : "Select") {
+                        workspace.selectRoutedWorkflowFiles(paths, branchLabel: "Reached", nodeTitle: node.displayTitle)
                     }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .foregroundStyle(stale ? LuttyTheme.warning : LuttyTheme.accent)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
             }
-            .buttonStyle(.plain)
-            .opacity(stale ? 0.65 : 1.0)
-            .disabled(paths.isEmpty)
+            .opacity(stale ? 0.75 : 1.0)
         }
     }
 
@@ -281,23 +272,20 @@ struct WorkflowNodeInspectorView: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if step.requiresVideo {
-                Label("Requires video — stills will fail unless routed around this node.", systemImage: "film")
+            let sourceNotes: [(tag: String, detail: String)] = [
+                step.requiresVideo ? ("video", "Requires video — stills will fail unless routed around this node.") : nil,
+                step.usesClickSmartMasks ? ("click mask", "Click mask is specific to source framing; review prompts on target media.") : nil,
+                step.usesPointFocusDepth ? ("focus point", "Depth focus point is specific to source framing; consider Auto Foreground.") : nil,
+            ].compactMap { $0 }
+            if !sourceNotes.isEmpty {
+                let shortSummary = "Source-specific: " + sourceNotes.map(\.tag).joined(separator: " · ")
+                let fullDetail = sourceNotes.map(\.detail).joined(separator: "\n")
+                Label(shortSummary, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-            if step.usesClickSmartMasks {
-                Label("Click mask is specific to source framing; review prompts on target media.", systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if step.usesPointFocusDepth {
-                Label("Depth focus point is specific to source framing; consider Auto Foreground.", systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .optionTooltip("Source-Specific Notes", detail: fullDetail)
             }
             LuttyIconButton(
                 title: "Inspect Output Preview",
@@ -328,7 +316,7 @@ struct WorkflowNodeInspectorView: View {
                 falseOutcome: "False (goes to the False branch)",
                 scanProgressNotice: automation.dryRunPartialNotice
             )
-            Divider()
+            LuttyDivider()
             LuttyValueRow("True Branch", value: trueTarget ?? "Unconnected")
             LuttyValueRow("False Branch", value: falseTarget ?? "Unconnected")
         }
@@ -372,7 +360,7 @@ struct WorkflowNodeInspectorView: View {
                         Button {
                             automation.moveSwitchCase(node.id, caseID: routeCase.id, by: -1)
                         } label: {
-                            Image(systemName: "arrow.up").font(.system(size: 10))
+                            Image(systemName: "arrow.up").font(LuttyTheme.microFont)
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || idx == 0)
@@ -382,7 +370,7 @@ struct WorkflowNodeInspectorView: View {
                         Button {
                             automation.moveSwitchCase(node.id, caseID: routeCase.id, by: 1)
                         } label: {
-                            Image(systemName: "arrow.down").font(.system(size: 10))
+                            Image(systemName: "arrow.down").font(LuttyTheme.microFont)
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || idx + 1 >= cases.count)
@@ -392,7 +380,7 @@ struct WorkflowNodeInspectorView: View {
                         Button {
                             automation.deleteSwitchCase(node.id, caseID: routeCase.id)
                         } label: {
-                            Image(systemName: "trash").font(.system(size: 10))
+                            Image(systemName: "trash").font(LuttyTheme.microFont)
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || cases.count <= 1)
@@ -412,7 +400,8 @@ struct WorkflowNodeInspectorView: View {
                         editable: editable,
                         trueOutcome: "True (matches '\(routeCase.portSummary)')",
                         falseOutcome: "False",
-                        scanProgressNotice: nil
+                        scanProgressNotice: nil,
+                        showsLiveEvaluation: false
                     )
                 }
                 .padding(8)
@@ -504,24 +493,26 @@ struct WorkflowNodeInspectorView: View {
             )
             .disabled(!editable)
 
-            LuttyFormRow("Preset ID", field: true) {
-                CommitTextField(
-                    "instagram-reel",
-                    value: target.presetID,
-                    disabled: !editable,
-                    externalFocus: $customPresetFocused
-                ) { next in
-                    let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, trimmed != target.presetID else { return }
-                    var updated = target
-                    updated.presetID = trimmed
-                    automation.updateGraphNodeExportTarget(
-                        node.id,
-                        target: updated,
-                        coalesceKey: "exportPreset:\(node.id.uuidString)"
-                    )
+            if sampleState.editingCustomPreset || !isKnownPreset {
+                LuttyFormRow("Preset ID", field: true) {
+                    CommitTextField(
+                        "instagram-reel",
+                        value: target.presetID,
+                        disabled: !editable,
+                        externalFocus: $customPresetFocused
+                    ) { next in
+                        let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, trimmed != target.presetID else { return }
+                        var updated = target
+                        updated.presetID = trimmed
+                        automation.updateGraphNodeExportTarget(
+                            node.id,
+                            target: updated,
+                            coalesceKey: "exportPreset:\(node.id.uuidString)"
+                        )
+                    }
+                    .id("exportPreset-\(node.id)")
                 }
-                .id("exportPreset-\(node.id)")
             }
 
             LuttyPicker(
@@ -616,9 +607,9 @@ struct WorkflowNodeInspectorView: View {
 
     private func preflightColor(_ status: WorkflowNodePreflight) -> Color {
         switch status {
-        case .onDevice: .green
+        case .onDevice: LuttyTheme.success
         case .requiresVideo: LuttyTheme.accent
-        case .warning: .orange
+        case .warning: LuttyTheme.warning
         case .bypassed: LuttyTheme.secondary
         }
     }
@@ -712,54 +703,34 @@ struct WorkflowNodePaletteView: View {
                 )
             }
 
-            groupHeading("Templates")
-            Menu {
+            LuttyGroupLabel("Templates")
+            LuttyTitleMenu(
+                "New from Template…",
+                systemImage: "point.3.connected.trianglepath.dotted",
+                fillsWidth: true,
+                detail: automation.unsaved
+                    ? "Save or revert this workflow before creating one from a template."
+                    : "Create a branched workflow from a curated starter template."
+            ) {
                 ForEach(WorkflowGraph.starterTemplates()) { template in
                     Button(template.name) {
                         automation.createFromTemplate(template)
                     }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 12))
-                        .foregroundStyle(LuttyTheme.accent)
-                    Text("New from Template…")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
-                .frame(maxWidth: .infinity)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                .contentShape(Rectangle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .disabled(!editable || automation.unsaved)
-            .help(automation.unsaved
-                  ? "Save or revert this workflow before creating one from a template."
-                  : "Create a branched workflow from a curated starter template.")
         }
     }
 
     private func groupHeading(_ title: String) -> some View {
-        Text(title)
-            .font(LuttyTheme.captionFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.secondary)
-            .accessibilityAddTraits(.isHeader)
+        LuttyGroupLabel(title)
     }
 
     private func paletteButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 12))
+                    .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.accent)
                 Text(title)
                     .font(LuttyTheme.secondaryFont.weight(.medium))

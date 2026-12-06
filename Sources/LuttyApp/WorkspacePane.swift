@@ -89,8 +89,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                         .padding(.horizontal, LuttyTheme.paneInset)
                         .padding(.top, 10)
                         .padding(.bottom, 8)
-                    Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-                        .padding(.horizontal, LuttyTheme.paneInset)
+                    LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
                 }
                 if page == .settings {
                     VStack(spacing: 0) {
@@ -98,8 +97,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                             .padding(.horizontal, LuttyTheme.paneInset)
                             .padding(.top, 10)
                             .padding(.bottom, 8)
-                        Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-                            .padding(.horizontal, LuttyTheme.paneInset)
+                        LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
                         inspectorScrollContainer
                     }
                     .tutorialViewport(.inspector)
@@ -127,8 +125,7 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
     /// The rule under the masthead, in the same place on every tab, with the labelled Collapse All / Expand All
     /// button at its trailing end (plan 57, `UX-022`). The button overhangs the 1pt rule, so it draws above the scroll.
     private var mastheadRule: some View {
-        Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-            .padding(.horizontal, LuttyTheme.paneInset)
+        LuttyDivider(horizontalPadding: LuttyTheme.paneInset)
             .overlay(alignment: .trailing) {
                 LuttySectionsChevron(tracker: sectionTracker, page: page)
                     .padding(.trailing, LuttyTheme.paneInset)
@@ -155,12 +152,13 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
 
     private var inspectorScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14, content: inspector)
+            VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing, content: inspector)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(LuttyTheme.paneInset)
         }
         .scrollBounceBehavior(.basedOnSize)
         .environment(\.luttySectionTracker, sectionTracker)
+        .environment(\.luttySectionTint, LuttyTheme.railAccent(for: page))
     }
 }
 

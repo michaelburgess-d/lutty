@@ -1234,17 +1234,18 @@ struct CommandPaletteOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
-                TextField("Search actions, settings, tutorials, tabs, styles and files", text: $palette.query)
+                TextField("Search… (⌘K)", text: $palette.query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 17))
+                    .font(LuttyTheme.sectionFont)
                     .focused($searchFocused)
                     .accessibilityLabel("Search commands")
                     .accessibilityHint("Up and down arrows choose a result. Return runs it; Command-Return runs it "
                                        + "and keeps the palette open. Escape closes.")
+                    .optionTooltip("Command Palette", detail: "Search actions, settings, tutorials, tabs, styles, and files.")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
             if palette.results.isEmpty, palette.searchingMedia {
                 ProgressView()
                     .controlSize(.small)
@@ -1260,9 +1261,9 @@ struct CommandPaletteOverlay: View {
             } else {
                 results
             }
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
             Text(palette.notice ?? "↩ Run  ·  ⌘↩ Run and keep open  ·  ⎋ Close")
-                .font(LuttyTheme.secondaryFont)
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1271,8 +1272,8 @@ struct CommandPaletteOverlay: View {
                 .accessibilityAddTraits(.updatesFrequently)
         }
         .frame(maxWidth: 600)
-        .background(LuttyTheme.inspector, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(LuttyTheme.divider) }
+        .background(LuttyTheme.inspector, in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
+        .overlay { RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius).strokeBorder(LuttyTheme.divider) }
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Command Palette")
@@ -1304,48 +1305,42 @@ struct CommandPaletteOverlay: View {
             workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
             if palette.isPresented { palette.requestFocus() }
         } label: {
+            let secondaryLine: String = if let reason = entry.disabledReason {
+                reason
+            } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
+                "\(Self.kindTitle(entry)) · \(subtitle)"
+            } else {
+                Self.kindTitle(entry)
+            }
             HStack(spacing: 10) {
-                Text(Self.kindTitle(entry))
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .frame(width: 76, alignment: .leading)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title)
+                        .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .medium))
                         .foregroundStyle(entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
                         .lineLimit(1)
-                    if let reason = entry.disabledReason {
-                        Text(reason)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                    } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(secondaryLine)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if let shortcut = entry.shortcutText {
                     Text(shortcut)
-                        .font(LuttyTheme.secondaryFont.monospaced())
+                        .font(LuttyTheme.captionFont.monospaced())
                         .foregroundStyle(LuttyTheme.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
                 }
-                if entry.isEnabled {
+                if entry.isEnabled && selected {
                     Text(entry.suggestedAction)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.accent)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: 7).fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
             }
             .contentShape(Rectangle())
         }

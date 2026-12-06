@@ -70,7 +70,7 @@ struct DepthEffectsControls: View {
             VStack(alignment: .leading, spacing: 10) {
                 if session.cinematicFocus.isCinematicClip {
                     cinematicFocusGroup
-                    Divider().overlay(LuttyTheme.divider)
+                    LuttyDivider()
                 }
 
                 statusBar
@@ -94,11 +94,11 @@ struct DepthEffectsControls: View {
                 stagedAtmosphericHazeRow
 
                 if showsVideoAnalysis {
-                    Divider().overlay(LuttyTheme.divider)
+                    LuttyDivider()
                     videoAnalysisSection
                 }
 
-                // Level 2 (UX-066): advanced Focus, Focus Range, Bokeh Options, Depth View, and Haze tuning
+                // Level 2 (UX-066): advanced Focus, Focus Range, Bokeh Options, and Haze tuning
                 fineTuneDisclosure
             }
             .disabled(workspace.selection == nil)
@@ -106,18 +106,25 @@ struct DepthEffectsControls: View {
             .task(id: workspace.selection) { await workspace.refreshCinematicFocusAvailability() }
         }
         .accessory {
-            LuttyIconButton(
-                title: session.overlayMode == .off ? "Show Depth Overlay" : "Hide Depth Overlay",
+            LuttyIconMenu(
+                title: "Depth Overlay",
                 systemImage: session.overlayMode == .off ? "square.3.layers.3d" : "square.3.layers.3d.top.filled",
-                detail: "Preview the estimated depth map or in-focus plane.",
-                shortcut: .toggleDepthOverlay,
-                prominent: session.overlayMode != .off
+                detail: "Preview the estimated depth map or in-focus plane."
             ) {
-                workspace.toggleDepthOverlay()
+                ForEach(DepthOverlayMode.allCases, id: \.self) { mode in
+                    Button {
+                        workspace.setDepthOverlayMode(mode)
+                    } label: {
+                        if session.overlayMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
             }
             .disabled(workspace.selection == nil)
         }
-        .helpTopic("depth-blur-haze")
         .resetAction(title: "Reset Depth Effects",
                      detail: "Reset Lens Blur and Atmospheric Haze to defaults.",
                      target: "off",
@@ -167,12 +174,7 @@ struct DepthEffectsControls: View {
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityAddTraits(.isHeader)
-                Text("From camera")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                LuttyStatusPill("From camera", tint: LuttyTheme.accent)
                 Spacer(minLength: 4)
                 Text(cf.headerSummary)
                     .font(LuttyTheme.captionFont.monospacedDigit())
@@ -257,55 +259,29 @@ struct DepthEffectsControls: View {
         let blur = depth.blur
         let matched = BackgroundBlurPreset.matching(amount: blur.amount)
         return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text("Background Blur")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                if blur.amount > 0 {
-                    Text(blur.amount.formatted(.percent.precision(.fractionLength(0))))
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
+            LuttyGroupLabel("Background Blur")
+            LuttySegments(
+                title: "Background Blur",
+                selection: Binding<BackgroundBlurPreset?>(
+                    get: { matched },
+                    set: { if let preset = $0 { workspace.setBackgroundBlurPreset(preset) } }
+                ),
+                choices: BackgroundBlurPreset.allCases.map { LuttyChoice($0, $0.title) },
+                showsTitle: true,
+                detail: { preset in
+                    guard let preset else { return "" }
+                    return preset == .off
+                        ? "Turn background blur off."
+                        : "Apply \(preset.title.lowercased()) (\(Int((preset.amount * 100).rounded()))%) background blur focused on the foreground subject."
                 }
-            }
-            HStack(spacing: 4) {
-                ForEach(BackgroundBlurPreset.allCases) { preset in
-                    let selected = matched == preset
-                    Button {
-                        workspace.setBackgroundBlurPreset(preset)
-                    } label: {
-                        Text(preset.title)
-                            .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
-                            .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Background Blur, \(preset.title)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .optionTooltip(
-                        "Background Blur — \(preset.title)",
-                        detail: preset == .off
-                            ? "Turn background blur off."
-                            : "Apply \(preset.title.lowercased()) (\(Int((preset.amount * 100).rounded()))%) background blur focused on the foreground subject."
-                    )
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Background Blur")
+            )
         }
     }
 
     private var stagedAtmosphericHazeRow: some View {
         let haze = depth.haze
         return VStack(alignment: .leading, spacing: 4) {
-            Text("Atmospheric Haze")
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.secondary)
-                .accessibilityAddTraits(.isHeader)
+            LuttyGroupLabel("Atmospheric Haze")
             LuttySlider(
                 title: "Amount",
                 value: workspace.atmosphericHazeBinding(\.amount),
@@ -345,7 +321,7 @@ struct DepthEffectsControls: View {
                                                isVideo: workspace.isVideo) {
                 AnalysisInspectorStatusRow(input: input, actions: statusActions(for: status),
                                            badgeDetail: badgeDetail, cameraBadgeDetail: cameraBadgeDetail)
-            } else {
+            } else if !showsDownloadPrompt {
                 LuttyEmptyState("Download the On-Device depth model to estimate depth for Lens Blur and Atmospheric Haze.",
                                 title: "Depth model required") {
                     HStack(spacing: 6) {
@@ -366,16 +342,7 @@ struct DepthEffectsControls: View {
             }
 
             if case .ready(_, true, _) = status {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "info.circle")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .accessibilityHidden(true)
-                    Text("Scene looks mostly flat — depth separation may be subtle.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                LuttyBanner(severity: .info, message: "Scene looks mostly flat — depth separation may be subtle.")
             }
         }
     }
@@ -415,14 +382,9 @@ struct DepthEffectsControls: View {
                         Button {
                             workspace.analyzeVideoDepth(scope: .shot)
                         } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Analyse Shot")
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                                Text("Faster; may flicker at cuts.")
-                                    .font(LuttyTheme.captionFont)
-                                    .foregroundStyle(LuttyTheme.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Analyse Shot")
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(LuttyButtonStyle(prominent: true))
                         .optionTooltip("Analyse Shot", detail: "Faster; may flicker at cuts. Stabilises depth across the active shot.")
@@ -430,14 +392,9 @@ struct DepthEffectsControls: View {
                         Button {
                             workspace.analyzeVideoDepth(scope: .clip)
                         } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Analyse Clip")
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                                Text("Steadier across cuts.")
-                                    .font(LuttyTheme.captionFont)
-                                    .foregroundStyle(LuttyTheme.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Analyse Clip")
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(LuttyButtonStyle())
                         .optionTooltip("Analyse Clip", detail: "Steadier across cuts. Stabilises depth across every shot in this video clip.")
@@ -487,33 +444,12 @@ struct DepthEffectsControls: View {
             revealed: revealsFineTune
         ) {
             VStack(alignment: .leading, spacing: 10) {
-                depthViewRow
-                Divider().overlay(LuttyTheme.divider)
                 lensBlurFineTuneSection
-                Divider().overlay(LuttyTheme.divider)
+                LuttyDivider()
                 hazeFineTuneSection
             }
-            .padding(.leading, 12)
+            .padding(.leading, LuttyTheme.groupIndent)
         }
-    }
-
-    // MARK: - Depth View Overlay
-
-    private var depthViewRow: some View {
-        LuttyPicker(
-            "Depth View",
-            selection: Binding(
-                get: { session.overlayMode },
-                set: { workspace.setDepthOverlayMode($0) }
-            ),
-            choices: DepthOverlayMode.allCases.map { .init($0, $0.title) }
-        )
-        .optionTooltip(
-            "Depth View",
-            detail: "Preview the estimated depth map or in-focus plane.",
-            action: .toggleDepthOverlay
-        )
-        .accessibilityLabel("Depth overlay mode")
     }
 
     // MARK: - Lens Blur Fine-Tune
@@ -530,24 +466,17 @@ struct DepthEffectsControls: View {
         let focusSummaryLabel = hasKeyframes ? "Keyframed" : blur.focusMode.title
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Lens Blur")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                Text("\(focusSummaryLabel) · \(Int((resolvedFocus * 100).rounded()))%")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                LuttyIconButton(
-                    title: "Reset Lens Blur",
-                    systemImage: "arrow.counterclockwise",
-                    detail: blur == LensBlurSettings() ? "Nothing to reset" : "Reset Lens Blur settings to defaults."
-                ) {
-                    workspace.resetLensBlur()
+                LuttyGroupLabel("Lens Blur", detail: "\(focusSummaryLabel) · \(Int((resolvedFocus * 100).rounded()))%")
+                if blur != LensBlurSettings() {
+                    LuttyResetButton(
+                        title: "Reset Lens Blur",
+                        detail: "Reset Lens Blur settings to defaults.",
+                        target: "defaults",
+                        undoable: true
+                    ) {
+                        workspace.resetLensBlur()
+                    }
                 }
-                .disabled(blur == LensBlurSettings())
             }
 
             HStack(spacing: 6) {
@@ -662,7 +591,7 @@ struct DepthEffectsControls: View {
                 )
                 .optionTooltip("Edge Protect", detail: "Prevents background blur from bleeding across sharp foreground edges.")
             }
-            .padding(.leading, 12)
+            .padding(.leading, LuttyTheme.groupIndent)
         }
         .resetAction(title: "Reset Bokeh Options",
                      detail: "Reset aperture shape, highlight boost and edge protection.",
@@ -701,31 +630,38 @@ struct DepthEffectsControls: View {
                     Button("Clear") {
                         workspace.clearDepthFocusKeyframes()
                     }
-                    .font(LuttyTheme.secondaryFont)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(LuttyTheme.secondary)
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                     .optionTooltip("Clear Keyframes", detail: "Remove all focus keyframes on this clip.")
                 }
             }
 
             if !keyframes.isEmpty {
-                LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
-                    ForEach(Array(keyframes.enumerated()), id: \.offset) { _, kf in
-                        let selected = atPlayhead == kf
-                        Button {
-                            workspace.seekToDepthFocusKeyframe(kf)
-                        } label: {
-                            Text("\(Workspace.formatDepthTimecode(kf.sourceTime)) · \(Int((kf.focusDepth * 100).rounded()))%")
-                                .font(LuttyTheme.secondaryFont.monospacedDigit().weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.badgeCornerRadius) }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Focus keyframe at \(Workspace.formatDepthTimecode(kf.sourceTime)), \(Int((kf.focusDepth * 100).rounded())) percent")
+                let maxVisible = 8
+                let visibleKeyframes: [DepthFocusKeyframe] = {
+                    guard keyframes.count > maxVisible else { return keyframes }
+                    if let current = atPlayhead, !keyframes.suffix(maxVisible).contains(current) {
+                        return [current] + Array(keyframes.filter { $0 != current }.suffix(maxVisible - 1))
                     }
+                    return Array(keyframes.suffix(maxVisible))
+                }()
+                let hiddenCount = max(0, keyframes.count - visibleKeyframes.count)
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                    ForEach(Array(visibleKeyframes.enumerated()), id: \.offset) { _, kf in
+                        let selected = atPlayhead == kf
+                        let tc = Workspace.formatDepthTimecode(kf.sourceTime)
+                        let pct = Int((kf.focusDepth * 100).rounded())
+                        LuttyChip(
+                            "\(tc) · \(pct)%",
+                            detail: "Jump to focus keyframe at \(tc).",
+                            isSelected: selected
+                        ) {
+                            workspace.seekToDepthFocusKeyframe(kf)
+                        }
+                        .accessibilityLabel("Focus keyframe at \(tc), \(pct) percent")
+                    }
+                }
+                if hiddenCount > 0 {
+                    LuttyRowNote("+\(hiddenCount) more keyframes on timeline", font: LuttyTheme.captionFont)
                 }
             }
         }
@@ -739,19 +675,17 @@ struct DepthEffectsControls: View {
         let tintReadout = tintPercent == 0 ? "0" : (tintPercent > 0 ? "+\(tintPercent)" : "\(tintPercent)")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Haze Tuning")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                LuttyIconButton(
-                    title: "Reset Atmospheric Haze",
-                    systemImage: "arrow.counterclockwise",
-                    detail: haze == AtmosphericHazeSettings() ? "Nothing to reset" : "Reset Atmospheric Haze settings to defaults."
-                ) {
-                    workspace.resetAtmosphericHaze()
+                LuttyGroupLabel("Haze Tuning")
+                if haze != AtmosphericHazeSettings() {
+                    LuttyResetButton(
+                        title: "Reset Atmospheric Haze",
+                        detail: "Reset Atmospheric Haze settings to defaults.",
+                        target: "defaults",
+                        undoable: true
+                    ) {
+                        workspace.resetAtmosphericHaze()
+                    }
                 }
-                .disabled(haze == AtmosphericHazeSettings())
             }
 
             LuttySlider(

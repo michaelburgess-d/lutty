@@ -59,8 +59,8 @@ private struct SafeZoneCanvas: View {
 
     private func drawOverlay(in context: inout GraphicsContext, canvasSize: CGSize) {
         let frame = geometry.frame
-        let tintFill = Color(red: 0.96, green: 0.28, blue: 0.48).opacity(0.17)
-        let hatchColor = Color.white.opacity(0.14)
+        let tintFill = LuttyTheme.live.opacity(0.16)
+        let hatchColor = Color.white.opacity(0.12)
         let darkHalo = Color.black.opacity(0.55)
         let lightStroke = Color.white.opacity(0.74)
 

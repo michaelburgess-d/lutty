@@ -63,64 +63,36 @@ struct LuttySettingsPinnedHeader: View {
 
     var body: some View {
         let currentSection = workspace.activeSettingsSection
-        VStack(alignment: .leading, spacing: 8) {
+        let overrideCount = settings.allOverriddenKeys.count
+        let changedOnlyActive = focusBus.changedOnly && settings.hasAnyOverrides
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .accessibilityHidden(true)
-                    TextField("Search settings", text: $focusBus.settingsSearch)
-                        .textFieldStyle(.plain)
-                        .focused($isSettingsSearchFocused)
-                        .accessibilityLabel("Search settings")
-                        .accessibilityIdentifier("lutty.settings.search")
-                    if !focusBus.settingsSearch.isEmpty {
+                LuttySearchField(
+                    "Search settings",
+                    text: $focusBus.settingsSearch,
+                    accessibilityIdentifier: "lutty.settings.search",
+                    focusBinding: $isSettingsSearchFocused
+                )
+                .optionTooltip(
+                    "Search Settings",
+                    detail: "Search across all settings. Changes apply immediately; edits to media are separate and undoable."
+                )
+
+                Menu {
+                    if settings.hasAnyOverrides {
                         Button {
-                            focusBus.settingsSearch = ""
+                            focusBus.changedOnly.toggle()
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(LuttyTheme.captionFont)
-                                .foregroundStyle(LuttyTheme.secondary)
+                            let label = "Changed Only (\(overrideCount))"
+                            if changedOnlyActive {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear settings search")
+                        .accessibilityIdentifier("lutty.settings.changedOnly")
+                        Divider()
                     }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .luttyInputSurface()
-
-                if settings.hasAnyOverrides {
-                    Button {
-                        focusBus.changedOnly.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(focusBus.changedOnly ? LuttyTheme.accent : LuttyTheme.secondary)
-                                .frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                            Text("Changed only")
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(focusBus.changedOnly ? LuttyTheme.accent : LuttyTheme.primary)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: LuttyTheme.actionMinSize)
-                        .background { LuttyTheme.optionSurface(selected: focusBus.changedOnly) }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                    .accessibilityLabel("Show changed settings only")
-                    .accessibilityValue(focusBus.changedOnly ? "On" : "Off")
-                    .accessibilityAddTraits(focusBus.changedOnly ? .isSelected : [])
-                    .accessibilityIdentifier("lutty.settings.changedOnly")
-                    .optionTooltip("Changed Only", detail: "Filter Settings to the \(settings.allOverriddenKeys.count) overridden value\(settings.allOverriddenKeys.count == 1 ? "" : "s").")
-                }
-
-                LuttyIconMenu(title: "Settings Backup & Reset", systemImage: "ellipsis",
-                              detail: "Export, import, or reset settings and jump to shortcut or Remembered Tweaks backups.") {
                     Button("Export Settings… (All settings — shortcuts are exported separately)") {
                         focusBus.includeSettingsExporter = true
                     }
@@ -143,8 +115,33 @@ struct LuttySettingsPinnedHeader: View {
                         focusBus.confirmingResetAllSettings = true
                     }
                     .disabled(!settings.hasAnyOverrides)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(changedOnlyActive ? LuttyTheme.accent : LuttyTheme.primary)
+                        if changedOnlyActive {
+                            Text("\(overrideCount)")
+                                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(LuttyTheme.accent)
+                        }
+                    }
+                    .padding(.horizontal, changedOnlyActive ? 7 : 0)
+                    .frame(minWidth: LuttyTheme.actionMinSize, minHeight: LuttyTheme.actionMinSize)
+                    .background { LuttyTheme.optionSurface(selected: changedOnlyActive) }
+                    .contentShape(Rectangle())
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel(changedOnlyActive ? "Settings menu, Changed only active (\(overrideCount))" : "Settings Backup & Reset")
                 .accessibilityIdentifier("lutty.settings.menu")
+                .optionTooltip(
+                    "Settings Options",
+                    detail: changedOnlyActive
+                        ? "Filtering to \(overrideCount) changed setting\(overrideCount == 1 ? "" : "s"). Export, import, or reset settings."
+                        : "Filter to changed settings, export, import, or reset settings."
+                )
             }
 
             // The same words-as-title switcher as a grouped page title, kept on one single horizontal row (`IDEAS #6`).
@@ -162,19 +159,11 @@ struct LuttySettingsPinnedHeader: View {
             .paletteScrollContainer(.settingsSections)
 
             if let banner = focusBus.settingsBanner {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Label(banner, systemImage: "info.circle")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Dismiss", systemImage: "xmark") {
-                        focusBus.settingsBanner = nil
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(LuttyTheme.secondary)
-                }
+                LuttyBanner(
+                    severity: .info,
+                    message: banner,
+                    dismissAction: { focusBus.settingsBanner = nil }
+                )
             }
         }
         .onAppear {
@@ -418,13 +407,11 @@ struct LuttySettingsPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             if isFilteringSettings {
                 // section-inventory: header. Cross-section search / Changed-only results replace the section stack while active.
                 filteredSettingsResults
             } else {
-                // section-inventory: header. Section summary and quiet mental-model note above the section disclosures.
-                settingsSectionIntro
                 switch section {
                 case .interface: interfaceSection
                 case .editing: editingSection
@@ -603,20 +590,7 @@ struct LuttySettingsPanel: View {
         }
     }
 
-    // MARK: - Section Intro, Search Results & Location Mapping (`UX-118`, `UX-119`, `UX-122`, `UX-125`)
-
-    private var settingsSectionIntro: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(section.detail)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Changes apply immediately. Edits to media are separate and undoable.")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
+    // MARK: - Search Results & Location Mapping (`UX-118`, `UX-119`, `UX-122`, `UX-125`)
 
     private func requestSectionReset(
         sectionTitle: String,
@@ -838,7 +812,7 @@ struct LuttySettingsPanel: View {
         case "settings.editing.advanced": "Advanced"
         case "settings.models.storage": "Storage"
         case "settings.models.performance": "Performance"
-        case "settings.ai.search": "Models"
+        case "settings.ai.search": "Connection & Defaults"
         case "settings.privacy.network": "Network & Cloud Services"
         case "settings.privacy.permissions": "macOS Permissions"
         case "settings.keys.search": "Filter & Profile"
@@ -929,7 +903,7 @@ struct LuttySettingsPanel: View {
     private var shortcutsSection: some View {
         let groups = shortcutGroups()
         let hiddenUnassignedMatches = hiddenUnassignedSearchCount()
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             // section-inventory: header. Promoted filter bar, Assigned-only toggle, and Find-by-key lookup (`UX-123`).
             shortcutsFilterBar(hiddenUnassignedMatches: hiddenUnassignedMatches)
 
@@ -993,9 +967,11 @@ struct LuttySettingsPanel: View {
     private func shortcutsFilterBar(hiddenUnassignedMatches: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                TextField("Filter shortcuts", text: $model.search)
-                    .accessibilityLabel("Filter shortcuts")
-                    .accessibilityIdentifier("lutty.settings.shortcuts.filter")
+                LuttySearchField(
+                    "Filter shortcuts",
+                    text: $model.search,
+                    accessibilityIdentifier: "lutty.settings.shortcuts.filter"
+                )
                 LuttyIconMenu(title: "Shortcut Profile", systemImage: "ellipsis",
                               detail: "Import, export JSON profile, export HTML cheat sheet, or reset all shortcuts.") {
                     Button("Import Profile…") {
@@ -1147,38 +1123,14 @@ struct LuttySettingsPanel: View {
     }
 
     private var shortcutProfileControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LuttyFlowLayout(spacing: 8, rowSpacing: 6) {
-                LuttyIconButton(title: "Import…", systemImage: "square.and.arrow.down", showsTitle: true) {
-                    cancelRecording()
-                    model.includeImporter = true
-                }
-                LuttyIconButton(title: "Export…", systemImage: "square.and.arrow.up", showsTitle: true) {
-                    cancelRecording()
-                    model.includeExporter = true
-                }
-                LuttyIconButton(title: "Cheat Sheet (HTML)…", systemImage: "doc.richtext",
-                                detail: "Export a printable HTML shortcut cheat sheet grouped by area, showing scope.",
-                                showsTitle: true) {
-                    cancelRecording()
-                    model.includeCheatSheetExporter = true
-                }
-            }
-            Text("About physical keys: normal recording follows the character your keyboard layout types. Choose Record Physical Key… from a row’s menu to bind a fixed key position across keyboard layouts.")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if !settings.shortcuts.usesCurrentScheme {
-                Text("Using legacy Scheme \(settings.shortcuts.schemeVersion) defaults to preserve your custom shortcuts. Choose Reset All to switch to Scheme \(ShortcutProfile.currentSchemeVersion).")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyRowNote("Using legacy Scheme \(settings.shortcuts.schemeVersion) defaults to preserve your custom shortcuts. Choose Reset All from the ⋯ menu to switch to Scheme \(ShortcutProfile.currentSchemeVersion).")
             }
             if let message = model.message {
-                Label(message, systemImage: "info.circle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .info, message: message)
+            } else if settings.shortcuts.usesCurrentScheme {
+                LuttyRowNote("Import, export, print a cheat sheet, or reset all shortcuts from the ⋯ menu above. Use a row’s ⋯ menu to bind a fixed physical key.")
             }
         }
     }
@@ -1238,43 +1190,37 @@ struct LuttySettingsPanel: View {
         return result
     }
 
-    /// One shortcut: its name, scope badge, intentional-reuse note, chord pill (click to record), options menu,
+    /// One shortcut: clean single-line `title + chord + ⋯` (`A5-22`), with scope and intentional reuse in tooltip,
     /// and inline conflict resolution when a recorded chord collides (`UX-123`).
     private func shortcutRow(_ action: ShortcutAction) -> some View {
         let shared = nonOverlappingSharedActions(for: action)
         let currentBinding = chordLabel(action)
         let isCustom = settings.shortcuts.overrides[action.rawValue] != nil
+        let chordTooltipDetail: String = {
+            var parts = [
+                "Binding: \(currentBinding)\(isCustom ? " (custom)" : "")",
+                "Scope: \(action.scope.settingsBadgeTitle)",
+            ]
+            if let firstShared = shared.first {
+                let extra = shared.count > 1 ? " (+\(shared.count - 1))" : ""
+                parts.append("Also: \(shortcutTitle(firstShared)) in \(firstShared.scope.settingsBadgeTitle)\(extra)")
+            }
+            parts.append("Click to record a new shortcut.")
+            return parts.joined(separator: " · ")
+        }()
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
-                LuttySettingOverriddenDot(isOverridden: isCustom)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(shortcutTitle(action))
-                        .font(LuttyTheme.bodyFont)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel(action.title)
-                    HStack(spacing: 5) {
-                        Text(action.scope.settingsBadgeTitle)
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    if let firstShared = shared.first {
-                        let extra = shared.count > 1 ? " (+\(shared.count - 1))" : ""
-                        Text("Also: \(shortcutTitle(firstShared)) in \(firstShared.scope.settingsBadgeTitle)\(extra)")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .layoutPriority(1)
+                Text(shortcutTitle(action))
+                    .font(LuttyTheme.secondaryFont.weight(isCustom ? .semibold : .regular))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(action.title)
+                    .layoutPriority(1)
                 Spacer(minLength: 4)
                 if model.recording == action {
                     Text("Press keys")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.accent)
                         .fixedSize()
                         .background {
@@ -1286,21 +1232,21 @@ struct LuttySettingsPanel: View {
                 } else {
                     Button { beginRecording(action, physical: false) } label: {
                         Text(chordBadge(action))
-                            .font(.system(size: 13, design: .monospaced))
+                            .font(LuttyTheme.secondaryFont.monospaced())
+                            .foregroundStyle(isCustom ? LuttyTheme.accent : LuttyTheme.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .frame(minWidth: 22, maxWidth: 110)
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                            .background { LuttyTheme.optionSurface(selected: isCustom, cornerRadius: LuttyTheme.badgeCornerRadius) }
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Record shortcut for \(action.title)")
                     .accessibilityValue("\(currentBinding), scope \(action.scope.settingsBadgeTitle)")
-                    .help("Current binding: \(currentBinding). Click to record a new one.")
-                    .optionTooltip(action.title, detail: "Current binding: \(currentBinding). Click to record a new one.")
+                    .optionTooltip(action.title, detail: chordTooltipDetail)
                     Menu {
                         Button("Record Shortcut…") { beginRecording(action, physical: false) }
                         Button("Record Physical Key…") { beginRecording(action, physical: true) }
@@ -1319,18 +1265,18 @@ struct LuttySettingsPanel: View {
                     .buttonStyle(.plain)
                     .fixedSize()
                     .accessibilityLabel("More shortcut actions for \(action.title)")
-                    .optionTooltip(action.title, detail: "Current binding: \(currentBinding). Click the shortcut pill to record a new one.")
+                    .optionTooltip(action.title, detail: chordTooltipDetail)
                 }
             }
-            .frame(minHeight: 34)
+            .frame(minHeight: 30)
 
             // Inline conflict resolution directly on the active row (`UX-123`).
             if let assignment = model.pendingConflict, assignment.action == action {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     Text("\(assignment.display) overlaps \(assignment.conflicts.map(\.title).joined(separator: ", ")).")
                         .font(LuttyTheme.secondaryFont)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 8) {
+                    HStack(spacing: LuttyTheme.rowSpacing) {
                         LuttyIconButton(title: "Replace Binding", systemImage: "checkmark",
                                         prominent: true, showsTitle: true) {
                             var profile = settings.shortcuts
@@ -1346,8 +1292,8 @@ struct LuttySettingsPanel: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .background { LuttyTheme.optionSurface(selected: true, cornerRadius: 6) }
+                .padding(LuttyTheme.rowSpacing)
+                .background { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius) }
             }
         }
         .padding(.vertical, 2)
@@ -1710,7 +1656,7 @@ struct LuttySettingsPanel: View {
         let layoutSummary = "\(MediaSelector.title(layout.current.selector.resolvedAppSize)) · \(layout.current.side == .left ? "Left" : "Right")"
         let startPageTitle = startPageChoices.first { $0.id == settings.startPage }?.title ?? "Media"
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             LuttyDisclosure("Appearance", id: "settings.ui.appearance", systemImage: "circle.lefthalf.filled",
                             detail: disclosureDetail(settings.appearance.title, overrides: appearanceOverrides)) {
                 appearanceControls
@@ -2626,42 +2572,8 @@ struct LuttySettingsPanel: View {
         let status = openRouterStatusSummary
         let aiOverrides = settings.overriddenCount(forKeys: ["ai.generation.defaultMode"])
 
-        return VStack(alignment: .leading, spacing: 14) {
-            // section-inventory: header. Live OpenRouter connection status banner at the top of Settings › AI Generation (`UX-120`).
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: status.connected ? "checkmark.circle.fill" : "key")
-                    .foregroundStyle(status.connected ? .green : LuttyTheme.secondary)
-                    .accessibilityHidden(true)
-                if status.connected {
-                    Text("OpenRouter: Connected (\(status.sourceLabel))")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.primary)
-                    Spacer(minLength: 4)
-                    Button("Manage") {
-                        workspace.openInspectorSection("generation.account")
-                    }
-                    .buttonStyle(.link)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                } else {
-                    Button {
-                        workspace.openInspectorSection("generation.account")
-                    } label: {
-                        Text("OpenRouter: Disconnected — Connect in AI Generation")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .foregroundStyle(LuttyTheme.accent)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(10)
-            .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1))
-            .accessibilityIdentifier("lutty.settings.ai.openRouterStatus")
-
-            LuttyDisclosure("Filter Models", id: "settings.ai.search", systemImage: "magnifyingglass",
+        return VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
+            LuttyDisclosure("Connection & Defaults", id: "settings.ai.search", systemImage: "slider.horizontal.3",
                             detail: disclosureDetail(model.modelSearch.isEmpty ? nil : model.modelSearch, overrides: aiOverrides)) {
                 VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
                     LuttySettingLinkRow(
@@ -2673,13 +2585,14 @@ struct LuttySettingsPanel: View {
                         allowReset: false,
                         onShowControl: { workspace.openInspectorSection("generation.account") }
                     )
+                    .accessibilityIdentifier("lutty.settings.ai.openRouterStatus")
                     LuttySettingPickerRow(
                         key: "ai.generation.defaultMode",
                         selection: $settings.generationDefaultMode,
                         choices: [.init(.image, "Image"), .init(.video, "Video")],
                         title: "Default mode"
                     )
-                    Divider().overlay(LuttyTheme.divider)
+                    LuttyDivider()
                     GenerationModelSettingsControls(generation: generation, search: $model.modelSearch)
                 }
             }
@@ -2696,35 +2609,21 @@ private struct SettingsImportPreviewSheet: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Import Settings")
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Version \(preview.version) · \(preview.changes.count) change\(preview.changes.count == 1 ? "" : "s") · \(preview.unchangedCount) unchanged")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                Spacer()
-                Button("Cancel", action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-                Button("Apply", action: onApply)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(preview.changes.isEmpty)
-            }
-            .padding(14)
-            Divider()
+        LuttySheet(
+            title: "Import Settings",
+            subtitle: "Version \(preview.version) · \(preview.changes.count) change\(preview.changes.count == 1 ? "" : "s") · \(preview.unchangedCount) unchanged",
+            primaryTitle: "Apply",
+            primaryDisabled: preview.changes.isEmpty,
+            width: 480,
+            onCancel: onCancel,
+            onPrimary: onApply
+        ) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
                     if preview.changes.isEmpty {
-                        Text("Every recognised setting in this file already matches your current configuration.")
-                            .font(LuttyTheme.bodyFont)
-                            .foregroundStyle(LuttyTheme.secondary)
+                        LuttyRowNote("Every recognised setting in this file already matches your current configuration.")
                     } else {
-                        Text("Settings that will change")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
+                        LuttyGroupLabel("Settings that will change")
                         ForEach(preview.changes, id: \.key) { change in
                             let descriptor = SettingsRegistry.descriptor(for: change.key)
                             let oldText = descriptor.map { LuttySettings.formatSettingValue(change.oldValue, descriptor: $0) }
@@ -2733,7 +2632,7 @@ private struct SettingsImportPreviewSheet: View {
                                 ?? "\(change.newValue)"
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(descriptor?.title ?? change.key)
-                                    .font(LuttyTheme.bodyFont.weight(.medium))
+                                    .font(LuttyTheme.secondaryFont.weight(.medium))
                                 HStack(spacing: 6) {
                                     Text(oldText)
                                         .foregroundStyle(LuttyTheme.secondary)
@@ -2747,33 +2646,22 @@ private struct SettingsImportPreviewSheet: View {
                                 }
                                 .font(LuttyTheme.secondaryFont)
                             }
-                            .padding(8)
+                            .padding(LuttyTheme.rowSpacing)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+                            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
                         }
                     }
                     if !preview.unknownKeys.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("\(preview.unknownKeys.count) unknown key\(preview.unknownKeys.count == 1 ? "" : "s") will be ignored",
-                                  systemImage: "exclamationmark.triangle")
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                                .foregroundStyle(.orange)
-                            Text(preview.unknownKeys.joined(separator: ", "))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(LuttyTheme.secondary)
-                                .textSelection(.enabled)
-                        }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+                        LuttyBanner(
+                            severity: .warning,
+                            title: "\(preview.unknownKeys.count) unknown key\(preview.unknownKeys.count == 1 ? "" : "s") will be ignored",
+                            message: preview.unknownKeys.joined(separator: ", ")
+                        )
                     }
                 }
-                .padding(14)
             }
+            .frame(maxHeight: 320)
         }
-        .frame(width: 480, height: 420)
-        .background(LuttyTheme.inspector)
-        .foregroundStyle(LuttyTheme.primary)
     }
 }
 

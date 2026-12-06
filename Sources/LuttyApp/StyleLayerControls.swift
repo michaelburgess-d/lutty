@@ -107,8 +107,8 @@ struct StyleLayerControls: View {
         .onDisappear { onRowFocusChanged(false) }
     }
 
-    /// One layer: selection bar, `1 / 2 / 3` order numeral (`UX-058`), eye toggle, kind glyph, name + content/mask
-    /// summary, `32×18` matte thumbnail (`UX-057`), strength/hidden, and `⋯` actions menu.
+    /// One layer: selection bar, eye toggle, kind glyph, name + single crisp secondary fact,
+    /// `32×18` matte thumbnail (`UX-057`), strength/hidden, and `⋯` actions menu (`Plan 100 A2-21`).
     private func row(_ layer: StyleLayerDecision, orderNumber: Int) -> some View {
         let selected = layer.id == selectedID
         let summary = StyleStackEditing.summary(layer)
@@ -118,12 +118,6 @@ struct StyleLayerControls: View {
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .fill(selected ? LuttyTheme.accent : .clear)
                 .frame(width: 2.5, height: 18)
-                .accessibilityHidden(true)
-
-            Text("\(orderNumber)")
-                .font(LuttyTheme.captionFont.monospacedDigit())
-                .foregroundStyle(LuttyTheme.secondary)
-                .frame(width: 12, alignment: .trailing)
                 .accessibilityHidden(true)
 
             Button { toggle(layer.id) } label: {
@@ -196,7 +190,11 @@ struct StyleLayerControls: View {
             }
             .onKeyPress(keys: [.delete, .deleteForward]) { press in
                 guard press.phase == .down, press.modifiers.isEmpty else { return .ignored }
-                remove(layer.id)
+                if let onDeleteLayer {
+                    onDeleteLayer(layer)
+                } else {
+                    remove(layer.id)
+                }
                 return .handled
             }
             .accessibilityElement(children: .ignore)
@@ -222,36 +220,15 @@ struct StyleLayerControls: View {
                 )
             }
 
-            LuttyIconButton(
-                title: "Delete \(layer.name)",
-                systemImage: "trash",
-                detail: "Deletes \(layer.name). ⌘Z brings it back.",
-                role: .destructive
-            ) {
-                if let onDeleteLayer {
-                    onDeleteLayer(layer)
-                } else {
-                    remove(layer.id)
-                }
-            }
-
             if let rowMenu {
                 let isDuplicateTarget = selected || (selectedID == nil && layer.id == layers.last?.id)
-                Menu {
+                LuttyIconMenu(
+                    title: "Layer actions for \(layer.name)",
+                    systemImage: "ellipsis",
+                    detail: "Adjusts, reorders or deletes \(layer.name)."
+                ) {
                     rowMenu(layer)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(LuttyTheme.primary)
-                        .frame(width: LuttyTheme.actionMinSize, height: LuttyTheme.actionMinSize)
-                        .background { LuttyTheme.optionSurface(selected: false) }
-                        .contentShape(Rectangle())
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Layer actions for \(layer.name)")
-                .optionTooltip("Layer Actions", detail: "Adjusts, reorders or deletes \(layer.name).")
                 .tutorialTarget(.duplicateInvertedMask, enabled: isDuplicateTarget)
             }
         }
@@ -259,36 +236,34 @@ struct StyleLayerControls: View {
         .accessibilityIdentifier("lutty.styleLayers.row.\(layer.id.uuidString)")
     }
 
-    /// Secondary row caption showing adjustment content (`UX-058`) and live mask stroke/coverage state (`UX-057`, `UX-212`).
+    /// Single crisp secondary fact per row (`Plan 100 A2-21`): mask state prioritised over adjustment summary.
     private func rowSecondarySummary(for layer: StyleLayerDecision) -> String? {
-        var parts: [String] = []
-        if let adjustments = layer.adjustments {
-            let items = AdjustmentSummaryFormatter.summaryItems(for: adjustments, includeVignette: false)
-            if items.isEmpty {
-                parts.append("No adjustments yet")
-            } else {
-                parts.append(items.prefix(2).joined(separator: " · "))
-            }
-        }
         if layer.mask.usesBrush {
             if layer.mask == .inverseBrush && layer.strokes.isEmpty {
-                parts.append("Brush · filled")
+                return "Brush · filled"
             } else if layer.strokes.isEmpty {
-                parts.append("Brush · not painted yet")
+                return "Brush · not painted yet"
             } else {
                 let count = layer.strokes.count
-                parts.append("Brush · \(count == 1 ? "1 stroke" : "\(count) strokes")")
+                return "Brush · \(count == 1 ? "1 stroke" : "\(count) strokes")"
             }
         } else if layer.mask == .smart, let config = layer.smartMask {
             if smartMasks?.isCrowdFallback(layer.id) == true {
-                parts.append("Person · all (crowd)")
+                return "Person · all (crowd)"
             } else if let coverage = smartMasks?.coverageFraction(layer.id) {
-                parts.append("\(config.kind.title) · \(Int((coverage * 100).rounded()))% of frame")
+                return "\(config.kind.title) · \(Int((coverage * 100).rounded()))% of frame"
             } else {
-                parts.append(config.kind.title)
+                return config.kind.title
             }
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        if let adjustments = layer.adjustments {
+            let items = AdjustmentSummaryFormatter.summaryItems(for: adjustments, includeVignette: false)
+            if items.isEmpty {
+                return "No adjustments yet"
+            }
+            return items.prefix(2).joined(separator: " · ")
+        }
+        return nil
     }
 
     private func select(_ id: UUID?) {
@@ -348,16 +323,14 @@ struct StyleLayerSettingsSection: View {
     var body: some View {
         LuttyDisclosure("Layer", id: "styleLayers.settings", systemImage: "square.stack",
                         detail: sectionDetail, expanded: $settingsExpanded) {
-            if !layer.isAdjustmentLayer {
-                LuttyRowNote("This layer is a style. The sliders in Adjustments change \(wholeImageAdjustmentsTarget).")
-            }
-
             LuttyFormRow("Name", field: true) {
                 TextField("Layer name", text: binding(\.name))
             }
 
             if !layer.isAdjustmentLayer {
                 LuttyPicker("Style", selection: styleBinding, choices: styleChoices)
+                    .optionTooltip("Layer Style",
+                                   detail: "This layer is a style. The sliders in Adjustments change \(wholeImageAdjustmentsTarget).")
             }
 
             LuttyInlineSliderRow(

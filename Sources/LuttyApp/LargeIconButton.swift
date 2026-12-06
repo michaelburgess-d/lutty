@@ -70,13 +70,13 @@ struct LargeIconButton<Icon: View>: View {
 
     private var titleFont: Font {
         size == .compact
-            ? .system(size: 11.5, weight: .semibold)
-            : .system(size: 13.5, weight: .semibold)
+            ? LuttyTheme.captionFont.weight(.semibold)
+            : LuttyTheme.secondaryFont.weight(.semibold)
     }
 
     private var subtitleFont: Font {
         size == .compact
-            ? .system(size: 10)
+            ? LuttyTheme.microFont
             : LuttyTheme.captionFont
     }
 
@@ -113,7 +113,7 @@ struct LargeIconButton<Icon: View>: View {
 
                 if let badge, !badge.isEmpty {
                     Text(badge)
-                        .font(.system(size: size == .compact ? 9 : 9.5, weight: .semibold))
+                        .font(LuttyTheme.microFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.accent)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
@@ -138,7 +138,7 @@ struct LargeIconButton<Icon: View>: View {
         }
         .buttonStyle(.plain)
         .onHover { hover.isHovered = $0 }
-        .opacity(isEnabled ? 1 : 0.42)
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityValueText)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

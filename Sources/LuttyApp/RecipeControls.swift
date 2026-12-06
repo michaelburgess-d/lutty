@@ -62,9 +62,6 @@ struct RecipeControls: View {
                 if !library.isEmpty {
                     LuttyPicker("Recipe", selection: selection,
                                 choices: [.init(nil, "None")] + library.map { .init($0.id, $0.name) })
-                    if let current {
-                        groupChoices(current.groups, selected: groups)
-                    }
                 }
                 HStack(spacing: 8) {
                     if let current, !batch {
@@ -73,7 +70,12 @@ struct RecipeControls: View {
                             item: "Apply",
                             requirement: "tick at least one group first"
                         )
-                        Menu {
+                        LuttyTitleMenu(
+                            "Apply",
+                            systemImage: "checkmark.circle",
+                            detail: applyAvailability.tooltip(whenEnabled: "Applies the selected recipe groups. ⌘Z restores them."),
+                            accessibilityLabel: "Apply Recipe"
+                        ) {
                             Button(currentAvailability.inlineLabel(FileScopeLabel.currentFile)) {
                                 apply(current, to: workspace.selection.map { [$0] } ?? [])
                             }
@@ -85,32 +87,8 @@ struct RecipeControls: View {
                             }
                             .disabled(selectedAvailability.isDisabled)
                             .help(selectedAvailability.menuHelpTag ?? "Apply this recipe to the selected files.")
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(LuttyTheme.captionFont.weight(.medium))
-                                Text("Apply")
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(LuttyTheme.captionFont.weight(.semibold))
-                                    .foregroundStyle(LuttyTheme.secondary)
-                            }
-                            .foregroundStyle(LuttyTheme.primary)
-                            .padding(.horizontal, 7)
-                            .frame(minHeight: LuttyTheme.actionMinSize)
-                            .background { LuttyTheme.optionSurface(selected: false) }
-                            .contentShape(Rectangle())
                         }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .menuIndicator(.hidden)
                         .fixedSize()
-                        .accessibilityLabel("Apply Recipe")
-                        .optionTooltip(
-                            "Apply Recipe",
-                            detail: applyAvailability.tooltip(whenEnabled: "Applies the selected recipe groups. ⌘Z restores them.")
-                        )
                         .disabled(applyAvailability.isDisabled)
                     }
                     LuttyIconButton(
@@ -124,36 +102,29 @@ struct RecipeControls: View {
                     .disabled(saveAvailability.isDisabled)
                     .popover(isPresented: $state.saving, arrowEdge: popoverEdge) { saveForm }
 
-                    Menu {
+                    LuttyTitleMenu(
+                        "Recipes",
+                        systemImage: "ellipsis.circle",
+                        detail: "Import, export or remove saved edit recipes.",
+                        accessibilityLabel: "Manage Recipes"
+                    ) {
                         Button("Import Recipe…", action: importRecipe)
                         if let current {
                             Button("Export Recipe…") { exportRecipe(current) }
                             Divider()
                             Button("Remove Recipe", role: .destructive) { workspace.workflow.removeRecipe(current.id) }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "ellipsis.circle")
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                            Text("Recipes")
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(LuttyTheme.captionFont.weight(.semibold))
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
-                        .foregroundStyle(LuttyTheme.primary)
-                        .padding(.horizontal, 7)
-                        .frame(minHeight: LuttyTheme.actionMinSize)
-                        .background { LuttyTheme.optionSurface(selected: false) }
-                        .contentShape(Rectangle())
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
                     .fixedSize()
-                    .accessibilityLabel("Manage Recipes")
-                    .optionTooltip("Recipes", detail: "Import, export or remove saved edit recipes.")
+                }
+                if let current {
+                    let supported = current.groups
+                    let selectedCount = groups.wrappedValue.intersection(supported).count
+                    LuttyDisclosure("Groups to Apply", id: "styles.recipes.groups",
+                                    detail: "\(selectedCount) of \(supported.count)",
+                                    level: .group) {
+                        groupChoices(supported, selected: groups)
+                    }
                 }
             }
         }

@@ -2,16 +2,17 @@
 
 Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## v0.11.0 — 2026-12-06
+## v1.0.0-rc1 — 2026-12-06
 
-- **Redesigned Workspace & Navigation Rail** — Navigate every editing and creation tab from a permanent labelled side rail with unified masthead subtabs and a clean, borderless preview top strip. <!-- whats-new try:page:media -->
+- **Redesigned Workspace & Navigation Rail** — Navigate every editing and creation tab from a permanent labelled side rail with tab-coloured section subheadings, unified masthead subtabs, and a clean preview top strip with quick Add Media and Load Examples access. <!-- whats-new try:page:media -->
+- **Calm, Progressive Inspectors Across Every Tab** — Start each tab collapsed to a single obvious starting section without header `?` or inactive reset clutter, tucking secondary framing, mask, filter, export, and capture options into nested groups.
 - **Split Preview Tray & Info Area** — Keep show/hide toggles, live Undo/Redo readouts, file details, edit summaries, and background jobs cleanly aligned beneath their own columns.
-- **Direct Visual Timeline Editing** — Trim clip edges, roll cuts, close gaps, adjust shot speed, and drag text overlay lanes directly on the timeline with compact vertical controls. <!-- whats-new try:control:timeline tutorial:speed -->
-- **Calm Picture, Audio & Text Inspectors** — Crop with explicit confirmation, paint with unified brush sizes, start Audio with loudness and four task-based equaliser presets, and preview job-grouped Text presets on hover.
+- **Direct Visual Timeline Editing** — Trim clip edges, roll cuts, close gaps, adjust shot speed, and drag text overlay lanes directly on a calmer timeline with labelled speed and edit menus. <!-- whats-new try:control:timeline tutorial:speed -->
+- **Streamlined Picture, Audio & Text Inspectors** — Frame everyday crops quickly with Destinations and Straighten up front, paint with unified brush sizes, start Audio with loudness and four task-based equaliser presets, and preview job-grouped Text presets on hover.
 - **Compose › Unify Reel Overhaul** — Build reels faster with starter template tiles, hover previews, single-button draft playback, per-card error recovery, and one-click Instagram 9:16 framing. <!-- whats-new try:page:unify tutorial:unify -->
 - **Overhauled Settings, Privacy & Shortcuts** — Search all settings with ⌘F, filter changed options, check macOS permissions in a read-only Privacy view, manage on-device model storage and performance, and export a printable shortcut cheat sheet. <!-- whats-new try:page:settings -->
 - **Shared Command Palette Search** — Press ⌘K to jump straight to any control, setting, tutorial, help topic, or release highlight, even when searching by older feature names.
-- **In-Place Help, Tutorials & What’s New** — Learn on bundled examples with Pause, Resume, Skip Step, Smart Masks and Depth Blur guides, a first-run checklist, and a What’s New card that keeps your work untouched. <!-- whats-new try:page:help tutorial:smart-masks -->
+- **In-Place Help, Tutorials & What’s New** — Learn on bundled examples with Pause, Resume, Skip Step, Smart Masks and Depth Blur guides, a compact Quick Start checklist, and a What’s New card that keeps your work untouched. <!-- whats-new try:page:help tutorial:smart-masks -->
 - **Smarter Media, Culling, Batch, Workflows & Record** — Default libraries to capture date, preview Cull and Batch actions with model preflight checks, record steps cleanly into workflows, isolate microphone channels, and capture HDR hardware video.
 
 ## v0.10.0 — 2026-12-06

@@ -224,8 +224,8 @@ cleanup() {
     [[ -w "$applications" ]] || fail 'Run this installer with sudo to install into /Applications.'
 
     tag=${1:-}
-    if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        fail 'Expected a release tag such as v0.1.0.'
+    if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+        fail 'Expected a release tag such as v0.1.0 or v1.0.0-rc1.'
     fi
 
     # Lock the Applications directory inode itself. The kernel releases the
@@ -260,7 +260,7 @@ cleanup() {
         [[ "$latest_url" == "$releases/tag/"* ]] || fail 'Could not find the latest Lutty release.'
         tag=${latest_url#"$releases/tag/"}
     fi
-    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Expected a release tag such as v0.1.0.'
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] || fail 'Expected a release tag such as v0.1.0 or v1.0.0-rc1.'
 
     archive=Lutty.app.zip
     assets="$releases/download/$tag"

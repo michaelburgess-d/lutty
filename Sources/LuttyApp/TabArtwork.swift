@@ -9,14 +9,13 @@ import SwiftUI
 /// title is the group itself ("Media | Cull | AI"), whose words open its pages. The title keeps its full size; the art
 /// gives way when the title needs the room.
 struct LuttyPaneMasthead: View {
-    /// One and a half times the earlier one-row header, with the padding `LuttyWorkspaceSplit` adds around it.
-    static let height: CGFloat = 60
-    /// Padding above and below the header. The art reaches most of the way into it.
-    static let verticalPadding: CGFloat = 10
-    private static let wordmarkSize = CGSize(width: 84, height: 28)
-    private static let titleHeight: CGFloat = 28
-    private static let artBleed: CGFloat = 8
-    private static let artWidth: CGFloat = 124
+    /// Compact masthead height so the first section starts higher while keeping wordmark + title balanced (`A1-09`).
+    static let height: CGFloat = 48
+    /// Padding above and below the header.
+    static let verticalPadding: CGFloat = 7
+    private static let wordmarkSize = CGSize(width: 68, height: 20)
+    private static let titleHeight: CGFloat = 26
+    private static let artWidth: CGFloat = 96
 
     let title: String
     let page: Page
@@ -35,12 +34,9 @@ struct LuttyPaneMasthead: View {
             }
             .layoutPriority(1)
             if settings.showArt {
-                // The art is taller than the row by the bleed on each side, which the row's padding absorbs. It
-                // takes all the width the title leaves, up to its full size, at the trailing edge.
                 TabArtwork(page: page)
                     .frame(minWidth: 0, maxWidth: Self.artWidth)
-                    .frame(height: Self.height + 2 * Self.artBleed)
-                    .padding(.vertical, -Self.artBleed)
+                    .frame(height: Self.height)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
             } else {
                 Spacer(minLength: 0)
@@ -279,28 +275,28 @@ struct LuttySectionsChevron: View {
                 workspace.setAllSections(action.expands, in: scope)
             }
         } label: {
-            Text(label)
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.inspector)
-                        if hover.isHovered {
-                            LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius)
+                Text(label)
+                    .font(LuttyTheme.microFont.weight(.medium))
+                    .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                .fill(LuttyTheme.inspector)
+                            if hover.isHovered {
+                                LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius)
+                            }
                         }
                     }
-                }
-                .padding(.leading, 4)
-                // The pane's opaque colour behind the pill lets the horizontal rule break cleanly around it.
-                .background(LuttyTheme.inspector)
-                // Expand hit target to >= 24 pt (`UX-202`) while keeping the visual pill compact.
-                .frame(minHeight: 24)
-                .contentShape(Rectangle())
+                    .padding(.leading, 4)
+                    // The pane's opaque colour behind the pill lets the horizontal rule break cleanly around it.
+                    .background(LuttyTheme.inspector)
+                    // Expand hit target to >= 24 pt (`UX-202`) while keeping the visual pill compact.
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover.isHovered = $0 }
@@ -527,7 +523,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
                     .lineLimit(1)
                 if word.hasLiveDot {
                     Circle()
-                        .fill(Color.red)
+                        .fill(LuttyTheme.live)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                 }
@@ -603,14 +599,10 @@ struct TabArtwork: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             if let loaded = artwork.loaded, loaded.page == page {
-                // The art is faint line work. Drawing it twice strengthens its lines without changing its colours.
                 Image(decorative: loaded.image, scale: 1)
                     .resizable()
                     .scaledToFit()
-                Image(decorative: loaded.image, scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .opacity(0.8)
+                    .opacity(0.65)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)

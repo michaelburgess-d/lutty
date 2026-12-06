@@ -18,6 +18,8 @@ struct JobsStatusItem: View {
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var visible = false
+        @Published var recentExpanded = false
+        @Published var expandedPausedReasons: Set<AnalysisScheduler.PauseReason> = []
     }
 
     static func badgeNote(
@@ -54,16 +56,16 @@ struct JobsStatusItem: View {
         let symbolTint: Color? = if activeCount > 0 || presentation.visible {
             LuttyTheme.accent
         } else if failedCount > 0 {
-            Color.orange
+            LuttyTheme.error
         } else if pausedCount > 0 {
-            Color.orange.opacity(0.85)
+            LuttyTheme.warning
         } else {
             nil
         }
         let noteTint: Color? = if activeCount > 0 {
             LuttyTheme.accent
         } else if failedCount > 0 {
-            Color.orange
+            LuttyTheme.error
         } else if pausedCount > 0 {
             LuttyTheme.secondary
         } else {
@@ -207,15 +209,34 @@ struct JobsStatusItem: View {
             ForEach(systemReasons, id: \.self) { reason in
                 let matching = entries.filter { $0.pauseReason == reason }
                 if matching.count >= 2 {
-                    PausedGroupBanner(reason: reason, entries: matching) {
-                        jobs.runAllPausedNow(reason: reason)
-                    }
-                    ForEach(matching) { entry in
-                        JobRow(
-                            entry: entry,
-                            jobs: jobs,
-                            onShow: { routeToSource(entry.resolvedSourceDestination) }
+                    let isExpanded = presentation.expandedPausedReasons.contains(reason)
+                    VStack(alignment: .leading, spacing: 6) {
+                        PausedGroupBanner(
+                            reason: reason,
+                            entries: matching,
+                            isExpanded: isExpanded,
+                            toggleExpanded: {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    if isExpanded {
+                                        presentation.expandedPausedReasons.remove(reason)
+                                    } else {
+                                        presentation.expandedPausedReasons.insert(reason)
+                                    }
+                                }
+                            },
+                            runAllNow: {
+                                jobs.runAllPausedNow(reason: reason)
+                            }
                         )
+                        if isExpanded {
+                            ForEach(matching) { entry in
+                                JobRow(
+                                    entry: entry,
+                                    jobs: jobs,
+                                    onShow: { routeToSource(entry.resolvedSourceDestination) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -248,22 +269,43 @@ struct JobsStatusItem: View {
     @ViewBuilder
     private func recentSection(_ entries: [BackgroundJob]) -> some View {
         if !entries.isEmpty {
-            sectionHeader("Recent")
-            ForEach(entries) { entry in
-                JobRow(
-                    entry: entry,
-                    jobs: jobs,
-                    onShow: { routeToSource(entry.resolvedSourceDestination) }
-                )
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    presentation.recentExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Recent · \(entries.count)")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .rotationEffect(.degrees(presentation.recentExpanded ? 90 : 0))
+                }
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Recent, \(entries.count)")
+            .accessibilityValue(presentation.recentExpanded ? "Expanded" : "Collapsed")
+            .accessibilityAddTraits(.isHeader)
+
+            if presentation.recentExpanded {
+                ForEach(entries) { entry in
+                    JobRow(
+                        entry: entry,
+                        jobs: jobs,
+                        onShow: { routeToSource(entry.resolvedSourceDestination) }
+                    )
+                }
             }
         }
     }
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(LuttyTheme.captionFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.secondary)
-            .accessibilityAddTraits(.isHeader)
+        LuttyGroupLabel(title)
     }
 }
 
@@ -271,6 +313,8 @@ struct JobsStatusItem: View {
 private struct PausedGroupBanner: View {
     let reason: AnalysisScheduler.PauseReason
     let entries: [BackgroundJob]
+    let isExpanded: Bool
+    let toggleExpanded: () -> Void
     let runAllNow: () -> Void
 
     private var titleText: String {
@@ -279,34 +323,19 @@ private struct PausedGroupBanner: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
-            Image(systemName: "pause.circle.fill")
-                .foregroundStyle(Color.orange.opacity(0.85))
-                .accessibilityHidden(true)
-            Text(titleText)
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                runAllNow()
-            } label: {
-                Text("Run All Now")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .lineLimit(1)
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .optionTooltip("Run All Now", detail: "Override \(reason.label) and run all \(entries.count) paused jobs now.")
+        VStack(alignment: .leading, spacing: 4) {
+            LuttyBanner(
+                severity: .warning,
+                message: titleText,
+                systemImage: "pause.circle.fill",
+                actionTitle: "Run All Now",
+                action: runAllNow
+            )
             .accessibilityIdentifier("lutty.jobs.run-all.\(reason.cliSlug)")
-        }
-        .padding(LuttyTheme.rowSpacing)
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                .fill(LuttyTheme.raised)
-                .overlay(
-                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                        .strokeBorder(LuttyTheme.divider, lineWidth: 1)
-                )
+
+            Button(isExpanded ? "Hide \(entries.count) paused" : "Show \(entries.count) paused", action: toggleExpanded)
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                .padding(.leading, 4)
         }
     }
 }
@@ -319,15 +348,19 @@ private struct JobRow: View {
 
     private var iconTint: Color {
         if entry.state == .failed {
-            return Color.orange
+            return LuttyTheme.error
         }
         if entry.state == .running {
             return LuttyTheme.accent
         }
         if entry.state == .paused {
-            return Color.orange.opacity(0.85)
+            return LuttyTheme.warning
         }
         return LuttyTheme.secondary
+    }
+
+    private var showsDeterminateProgressBar: Bool {
+        (entry.state == .running || entry.state == .paused) && entry.fraction != nil
     }
 
     private var headerMetadataLine: String {
@@ -336,7 +369,7 @@ private struct JobRow: View {
         if scope != entry.title {
             parts.append(scope)
         }
-        if let progress = entry.progressPercentText {
+        if !showsDeterminateProgressBar, let progress = entry.progressPercentText {
             parts.append(progress)
         }
         return parts.joined(separator: " · ")
@@ -393,7 +426,7 @@ private struct JobRow: View {
             }
         }
         .padding(LuttyTheme.rowSpacing)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
     }
 
     private var rowInfoContent: some View {
@@ -421,7 +454,7 @@ private struct JobRow: View {
 
                 Text(entry.statusSummaryLine)
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(entry.state == .failed ? Color.orange : LuttyTheme.secondary)
+                    .foregroundStyle(entry.state == .failed ? LuttyTheme.error : LuttyTheme.secondary)
                     .lineLimit(2)
 
                 if entry.state == .running {

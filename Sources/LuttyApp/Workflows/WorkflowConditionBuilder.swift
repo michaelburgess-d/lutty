@@ -92,9 +92,10 @@ struct WorkflowConditionBuilder: View {
     var trueOutcome: String = "True (goes to the True branch)"
     var falseOutcome: String = "False (goes to the False branch)"
     var scanProgressNotice: String? = nil
+    var showsLiveEvaluation: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             WorkflowConditionNodeEditor(
                 condition: $condition,
                 depth: 1,
@@ -104,7 +105,7 @@ struct WorkflowConditionBuilder: View {
                 editable: editable,
                 onDelete: nil
             )
-            if let sampleContext {
+            if showsLiveEvaluation, let sampleContext {
                 livePreviewRow(for: sampleContext)
             }
             if let scanProgressNotice {
@@ -132,24 +133,24 @@ struct WorkflowConditionBuilder: View {
         let accessibilityResult: String
         if evaluation.matched {
             statusIcon = "checkmark.circle.fill"
-            statusColor = .green
+            statusColor = LuttyTheme.success
             statusSymbolText = "✓"
             accessibilityResult = "True"
         } else if evaluation.missingValue {
             statusIcon = "circle.dashed"
-            statusColor = .orange
+            statusColor = LuttyTheme.warning
             statusSymbolText = "✕"
             accessibilityResult = "Unavailable, evaluates to False"
         } else {
             statusIcon = "xmark.circle.fill"
-            statusColor = .orange
+            statusColor = LuttyTheme.warning
             statusSymbolText = "✕"
             accessibilityResult = "False"
         }
 
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: statusIcon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(LuttyTheme.captionFont.weight(.semibold))
                 .foregroundStyle(statusColor)
                 .accessibilityHidden(true)
             Text(summaryLine)
@@ -278,7 +279,7 @@ private struct WorkflowConditionNodeEditor: View {
             groupView(combinator: .any, children: children)
 
         case .not(let inner):
-            VStack(alignment: .leading, spacing: 6) {
+            conditionGroupContainer {
                 HStack(spacing: 6) {
                     combinatorMenu(current: .not)
                     Spacer(minLength: 0)
@@ -295,7 +296,7 @@ private struct WorkflowConditionNodeEditor: View {
                     if let onDelete, editable {
                         Button(action: onDelete) {
                             Image(systemName: "trash")
-                                .font(.system(size: 11))
+                                .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
                         }
                         .buttonStyle(.plain)
@@ -317,15 +318,33 @@ private struct WorkflowConditionNodeEditor: View {
                     editable: editable,
                     onDelete: nil
                 )
-                .padding(.leading, 8)
             }
-            .padding(8)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        }
+    }
+
+    @ViewBuilder
+    private func conditionGroupContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let stack = VStack(alignment: .leading, spacing: 6, content: content)
+        if depth == 1 {
+            stack
+                .padding(LuttyTheme.rowSpacing)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        } else {
+            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
+                Rectangle()
+                    .fill(LuttyTheme.divider)
+                    .frame(width: 2)
+                    .accessibilityHidden(true)
+                stack
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, 4)
+            .padding(.vertical, 2)
         }
     }
 
     private func groupView(combinator: ConditionCombinator, children: [WorkflowCondition]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        conditionGroupContainer {
             HStack(spacing: 6) {
                 combinatorMenu(current: combinator)
                 Spacer(minLength: 0)
@@ -357,7 +376,7 @@ private struct WorkflowConditionNodeEditor: View {
                     if let onDelete {
                         Button(action: onDelete) {
                             Image(systemName: "trash")
-                                .font(.system(size: 11))
+                                .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
                         }
                         .buttonStyle(.plain)
@@ -367,6 +386,9 @@ private struct WorkflowConditionNodeEditor: View {
             }
 
             ForEach(Array(children.indices), id: \.self) { idx in
+                if idx > 0 {
+                    LuttyDivider().opacity(0.6)
+                }
                 WorkflowConditionNodeEditor(
                     condition: Binding(
                         get: {
@@ -398,8 +420,6 @@ private struct WorkflowConditionNodeEditor: View {
                 )
             }
         }
-        .padding(8)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
     }
 
     private func combinatorMenu(current: ConditionCombinator) -> some View {
@@ -421,13 +441,13 @@ private struct WorkflowConditionNodeEditor: View {
                 Text(current.title)
                     .font(LuttyTheme.captionFont.weight(.semibold))
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
             }
             .foregroundStyle(LuttyTheme.accent)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background { LuttyTheme.optionSurface(selected: true, cornerRadius: 5) }
+            .background { LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.badgeCornerRadius) }
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -651,23 +671,11 @@ private struct WorkflowPredicateRow: View {
                     rowMatchIndicator(rowEval)
                 }
                 fieldPickerMenu
-                if predicate.needsAnalysis {
-                    Text("Needs analysis")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background {
-                            Capsule().fill(LuttyTheme.raised.opacity(0.75))
-                                .overlay { Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 0.75) }
-                        }
-                        .accessibilityLabel("Needs analysis")
-                }
                 Spacer(minLength: 0)
                 if let onDelete, editable {
                     Button(action: onDelete) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                             .frame(width: 20, height: 20)
                     }
@@ -679,22 +687,15 @@ private struct WorkflowPredicateRow: View {
             if let rowEval, rowEval.missingValue {
                 Text(predicate.missingExplanation)
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(7)
-        .background {
-            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                .fill(LuttyTheme.raised.opacity(0.45))
-                .overlay {
-                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                        .strokeBorder(LuttyTheme.divider.opacity(0.7), lineWidth: 1)
-                }
-        }
+        .padding(.vertical, 4)
         .disabled(!editable)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(predicate.sentence)
+        .accessibilityHint(predicate.needsAnalysis ? "Needs analysis" : "")
     }
 
     private func rowMatchIndicator(_ eval: WorkflowConditionEvaluation) -> some View {
@@ -705,24 +706,25 @@ private struct WorkflowPredicateRow: View {
         if eval.matched {
             symbol = "checkmark.circle.fill"
             textMark = "✓"
-            tint = .green
+            tint = LuttyTheme.success
             voiceOverLabel = "Matches current file"
         } else if eval.missingValue {
             symbol = "circle.dashed"
             textMark = "✕"
-            tint = .orange
+            tint = LuttyTheme.warning
             voiceOverLabel = "Unavailable on current file, evaluates to False"
         } else {
             symbol = "xmark.circle.fill"
             textMark = "✕"
-            tint = .orange
+            tint = LuttyTheme.warning
             voiceOverLabel = "Does not match current file"
         }
+        let helpText = predicate.needsAnalysis ? "\(voiceOverLabel) · Needs analysis" : voiceOverLabel
         return Image(systemName: symbol)
-            .font(.system(size: 11, weight: .semibold))
+            .font(LuttyTheme.captionFont.weight(.semibold))
             .foregroundStyle(tint)
-            .accessibilityLabel("\(textMark) \(voiceOverLabel)")
-            .help(voiceOverLabel)
+            .accessibilityLabel("\(textMark) \(helpText)")
+            .help(helpText)
     }
 
     private var fieldPickerMenu: some View {
@@ -750,17 +752,18 @@ private struct WorkflowPredicateRow: View {
                     .font(LuttyTheme.secondaryFont.weight(.medium))
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
             }
             .foregroundStyle(LuttyTheme.primary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .help(predicate.needsAnalysis ? "\(currentField.title) (needs media analysis)" : currentField.title)
     }
 
     @ViewBuilder

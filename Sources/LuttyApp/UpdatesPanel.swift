@@ -57,10 +57,7 @@ struct UpdatesPanel: View {
         ) {
             if releases.isEmpty {
                 LuttyDisclosure("Updates", id: "updates.release.empty") {
-                    Text("No changelog entries found.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyEmptyState("No changelog entries found.", systemImage: nil)
                 }
             } else {
                 ForEach(releases) { release in
@@ -100,10 +97,7 @@ struct UpdatesPanel: View {
     @ViewBuilder
     private func whatsNewBody(items: [WhatsNewItem], appVersion: AppVersion) -> some View {
         if items.isEmpty {
-            Text("You’re up to date with Lutty \(appVersion.displayLabel).")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyEmptyState("You’re up to date with Lutty \(appVersion.displayLabel).", systemImage: nil)
                 .accessibilityIdentifier("lutty.updates.whatsNew.empty")
         } else {
             let distinctVersions = Set(items.map(\.version))
@@ -144,44 +138,22 @@ struct UpdatesPanel: View {
                             if let tryItTarget {
                                 let itemTitle = change.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                                 let tryItLabel = (itemTitle?.isEmpty == false) ? "Try It: \(itemTitle!)" : "Try It"
-                                Button {
+                                Button("Try It") {
                                     OptionTooltips.dismissAll()
                                     performTryIt(tryItTarget)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "arrow.up.right.square")
-                                            .font(LuttyTheme.captionFont.weight(.semibold))
-                                            .accessibilityHidden(true)
-                                        Text("Try It")
-                                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                                    }
-                                    .foregroundStyle(LuttyTheme.accent)
-                                    .frame(minHeight: 22)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(LuttyLinkButtonStyle())
                                 .optionTooltip(tryItLabel, detail: tryItTarget.tooltip)
                                 .accessibilityLabel(tryItLabel)
                                 .accessibilityIdentifier("lutty.updates.whatsNew.tryIt.\(item.id)")
                             }
                             if let tutorialGuide {
                                 let tutorialLabel = "Start tutorial: \(tutorialGuide.title)"
-                                Button {
+                                Button("Tutorial") {
                                     OptionTooltips.dismissAll()
                                     workspace.beginTutorial(tutorialGuide)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "play.circle")
-                                            .font(LuttyTheme.captionFont.weight(.semibold))
-                                            .accessibilityHidden(true)
-                                        Text("Tutorial")
-                                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                                    }
-                                    .foregroundStyle(LuttyTheme.accent)
-                                    .frame(minHeight: 22)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                                 .optionTooltip(
                                     "Tutorial: \(tutorialGuide.title)",
                                     detail: "Start the interactive \(tutorialGuide.title) walkthrough."

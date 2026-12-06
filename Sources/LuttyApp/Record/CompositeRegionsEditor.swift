@@ -46,7 +46,6 @@ struct CompositeRegionsCanvasOverlay: View {
 
     @StateObject private var interaction = InteractionState()
     @GestureState private var isMovingRegion = false
-    @GestureState private var isResizingRegion = false
     @GestureState private var isDrawingRegion = false
 
     var body: some View {
@@ -58,7 +57,8 @@ struct CompositeRegionsCanvasOverlay: View {
 
                 GeometryReader { geo in
                     let frameAspect = max(0.1, composite.regionDraftNaturalSize.width / max(1, composite.regionDraftNaturalSize.height))
-                    let fitted = Self.fittedSize(aspectRatio: frameAspect, in: geo.size)
+                    let rawFit = CGSize.aspectFit(aspectRatio: frameAspect, in: geo.size)
+                    let fitted = CGSize(width: max(1, rawFit.width), height: max(1, rawFit.height))
 
                     ZStack(alignment: .topLeading) {
                         frameBackdrop(size: fitted)
@@ -100,17 +100,12 @@ struct CompositeRegionsCanvasOverlay: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
             bottomActionBar
         }
         .background(LuttyTheme.canvas)
         .onChange(of: isMovingRegion) { _, active in
             if !active && interaction.resizingHandle == nil {
-                interaction.resetDragAndResize()
-            }
-        }
-        .onChange(of: isResizingRegion) { _, active in
-            if !active && interaction.resizingHandle != nil {
                 interaction.resetDragAndResize()
             }
         }
@@ -364,14 +359,14 @@ struct CompositeRegionsCanvasOverlay: View {
             HStack(spacing: 4) {
                 if region.role == .camera && region.isPresenter {
                     Image(systemName: "star.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.yellow)
+                        .font(LuttyTheme.microFont)
+                        .foregroundStyle(LuttyTheme.warning)
                 }
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                     .lineLimit(1)
                 Text("\(pxSize.width)×\(pxSize.height) px")
-                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                    .font(LuttyTheme.microFont.weight(.medium).monospacedDigit())
                     .opacity(0.9)
             }
             .foregroundStyle(.white)
@@ -470,53 +465,30 @@ struct CompositeRegionsCanvasOverlay: View {
         )
         let accentColor = Self.roleColor(region.role)
 
-        return ForEach(CompositeResizeHandle.allCases, id: \.self) { handle in
-            let pt = Self.handlePoint(handle, in: pixelRect)
-            ZStack {
-                Color.clear.frame(width: 18, height: 18)
-                if handle.isCorner {
-                    Circle()
-                        .fill(Color.white)
-                        .overlay { Circle().stroke(accentColor, lineWidth: 1.5) }
-                        .frame(width: 9, height: 9)
-                } else {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.white)
-                        .overlay { RoundedRectangle(cornerRadius: 2).stroke(accentColor, lineWidth: 1.5) }
-                        .frame(
-                            width: (handle == .top || handle == .bottom) ? 12 : 7,
-                            height: (handle == .left || handle == .right) ? 12 : 7
-                        )
+        return LuttyResizeHandles(
+            rect: pixelRect,
+            tint: accentColor,
+            onDragChanged: { handle, value in
+                guard interaction.draggingRegionID == nil || interaction.resizingHandle != nil else { return }
+                if interaction.resizingHandle != handle || interaction.draggingRegionID != region.id {
+                    interaction.draggingRegionID = region.id
+                    interaction.resizingHandle = handle
+                    interaction.dragStartRect = region.rect
                 }
-            }
-            .contentShape(Rectangle())
-            .position(pt)
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .updating($isResizingRegion) { _, state, _ in
-                        state = true
-                    }
-                    .onChanged { value in
-                        guard interaction.draggingRegionID == nil || interaction.resizingHandle != nil else { return }
-                        if interaction.resizingHandle != handle || interaction.draggingRegionID != region.id {
-                            interaction.draggingRegionID = region.id
-                            interaction.resizingHandle = handle
-                            interaction.dragStartRect = region.rect
-                        }
-                        guard let start = interaction.dragStartRect,
-                              canvasSize.width > 1, canvasSize.height > 1 else { return }
-                        let dx = Double(value.translation.width / canvasSize.width)
-                        let dy = Double(value.translation.height / canvasSize.height)
-                        let resized = Self.resizedRect(start: start, handle: handle, dx: dx, dy: dy)
-                        composite.updateDraftRegion(id: region.id, rect: resized)
-                    }
-                    .onEnded { _ in
-                        if interaction.draggingRegionID == region.id {
-                            interaction.resetDragAndResize()
-                        }
-                    }
-            )
-        }
+                guard let start = interaction.dragStartRect,
+                      canvasSize.width > 1, canvasSize.height > 1 else { return }
+                let dx = Double(value.translation.width / canvasSize.width)
+                let dy = Double(value.translation.height / canvasSize.height)
+                let resized = Self.resizedRect(start: start, handle: handle, dx: dx, dy: dy)
+                composite.updateDraftRegion(id: region.id, rect: resized)
+            },
+            onDragEnded: { _, _ in
+                if interaction.draggingRegionID == region.id {
+                    interaction.resetDragAndResize()
+                }
+            },
+            onDragCancelled: { interaction.resetDragAndResize() }
+        )
     }
 
     // MARK: - Bottom Action Bar
@@ -527,12 +499,16 @@ struct CompositeRegionsCanvasOverlay: View {
                 composite.redetectRegions()
             } label: {
                 Label("Detect Again", systemImage: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
             }
             .buttonStyle(LuttyButtonStyle())
             .disabled(composite.isDetectingRegions)
 
-            Menu {
+            LuttyTitleMenu(
+                "Add Region",
+                systemImage: "plus.rectangle.on.rectangle",
+                detail: "Add a Screen, Camera, Content, or Ignore region box."
+            ) {
                 Button("Screen Region") {
                     composite.addDraftRegion(rect: CompositeRect(x: 0.04, y: 0.06, width: 0.68, height: 0.80), role: .screen)
                 }
@@ -545,29 +521,24 @@ struct CompositeRegionsCanvasOverlay: View {
                 Button("Ignore Region") {
                     composite.addDraftRegion(rect: CompositeRect(x: 0.74, y: 0.44, width: 0.22, height: 0.28), role: .ignore)
                 }
-            } label: {
-                PreviewTopStripMenuLabel(title: "Add Region", systemImage: "plus.rectangle.on.rectangle")
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
 
             if let selectedID = composite.selectedRegionID {
                 Button(role: .destructive) {
                     composite.removeDraftRegion(id: selectedID)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 12))
+                        .font(LuttyTheme.secondaryFont)
                 }
                 .buttonStyle(LuttyButtonStyle())
                 .help("Delete selected region (⌫)")
+                .accessibilityLabel("Delete selected region")
             }
 
             if let error = composite.regionDetectionError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .lineLimit(1)
                     .truncationMode(.tail)
             } else {
@@ -589,7 +560,7 @@ struct CompositeRegionsCanvasOverlay: View {
                 composite.commitRegionEdits()
             } label: {
                 Label("Use These Regions", systemImage: "checkmark")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
             }
             .buttonStyle(LuttyButtonStyle(prominent: true))
             .disabled(composite.isDetectingRegions)
@@ -645,37 +616,13 @@ struct CompositeRegionsCanvasOverlay: View {
 
     // MARK: - Pure Geometry & Colors
 
+    @MainActor
     static func roleColor(_ role: CompositeRegionRole) -> Color {
         switch role {
-        case .screen: .cyan
-        case .camera: .green
-        case .content: .purple
-        case .ignore: .orange
-        }
-    }
-
-    private static func fittedSize(aspectRatio: CGFloat, in container: CGSize) -> CGSize {
-        guard container.width > 1, container.height > 1 else { return CGSize(width: 1, height: 1) }
-        let containerAspect = container.width / container.height
-        if containerAspect > aspectRatio {
-            let h = container.height
-            return CGSize(width: max(1, h * aspectRatio), height: h)
-        } else {
-            let w = container.width
-            return CGSize(width: w, height: max(1, w / aspectRatio))
-        }
-    }
-
-    private static func handlePoint(_ handle: CompositeResizeHandle, in rect: CGRect) -> CGPoint {
-        switch handle {
-        case .topLeft: CGPoint(x: rect.minX, y: rect.minY)
-        case .top: CGPoint(x: rect.midX, y: rect.minY)
-        case .topRight: CGPoint(x: rect.maxX, y: rect.minY)
-        case .right: CGPoint(x: rect.maxX, y: rect.midY)
-        case .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
-        case .bottom: CGPoint(x: rect.midX, y: rect.maxY)
-        case .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY)
-        case .left: CGPoint(x: rect.minX, y: rect.midY)
+        case .screen: LuttyTheme.accent
+        case .camera: LuttyTheme.success
+        case .content: LuttyTheme.railAccent(for: .looks)
+        case .ignore: LuttyTheme.warning
         }
     }
 
@@ -846,12 +793,13 @@ private struct CompositeRegionsKeyMonitorView: NSViewRepresentable {
 // MARK: - Inspector Section Content (`record.composite.regions`)
 
 /// Inspector content mounted inside `LuttyDisclosure("Regions", id: "record.composite.regions", ...)`
-/// in `CompositePanel.swift` (Plan 81).
+/// in `CompositePanel.swift` (Plan 81 / Plan 100 A4-08).
 struct CompositeRegionsSectionContent: View {
     @ObservedObject var composite: CompositeWorkspace
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasRegions = composite.isEditingRegions || composite.hasSingleRecordingRegions
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             primaryActionRow
 
             if composite.isDetectingRegions {
@@ -859,34 +807,46 @@ struct CompositeRegionsSectionContent: View {
             }
 
             if let error = composite.regionDetectionError {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.yellow)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning, message: error)
             }
 
-            Divider()
-            cleanupPresetsSection
-
-            if !composite.resolutionWarnings.isEmpty {
-                resolutionWarningsBanner
-            }
-
-            if composite.isEditingRegions || composite.hasSingleRecordingRegions {
-                Divider()
+            if hasRegions {
                 if composite.isEditingRegions {
                     stretchAndApplyToControls
                     draftRegionList
                 } else {
                     committedRegionList
                 }
-                Divider()
-                hideOthersSection
+
+                LuttyDisclosure(
+                    "Clean-up Presets",
+                    id: "record.composite.regions.presets",
+                    level: .group
+                ) {
+                    cleanupPresetsSection
+                }
+
+                if !composite.resolutionWarnings.isEmpty {
+                    LuttyDisclosure(
+                        "Resolution Warnings",
+                        id: "record.composite.regions.warnings",
+                        detail: "\(composite.resolutionWarnings.count)",
+                        level: .group
+                    ) {
+                        resolutionWarningsBanner
+                    }
+                }
+
+                LuttyDisclosure(
+                    "Hide Others",
+                    id: "record.composite.regions.hideOthers",
+                    detail: composite.project.hideIgnoredRegions ? "On" : "Off",
+                    level: .group
+                ) {
+                    hideOthersSection
+                }
             } else {
-                Text("Carve a Zoom, Teams, Meet, or screen+webcam video into Screen and Camera sources automatically.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyRowNote("Carve a Zoom, Teams, Meet, or screen+webcam video into Screen and Camera sources automatically.")
             }
         }
     }
@@ -971,58 +931,32 @@ struct CompositeRegionsSectionContent: View {
     // MARK: - Clean-up Presets & Low-Resolution Warnings
 
     private var cleanupPresetsSection: some View {
-        let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
         let disabled = composite.project.sources.isEmpty && !composite.isEditingRegions
 
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Clean-up Presets")
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.primary)
-
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(CompositeCleanupPreset.allCases) { preset in
-                    Button {
-                        composite.applyCleanupPreset(preset)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: Self.presetSymbol(preset))
-                                .font(.system(size: 11))
-                                .foregroundStyle(LuttyTheme.accent)
-                            Text(preset.displayName)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(LuttyTheme.primary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(disabled)
-                    .optionTooltip(preset.displayName, detail: preset.summary)
+        return LargeIconMenu(columns: 2, spacing: 6) {
+            ForEach(CompositeCleanupPreset.allCases) { preset in
+                LargeIconButton(
+                    title: preset.displayName,
+                    systemImage: Self.presetSymbol(preset),
+                    size: .compact
+                ) {
+                    composite.applyCleanupPreset(preset)
                 }
+                .disabled(disabled)
+                .optionTooltip(preset.displayName, detail: preset.summary)
             }
         }
     }
 
     private var resolutionWarningsBanner: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("Low-Resolution Enlargement (> 1.5×)", systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(composite.resolutionWarnings) { warning in
-                Text(warning.message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(
+                    severity: .warning,
+                    title: "Low-Resolution Enlargement (> 1.5×)",
+                    message: warning.message
+                )
             }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-        .overlay {
-            RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
         }
     }
 
@@ -1098,106 +1032,128 @@ struct CompositeRegionsSectionContent: View {
         }
     }
 
+    private func regionCardRow(
+        title: String,
+        role: CompositeRegionRole,
+        isSelected: Bool,
+        px: (width: Int, height: Int)?,
+        lowResScale: Double?,
+        lowResHelp: String?,
+        rangeText: String,
+        showPresenter: Bool,
+        isPresenter: Bool,
+        onSelect: @escaping () -> Void,
+        onChangeRole: @escaping (CompositeRegionRole) -> Void,
+        onSetPresenter: (() -> Void)?,
+        onDelete: @escaping () -> Void
+    ) -> some View {
+        let color = CompositeRegionsCanvasOverlay.roleColor(role)
+        return LuttyListRow(isSelected: isSelected, horizontalPadding: 8, verticalPadding: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                Button(action: onSelect) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(color)
+                            .frame(width: 8, height: 8)
+                        Text(title)
+                            .font(LuttyTheme.secondaryFont.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                        if let px {
+                            Text("\(px.width)×\(px.height) px")
+                                .font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        if let scale = lowResScale {
+                            LuttyStatusPill(String(format: "%.1f×", scale), tint: LuttyTheme.warning)
+                                .help(lowResHelp ?? "Region enlarges > 1.5×.")
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isSelected {
+                    HStack(spacing: 6) {
+                        LuttyTitleMenu(
+                            CompositeWorkspace.regionRoleTitle(role),
+                            detail: "Change the role assigned to this region."
+                        ) {
+                            ForEach(CompositeRegionRole.allCases, id: \.self) { candidate in
+                                Button {
+                                    onChangeRole(candidate)
+                                } label: {
+                                    if role == candidate {
+                                        Label(CompositeWorkspace.regionRoleTitle(candidate), systemImage: "checkmark")
+                                    } else {
+                                        Text(CompositeWorkspace.regionRoleTitle(candidate))
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(rangeText)
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 0)
+
+                        if showPresenter, let onSetPresenter {
+                            Button(action: onSetPresenter) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: isPresenter ? "star.fill" : "star")
+                                        .font(LuttyTheme.captionFont)
+                                    Text("Presenter")
+                                        .font(LuttyTheme.captionFont.weight(.medium))
+                                }
+                                .foregroundStyle(isPresenter ? LuttyTheme.warning : LuttyTheme.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .optionTooltip("Presenter", detail: "Mark this camera region as the main Presenter.")
+                        }
+
+                        Button(role: .destructive, action: onDelete) {
+                            Image(systemName: "trash")
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.error)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Delete \(title)")
+                        .optionTooltip("Delete Region", detail: "Remove this detected region from the draft.")
+                    }
+                }
+            }
+        }
+    }
+
     private func draftRegionRow(_ region: CompositeDetectedRegion, rangeText: String) -> some View {
-        let isSelected = composite.selectedRegionID == region.id
-        let color = CompositeRegionsCanvasOverlay.roleColor(region.role)
         let px = region.pixelSize.width > 0
             ? region.pixelSize
             : CompositeWorkspace.pixelSize(for: region.rect, frameSize: composite.regionDraftNaturalSize)
-        let lowResScale = composite.draftResolutionScale(for: region)
         let title = region.label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             ? region.label!
             : CompositeWorkspace.regionRoleTitle(region.role)
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(color)
-                    .frame(width: 8, height: 8)
-                Text(title)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-                Text("\(px.width)×\(px.height) px")
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                if let scale = lowResScale {
-                    Text(String(format: "%.1f×", scale))
-                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 3))
-                        .help("Region is small for the output canvas and enlarges > 1.5×.")
-                }
-            }
-
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(CompositeRegionRole.allCases, id: \.self) { role in
-                        Button {
-                            composite.updateDraftRegion(id: region.id, role: role)
-                        } label: {
-                            if region.role == role {
-                                Label(CompositeWorkspace.regionRoleTitle(role), systemImage: "checkmark")
-                            } else {
-                                Text(CompositeWorkspace.regionRoleTitle(role))
-                            }
-                        }
-                    }
-                } label: {
-                    Text(CompositeWorkspace.regionRoleTitle(region.role))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 4))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                Text(rangeText)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-
-                Spacer(minLength: 0)
-
-                if region.role == .camera {
-                    Button {
-                        composite.setPresenterRegion(id: region.id)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: region.isPresenter ? "star.fill" : "star")
-                                .font(.system(size: 10))
-                            Text("Presenter")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .foregroundStyle(region.isPresenter ? .yellow : LuttyTheme.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Mark this camera region as the main Presenter.")
-                }
-
-                Button(role: .destructive) {
-                    composite.removeDraftRegion(id: region.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Delete \(title)")
-                .help("Delete region")
-            }
-        }
-        .padding(7)
-        .background { LuttyTheme.optionSurface(selected: isSelected, cornerRadius: 6) }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            composite.selectedRegionID = region.id
-        }
+        return regionCardRow(
+            title: title,
+            role: region.role,
+            isSelected: composite.selectedRegionID == region.id,
+            px: (px.width, px.height),
+            lowResScale: composite.draftResolutionScale(for: region),
+            lowResHelp: "Region is small for the output canvas and enlarges > 1.5×.",
+            rangeText: rangeText,
+            showPresenter: region.role == .camera,
+            isPresenter: region.isPresenter,
+            onSelect: { composite.selectedRegionID = region.id },
+            onChangeRole: { composite.updateDraftRegion(id: region.id, role: $0) },
+            onSetPresenter: { composite.setPresenterRegion(id: region.id) },
+            onDelete: { composite.removeDraftRegion(id: region.id) }
+        )
     }
 
     // MARK: - Committed Region List (When Not Editing Canvas)
@@ -1207,9 +1163,7 @@ struct CompositeRegionsSectionContent: View {
         let ignores = composite.project.ignoreRegions
 
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Active Regions (\(regionalSources.count + ignores.count))")
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.primary)
+            LuttyGroupLabel("Active Regions", detail: "\(regionalSources.count + ignores.count)")
 
             ForEach(regionalSources) { source in
                 committedSourceRow(source)
@@ -1226,8 +1180,6 @@ struct CompositeRegionsSectionContent: View {
         case .camera: .camera
         default: .content
         }
-        let color = CompositeRegionsCanvasOverlay.roleColor(regionRole)
-        let isSelected = composite.selectedSource?.id == source.id
         let px = composite.pixelSize(for: source)
         let warning = composite.resolutionWarning(for: source.id)
         let rangeText = Self.regionTimeRangeText(
@@ -1236,96 +1188,21 @@ struct CompositeRegionsSectionContent: View {
             fallbackDuration: source.durationSeconds ?? composite.duration
         )
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Circle().fill(color).frame(width: 8, height: 8)
-                Text(CompositeWorkspace.displayLabel(for: source))
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-                if let px {
-                    Text("\(px.width)×\(px.height) px")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                if let warning {
-                    Text(String(format: "%.1f×", warning.scaleFactor))
-                        .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 3))
-                        .help(warning.message)
-                }
-            }
-
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(CompositeRegionRole.allCases, id: \.self) { role in
-                        Button {
-                            composite.setCommittedRegionRole(sourceID: source.id, role: role)
-                        } label: {
-                            if regionRole == role {
-                                Label(CompositeWorkspace.regionRoleTitle(role), systemImage: "checkmark")
-                            } else {
-                                Text(CompositeWorkspace.regionRoleTitle(role))
-                            }
-                        }
-                    }
-                } label: {
-                    Text(CompositeWorkspace.regionRoleTitle(regionRole))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 4))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                Text(rangeText)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-
-                Spacer(minLength: 0)
-
-                if source.role == .camera {
-                    let isPresenter = source.region?.isPresenter == true
-                    Button {
-                        composite.setCommittedPresenter(sourceID: source.id)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: isPresenter ? "star.fill" : "star")
-                                .font(.system(size: 10))
-                            Text("Presenter")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .foregroundStyle(isPresenter ? .yellow : LuttyTheme.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Mark as main Presenter camera.")
-                }
-
-                Button(role: .destructive) {
-                    composite.removeSource(id: source.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Delete \(CompositeWorkspace.displayLabel(for: source))")
-                .help("Remove region source")
-            }
-        }
-        .padding(7)
-        .background { LuttyTheme.optionSurface(selected: isSelected, cornerRadius: 6) }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            composite.selectedSourceID = source.id
-        }
+        return regionCardRow(
+            title: CompositeWorkspace.displayLabel(for: source),
+            role: regionRole,
+            isSelected: composite.selectedSource?.id == source.id,
+            px: px.map { ($0.width, $0.height) },
+            lowResScale: warning?.scaleFactor,
+            lowResHelp: warning?.message,
+            rangeText: rangeText,
+            showPresenter: source.role == .camera,
+            isPresenter: source.region?.isPresenter == true,
+            onSelect: { composite.selectedSourceID = source.id },
+            onChangeRole: { composite.setCommittedRegionRole(sourceID: source.id, role: $0) },
+            onSetPresenter: { composite.setCommittedPresenter(sourceID: source.id) },
+            onDelete: { composite.removeSource(id: source.id) }
+        )
     }
 
     private func committedIgnoreRow(_ ignore: CompositeIgnoreRegion) -> some View {
@@ -1334,61 +1211,47 @@ struct CompositeRegionsSectionContent: View {
             end: ignore.endSeconds,
             fallbackDuration: composite.duration
         )
-        return HStack(spacing: 6) {
-            Circle().fill(Color.orange).frame(width: 8, height: 8)
-            Text(ignore.label ?? "Ignore")
-                .font(.system(size: 11))
-                .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(1)
-            Text("Ignore")
-                .font(.system(size: 10))
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
-            Text(rangeText)
-                .font(.system(size: 10).monospacedDigit())
-                .foregroundStyle(LuttyTheme.secondary)
-            Spacer(minLength: 0)
-            Button(role: .destructive) {
-                composite.removeCommittedIgnoreRegion(id: ignore.id)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.red)
+        return LuttyListRow(isSelected: false, horizontalPadding: 8, verticalPadding: 6) {
+            HStack(spacing: 6) {
+                Circle().fill(LuttyTheme.warning).frame(width: 8, height: 8)
+                Text(ignore.label ?? "Ignore")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                LuttyStatusPill("Ignore", tint: LuttyTheme.warning)
+                Text(rangeText)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 0)
+                Button(role: .destructive) {
+                    composite.removeCommittedIgnoreRegion(id: ignore.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.error)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Delete \(ignore.label ?? "Ignore")")
+                .optionTooltip("Remove Ignored Region", detail: "Stop ignoring this region in the recording.")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Delete \(ignore.label ?? "Ignore")")
-            .help("Remove ignored region")
         }
-        .padding(7)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
     }
 
     // MARK: - Hide Others (Privacy)
 
     private var hideOthersSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if composite.privacySuggestionActive {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("Other participants or labels remain visible", systemImage: "eye.slash.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.orange)
-                    Text("Ignored regions overlap an active source in this layout. Turn on Hide Others to blur or cover them.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Turn On Hide Others") {
-                        composite.setHideIgnoredRegions(true)
-                    }
-                    .buttonStyle(LuttyButtonStyle(prominent: true))
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-                }
+                LuttyBanner(
+                    severity: .warning,
+                    title: "Other participants or labels remain visible",
+                    message: "Ignored regions overlap an active source in this layout. Turn on Hide Others to blur or cover them.",
+                    systemImage: "eye.slash.circle.fill",
+                    actionTitle: "Turn On Hide Others",
+                    action: { composite.setHideIgnoredRegions(true) }
+                )
             }
 
             Toggle("Hide Others", isOn: Binding(

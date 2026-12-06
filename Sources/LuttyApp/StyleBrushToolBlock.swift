@@ -248,7 +248,7 @@ struct StyleBrushToolBlock: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(CompactBrushActionButtonStyle())
+        .buttonStyle(LuttyButtonStyle(compact: true))
         .disabled(availability.isDisabled)
         .accessibilityLabel("Undo Stroke")
         .optionTooltip(
@@ -281,7 +281,7 @@ struct StyleBrushToolBlock: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(CompactBrushActionButtonStyle())
+        .buttonStyle(LuttyButtonStyle(compact: true))
         .disabled(availability.isDisabled)
         .accessibilityLabel("Fill Mask")
         .optionTooltip(
@@ -315,7 +315,7 @@ struct StyleBrushToolBlock: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(CompactBrushActionButtonStyle())
+        .buttonStyle(LuttyButtonStyle(compact: true))
         .disabled(availability.isDisabled)
         .accessibilityLabel(title)
         .optionTooltip(
@@ -344,7 +344,11 @@ struct StyleBrushToolBlock: View {
             requirement: "mask this layer first"
         )
 
-        return Menu {
+        return LuttyTitleMenu(
+            "More",
+            detail: "Resets brush defaults, duplicates with an inverted mask, or opens Default Brush Settings.",
+            accessibilityLabel: "More brush and mask actions"
+        ) {
             Button(resetBrushAvailability.inlineLabel("Reset Brush to Defaults")) {
                 brush.apply(settings.brushDefaults)
             }
@@ -363,27 +367,8 @@ struct StyleBrushToolBlock: View {
                 onOpenBrushSettings?()
             }
             .disabled(onOpenBrushSettings == nil)
-        } label: {
-            HStack(spacing: 3) {
-                Text("More")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 6)
-            .frame(minHeight: LuttyTheme.actionMinSize)
-            .background { LuttyTheme.optionSurface(selected: false) }
-            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("More brush and mask actions")
-        .optionTooltip("More Actions", detail: "Resets brush defaults, duplicates with an inverted mask, or opens Default Brush Settings.")
     }
 
     // MARK: - Helpers
@@ -406,30 +391,6 @@ struct StyleBrushToolBlock: View {
     }
 }
 
-/// Compact flat action button matching `LuttyButtonStyle` with tighter horizontal padding so `Undo Stroke`,
-/// `Fill`, `Clear`, and `More ▾` fit cleanly on one row at 304 pt content width.
-private struct CompactBrushActionButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 6)
-            .frame(minWidth: LuttyTheme.actionMinSize, minHeight: LuttyTheme.actionMinSize)
-            .background {
-                ZStack {
-                    if configuration.isPressed {
-                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                            .fill(LuttyTheme.primary.opacity(0.1))
-                    }
-                    LuttyTheme.optionSurface(selected: false)
-                }
-            }
-            .contentShape(Rectangle())
-            .opacity(enabled ? 1 : 0.42)
-    }
-}
-
 /// Top-level Mask section for the selected style layer (`id: "styles.mask"`), expanding once when brush mode opens (`IDEAS #1`).
 struct StyleMaskSection: View {
     let layer: StyleLayerDecision
@@ -444,9 +405,16 @@ struct StyleMaskSection: View {
     var canResetMask: Bool = false
     var onResetMask: (() -> Void)? = nil
 
+    private var sectionDetail: String {
+        if let maskSummary {
+            return "\(layer.name) · \(maskSummary)"
+        }
+        return layer.name
+    }
+
     var body: some View {
         LuttyDisclosure("Mask", id: "styles.mask", systemImage: "circle.dashed",
-                        detail: maskSummary, revealed: brush.enabled) {
+                        detail: sectionDetail, revealed: brush.enabled) {
             StyleLayerMaskRow(
                 layer: layer,
                 context: smartMasks,
@@ -494,6 +462,11 @@ struct StyleMaskSection: View {
                      target: "Whole Frame",
                      disabled: !canResetMask || onResetMask == nil) {
             onResetMask?()
+        }
+        .onChange(of: brush.enabled) { _, enabled in
+            if enabled {
+                LuttySettings.shared.setSections(["styles.mask.controls"], expanded: false)
+            }
         }
     }
 

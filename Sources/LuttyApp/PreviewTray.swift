@@ -116,9 +116,9 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(LuttyTheme.secondary)
-        .frame(maxWidth: .infinity, minHeight: 24)
+        .frame(maxWidth: .infinity, minHeight: 28)
         .padding(.horizontal, LuttyTheme.controlSpacing)
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -145,7 +145,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             guard toggle.id == "media" else { return toggle }
             // Never show library file-count trivia on the Media toggle (`UX-131`, `UX-132`).
             var cleaned = toggle
-            if cleaned.note != "Add" { cleaned.note = "" }
+            cleaned.note = ""
             return cleaned
         }
         if !model.inspectorShown, !toggles.contains(where: { $0.id == "inspector" }) {
@@ -163,7 +163,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     ? ((toggle.shown ? "Hide " : "Show ") + toggle.title + ".")
                     : toggle.detail
                 let note = widthTier == .compact ? "" : toggle.note
-                PreviewTrayItem(
+                StatusItem(
                     id: toggle.id,
                     symbol: symbol,
                     title: toggle.title,
@@ -202,11 +202,10 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             ?? "No edits to redo."
 
         let showFolded = !model.inspectorShown && (foldedInfo.map { !$0.isEmpty } ?? false)
-        let hasReadout = model.middle.readout.map { !$0.isEmpty } ?? false
 
         return HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
             HStack(alignment: .center, spacing: widthTier == .compact ? 4 : LuttyTheme.rowSpacing) {
-                PreviewTrayItem(
+                StatusItem(
                     id: "undo",
                     symbol: "arrow.uturn.backward",
                     title: "Undo",
@@ -218,7 +217,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                     shortcut: .undo,
                     action: onUndo
                 )
-                PreviewTrayItem(
+                StatusItem(
                     id: "redo",
                     symbol: "arrow.uturn.forward",
                     title: "Redo",
@@ -233,74 +232,11 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             }
             .fixedSize(horizontal: true, vertical: false)
 
-            if let returnLabel = model.compositeReturnLabel, let onReturnToComposite {
-                compositeReturnPill(label: returnLabel, onReturn: onReturnToComposite)
-            }
-
-            if let readout = model.middle.readout, !readout.isEmpty {
-                Text(readout)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(readout)
-                    .accessibilityLabel("Last command: \(readout)")
-                    .accessibilityIdentifier("lutty.status.last-command")
-            }
-
             if showFolded, let folded = foldedInfo {
-                if hasReadout {
-                    Text("·")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
-                        .fixedSize()
-                        .accessibilityHidden(true)
-                }
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 foldedSummaryView(folded)
             }
         }
-    }
-
-    private func compositeReturnPill(label: String, onReturn: @escaping () -> Void) -> some View {
-        HStack(spacing: 4) {
-            Button(action: onReturn) {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.left")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .accessibilityHidden(true)
-                    Text("Back to Composite")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(LuttyTheme.accent)
-                .frame(minHeight: 24)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .optionTooltip(
-                "Back to Composite",
-                detail: "Return to Record › Composite with updated edits for \(label).",
-                action: .returnToComposite
-            )
-            .accessibilityIdentifier("lutty.status.backToComposite")
-
-            if let onDismissCompositeReturn {
-                Button(action: onDismissCompositeReturn) {
-                    Image(systemName: "xmark")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .optionTooltip("Dismiss Back to Composite", detail: "Hide the return to Composite button.")
-                .accessibilityLabel("Dismiss Back to Composite")
-            }
-        }
-        .padding(.horizontal, 8)
-        .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
-        .overlay { Capsule().strokeBorder(LuttyTheme.accent.opacity(0.45), lineWidth: 1) }
-        .fixedSize()
     }
 
     private func foldedSummaryView(_ folded: InfoAreaModel.FoldedSummary) -> some View {
@@ -323,22 +259,15 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             }
             if let recordingLabel = folded.recordingLabel, !recordingLabel.isEmpty {
                 if hasIdentity {
-                    foldedMiddleDot
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 }
-                let pill = HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(recordingLabel)
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 7)
+                let pill = LuttyStatusPill(
+                    recordingLabel,
+                    icon: "record.circle.fill",
+                    tint: LuttyTheme.live,
+                    style: .capsule
+                )
                 .frame(minHeight: 24)
-                .background(Color.red.opacity(0.16), in: Capsule())
-                .overlay { Capsule().strokeBorder(Color.red.opacity(0.45), lineWidth: 1) }
                 .contentShape(Capsule())
 
                 let recordingAXLabel = "Record Steps: \(recordingLabel)"
@@ -362,7 +291,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             }
             if let toolModeLabel = folded.toolModeLabel, !toolModeLabel.isEmpty {
                 if hasIdentity || hasRecording {
-                    foldedMiddleDot
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 }
                 Text(toolModeLabel)
                     .font(LuttyTheme.captionFont.weight(.semibold))
@@ -374,22 +303,22 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             }
             if let recovery = folded.recoveryMessage, !recovery.isEmpty {
                 if hasIdentity || hasRecording || hasToolMode {
-                    foldedMiddleDot
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 }
                 let content = HStack(spacing: 4) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                         .accessibilityHidden(true)
                     Text(recovery)
                         .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if onRecoveryAction != nil {
                         Text("Details…")
                             .font(LuttyTheme.captionFont.weight(.semibold))
-                            .foregroundStyle(Color.orange)
+                            .foregroundStyle(LuttyTheme.warning)
                             .lineLimit(1)
                     }
                 }
@@ -417,14 +346,6 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
         .accessibilityIdentifier("lutty.status.folded-info")
     }
 
-    private var foldedMiddleDot: some View {
-        Text("·")
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
-            .fixedSize()
-            .accessibilityHidden(true)
-    }
-
     // MARK: Right zone (`OA-1`, `UX-021`)
 
     private func rightZone(spacing: CGFloat) -> some View {
@@ -432,7 +353,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
             ForEach(model.rightOrder, id: \.self) { action in
                 switch action {
                 case .resetUI:
-                    PreviewTrayItem(
+                    StatusItem(
                         id: "reset-ui",
                         symbol: "square.split.2x1",
                         title: "Reset UI",
@@ -446,7 +367,7 @@ struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
                 case .history:
                     historyItem()
                 case .revertEdits:
-                    PreviewTrayItem(
+                    StatusItem(
                         id: "reset-edits",
                         symbol: "arrow.uturn.backward.circle",
                         title: "Revert Edits",
@@ -499,60 +420,5 @@ extension PreviewTray {
             jobsItem: { _ in jobsItem() },
             historyItem: historyItem
         )
-    }
-}
-
-/// Tokenised status-item button for `PreviewTray` mirroring `StatusItem`'s look using `LuttyTheme` tokens only
-/// (`UX-205`, `UX-202` `>= 24 pt` interactive target).
-struct PreviewTrayItem: View {
-    let id: String
-    let symbol: String
-    let title: String
-    var showsTitle = true
-    var note = ""
-    var active = true
-    var enabled = true
-    var symbolTint: Color? = nil
-    var noteTint: Color? = nil
-    var accessibilityTitle: String? = nil
-    let tooltip: String
-    let detail: String
-    var shortcut: ShortcutAction? = nil
-    var value: String? = nil
-    let action: () -> Void
-
-    var body: some View {
-        let baseColor = active ? LuttyTheme.primary : LuttyTheme.secondary
-        Button(action: action) {
-            HStack(spacing: showsTitle ? 5 : 0) {
-                Image(systemName: symbol)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(symbolTint ?? baseColor)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                if showsTitle {
-                    Text(title)
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                    if !note.isEmpty {
-                        Text("· " + note)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(noteTint ?? LuttyTheme.secondary)
-                    }
-                }
-            }
-            .foregroundStyle(baseColor)
-            .lineLimit(1)
-            .frame(minWidth: showsTitle ? nil : 24, minHeight: 24)
-            .fixedSize()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
-        .optionTooltip(tooltip, detail: detail, action: shortcut)
-        .accessibilityLabel(accessibilityTitle ?? title)
-        .accessibilityValue(value ?? "")
-        .accessibilityHint(detail)
-        .accessibilityIdentifier("lutty.status.\(id)")
     }
 }

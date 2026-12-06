@@ -38,7 +38,7 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
         .frame(maxWidth: .infinity)
         .background(LuttyTheme.rail)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.stage.topStrip")
@@ -48,11 +48,9 @@ struct PreviewTopStripBar<Leading: View, Trailing: View>: View {
 /// Subtle vertical separator between logical groups inside `PreviewTopStripBar`.
 struct PreviewTopStripDivider: View {
     var body: some View {
-        Rectangle()
-            .fill(LuttyTheme.divider)
-            .frame(width: 1, height: 14)
+        LuttyDivider(vertical: true)
+            .frame(height: 14)
             .padding(.horizontal, 3)
-            .accessibilityHidden(true)
     }
 }
 
@@ -95,7 +93,7 @@ struct PreviewTopStripButton: View {
 
     private var activeTint: Color {
         if let tint { return tint }
-        if isDestructive { return .red }
+        if isDestructive { return LuttyTheme.error }
         return LuttyTheme.accent
     }
 
@@ -104,7 +102,7 @@ struct PreviewTopStripButton: View {
             HStack(spacing: 4) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
                 }
                 if let title, !title.isEmpty {
                     Text(title)
@@ -127,7 +125,7 @@ struct PreviewTopStripButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isEnabled ? 1 : 0.42)
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .onHover { hover.isHovered = $0 }
         .accessibilityLabel(accessibilityLabel ?? title ?? "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -166,7 +164,7 @@ struct PreviewTopStripMenuLabel: View {
         HStack(spacing: 4) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
             }
             Text(title)
@@ -175,7 +173,7 @@ struct PreviewTopStripMenuLabel: View {
                 .lineLimit(1)
             if showsChevron {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
             }
         }
@@ -190,7 +188,7 @@ struct PreviewTopStripMenuLabel: View {
                     .fill(LuttyTheme.raised.opacity(0.85))
             }
         }
-        .opacity(isEnabled ? 1 : 0.42)
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
         .contentShape(Rectangle())
         .onHover { hover.isHovered = $0 }
     }
@@ -241,7 +239,7 @@ struct ExternalDisplayTransportMenu: View {
             }
         } label: {
             Image(systemName: active ? "display.2" : "airplayvideo")
-                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .font(LuttyTheme.captionFont.weight(active ? .semibold : .medium))
                 .foregroundStyle(
                     active ? LuttyTheme.accent
                     : (hover.isHovered && !displays.isEmpty ? LuttyTheme.primary : LuttyTheme.primary.opacity(0.88))
@@ -265,7 +263,7 @@ struct ExternalDisplayTransportMenu: View {
         .fixedSize()
         .onHover { hover.isHovered = $0 }
         .disabled(displays.isEmpty)
-        .opacity(displays.isEmpty ? 0.42 : 1)
+        .opacity(displays.isEmpty ? LuttyTheme.disabledOpacity : 1)
         .accessibilityLabel("Show Viewer On")
         .accessibilityValue(controller.activeDisplayName ?? "Main Window Only")
         .accessibilityIdentifier("lutty.stage.externalDisplay")
@@ -279,8 +277,9 @@ struct ExternalDisplayTransportMenu: View {
     }
 }
 
-/// Standard editing-stage top strip populated with compact file identity on the leading side and
-/// Moments, Save Frame, Enhance, AI Clean Up, and External Display ("Show Viewer On…") on the trailing side.
+/// Standard editing-stage top strip populated with **Add Media** on the leading side (file identity lives in
+/// `InfoTray`, avoiding duplicate filename chrome) and stable **Enhance**, **Actions ▾** (`Moments`, `Save Frame`,
+/// `AI Clean Up`), and **External Display** (`Show Viewer On…`) on the trailing side (`A1-06`, `A1-11`).
 @MainActor
 struct StagePreviewTopStrip: View {
     @ObservedObject var workspace: Workspace
@@ -293,235 +292,116 @@ struct StagePreviewTopStrip: View {
     var body: some View {
         let regions = workspace.columnRegions
         let lockReason = workspace.activeCanvasModeLockReason
+        let showsAddMedia = workspace.page != .settings && workspace.page != .help && workspace.page != .updates
         let showsVideoActions = workspace.isVideo && workspace.selection != nil
         let showsEnhance = Workspace.enhanceTabs.contains(workspace.page)
         let showsCleanup = regions.showsRail && workspace.page != .settings
-        let hasFileActions = showsVideoActions || showsEnhance || showsCleanup
         let hasSecondaryActions = showsVideoActions || showsCleanup
+        let hasFileActions = showsEnhance || hasSecondaryActions
 
         PreviewTopStripBar {
-            StageTopStripFileIdentity(workspace: workspace)
+            if showsAddMedia {
+                StageTopStripAddMediaMenu(workspace: workspace, settings: settings)
+            }
         } trailing: {
-            ViewThatFits(in: .horizontal) {
-                trailingContent(
-                    folded: false,
-                    showsVideoActions: showsVideoActions,
-                    showsEnhance: showsEnhance,
-                    showsCleanup: showsCleanup,
-                    hasFileActions: hasFileActions,
-                    lockReason: lockReason
-                )
-                .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: PreviewTopStripMetrics.itemSpacing) {
+                if showsEnhance {
+                    EnhanceControl(
+                        model: workspace.enhancePresentation(
+                            stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
+                            videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
+                            modeLockReason: lockReason
+                        ),
+                        compact: false
+                    )
+                }
 
                 if hasSecondaryActions {
-                    trailingContent(
-                        folded: true,
+                    StageTopStripActionsMenu(
+                        workspace: workspace,
                         showsVideoActions: showsVideoActions,
-                        showsEnhance: showsEnhance,
                         showsCleanup: showsCleanup,
-                        hasFileActions: hasFileActions,
-                        lockReason: lockReason
+                        modeLockReason: lockReason
                     )
-                    .fixedSize(horizontal: true, vertical: false)
                 }
+
+                if hasFileActions {
+                    PreviewTopStripDivider()
+                }
+
+                ExternalDisplayTransportMenu(workspace: workspace)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
         }
     }
-
-    @ViewBuilder
-    private func trailingContent(
-        folded: Bool,
-        showsVideoActions: Bool,
-        showsEnhance: Bool,
-        showsCleanup: Bool,
-        hasFileActions: Bool,
-        lockReason: String?
-    ) -> some View {
-        HStack(spacing: PreviewTopStripMetrics.itemSpacing) {
-            if folded {
-                StageTopStripFoldedActionsMenu(
-                    workspace: workspace,
-                    showsVideoActions: showsVideoActions,
-                    showsCleanup: showsCleanup,
-                    modeLockReason: lockReason
-                )
-            } else if showsVideoActions {
-                StageTopStripMomentsMenu(workspace: workspace, modeLockReason: lockReason)
-                StageTopStripSaveFrameMenu(workspace: workspace, modeLockReason: lockReason)
-            }
-
-            if showsEnhance {
-                EnhanceControl(
-                    model: workspace.enhancePresentation(
-                        stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
-                        videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
-                        modeLockReason: lockReason
-                    ),
-                    compact: false
-                )
-            }
-
-            if !folded && showsCleanup {
-                aiCleanupButton(lockReason: lockReason)
-            }
-
-            if hasFileActions {
-                PreviewTopStripDivider()
-            }
-
-            ExternalDisplayTransportMenu(workspace: workspace)
-        }
-    }
-
-    private func aiCleanupButton(lockReason: String?) -> some View {
-        let reason = lockReason ?? (workspace.selection == nil ? "Select a photo or video first." : nil)
-        return PreviewTopStripButton(
-            "AI Clean Up",
-            systemImage: "sparkles",
-            accessibilityLabel: "AI Clean Up",
-            action: workspace.openCleanup
-        )
-        .disabled(reason != nil)
-        .optionTooltip(
-            "AI Clean Up",
-            detail: reason ?? "Remove or replace objects with generative AI. Opens in AI with the selected media."
-        )
-    }
 }
 
-/// Compact file identity on the leading side of `StagePreviewTopStrip`.
+/// Leading **Add Media** menu on `StagePreviewTopStrip` (`Open Folder…`, `Add Media Files…`, and bundled examples).
 @MainActor
-private struct StageTopStripFileIdentity: View {
+private struct StageTopStripAddMediaMenu: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var settings: LuttySettings
 
     var body: some View {
-        if let file = workspace.selection {
-            let summary = contextSummary
-            HStack(spacing: 5) {
-                Text(file.lastPathComponent)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let summary, !summary.isEmpty {
-                    Text("· \(summary)")
-                        .font(LuttyTheme.captionFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(-1)
+        Menu {
+            Button("Open Folder…", systemImage: "folder", action: workspace.openFolder)
+                .menuShortcut(.openFolder, in: settings.shortcuts)
+            Button("Add Media Files…", systemImage: "plus", action: workspace.importMedia)
+                .menuShortcut(.importMedia, in: settings.shortcuts)
+            if workspace.hasBundledExamples && workspace.examples.isEmpty {
+                Divider()
+                Button("Load Examples", systemImage: "sparkles.rectangle.stack") {
+                    Task { await workspace.loadExamples() }
                 }
             }
-            .frame(minWidth: 80, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("lutty.stage.topStrip.identity")
+        } label: {
+            PreviewTopStripMenuLabel(
+                title: "Add Media",
+                systemImage: "folder.badge.plus",
+                isSelected: workspace.media.isEmpty,
+                showsChevron: true
+            )
         }
-    }
-
-    private var contextSummary: String? {
-        var parts: [String] = []
-        if workspace.isVideo, workspace.duration > 0 {
-            parts.append(SingleClipShotNaming.durationSeconds(workspace.duration))
-        } else if !workspace.isVideo {
-            let size = workspace.sourceSize
-            if size.width > 0, size.height > 0 {
-                parts.append("\(Int(size.width.rounded())) × \(Int(size.height.rounded()))")
-            }
-        }
-        if let style = workspace.previewIdentityStyleText {
-            parts.append(style)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Add Media")
+        .accessibilityIdentifier("lutty.stage.topStrip.addMedia")
+        .optionTooltip(
+            "Add Media",
+            detail: "Open a folder or add photos and videos to your library.",
+            action: .openFolder
+        )
     }
 }
 
-/// Flat top-strip **Moments** menu observing `workspace.moments` cleanly.
+/// Stable `Actions ▾` menu holding secondary file actions (`Moments`, `Save Frame`, `AI Clean Up`) at all widths
+/// so top-strip controls never vanish unexpectedly when resizing (`A1-11`).
 @MainActor
-private struct StageTopStripMomentsMenu: View {
+private struct StageTopStripActionsMenu: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var moments: MomentsController
-    let modeLockReason: String?
-
-    init(workspace: Workspace, modeLockReason: String?) {
-        self.workspace = workspace
-        _moments = ObservedObject(wrappedValue: workspace.moments)
-        self.modeLockReason = modeLockReason
-    }
-
-    var body: some View {
-        let active = moments.playMomentsOnly
-        Menu {
-            TransportMomentsMenuItems(workspace: workspace, moments: moments)
-        } label: {
-            PreviewTopStripMenuLabel(
-                title: "Moments",
-                systemImage: active ? "sparkles.rectangle.stack.fill" : "sparkles",
-                isSelected: active,
-                showsChevron: true
-            )
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(modeLockReason != nil)
-        .accessibilityLabel("Moments")
-        .accessibilityValue(active ? "Playing moments only" : "")
-        .optionTooltip(
-            "Moments",
-            detail: modeLockReason
-                ?? "Find the lively parts of this clip. Press M during playback, or Find Moments to analyse sound and motion.",
-            action: .findMoments
-        )
-    }
-}
-
-/// Flat top-strip **Save Frame** menu.
-@MainActor
-private struct StageTopStripSaveFrameMenu: View {
-    @ObservedObject var workspace: Workspace
-    let modeLockReason: String?
-
-    var body: some View {
-        let disabledReason = modeLockReason ?? (workspace.duration <= 0 ? "Select a video first." : nil)
-        Menu {
-            SaveFrameMenuItems(workspace: workspace)
-        } label: {
-            PreviewTopStripMenuLabel(
-                title: "Save Frame",
-                systemImage: "camera",
-                isSelected: false,
-                showsChevron: true
-            )
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(disabledReason != nil)
-        .accessibilityLabel("Save Frame")
-        .optionTooltip(
-            "Save Frame",
-            detail: disabledReason ?? "Save or copy this frame as an image at full resolution."
-        )
-    }
-}
-
-/// Narrow-width `Actions ▾` menu folding secondary file actions while keeping `Enhance` and External Viewer visible.
-@MainActor
-private struct StageTopStripFoldedActionsMenu: View {
-    @ObservedObject var workspace: Workspace
     let showsVideoActions: Bool
     let showsCleanup: Bool
     let modeLockReason: String?
 
+    init(workspace: Workspace, showsVideoActions: Bool, showsCleanup: Bool, modeLockReason: String?) {
+        self.workspace = workspace
+        _moments = ObservedObject(wrappedValue: workspace.moments)
+        self.showsVideoActions = showsVideoActions
+        self.showsCleanup = showsCleanup
+        self.modeLockReason = modeLockReason
+    }
+
     var body: some View {
         let disabled = modeLockReason != nil
+        let momentsActive = showsVideoActions && moments.playMomentsOnly
         Menu {
             if showsVideoActions {
                 Menu("Moments") {
-                    TransportMomentsMenuItems(workspace: workspace, moments: workspace.moments)
+                    TransportMomentsMenuItems(workspace: workspace, moments: moments)
                 }
                 .disabled(modeLockReason != nil)
                 Menu("Save Frame") {
@@ -537,8 +417,8 @@ private struct StageTopStripFoldedActionsMenu: View {
         } label: {
             PreviewTopStripMenuLabel(
                 title: "Actions",
-                systemImage: nil,
-                isSelected: false,
+                systemImage: momentsActive ? "sparkles.rectangle.stack.fill" : nil,
+                isSelected: momentsActive,
                 showsChevron: true
             )
         }
@@ -548,6 +428,7 @@ private struct StageTopStripFoldedActionsMenu: View {
         .fixedSize()
         .disabled(disabled)
         .accessibilityLabel("Actions")
+        .accessibilityIdentifier("lutty.stage.topStrip.actions")
         .optionTooltip(
             "Actions",
             detail: modeLockReason ?? "Moments, Save Frame, and AI Clean Up for the current file."

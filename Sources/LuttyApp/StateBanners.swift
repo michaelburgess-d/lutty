@@ -1,9 +1,205 @@
 import SwiftUI
 
-// Plan 65 UX-204 / UXP-14: the shared empty, error and stale forms. Every section that can be empty, fail, or
-// go out of date renders one of these instead of bespoke copy, so wording, colour and remedy placement match
-// everywhere. An error always offers a remedy (never a dead end); a stale notice is an amber dot plus a glyph
-// plus "Needs update" plus one explicit refresh action, and never recomputes past edits silently.
+// Plan 65 UX-204 / UXP-14 & Plan 100: shared empty, error, stale, notice banner and status pill forms.
+// Every section that can be empty, fail, warn, or go out of date renders one of these instead of bespoke copy,
+// so wording, semantic tint and remedy placement match everywhere.
+
+/// Unified compact status pill or badge used across trays, headers, lists, and inspectors (Plan 100).
+struct LuttyStatusPill: View {
+    enum Style: Sendable {
+        case badge
+        case capsule
+    }
+
+    let text: String
+    var icon: String? = nil
+    var tint: Color = LuttyTheme.accent
+    var count: Int? = nil
+    var style: Style = .badge
+
+    init(
+        _ text: String,
+        icon: String? = nil,
+        tint: Color = LuttyTheme.accent,
+        count: Int? = nil,
+        style: Style = .badge
+    ) {
+        self.text = text
+        self.icon = icon
+        self.tint = tint
+        self.count = count
+        self.style = style
+    }
+
+    init(
+        text: String,
+        icon: String? = nil,
+        tint: Color = LuttyTheme.accent,
+        count: Int? = nil,
+        style: Style = .badge
+    ) {
+        self.init(text, icon: icon, tint: tint, count: count, style: style)
+    }
+
+    private var displayText: String {
+        if let count {
+            return text.isEmpty ? "\(count)" : "\(text) \(count)"
+        }
+        return text
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon, !icon.isEmpty {
+                Image(systemName: icon)
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            if !displayText.isEmpty {
+                Text(displayText)
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, style == .capsule ? 8 : 6)
+        .padding(.vertical, 2.5)
+        .background {
+            switch style {
+            case .badge:
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                    .fill(tint.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .strokeBorder(tint.opacity(0.45), lineWidth: 1)
+                    )
+            case .capsule:
+                Capsule()
+                    .fill(tint.opacity(0.14))
+                    .overlay(Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 1))
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+typealias LuttyPill = LuttyStatusPill
+
+/// Semantic severity for inline banners (`LuttyBanner` / `LuttyInlineNotice`).
+enum LuttyNoticeSeverity: Sendable {
+    case info
+    case warning
+    case error
+
+    @MainActor
+    var tint: Color {
+        switch self {
+        case .info: LuttyTheme.accent
+        case .warning: LuttyTheme.warning
+        case .error: LuttyTheme.error
+        }
+    }
+
+    var defaultSystemImage: String {
+        switch self {
+        case .info: "info.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .error: "xmark.octagon.fill"
+        }
+    }
+}
+
+/// Shared inline notice banner with semantic tint, optional action button, and optional dismiss button (Plan 100).
+struct LuttyBanner: View {
+    let severity: LuttyNoticeSeverity
+    var title: String? = nil
+    let message: String
+    var systemImage: String? = nil
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+    var dismissAction: (() -> Void)? = nil
+
+    init(
+        severity: LuttyNoticeSeverity = .info,
+        title: String? = nil,
+        message: String,
+        systemImage: String? = nil,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil,
+        dismissAction: (() -> Void)? = nil
+    ) {
+        self.severity = severity
+        self.title = title
+        self.message = message
+        self.systemImage = systemImage
+        self.actionTitle = actionTitle
+        self.action = action
+        self.dismissAction = dismissAction
+    }
+
+    var body: some View {
+        let tint = severity.tint
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
+                Image(systemName: systemImage ?? severity.defaultSystemImage)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if let title, !title.isEmpty {
+                        Text(title)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(message)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(title == nil ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+
+                if let dismissAction {
+                    Spacer(minLength: 4)
+                    Button(action: dismissAction) {
+                        Image(systemName: "xmark")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss")
+                    .optionTooltip("Dismiss", detail: "Dismiss this notice.")
+                }
+            }
+
+            if let actionTitle, !actionTitle.isEmpty, let action {
+                HStack(spacing: LuttyTheme.rowSpacing) {
+                    Button(actionTitle, action: action)
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(tint.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+                )
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+typealias LuttyInlineNotice = LuttyBanner
 
 /// What belongs here, and the first action that fills it. Use for empty lanes, lists and sections.
 struct LuttyEmptyState<Actions: View>: View {
@@ -71,10 +267,11 @@ struct LuttyErrorBanner<Actions: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
+        let tint = LuttyTheme.error
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .top, spacing: LuttyTheme.rowSpacing) {
                 Image(systemName: systemImage)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(tint)
                     .accessibilityHidden(true)
                 Text(message)
                     .font(LuttyTheme.secondaryFont)
@@ -84,7 +281,7 @@ struct LuttyErrorBanner<Actions: View>: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel(message)
 
-            HStack(spacing: 8) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
                 actions()
                 Spacer(minLength: 0)
             }
@@ -93,9 +290,11 @@ struct LuttyErrorBanner<Actions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(Color.orange.opacity(0.10))
-                .overlay(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+                .fill(tint.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+                )
         }
         .accessibilityElement(children: .contain)
     }
@@ -119,16 +318,17 @@ struct LuttyStaleBanner: View {
     var secondaryAction: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let tint = LuttyTheme.warning
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(Color.orange)
+                        .fill(tint)
                         .frame(width: 7, height: 7)
                         .accessibilityHidden(true)
                     Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.orange)
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(tint)
                         .accessibilityHidden(true)
                     Text("Needs update")
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
@@ -142,7 +342,7 @@ struct LuttyStaleBanner: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Needs update: \(message)")
 
-            HStack(spacing: 8) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
                 Button {
                     action()
                 } label: {
@@ -171,9 +371,11 @@ struct LuttyStaleBanner: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                .fill(Color.orange.opacity(0.10))
-                .overlay(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
-                    .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+                .fill(tint.opacity(0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .strokeBorder(tint.opacity(0.35), lineWidth: 1)
+                )
         }
         .accessibilityElement(children: .contain)
     }

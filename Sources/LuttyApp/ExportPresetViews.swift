@@ -19,17 +19,16 @@ struct ExportPresetsGridView: View {
         let mode = workspace.displayedExportMediaMode(tutorials: tutorials)
         let savedForMode = workspace.userExportPresets.filter { $0.mediaKind == mode }
         let recentIDs = recentStore.recentPresetIDs(for: mode)
+        let recentSet = Set(recentIDs)
+        let recentHasPrint = mode == .photo && recentIDs.contains { ExportTarget(rawValue: $0)?.isPrintPreset == true }
         VStack(alignment: .leading, spacing: 10) {
             if let loadError = UserExportPresetStore.shared.loadError {
-                Label(loadError, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning, message: loadError)
             }
 
             if let deleted = workspace.lastDeletedUserExportPreset,
                !workspace.userExportPresets.contains(where: { $0.id == deleted.id }) {
-                HStack(spacing: 8) {
+                HStack(spacing: LuttyTheme.rowSpacing) {
                     Text("Deleted \"\(deleted.name)\".")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -62,36 +61,38 @@ struct ExportPresetsGridView: View {
 
             ForEach(ExportPresetCategory.uiCategories(for: mode)) { category in
                 let builtIn = ExportTarget.presets(for: mode, category: category)
-                let saved = category == .custom ? savedForMode : []
-                if !builtIn.isEmpty || !saved.isEmpty || category == .custom {
+                    .filter { !recentSet.contains($0.rawValue) }
+                let saved = (category == .custom ? savedForMode : [])
+                    .filter { !recentSet.contains($0.id) }
+                let showPrintTile = mode == .photo && category == .print && !recentHasPrint
+                let hasTiles = showPrintTile || (!builtIn.isEmpty && !(mode == .photo && category == .print)) || !saved.isEmpty
+                if hasTiles || category == .custom {
                     VStack(alignment: .leading, spacing: 6) {
-                        LargeIconMenu(category.sectionTitle(for: mode), columns: 2, spacing: 7) {
-                            if mode == .photo && category == .print {
-                                // Compact single Print tile (`UX-099`): trims Photo grid from 18 tiles to 15;
-                                // size (`4×6 | 5×7 | 8×10 | A4`) lives in Photo Output Settings.
-                                compactPrintTile()
-                            } else {
-                                ForEach(builtIn) { target in
-                                    builtInPresetTile(target, mode: mode)
+                        if hasTiles {
+                            LargeIconMenu(category.sectionTitle(for: mode), columns: 2, spacing: 7) {
+                                if showPrintTile {
+                                    // Compact single Print tile (`UX-099`): trims Photo grid from 18 tiles to 15;
+                                    // size (`4×6 | 5×7 | 8×10 | A4`) lives in Photo Output Settings.
+                                    compactPrintTile()
+                                } else if !(mode == .photo && category == .print) {
+                                    ForEach(builtIn) { target in
+                                        builtInPresetTile(target, mode: mode)
+                                    }
                                 }
-                            }
-                            ForEach(saved) { preset in
-                                savedPresetTile(preset)
+                                ForEach(saved) { preset in
+                                    savedPresetTile(preset)
+                                }
                             }
                         }
                         if category == .custom {
-                            Button {
+                            Button("Save current settings as a preset ↓") {
                                 if let onJumpToSavePreset {
                                     onJumpToSavePreset()
                                 } else {
                                     LuttySectionRegistry.open("export.settings")
                                 }
-                            } label: {
-                                Text("Save current settings as a preset ↓")
-                                    .font(LuttyTheme.secondaryFont)
-                                    .foregroundStyle(LuttyTheme.accent)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LuttyLinkButtonStyle())
                             .optionTooltip(
                                 "Save Current Settings as a Preset",
                                 detail: "Jump to Output Settings to save your current \(mode.title.lowercased()) settings as a reusable preset."
@@ -119,7 +120,7 @@ struct ExportPresetsGridView: View {
             isSelected: selected,
             size: .regular,
             badge: cropBadge,
-            iconTint: .orange
+            iconTint: selected ? LuttyTheme.accent : LuttyTheme.secondary
         ) {
             workspace.selectCompactPrintTile()
             if workspace.selection == tutorials.run?.source,
@@ -143,13 +144,14 @@ struct ExportPresetsGridView: View {
         let matchesCrop = workspace.exportTargetMatchesCurrentCrop(target)
         let cropBadge = matchesCrop ? workspace.currentCommittedCropLabel.map { "Matches \($0) crop" } : nil
         let subtitle = target.tileSubtitle(for: mode)
+        let iconTint = selected ? LuttyTheme.accent : LuttyTheme.secondary
         return LargeIconButton(
             title: target.tileTitle,
             subtitle: subtitle,
             isSelected: selected,
             size: .regular,
             badge: cropBadge,
-            iconTint: target.tint,
+            iconTint: iconTint,
             action: {
                 workspace.selectBuiltInExportTarget(target)
                 if target.isCustomPreset {
@@ -160,17 +162,7 @@ struct ExportPresetsGridView: View {
                 }
             }
         ) {
-            if target == .youtubeHD || target == .youtube4K {
-                Image(systemName: target.icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 24)
-                    .background(.red, in: RoundedRectangle(cornerRadius: 6))
-                    .frame(minHeight: 26)
-                    .accessibilityHidden(true)
-            } else {
-                LargeIconButtonSystemIcon(systemImage: target.icon, size: .regular, tint: target.tint)
-            }
+            LargeIconButtonSystemIcon(systemImage: target.icon, size: .regular, tint: iconTint)
         }
         .accessibilityLabel(target.title)
         .accessibilityValue(cropBadge.map { "\(subtitle), \($0)" } ?? subtitle)
@@ -210,7 +202,7 @@ struct ExportPresetsGridView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
                     .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
@@ -428,39 +420,29 @@ struct SaveExportPresetSheet: View {
     var body: some View {
         let mode = workspace.exportMediaMode
         let baseTitle = workspace.activeExportBaseTarget.title
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Save Export Preset")
-                .font(.headline)
-            Text("Saves your current \(mode.title.lowercased()) settings (based on \(baseTitle)) for reuse in Export, Batch, and CLI.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Preset name", text: $model.name)
-                .textFieldStyle(.roundedBorder)
-            if let errorMessage = model.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    do {
-                        _ = try workspace.saveCurrentExportPreset(name: model.name)
-                        dismiss()
-                    } catch {
-                        model.errorMessage = error.localizedDescription
-                    }
+        LuttySheet(
+            title: "Save Export Preset",
+            subtitle: "Saves your current \(mode.title.lowercased()) settings (based on \(baseTitle)) for reuse in Export, Batch, and CLI.",
+            primaryTitle: "Save",
+            primaryDisabled: model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            width: 380,
+            onCancel: { dismiss() },
+            onPrimary: {
+                do {
+                    _ = try workspace.saveCurrentExportPreset(name: model.name)
+                    dismiss()
+                } catch {
+                    model.errorMessage = error.localizedDescription
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        ) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                TextField("Preset name", text: $model.name)
+                if let errorMessage = model.errorMessage {
+                    LuttyBanner(severity: .warning, message: errorMessage)
+                }
             }
         }
-        .padding(16)
-        .frame(width: 380)
     }
 }
 
@@ -488,35 +470,28 @@ struct RenameExportPresetSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Rename Export Preset")
-                .font(.headline)
-            TextField("Preset name", text: $model.name)
-                .textFieldStyle(.roundedBorder)
-            if let errorMessage = model.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Rename") {
-                    do {
-                        _ = try workspace.renameUserExportPreset(id: preset.id, to: model.name)
-                        dismiss()
-                    } catch {
-                        model.errorMessage = error.localizedDescription
-                    }
+        LuttySheet(
+            title: "Rename Export Preset",
+            primaryTitle: "Rename",
+            primaryDisabled: model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            width: 360,
+            onCancel: { dismiss() },
+            onPrimary: {
+                do {
+                    _ = try workspace.renameUserExportPreset(id: preset.id, to: model.name)
+                    dismiss()
+                } catch {
+                    model.errorMessage = error.localizedDescription
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        ) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                TextField("Preset name", text: $model.name)
+                if let errorMessage = model.errorMessage {
+                    LuttyBanner(severity: .warning, message: errorMessage)
+                }
             }
         }
-        .padding(16)
-        .frame(width: 360)
     }
 }
 
@@ -547,7 +522,7 @@ struct BatchFilesExportControls: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "photo")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(workspace.batchExportMediaMode == .photo ? LuttyTheme.accent : LuttyTheme.secondary)
                         Text(summary.photoCount > 0
                              ? "Photos (\(summary.photoCount)) → \(summary.photoPresetTitle)"
@@ -568,7 +543,7 @@ struct BatchFilesExportControls: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "film")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(workspace.batchExportMediaMode == .video ? LuttyTheme.accent : LuttyTheme.secondary)
                         Text(summary.videoCount > 0
                              ? "Videos (\(summary.videoCount)) → \(summary.videoPresetTitle)"
@@ -687,48 +662,14 @@ struct BatchFilesExportControls: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            let photoWord = summary.photoCount == 1 ? "photo" : "photos"
-            let videoWord = summary.videoCount == 1 ? "video" : "videos"
-            let exportDetail: String = if count == 0 {
-                "Select files to export."
-            } else if let blocked = preflight.blockingReason {
-                blocked
-            } else if summary.photoCount > 0 && summary.videoCount > 0 {
-                "Queue \(summary.photoCount) \(photoWord) through \(summary.photoPresetTitle) and \(summary.videoCount) \(videoWord) through \(summary.videoPresetTitle)."
-            } else {
-                "Queue every selected file for export, including files hidden by filters."
-            }
-            HStack(spacing: 8) {
-                LuttyIconButton(
-                    title: count == 0 ? "Export" : "Export \(count)",
-                    systemImage: "square.and.arrow.up",
-                    detail: exportDetail,
-                    shortcut: .exportBatch,
-                    prominent: true,
-                    showsTitle: true,
-                    action: workspace.exportBatch
-                )
-                .disabled(count == 0 || preflight.blockingReason != nil)
-                .accessibilityIdentifier("lutty.batch.export")
-                .tutorialTarget(.batchExport)
-                if !workspace.exportJobs.isEmpty {
-                    LuttyIconButton(
-                        title: "Export Queue",
-                        systemImage: "tray.full",
-                        detail: "Open the Export tab to follow the queued exports.",
-                        showsTitle: true
-                    ) {
-                        workspace.page = .export
-                    }
-                }
-            }
+            // Single Export & Queue buttons live in the pinned Batch header (A5-02).
             if count == 0 {
                 Button("Select files to export — Selection") {
                     workspace.openInspectorSection("batch.selection")
                 }
-                .buttonStyle(.plain)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.accent)
+                .buttonStyle(LuttyLinkButtonStyle())
+            } else if let blocked = preflight.blockingReason {
+                LuttyBanner(severity: .warning, message: blocked)
             }
         }
     }
@@ -760,15 +701,15 @@ struct BatchPreflightStripView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: summary.warningCount > 0 ? "exclamationmark.triangle" : "info.circle")
-                            .foregroundStyle(summary.warningCount > 0 ? Color.orange : LuttyTheme.secondary)
+                            .foregroundStyle(summary.warningCount > 0 ? LuttyTheme.warning : LuttyTheme.secondary)
                         Text(line)
                             .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(summary.warningCount > 0 ? Color.orange : LuttyTheme.secondary)
+                            .foregroundStyle(summary.warningCount > 0 ? LuttyTheme.warning : LuttyTheme.secondary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         Image(systemName: state.expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                     }
                     .contentShape(Rectangle())
@@ -794,8 +735,8 @@ struct BatchPreflightStripView: View {
                         ForEach(summary.findings) { finding in
                             HStack(alignment: .top, spacing: 6) {
                                 Image(systemName: finding.severity == .warning ? "exclamationmark.triangle" : "info.circle")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(finding.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                                    .font(LuttyTheme.captionFont)
+                                    .foregroundStyle(finding.severity == .warning ? LuttyTheme.warning : LuttyTheme.secondary)
                                     .padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(finding.fileName)
@@ -860,7 +801,11 @@ private struct BatchGroupedPresetPicker: View {
 
     var body: some View {
         LuttyFormRow(title, field: true) {
-            Menu {
+            LuttyTitleMenu(
+                currentTitle,
+                fillsWidth: true,
+                accessibilityLabel: title
+            ) {
                 ForEach(ExportPresetCategory.uiCategories(for: kind)) { category in
                     let builtIn = ExportTarget.presets(for: kind, category: category)
                     if !builtIn.isEmpty {
@@ -895,24 +840,7 @@ private struct BatchGroupedPresetPicker: View {
                         }
                     }
                 }
-            } label: {
-                HStack(spacing: 7) {
-                    Text(currentTitle).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 9)
-                .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                .contentShape(Rectangle())
             }
-            .menuIndicator(.hidden)
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
             .accessibilityValue(currentTitle)
         }
     }

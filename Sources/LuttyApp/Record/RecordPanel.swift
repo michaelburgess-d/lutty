@@ -3,11 +3,10 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Record tab's inspector (Plan 82 & Plan 64 UX overhaul): pinned readiness header (`● Record ⌘↩`,
-/// live consequence or tappable blocking reason, conditional permission checklist, and "While recording" cue
-/// preview), then task-ordered sections (Record, Sources, Save To, Layout [+ Layout Parts & Styles in Studio],
-/// Background and Content, Formats, Permissions), or Review after a take. Every setting is saved for next time;
-/// recording itself is not an edit.
+/// The Record tab's inspector (Plan 82 & Plan 64 UX overhaul): pinned `PrimaryActionHeader` (`● Record ⌘↩`,
+/// live consequence or tappable blocking reason, and live preview pause/resume), then task-ordered sections
+/// (Record, Sources, Save To, Layout [+ Layout Parts & Styles in Studio], Background and Content, Formats,
+/// Permissions), or Review after a take. Every setting is saved for next time; recording itself is not an edit.
 struct RecordPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var record: RecordWorkspace
@@ -16,10 +15,7 @@ struct RecordPanel: View {
     @FocusState private var readinessFocused: Bool
 
     @MainActor private final class PanelUIState: ObservableObject {
-        @Published var showingPrivacyPopover = false
         @Published var showingCueKeysPopover = false
-        @Published var showingMoreLayouts = false
-        @Published var whileRecordingExpanded: Bool? = nil
     }
 
     var body: some View {
@@ -41,12 +37,11 @@ struct RecordPanel: View {
 
                 LuttyDisclosure("Record", id: "record.recording", systemImage: "record.circle",
                                 detail: recordDetail,
-                                revealed: record.phase != .idle || !record.hasCompletedTake) { recordControls }
+                                revealed: record.phase != .idle) { recordControls }
                     .overlay { highlightOverlay("record.recording") }
 
                 LuttyDisclosure("Sources", id: "record.sources", systemImage: "video",
-                                detail: sourcesDetail,
-                                revealed: !record.hasAnySource && record.phase == .idle) { sources }
+                                detail: sourcesDetail) { sources }
                     .overlay { highlightOverlay("record.sources") }
 
                 LuttyDisclosure("Save To", id: "record.save", systemImage: "folder",
@@ -136,292 +131,132 @@ struct RecordPanel: View {
         }
     }
 
-    // MARK: Pinned Readiness Header (UX-109, UX-110, UX-116)
+    // MARK: Pinned Readiness Header (Plan 100 / UX-109)
+
+    private var startShortcutHint: String? {
+        LuttySettings.shared.shortcuts.bindings(for: .startRecording).first?.display
+    }
 
     private var readinessHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                recordButtons
-                Spacer(minLength: 0)
+        let header = buildPrimaryActionHeader()
+        return header
+            .padding(.bottom, 8)
+            .overlay(alignment: .bottom) {
+                LuttyDivider()
+            }
+            .accessibilityIdentifier("lutty.record.readinessHeader")
+    }
+
+    @ViewBuilder
+    private func buildPrimaryActionHeader() -> some View {
+        switch record.phase {
+        case .idle, .review:
+            let blocked: PrimaryActionHeader.BlockedReason? = {
+                if let reason = record.blockingReason {
+                    return PrimaryActionHeader.BlockedReason(
+                        message: reason.linkLabel,
+                        detail: "Open \(reason.targetSectionName) to fix this. Nothing you record leaves your Mac."
+                    ) {
+                        record.revealAndHighlightSection(reason.targetSectionID)
+                    }
+                }
+                if let unavailable = record.recordUnavailableReason {
+                    return PrimaryActionHeader.BlockedReason(
+                        message: unavailable,
+                        detail: unavailable
+                    ) {
+                        record.revealAndHighlightSection("record.sources")
+                    }
+                }
+                return nil
+            }()
+            PrimaryActionHeader(
+                title: "Record",
+                systemImage: "record.circle",
+                shortcutHint: startShortcutHint,
+                consequence: record.readinessConsequenceLine ?? "Nothing you record leaves your Mac.",
+                blockedReason: blocked,
+                identifier: "lutty.record.readiness",
+                action: record.startRecording
+            )
+            .trailingActions {
                 if record.phase == .idle {
                     LuttyIconButton(
                         title: record.previewPaused ? "Resume Live Preview" : "Pause Live Preview",
                         systemImage: record.previewPaused ? "play.circle" : "pause.circle",
                         detail: record.previewPaused
                             ? "Resume live camera, microphone meter, and screen preview monitors."
-                            : "Pause live preview monitors without changing your sources.",
+                            : "Pause live preview monitors without changing your sources. Nothing you record leaves your Mac.",
                         prominent: record.previewPaused,
                         action: record.togglePreviewPaused
                     )
                 }
-                Button {
-                    ui.showingPrivacyPopover.toggle()
-                } label: {
-                    Image(systemName: "questionmark.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("About recording & privacy")
-                .accessibilityLabel("About recording and privacy")
-                .popover(isPresented: $ui.showingPrivacyPopover) {
-                    privacyInfoPopover
-                }
             }
 
-            if record.phase == .recording || record.phase == .finalising {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(record.phase == .recording ? Color.red : Color.yellow)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(record.phase == .recording ? "Recording · \(record.elapsedText)" : "Finalising · \(record.elapsedText)")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if let left = record.minutesLeftText {
-                        Text(left)
-                            .font(LuttyTheme.captionFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            } else if let reason = record.blockingReason {
-                Button {
-                    record.revealAndHighlightSection(reason.targetSectionID)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.yellow)
-                        Text(reason.linkLabel)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.accent)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Blocked: \(reason.linkLabel)")
-                .accessibilityIdentifier("lutty.record.readiness.blockingReason")
-            } else if let line = record.readinessConsequenceLine {
-                Text(line)
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("lutty.record.readiness.consequence")
+        case .preparing:
+            PrimaryActionHeader(
+                title: "Cancel",
+                systemImage: "xmark.circle",
+                consequence: "Checking permissions…",
+                identifier: "lutty.record.readiness",
+                isBusy: true,
+                action: record.cancelCountdown
+            )
+
+        case .countdown(let count):
+            PrimaryActionHeader(
+                title: "Cancel Countdown",
+                systemImage: "xmark.circle",
+                shortcutHint: startShortcutHint,
+                consequence: "Starting in \(count)…",
+                identifier: "lutty.record.readiness",
+                action: record.cancelCountdown
+            )
+
+        case .starting:
+            PrimaryActionHeader(
+                title: "Starting…",
+                consequence: "Preparing capture devices…",
+                identifier: "lutty.record.readiness",
+                isBusy: true,
+                action: {}
+            )
+            .disabled(true)
+
+        case .recording:
+            let detail = [
+                "Recording · \(record.elapsedText)",
+                record.minutesLeftText,
+            ].compactMap { $0 }.joined(separator: " · ")
+            PrimaryActionHeader(
+                title: "Stop",
+                systemImage: "stop.fill",
+                shortcutHint: startShortcutHint,
+                consequence: detail,
+                identifier: "lutty.record.readiness",
+                prominentTint: LuttyTheme.live
+            ) {
+                Task { await record.stopRecording() }
+            }
+            .trailingActions {
+                LuttyIconButton(
+                    title: "Mark",
+                    systemImage: "bookmark",
+                    detail: "Mark this moment in the take.",
+                    action: record.addMark
+                )
             }
 
-            if record.phase == .idle && shouldShowReadinessPermissionChecklist {
-                readinessPermissionChecklist
-            }
-
-            if record.phase == .idle && !record.isLayoutStudioOpen {
-                whileRecordingPreview
-            }
+        case .finalising:
+            PrimaryActionHeader(
+                title: "Finishing Files…",
+                consequence: "Finalising · \(record.elapsedText)",
+                identifier: "lutty.record.readiness",
+                isBusy: true,
+                action: {}
+            )
+            .disabled(true)
         }
-        .padding(.bottom, 8)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.record.readinessHeader")
-    }
-
-    private var shouldShowReadinessPermissionChecklist: Bool {
-        record.needsPermission || (record.screenPermissionRequested && record.permission(.screen) != .authorized)
-    }
-
-    private var readinessPermissionChecklist: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("Permissions needed")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                Spacer(minLength: 0)
-                Button {
-                    record.refreshPermissions()
-                    record.refreshDevices()
-                    record.refreshScreenTargets()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                        .font(.system(size: 10.5))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(LuttyTheme.secondary)
-                .help("Re-check macOS Camera, Microphone, and Screen Recording permission status.")
-            }
-
-            readinessPermissionRow(.camera)
-            readinessPermissionRow(.microphone)
-            readinessScreenPermissionRow
-
-            if record.screenPermissionRequested && record.permission(.screen) != .authorized {
-                VStack(alignment: .leading, spacing: 6) {
-                    warning(
-                        "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, "
-                        + "restart Lutty so macOS applies Screen Recording access.",
-                        symbol: "arrow.clockwise.circle",
-                        color: .yellow
-                    )
-                    if record.canRelaunchAppBundle {
-                        LuttyIconButton(
-                            title: "Restart Lutty to Apply",
-                            systemImage: "arrow.clockwise",
-                            detail: "Quit and reopen Lutty so macOS picks up updated Screen Recording permissions.",
-                            prominent: true,
-                            showsTitle: true,
-                            action: record.relaunchAppForPermissions
-                        )
-                    }
-                }
-            }
-
-            Button {
-                openSampleSession()
-            } label: {
-                Text("No camera? Open the sample session")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.accent)
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 2)
-            .accessibilityIdentifier("lutty.record.readiness.sampleSession")
-        }
-        .padding(8)
-        .background(LuttyTheme.raised.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.divider) }
-    }
-
-    private func readinessPermissionRow(_ stream: RecordStreamKind) -> some View {
-        let status = record.permission(stream)
-        let name = RecordWorkspace.streamName(stream)
-        let isFocused = record.focusedPermissionStream == stream
-        return HStack(spacing: 6) {
-            Text("\(name) — \(status.displayTitle)")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(status == .authorized ? LuttyTheme.secondary : (isFocused ? LuttyTheme.accent : LuttyTheme.primary))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(status.tooltipDetail)
-            Spacer(minLength: 0)
-            if status == .notDetermined {
-                Button("Allow…") { record.requestPermission(stream) }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(LuttyButtonStyle(prominent: isFocused))
-            } else if status != .authorized {
-                Button("Open Settings") { record.openPrivacySettings(stream) }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(LuttyButtonStyle(prominent: isFocused))
-            } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.green)
-                    .accessibilityLabel("Allowed")
-            }
-        }
-    }
-
-    private var readinessScreenPermissionRow: some View {
-        let status = record.permission(.screen)
-        let needsPersistent = record.screen != .none && record.screen != .picker
-        return HStack(spacing: 6) {
-            if !needsPersistent && status != .authorized {
-                Text("Screen — Not needed until you choose one")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(2)
-            } else {
-                Text("Screen — \(status.displayTitle)")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(status == .authorized ? LuttyTheme.secondary : LuttyTheme.primary)
-                    .lineLimit(1)
-                    .help(status.tooltipDetail)
-            }
-            Spacer(minLength: 0)
-            if needsPersistent && status == .notDetermined {
-                Button("Allow…") { record.requestPermission(.screen) }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(LuttyButtonStyle())
-            } else if needsPersistent && status != .authorized {
-                Button("Open Settings") { record.openPrivacySettings(.screen) }
-                    .font(.system(size: 11, weight: .medium))
-                    .buttonStyle(LuttyButtonStyle())
-            } else if status == .authorized {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.green)
-                    .accessibilityLabel("Allowed")
-            }
-        }
-    }
-
-    private var privacyInfoPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("About recording & privacy")
-                .font(LuttyTheme.sectionFont)
-            Text("Nothing you record leaves your Mac. macOS’s camera, microphone and screen indicators stay on while Lutty uses them.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Switching apps with ⌘Tab keeps your live camera, mic meter, and screen preview running as long as Lutty’s window stays visible. Preview pauses automatically when minimised or covered.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("“Choose Screen…” in Sources shares a display, window or app for this session without persistent Screen Recording access. Allow Screen in Permissions only for the persistent Displays, Windows and Apps list.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(width: 300)
-    }
-
-    private var whileRecordingPreview: some View {
-        let isExpanded = ui.whileRecordingExpanded ?? !record.hasCompletedTake
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Button {
-                    ui.whileRecordingExpanded = !isExpanded
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("While recording")
-                            .font(LuttyTheme.captionFont.weight(.semibold))
-                    }
-                    .foregroundStyle(LuttyTheme.secondary)
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
-
-                Button("Show Cue Keys") {
-                    ui.showingCueKeysPopover.toggle()
-                }
-                .font(.system(size: 10.5, weight: .medium))
-                .buttonStyle(LuttyButtonStyle())
-                .popover(isPresented: $ui.showingCueKeysPopover) {
-                    cueKeysPopover
-                }
-            }
-
-            if isExpanded {
-                Text("A floating strip and menu-bar timer give you Mark and Stop in any app. \(record.stopCueKeyDisplay) stops.")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.top, 2)
     }
 
     private var cueKeysPopover: some View {
@@ -470,16 +305,14 @@ struct RecordPanel: View {
                 .frame(maxHeight: 240)
             }
 
-            Divider()
+            LuttyDivider()
 
             Button("Edit in Settings › Shortcuts") {
                 ui.showingCueKeysPopover = false
                 workspace.requestedSettingsSection = .shortcuts
                 workspace.page = .settings
             }
-            .font(LuttyTheme.secondaryFont.weight(.medium))
-            .buttonStyle(.plain)
-            .foregroundStyle(LuttyTheme.accent)
+            .buttonStyle(LuttyLinkButtonStyle())
         }
         .padding(14)
         .frame(width: 280)
@@ -581,50 +414,83 @@ struct RecordPanel: View {
 
     // MARK: Record
 
+    private struct CaptureNotice: Identifiable {
+        let id: String
+        let severity: LuttyNoticeSeverity
+        let message: String
+        let symbol: String
+    }
+
+    private var captureNotices: [CaptureNotice] {
+        var list: [CaptureNotice] = []
+        if let error = record.startError {
+            list.append(CaptureNotice(id: "startError", severity: .error, message: error, symbol: "exclamationmark.octagon"))
+        }
+        if record.saveVolumeMissing, record.phase == .idle {
+            list.append(CaptureNotice(
+                id: "volumeMissing",
+                severity: .warning,
+                message: "The disk for the Save To folder isn’t connected. Connect it or choose another folder in Save To.",
+                symbol: "externaldrive.badge.xmark"
+            ))
+        }
+        if let disk = record.diskWarning {
+            list.append(CaptureNotice(id: "diskWarning", severity: .warning, message: disk, symbol: "externaldrive.badge.exclamationmark"))
+        } else if record.phase == .idle, record.diskStatus == .warn {
+            list.append(CaptureNotice(
+                id: "diskLow",
+                severity: .warning,
+                message: "Less than 10 minutes of disk space at this quality. Free some space or choose another folder in Save To.",
+                symbol: "externaldrive.badge.exclamationmark"
+            ))
+        }
+        for fault in record.faults {
+            list.append(CaptureNotice(id: "fault-\(fault.id)", severity: .warning, message: fault.message, symbol: "exclamationmark.triangle"))
+        }
+        if let hotKeyWarning = record.globalHotKeyWarning, record.phase == .recording {
+            list.append(CaptureNotice(id: "hotKey", severity: .warning, message: hotKeyWarning, symbol: "keyboard.badge.exclamationmark"))
+        }
+        if let error = record.planError, record.phase == .idle {
+            list.append(CaptureNotice(id: "planError", severity: .warning, message: error, symbol: "exclamationmark.triangle"))
+        }
+        for (index, text) in (record.plan?.warnings ?? []).enumerated() {
+            list.append(CaptureNotice(id: "planWarning-\(index)", severity: .info, message: text, symbol: "info.circle"))
+        }
+        if let notice = record.recoveryNotice, record.phase == .idle {
+            list.append(CaptureNotice(id: "recoveryNotice", severity: .info, message: notice, symbol: "checkmark.circle"))
+        }
+        return list
+    }
+
     private var recordControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let notices = captureNotices
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if record.phase == .recording || record.phase == .finalising {
                 LuttyValueRow("Elapsed", value: record.elapsedText)
             }
-            if let take = record.takeText, record.phase == .idle { LuttyValueRow("Next", value: take) }
-            if let size = record.sizePerMinuteText { LuttyValueRow("Size", value: size) }
-            if let left = record.minutesLeftText { LuttyValueRow("Disk", value: left) }
-            if let error = record.startError { warning(error, symbol: "exclamationmark.octagon", color: .red) }
-            if record.saveVolumeMissing, record.phase == .idle {
-                warning("The disk for the Save To folder isn’t connected. Connect it or choose another folder in "
-                        + "Save To.", symbol: "externaldrive.badge.xmark", color: .yellow)
+
+            if let primary = notices.first {
+                LuttyBanner(severity: primary.severity, message: primary.message, systemImage: primary.symbol)
             }
-            if let disk = record.diskWarning {
-                warning(disk, symbol: "externaldrive.badge.exclamationmark", color: .yellow)
-            } else if record.phase == .idle, record.diskStatus == .warn {
-                warning("Less than 10 minutes of disk space at this quality. Free some space or choose another "
-                        + "folder in Save To.", symbol: "externaldrive.badge.exclamationmark", color: .yellow)
+            if notices.count > 1 {
+                let extra = Array(notices.dropFirst())
+                LuttyDisclosure("More Notices", id: "record.capture.notices", detail: "\(extra.count)", level: .group) {
+                    ForEach(extra) { notice in
+                        LuttyBanner(severity: notice.severity, message: notice.message, systemImage: notice.symbol)
+                    }
+                }
             }
-            ForEach(record.faults) { fault in warning(fault.message, symbol: "exclamationmark.triangle", color: .yellow) }
-            if let hotKeyWarning = record.globalHotKeyWarning, record.phase == .recording {
-                warning(hotKeyWarning, symbol: "keyboard.badge.exclamationmark", color: .yellow)
-            }
-            if let error = record.planError, record.phase == .idle {
-                warning(error, symbol: "exclamationmark.triangle", color: .yellow)
-            }
-            ForEach(record.plan?.warnings ?? [], id: \.self) { text in
-                warning(text, symbol: "info.circle", color: LuttyTheme.secondary)
-            }
+
             if record.phase == .idle, !record.unfinishedTakes.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    warning(
-                        record.unfinishedTakes.count == 1
-                            ? "An unfinished take was found in your sessions folder."
-                            : "\(record.unfinishedTakes.count) unfinished takes were found in your sessions folder.",
-                        symbol: "arrow.clockwise.circle", color: .yellow)
+                LuttyDisclosure("Unfinished Takes", id: "record.capture.recovery", detail: "\(record.unfinishedTakes.count)", level: .group) {
                     ForEach(record.unfinishedTakes) { take in
-                        HStack(spacing: 8) {
+                        HStack(spacing: LuttyTheme.rowSpacing) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(take.name) · Take \(take.takeNumber)")
                                     .font(LuttyTheme.secondaryFont.weight(.medium))
                                     .lineLimit(1).truncationMode(.middle)
                                 Text(take.sessionFolderName)
-                                    .font(LuttyTheme.secondaryFont)
+                                    .font(LuttyTheme.captionFont)
                                     .foregroundStyle(LuttyTheme.secondary)
                                     .lineLimit(1).truncationMode(.middle)
                             }
@@ -632,55 +498,28 @@ struct RecordPanel: View {
                             Button(record.recoveringTakePath == take.takeDirectory.path ? "Recovering…" : "Recover") {
                                 record.recoverUnfinishedTake(take)
                             }
-                            .controlSize(.small)
+                            .buttonStyle(LuttyButtonStyle(compact: true))
                             .disabled(record.recoveringTakePath != nil)
                         }
                     }
                 }
             }
-            if let notice = record.recoveryNotice, record.phase == .idle {
-                warning(notice, symbol: "checkmark.circle", color: LuttyTheme.secondary)
-            }
-            if record.phase == .idle {
-                note("Turn on a Focus, such as Do Not Disturb, so notifications don’t appear in the screen "
-                     + "recording.")
-            }
-        }
-    }
 
-    @ViewBuilder private var recordButtons: some View {
-        switch record.phase {
-        case .idle, .review:
-            LuttyIconButton(title: "Record", systemImage: "record.circle",
-                            detail: record.recordUnavailableReason
-                                ?? "Count down from 3, then record every chosen source together.",
-                            shortcut: .startRecording, prominent: true, showsTitle: true, action: record.startRecording)
-                .disabled(!record.canRecord)
-                .accessibilityIdentifier("lutty.record.start")
-        case .preparing:
-            // ⌘Return does nothing while permissions are asked, so no shortcut is shown.
-            LuttyIconButton(title: "Cancel", systemImage: "xmark.circle",
-                            detail: "Stop getting ready without recording.", showsTitle: true,
-                            action: record.cancelCountdown)
-        case .countdown:
-            LuttyIconButton(title: "Cancel Countdown", systemImage: "xmark.circle",
-                            detail: "Stop the countdown without recording.", shortcut: .startRecording,
-                            showsTitle: true, action: record.cancelCountdown)
-        case .starting:
-            ProgressView("Starting…").controlSize(.small)
-        case .recording:
-            HStack(spacing: 8) {
-                LuttyIconButton(title: "Stop", systemImage: "stop.fill",
-                                detail: "Stop recording and finish the take’s files.", shortcut: .startRecording,
-                                role: .destructive, showsTitle: true) {
-                    Task { await record.stopRecording() }
+            if record.phase == .idle {
+                LuttyFormRow("Cue keys") {
+                    Button("Show Cue Keys") {
+                        ui.showingCueKeysPopover.toggle()
+                    }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .optionTooltip(
+                        "Global Cue Keys",
+                        detail: "A floating strip and menu-bar timer give you Mark and Stop in any app. \(record.stopCueKeyDisplay) stops. Turn on Focus (Do Not Disturb) so notifications don’t appear in screen recordings."
+                    )
+                    .popover(isPresented: $ui.showingCueKeysPopover) {
+                        cueKeysPopover
+                    }
                 }
-                .accessibilityIdentifier("lutty.record.stop")
-                LuttyIconButton(title: "Mark", systemImage: "bookmark",
-                                detail: "Mark this moment in the take.", showsTitle: true, action: record.addMark)
             }
-        case .finalising:
-            ProgressView("Finishing files…").controlSize(.small)
         }
     }
 
@@ -703,7 +542,7 @@ struct RecordPanel: View {
                     LuttyChoice(true, "On"),
                 ])
                 .disabled(record.phase != .idle)
-                note("Larger files; best for phones and HDR displays.")
+                .optionTooltip("HDR (HLG)", detail: "Record 10-bit HLG HDR. Larger files; best for phones and HDR displays.")
             }
             LuttyPicker("Microphone", selection: deviceBinding(\.microphoneID),
                         choices: deviceChoices(record.microphones, allowSuffix: !micAllowed))
@@ -719,8 +558,8 @@ struct RecordPanel: View {
                 if !micAllowed {
                     HStack(spacing: 6) {
                         Image(systemName: "mic.slash")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.yellow)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.warning)
                         Text("Microphone not allowed yet")
                             .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(LuttyTheme.secondary)
@@ -728,8 +567,8 @@ struct RecordPanel: View {
                         Button(record.permission(.microphone) == .notDetermined ? "Allow…" : "Open Settings") {
                             record.requestPermission(.microphone)
                         }
-                        .font(.system(size: 11, weight: .medium))
-                        .buttonStyle(LuttyButtonStyle())
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .buttonStyle(LuttyButtonStyle(compact: true))
                     }
                     .padding(.vertical, 2)
                 } else {
@@ -740,7 +579,9 @@ struct RecordPanel: View {
                         onClearClip: record.clearMicClipLatch
                     )
                     .padding(.vertical, 2)
-                    if let error = record.monitorError { warning(error, symbol: "mic.slash", color: .yellow) }
+                    if let error = record.monitorError {
+                        LuttyBanner(severity: .warning, message: error, systemImage: "mic.slash")
+                    }
                 }
             }
             if record.systemAudio && record.screen != .none {
@@ -753,9 +594,15 @@ struct RecordPanel: View {
                 )
                 .padding(.vertical, 2)
             }
-            LuttyFormRow("Screen", field: true) { screenMenu }
+            LuttyFormRow("Screen", field: true) { screenControls }
+            if record.permission(.screen) != .authorized {
+                LuttyRowNote(
+                    "Choose Screen… shares a display, window or app for this session without persistent access.",
+                    font: LuttyTheme.captionFont
+                )
+            }
             if let error = record.pickerScreenError {
-                warning(error, symbol: "display.trianglebadge.exclamationmark", color: .yellow)
+                LuttyBanner(severity: .warning, message: error, systemImage: "display.trianglebadge.exclamationmark")
             }
             Toggle("System audio", isOn: $record.systemAudio)
                 .disabled(record.screen == .none || record.phase != .idle)
@@ -778,82 +625,90 @@ struct RecordPanel: View {
         }
     }
 
-    private var screenMenu: some View {
-        Menu {
-            screenItem(.none, "None")
+    private var screenControls: some View {
+        HStack(spacing: 4) {
             Button {
                 record.presentScreenPicker()
             } label: {
-                if record.screen == .picker {
-                    Label("Choose Screen…", systemImage: "checkmark")
-                } else {
-                    Text("Choose Screen…")
-                }
-            }
-            Divider()
-            if record.permission(.screen) != .authorized {
-                Button("Shares one display, window or app for this session without persistent access.") {}
-                    .disabled(true)
-                Button("Allow Persistent List…") { record.requestPermission(.screen) }
-            } else {
-                if !record.recentScreenTargets.isEmpty {
-                    Section("Recent") {
-                        ForEach(record.recentScreenTargets.prefix(3)) { recent in
-                            screenItem(recent.selection, recent.title)
-                        }
+                HStack(spacing: 5) {
+                    Text(record.screen == .none ? "Choose Screen…" : screenTitle)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if record.loadingScreenTargets {
+                        ProgressView().controlSize(.mini)
                     }
-                    Divider()
                 }
-                if let targets = record.screenTargets {
-                    Menu("All Screens and Windows") {
-                        if !targets.displays.isEmpty {
-                            Section("Displays") {
-                                ForEach(targets.displays, id: \.displayID) { display in
-                                    screenItem(.display(display.displayID), display.name)
-                                }
-                            }
-                        }
-                        if !targets.windows.isEmpty {
-                            Section("Windows") {
-                                ForEach(targets.windows, id: \.windowID) { window in
-                                    screenItem(.window(window.windowID), window.displayName)
-                                }
-                            }
-                        }
-                        if !targets.applications.isEmpty {
-                            Section("Apps") {
-                                ForEach(targets.applications, id: \.bundleIdentifier) { app in
-                                    let displayID = record.preferredDisplayID(forApplication: app.bundleIdentifier)
-                                    screenItem(.application(app.bundleIdentifier, displayID: displayID), app.name)
-                                }
-                            }
-                        }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: record.screen == .none))
+            .disabled(record.phase != .idle)
+            .accessibilityLabel("Screen")
+            .accessibilityValue(screenTitle)
+            .optionTooltip(
+                "Choose Screen…",
+                detail: "Share a display, window or app for this session without persistent Screen Recording access. Lutty’s own windows are always left out."
+            )
+
+            LuttyIconMenu(
+                title: "Screen Options",
+                systemImage: "chevron.down",
+                detail: "Clear screen, pick a recent target, or choose from all screens and windows."
+            ) {
+                screenItem(.none, "None")
+                Button {
+                    record.presentScreenPicker()
+                } label: {
+                    if record.screen == .picker {
+                        Label("Choose Screen…", systemImage: "checkmark")
+                    } else {
+                        Text("Choose Screen…")
                     }
                 }
                 Divider()
-                Button("Refresh List", action: record.refreshScreenTargets)
+                if record.permission(.screen) != .authorized {
+                    Button("Allow Persistent List…") { record.requestPermission(.screen) }
+                } else {
+                    if !record.recentScreenTargets.isEmpty {
+                        Section("Recent") {
+                            ForEach(record.recentScreenTargets.prefix(3)) { recent in
+                                screenItem(recent.selection, recent.title)
+                            }
+                        }
+                        Divider()
+                    }
+                    if let targets = record.screenTargets {
+                        Menu("All Screens and Windows") {
+                            if !targets.displays.isEmpty {
+                                Section("Displays") {
+                                    ForEach(targets.displays, id: \.displayID) { display in
+                                        screenItem(.display(display.displayID), display.name)
+                                    }
+                                }
+                            }
+                            if !targets.windows.isEmpty {
+                                Section("Windows") {
+                                    ForEach(targets.windows, id: \.windowID) { window in
+                                        screenItem(.window(window.windowID), window.displayName)
+                                    }
+                                }
+                            }
+                            if !targets.applications.isEmpty {
+                                Section("Apps") {
+                                    ForEach(targets.applications, id: \.bundleIdentifier) { app in
+                                        let displayID = record.preferredDisplayID(forApplication: app.bundleIdentifier)
+                                        screenItem(.application(app.bundleIdentifier, displayID: displayID), app.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Refresh List", action: record.refreshScreenTargets)
+                }
             }
-        } label: {
-            HStack(spacing: 7) {
-                Text(screenTitle).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-                if record.loadingScreenTargets { ProgressView().controlSize(.mini) }
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
-            .contentShape(Rectangle())
+            .disabled(record.phase != .idle)
         }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .disabled(record.phase != .idle)
-        .accessibilityLabel("Screen")
-        .accessibilityValue(screenTitle)
-        .optionTooltip("Screen", detail: "Use Choose Screen… to share a display, window or app for this session without persistent Screen Recording access, or allow Screen in Permissions for the persistent list. Lutty’s own windows are always left out.")
     }
 
     private func screenItem(_ selection: RecordScreenSelection, _ title: String) -> some View {
@@ -902,7 +757,7 @@ struct RecordPanel: View {
             if let armed = record.armedAttachmentTarget {
                 HStack(spacing: 6) {
                     Image(systemName: "hand.tap.fill")
-                        .font(.system(size: 11))
+                        .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.accent)
                     Text("Click any thumbnail in Media below to set \(armed.title).")
                         .font(LuttyTheme.secondaryFont)
@@ -910,16 +765,14 @@ struct RecordPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Button("Cancel") { record.armedAttachmentTarget = nil }
-                        .font(.system(size: 10.5))
-                        .buttonStyle(LuttyButtonStyle())
+                        .font(LuttyTheme.captionFont)
+                        .buttonStyle(LuttyButtonStyle(compact: true))
                 }
             }
             Toggle("Copy into the session folder", isOn: $record.copyAttachments)
                 .optionTooltip("Copy Into Session", detail: "When the take finishes, copy these files into the "
                                + "session folder, so it works on its own. Otherwise the take refers to them where "
                                + "they are.")
-            note("Existing videos or pictures for the layout’s background and content slots. Pick from the Media "
-                 + "Selector below, drag onto a slot, or choose from Finder.")
         }
         .disabled(record.phase != .idle)
     }
@@ -983,15 +836,8 @@ struct RecordPanel: View {
         return record.captureStudioAdapter().partName(for: targetID)
     }
 
-    private func layoutChoiceTitle(_ option: RecordLayoutOption) -> String {
-        if let key = record.cueKeyDisplay(forLayoutNumber: option.number) {
-            return "\(option.name)  \(key)"
-        }
-        return option.name
-    }
-
     private var layout: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if !record.isLayoutStudioOpen {
                 HStack(spacing: 6) {
                     ForEach(RecordWorkspace.simpleLayoutOptions, id: \.id) { preset in
@@ -1000,11 +846,13 @@ struct RecordPanel: View {
                             record.selectSimpleLayout(preset.id)
                         } label: {
                             Text(preset.title)
-                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
+                                .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
+                                .background {
+                                    LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius)
+                                }
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(record.phase != .idle)
@@ -1013,65 +861,18 @@ struct RecordPanel: View {
                 }
 
                 HStack(spacing: 8) {
-                    Menu {
-                        Section("Built-in Layouts") {
-                            ForEach(RecordWorkspace.layoutOptions) { option in
-                                Button {
-                                    record.selectSimpleLayout(option.id)
-                                } label: {
-                                    let title = layoutChoiceTitle(option)
-                                    if record.layoutID == option.id && !record.hasCustomizedActiveLayout {
-                                        Label(title, systemImage: "checkmark")
-                                    } else {
-                                        Text(title)
-                                    }
-                                }
-                            }
-                        }
-                        if !record.userLayouts.isEmpty {
-                            Section("Saved Layouts") {
-                                ForEach(record.userLayouts, id: \.id) { saved in
-                                    Button {
-                                        record.selectNamedLayout(saved)
-                                    } label: {
-                                        if record.activeLayout.id == saved.id {
-                                            Label(saved.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(saved.name)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("More Layouts…")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                        }
-                        .foregroundStyle(LuttyTheme.primary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
-                    }
-                    .menuIndicator(.hidden)
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .disabled(record.phase != .idle)
-
-                    Spacer(minLength: 0)
-
                     LuttyIconButton(
                         title: "Customise Layout…",
                         systemImage: "slider.horizontal.below.rectangle",
-                        detail: "Open Layout Studio to move, resize, and style parts directly on the stage.",
+                        detail: "Open Layout Studio to move, resize, and style parts directly on the stage. All layouts are available from the stage strip.",
                         showsTitle: true
                     ) {
                         record.enterLayoutStudio()
                     }
                     .disabled(record.phase != .idle)
                     .accessibilityIdentifier("lutty.record.layout.customise")
+
+                    Spacer(minLength: 0)
                 }
 
                 if record.hasCustomizedActiveLayout {
@@ -1081,32 +882,34 @@ struct RecordPanel: View {
                             .foregroundStyle(LuttyTheme.accent)
                         Spacer(minLength: 0)
                         Button("Reset Template") { record.resetLayoutToTemplate() }
-                            .font(.system(size: 11))
-                            .buttonStyle(LuttyButtonStyle())
+                            .font(LuttyTheme.captionFont)
+                            .buttonStyle(LuttyButtonStyle(compact: true))
                             .disabled(record.phase != .idle)
                     }
                 }
             } else {
-                LuttyPicker("Layout", selection: Binding(
-                    get: { record.layoutID },
-                    set: { record.selectSimpleLayout($0) }
-                ), choices: RecordWorkspace.layoutOptions.map { LuttyChoice($0.id, layoutChoiceTitle($0)) })
-                .disabled(record.phase != .idle)
+                LuttyValueRow("Active layout", value: record.layoutName)
 
-                if record.hasCustomizedActiveLayout {
-                    HStack(spacing: 8) {
-                        Text("Customised in Layout Studio")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.accent)
-                        Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    LuttyIconButton(
+                        title: "Done Customising",
+                        systemImage: "checkmark",
+                        detail: "Leave Layout Studio and keep this layout active.",
+                        prominent: true,
+                        showsTitle: true
+                    ) {
+                        record.exitLayoutStudio()
+                    }
+                    .disabled(record.phase != .idle)
+
+                    if record.hasCustomizedActiveLayout {
                         Button("Reset Template") { record.resetLayoutToTemplate() }
-                            .font(.system(size: 11))
-                            .buttonStyle(LuttyButtonStyle())
+                            .font(LuttyTheme.captionFont)
+                            .buttonStyle(LuttyButtonStyle(compact: true))
                             .disabled(record.phase != .idle)
                     }
+                    Spacer(minLength: 0)
                 }
-
-                note("Drag, resize, or right-click any part on the preview stage to customise geometry, frames, and styles. Customisations carry into Composite.")
             }
         }
     }
@@ -1114,7 +917,7 @@ struct RecordPanel: View {
     // MARK: Save to
 
     private var saveTo: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyFormRow("Folder", field: true) {
                 Button {
                     if let folder = chooseFolder() { record.sessionsFolder = folder }
@@ -1133,8 +936,12 @@ struct RecordPanel: View {
             if let plan = record.plan {
                 LuttyValueRow("Session", value: plan.sessionFolder.lastPathComponent)
                 LuttyValueRow("Next", value: plan.takeFolderName)
-                ForEach(plan.files, id: \.fileName) { file in
-                    LuttyValueRow(file.fileName, value: fileDetail(file))
+                if !plan.files.isEmpty {
+                    LuttyDisclosure("Files", id: "record.saveto.files", detail: "\(plan.files.count)", level: .group) {
+                        ForEach(plan.files, id: \.fileName) { file in
+                            LuttyValueRow(file.fileName, value: fileDetail(file))
+                        }
+                    }
                 }
             }
             LuttyIconButton(title: "Reveal Sessions Folder", systemImage: "folder",
@@ -1189,7 +996,7 @@ struct RecordPanel: View {
                 .disabled(record.screen == .none)
                 .optionTooltip("Full Retina Size", detail: "Record the screen at its full pixel size. Off, it is capped "
                                + "at 4K on the long edge, which keeps files from a 5K display much smaller.")
-            Divider()
+            LuttyDivider()
             Toggle("Pointer log for Composite zoom", isOn: $record.recordPointerLog)
                 .disabled(record.screen == .none)
                 .optionTooltip("Pointer Log for Composite Zoom", detail: "Save pointer positions to pointer.ndjson alongside the take "
@@ -1213,11 +1020,11 @@ struct RecordPanel: View {
 
     private var permissions: some View {
         let allGranted = !record.needsPermission && !(record.screenPermissionRequested && record.permission(.screen) != .authorized)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if allGranted {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(LuttyTheme.success)
                     Text("All required permissions allowed.")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -1226,24 +1033,21 @@ struct RecordPanel: View {
             ForEach(RecordStreamKind.allCases, id: \.self) { stream in permissionRow(stream) }
 
             if record.screenPermissionRequested && record.permission(.screen) != .authorized {
-                VStack(alignment: .leading, spacing: 6) {
-                    warning(
-                        "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, "
-                        + "restart Lutty so macOS applies Screen Recording access.",
-                        symbol: "arrow.clockwise.circle",
-                        color: .yellow
-                    )
-                    if record.canRelaunchAppBundle {
-                        LuttyIconButton(
-                            title: "Restart Lutty to Apply",
-                            systemImage: "arrow.clockwise",
-                            detail: "Quit and reopen Lutty so macOS picks up updated Screen Recording permissions.",
-                            prominent: true,
-                            showsTitle: true,
-                            action: record.relaunchAppForPermissions
-                        )
-                    }
+                LuttyBanner(
+                    severity: .warning,
+                    message: "After enabling Lutty in System Settings › Privacy & Security › Screen & System Audio Recording, restart Lutty so macOS applies Screen Recording access.",
+                    systemImage: "arrow.clockwise.circle",
+                    actionTitle: record.canRelaunchAppBundle ? "Restart Lutty to Apply" : nil,
+                    action: record.canRelaunchAppBundle ? { record.relaunchAppForPermissions() } : nil
+                )
+            }
+
+            if !allGranted {
+                Button("No camera? Open the sample session") {
+                    openSampleSession()
                 }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .accessibilityIdentifier("lutty.record.readiness.sampleSession")
             }
         }
         .onAppear {
@@ -1256,29 +1060,20 @@ struct RecordPanel: View {
         let name = RecordWorkspace.streamName(stream)
         let statusText = status.displayTitle
         let chipColor: Color = switch status {
-        case .authorized: .green
-        case .notDetermined: .yellow
-        case .denied, .restricted: .red
+        case .authorized: LuttyTheme.success
+        case .notDetermined: LuttyTheme.warning
+        case .denied, .restricted: LuttyTheme.error
         }
         let chipSymbol: String = switch status {
         case .authorized: "checkmark.circle.fill"
-        case .notDetermined: "questionmark.circle"
+        case .notDetermined: "circle.dashed"
         case .denied, .restricted: "xmark.circle.fill"
         }
 
         return LuttyFormRow(name) {
             HStack(spacing: 6) {
-                HStack(spacing: 4) {
-                    Image(systemName: chipSymbol)
-                        .font(.system(size: 10))
-                    Text(statusText)
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(chipColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(chipColor.opacity(0.14), in: Capsule())
-                .help(status.tooltipDetail)
+                LuttyStatusPill(statusText, icon: chipSymbol, tint: chipColor, style: .capsule)
+                    .help(status.tooltipDetail)
 
                 Spacer(minLength: 0)
 
@@ -1302,21 +1097,5 @@ struct RecordPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(name) permission, \(statusText)")
-    }
-
-    // MARK: Helpers
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func warning(_ text: String, symbol: String, color: Color) -> some View {
-        Label(text, systemImage: symbol)
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }

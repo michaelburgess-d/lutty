@@ -100,7 +100,7 @@ struct MomentsInspectorSection: View {
                                     Button("Clear Suggested Moments") {
                                         workspace.clearMomentSuggestionsForCurrent()
                                     }
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                                 }
                             }
                         }
@@ -175,75 +175,90 @@ private struct MomentInspectorRow: View {
         return String(format: "%.1fs", seconds)
     }
 
+    private var reasonsTooltip: String {
+        if entry.origin == .user {
+            return "Marked by hand. Click to jump to this moment."
+        }
+        let phrases = entry.reasons.map(Self.reasonPhrase)
+        guard !phrases.isEmpty else {
+            return entry.state == .kept
+                ? "Kept moment. Click to jump to this range."
+                : "Suggested moment. Click to jump to this range."
+        }
+        let joined: String
+        switch phrases.count {
+        case 1:
+            joined = phrases[0]
+        case 2:
+            joined = "\(phrases[0]) and \(phrases[1])"
+        default:
+            joined = phrases.dropLast().joined(separator: ", ") + ", and " + (phrases.last ?? "")
+        }
+        let prefix = entry.state == .kept ? "Kept" : "Suggested"
+        return "\(prefix) for \(joined)."
+    }
+
+    private static func reasonPhrase(_ reason: Moment.Reason) -> String {
+        switch reason {
+        case .speech: "speech"
+        case .laughter: "laughter"
+        case .shout: "loud sound"
+        case .motion: "fast motion"
+        case .subject: "prominent subject"
+        case .faces: "faces"
+        case .trim: "clean edit point"
+        case .manual: "manual marker"
+        }
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
             Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Image(systemName: entry.origin == .user
-                              ? "flag.fill"
-                              : (entry.state == .kept ? "diamond.fill" : "diamond"))
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(entry.state == .kept ? LuttyTheme.accent : LuttyTheme.secondary)
-                        Text(entry.rangeText)
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: entry.origin == .user
+                          ? "flag.fill"
+                          : (entry.state == .kept ? "diamond.fill" : "diamond"))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(entry.state == .kept ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                    Text(entry.rangeText)
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    if let durationText {
+                        Text(durationText)
+                            .font(LuttyTheme.captionFont)
                             .monospacedDigit()
-                            .lineLimit(1)
-                        if let durationText {
-                            Text(durationText)
-                                .font(.system(size: 10))
-                                .monospacedDigit()
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        if let score = entry.score {
-                            Text(score.formatted(.number.precision(.fractionLength(2))))
-                                .font(.system(size: 10, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
+                            .foregroundStyle(LuttyTheme.secondary)
                     }
-                    if !entry.reasons.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(entry.reasons.prefix(4), id: \.self) { reason in
-                                Text(reason.rawValue)
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(LuttyTheme.secondary)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Color.white.opacity(0.08), in: Capsule())
-                            }
-                        }
-                    }
+                    Spacer(minLength: 0)
                 }
+                .frame(minHeight: LuttyTheme.segmentMinHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Moment \(entry.rangeText)" + (durationText.map { ", \($0)" } ?? ""))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .optionTooltip("Moment \(entry.rangeText)", detail: reasonsTooltip)
 
             if let onKeep {
-                Button(action: onKeep) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .frame(width: 20, height: 20)
-                        .background { LuttyTheme.optionSurface(selected: false) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Keep Moment")
-                .optionTooltip("Keep Moment", detail: "Commit this suggested moment to the clip.")
+                LuttyIconButton(
+                    title: "Keep Moment",
+                    systemImage: "checkmark",
+                    detail: "Commit this suggested moment to the clip.",
+                    action: onKeep
+                )
             }
 
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 20, height: 20)
-                    .background { LuttyTheme.optionSurface(selected: false) }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Moment")
-            .optionTooltip("Dismiss Moment", detail: "Hide this moment so future analysis does not suggest it again.")
+            LuttyIconButton(
+                title: "Dismiss Moment",
+                systemImage: "xmark",
+                detail: "Hide this moment so future analysis does not suggest it again.",
+                action: onDismiss
+            )
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .background { LuttyTheme.optionSurface(selected: selected) }
     }
 }

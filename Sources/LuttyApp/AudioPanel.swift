@@ -5,14 +5,13 @@ import SwiftUI
 struct AudioPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var matchRumbleTracker = AudioMatchRumbleTracker.shared
-    @Environment(\.paletteJump) private var paletteJump
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var controls = Controls()
     @StateObject private var loudnessProbe = LoudnessProbe()
     @StateObject private var matchTo = AudioMatchToController()
 
     @MainActor
     private final class Controls: ObservableObject {
-        @Published var showBands = false
         @Published var separateChannels = false
         @Published var channel = AudioEdits.EQChannel.left
     }
@@ -216,11 +215,16 @@ struct AudioPanel: View {
 
     private var trackHeaderDetail: String? {
         let audio = workspace.grade.audio
-        if audio.removed { return nil }
+        if audio.removed { return "Removed" }
         if audio.muted || (audio.leftMuted && audio.rightMuted) { return "Muted" }
         if audio.leftMuted { return "Left muted" }
         if audio.rightMuted { return "Right muted" }
-        return nil
+        switch workspace.audioChannelCount {
+        case 1: return "Mono"
+        case 2: return "Stereo"
+        case let count where count > 2: return "\(count)-Channel"
+        default: return nil
+        }
     }
 
     // MARK: - Loudness (UX-071, UX-076)
@@ -266,11 +270,10 @@ struct AudioPanel: View {
                                     ? "Automatic · \(target.title) · \(lufs)" : "\(target.title) · \(lufs)")
                             })
                     .disabled(!normaliseOn)
-                    .opacity(normaliseOn ? 1 : 0.55)
-                if !normaliseOn {
-                    LuttyRowNote("Turn on Normalise to choose a target", font: LuttyTheme.captionFont)
+                    .opacity(normaliseOn ? 1 : LuttyTheme.disabledOpacity)
+                if normaliseOn {
+                    LuttyRowNote(loudnessTargetNote(automatic: automatic), font: LuttyTheme.captionFont)
                 }
-                LuttyRowNote(loudnessTargetNote(automatic: automatic), font: LuttyTheme.captionFont)
             }
 
             if let reading = loudnessReading {
@@ -288,16 +291,12 @@ struct AudioPanel: View {
                            readoutWidth: 54)
                     .paletteTarget(.audioGain)
                     .optionTooltip(gainLabel,
-                                   detail: "Makes the whole clip louder or quieter. With Normalise on, this nudges the normalised result.")
+                                   detail: "Makes the whole clip louder or quieter. With Normalise on, this nudges the normalised result. Exported audio is checked after encoding to peak below −1 dBTP (−2 dBTP for AAC at 48 kbps/ch or less).")
                 CompactAudioOutputMeter(workspace: workspace)
             }
-
-            LuttyRowNote("Lutty checks the exported file so it doesn't distort.", font: LuttyTheme.captionFont)
-                .optionTooltip("True-Peak Limiting",
-                               detail: "Exported audio is checked after encoding to peak below −1 dBTP, or −2 dBTP for AAC at 48 kbps per channel or less.")
-                .task(id: loudnessProbeKey) {
-                    await loudnessProbe.measureIfNeeded(key: loudnessProbeKey, workspace: workspace)
-                }
+            .task(id: loudnessProbeKey) {
+                await loudnessProbe.measureIfNeeded(key: loudnessProbeKey, workspace: workspace)
+            }
         }
         .resetAction(title: "Reset Loudness",
                      detail: "Reset Loudness: Gain to 0 dB and Normalise off. ⌘Z restores it.",
@@ -368,12 +367,15 @@ struct AudioPanel: View {
     }
 
     private var cleanup: some View {
-        LuttyDisclosure("Cleanup", id: "audio.cleanup", detail: cleanupHeaderDetail) {
+        let denoiseEngineNote = engines.map { " Engine: \($0.denoiseTitle)." } ?? ""
+        let voiceEngineNote = engines.map { " Engine: \($0.voiceTitle)." } ?? ""
+        return LuttyDisclosure("Cleanup", id: "audio.cleanup", detail: cleanupHeaderDetail) {
             VStack(alignment: .leading, spacing: 3) {
                 adjustment("Denoise", value: $workspace.grade.audio.noiseReduction, range: AudioEdits.noiseRange, percent: true)
                     .paletteTarget(.audioDenoise)
-                denoiseReferenceAnchors
+                    .optionTooltip("Denoise", detail: "Reduces steady background noise. Start around 50%; higher can make speech sound watery.\(denoiseEngineNote)")
                 if workspace.grade.audio.noiseReduction > 0 {
+                    denoiseReferenceAnchors
                     LuttyRowNote("Start around 50%. Higher can make speech sound watery.", font: LuttyTheme.captionFont)
                 }
             }
@@ -392,9 +394,9 @@ struct AudioPanel: View {
                 },
                 detail: { mode in
                     switch mode {
-                    case .off: "Leaves speech and background untouched."
-                    case .isolate: "Keeps speech and removes steady background noise. Try it for talking in a noisy room."
-                    case .reduce: "Lowers speech and keeps the surroundings."
+                    case .off: "Leaves speech and background untouched.\(voiceEngineNote)"
+                    case .isolate: "Keeps speech and removes steady background noise. Try it for talking in a noisy room.\(voiceEngineNote)"
+                    case .reduce: "Lowers speech and keeps the surroundings.\(voiceEngineNote)"
                     }
                 }
             )
@@ -402,22 +404,8 @@ struct AudioPanel: View {
 
             reduceRumbleControl
 
-            if let latency = workspace.audioPlaybackSession?.latencySeconds, latency >= 0.005 {
-                LuttyRowNote("Cleanup delays sound by \(Int((latency * 1_000).rounded())) ms. Preview processes it ahead of playback, so it stays in sync.",
-                             font: LuttyTheme.captionFont)
-            }
-
-            if let engines {
-                Text("Denoise: \(engines.denoiseTitle) · Voice: \(engines.voiceTitle)")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .opacity(0.75)
-                    .accessibilityLabel("Denoise uses \(engines.denoiseTitle). Voice uses \(engines.voiceTitle).")
-            } else {
-                Text("Checking cleanup engines…")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .opacity(0.75)
+            if workspace.grade.audio.hasCleanupAdjustments {
+                cleanupActiveEngineCaption
             }
         }
         .resetAction(title: "Reset Cleanup",
@@ -427,6 +415,18 @@ struct AudioPanel: View {
             workspace.resetAudioCleanup()
         }
         .accessibilityHint(cleanupHeaderHint)
+    }
+
+    @ViewBuilder
+    private var cleanupActiveEngineCaption: some View {
+        let latencyPart: String? = (workspace.audioPlaybackSession?.latencySeconds).flatMap { latency in
+            latency >= 0.005 ? "\(Int((latency * 1_000).rounded())) ms preview delay (synced)" : nil
+        }
+        let enginePart: String? = engines.map { "Denoise: \($0.denoiseTitle) · Voice: \($0.voiceTitle)" }
+        let parts = [enginePart, latencyPart].compactMap { $0 }
+        if !parts.isEmpty {
+            LuttyRowNote(parts.joined(separator: " · "), font: LuttyTheme.captionFont)
+        }
     }
 
     private var cleanupHeaderHint: String {
@@ -516,8 +516,12 @@ struct AudioPanel: View {
 
     // MARK: - Equaliser (UX-072)
 
+    private var bandsExpanded: Bool {
+        settings.isSectionExpanded("audio.equalizer.bands", default: LuttySectionRegistry.defaultExpanded)
+    }
+
     private var activeEQChannel: AudioEdits.EQChannel {
-        if workspace.audioChannelCount > 1 && controls.showBands && controls.separateChannels {
+        if workspace.audioChannelCount > 1 && bandsExpanded && controls.separateChannels {
             return controls.channel == .right ? .right : .left
         }
         return .both
@@ -534,7 +538,7 @@ struct AudioPanel: View {
                     .foregroundStyle(LuttyTheme.secondary)
             } else if case .exact(let preset) = provenance,
                       !AudioEQPreset.taskPresets.contains(preset),
-                      !controls.showBands {
+                      !bandsExpanded {
                 Text("Active curve: \(preset.taskTitle)")
                     .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
@@ -549,11 +553,6 @@ struct AudioPanel: View {
         }
         .accessibilityHint("Shape the clip's tone with task curves or five frequency bands.")
         .paletteTarget(.audioEqualizer)
-        .onChange(of: paletteJump?.request?.id) {
-            if paletteJump?.request?.destination == .audioEqualizer {
-                controls.showBands = true
-            }
-        }
     }
 
     private func eqTaskPresets(provenance: AudioEQPreset.Provenance, channel: AudioEdits.EQChannel) -> some View {
@@ -609,68 +608,43 @@ struct AudioPanel: View {
     }
 
     private func showBandsDisclosure(provenance: AudioEQPreset.Provenance, channel: AudioEdits.EQChannel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    controls.showBands.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .rotationEffect(.degrees(controls.showBands ? 90 : 0))
-                        .frame(width: 12)
-                    Text("Show Bands…")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                    Spacer(minLength: 4)
-                }
-                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-                .contentShape(Rectangle())
+        let bandsDetail: String? = {
+            if workspace.audioChannelCount > 1 && controls.separateChannels {
+                return "L/R"
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(controls.showBands ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("lutty.audio.equaliser.showBands")
-            .optionTooltip("Show Bands…",
-                           detail: "Reveal five frequency sliders, additional tone curves and per-channel controls.")
+            return workspace.grade.audio.hasEQAdjustments ? "Adjusted" : nil
+        }()
+        return LuttyDisclosure("Bands", id: "audio.equalizer.bands", detail: bandsDetail, level: .group) {
+            moreCurvesMenu(provenance: provenance, channel: channel)
 
-            if controls.showBands {
-                moreCurvesMenu(provenance: provenance, channel: channel)
-
-                if workspace.audioChannelCount > 1 {
-                    Toggle("Edit Channels Separately", isOn: $controls.separateChannels)
-                        .font(LuttyTheme.secondaryFont)
-                        .optionTooltip("Edit Channels Separately",
-                                       detail: "Adjust the left and right stereo channels independently.")
-                    if controls.separateChannels {
-                        HStack(spacing: 4) {
-                            ForEach([AudioEdits.EQChannel.left, .right]) { item in
-                                let selected = controls.channel == item
-                                Button {
-                                    controls.channel = item
-                                } label: {
-                                    Text(item.rawValue.capitalized)
-                                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                                        .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
-                                        .background { LuttyTheme.optionSurface(selected: selected) }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                                .optionTooltip(item.rawValue.capitalized + " Channel",
-                                               detail: "Adjust frequency bands for the \(item.rawValue) channel only.")
-                            }
+            if workspace.audioChannelCount > 1 {
+                Toggle("Edit Channels Separately", isOn: $controls.separateChannels)
+                    .font(LuttyTheme.secondaryFont)
+                    .optionTooltip("Edit Channels Separately",
+                                   detail: "Adjust the left and right stereo channels independently.")
+                if controls.separateChannels {
+                    LuttySegments(
+                        title: "Equaliser channels",
+                        selection: $controls.channel,
+                        choices: [
+                            LuttyChoice(.left, "Left"),
+                            LuttyChoice(.right, "Right"),
+                        ],
+                        showsTitle: true,
+                        detail: { item in
+                            "Adjust frequency bands for the \(item.rawValue) channel only."
                         }
-                        .accessibilityLabel("Equaliser channels")
-                    }
+                    )
                 }
+            }
 
-                ForEach(AudioEdits.EQBand.allCases) { band in
-                    bandControl(band, channel: channel)
-                }
+            ForEach(AudioEdits.EQBand.allCases) { band in
+                bandControl(band, channel: channel)
             }
         }
+        .accessibilityIdentifier("lutty.audio.equaliser.showBands")
+        .optionTooltip("Bands",
+                       detail: "Reveal five frequency sliders, additional tone curves and per-channel controls.")
     }
 
     private func moreCurvesMenu(provenance: AudioEQPreset.Provenance, channel: AudioEdits.EQChannel) -> some View {
@@ -680,44 +654,19 @@ struct AudioPanel: View {
             }
             return nil
         }()
-        return LuttyFormRow("More Curves", field: true) {
-            Menu {
-                ForEach(AudioEQPreset.moreCurves) { curve in
-                    Button {
-                        applyEQPreset(curve, channel: channel)
-                    } label: {
-                        if activeCurve == curve {
-                            Label(curve.taskTitle, systemImage: "checkmark")
-                        } else {
-                            Text(curve.taskTitle)
-                        }
-                    }
+        return LuttyPicker(
+            "More Curves",
+            selection: Binding<AudioEQPreset?>(
+                get: { activeCurve },
+                set: { curve in
+                    if let curve { applyEQPreset(curve, channel: channel) }
                 }
-            } label: {
-                HStack(spacing: 7) {
-                    Text(activeCurve?.taskTitle ?? "Choose…")
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 9)
-                .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight)
-                .background { LuttyTheme.optionSurface(selected: activeCurve != nil, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                .contentShape(Rectangle())
-            }
-            .menuIndicator(.hidden)
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .accessibilityLabel("More Curves")
-            .accessibilityValue(activeCurve?.taskTitle ?? "None")
-            .optionTooltip("More Curves",
-                           detail: "Apply Speech Boost, Bass Boost or genre tone curves.")
-        }
-        .font(LuttyTheme.secondaryFont)
+            ),
+            choices: AudioEQPreset.moreCurves.map { LuttyChoice($0, $0.taskTitle) },
+            placeholder: "Choose…",
+            isActive: activeCurve != nil
+        )
+        .optionTooltip("More Curves", detail: "Apply Speech Boost, Bass Boost or genre tone curves.")
     }
 
     private func applyEQPreset(_ preset: AudioEQPreset, channel: AudioEdits.EQChannel) {
@@ -756,7 +705,7 @@ struct AudioPanel: View {
 
     /// The track and its mutes, or Restore when the track is removed. Reset sits in the section's title row.
     private var track: some View {
-        LuttyDisclosure(trackStatus, id: "audio.track", detail: trackHeaderDetail) {
+        LuttyDisclosure("Track", id: "audio.track", detail: trackHeaderDetail) {
             if workspace.grade.audio.removed {
                 LuttyIconButton(title: "Restore Audio Track", systemImage: "arrow.uturn.backward",
                                 detail: "Restores the clip's audio track in preview and export. ⌘Z undoes it.",
@@ -775,15 +724,6 @@ struct AudioPanel: View {
         .accessibilityHint("Mute the clip's audio or individual channels, or restore a removed track.")
     }
 
-    private var trackStatus: String {
-        if workspace.grade.audio.removed { return "Audio Removed" }
-        switch workspace.audioChannelCount {
-        case 1: return "Mono Track"
-        case 2: return "Stereo Track"
-        default: return "\(workspace.audioChannelCount)-Channel Track"
-        }
-    }
-
     private var channels: some View {
         VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             Toggle("Mute Audio", isOn: $workspace.grade.audio.muted)
@@ -791,9 +731,7 @@ struct AudioPanel: View {
                                detail: "Silences this clip in preview and export. The source file keeps its audio.")
             if workspace.audioChannelCount > 1 {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Channels")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
+                    LuttyGroupLabel("Channels")
                     HStack(spacing: 12) {
                         Toggle("Mute Left", isOn: $workspace.grade.audio.leftMuted)
                             .optionTooltip("Mute Left",
@@ -825,8 +763,6 @@ struct AudioPanel: View {
         let hasOtherVideo = workspace.media.contains { $0 != current && GradeEngine.isVideo($0) }
         let reason: String? = current.map(GradeEngine.isVideo) != true ? "Show a video in the preview first."
             : !hasOtherVideo ? "Add another video to the library to use as the reference." : nil
-        LuttyRowNote("Match this clip’s level and tone to another clip in the library. The reference clip is not changed.",
-                     font: LuttyTheme.captionFont)
         LuttyIconButton(title: "Match to…", systemImage: "waveform",
                         detail: reason ?? "Choose a reference clip and preview the change before applying it.",
                         showsTitle: true) {

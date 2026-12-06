@@ -12,38 +12,48 @@ struct CullInspectorControls: View {
         markingRow
         header
         filterPills
-        LuttyFormRow("Burst Grouping") {
-            Picker("Burst grouping sensitivity", selection: $cull.sensitivity) {
-                ForEach(CullSensitivity.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityLabel("Burst grouping sensitivity")
-            .optionTooltip("Burst Sensitivity", detail: "Adjust how tightly near-duplicate shots are grouped.")
-        }
-        Toggle("Group Bursts", isOn: $cull.stacksEnabled)
-            .accessibilityLabel("Group burst stacks")
-            .optionTooltip("Group Bursts", detail: "Stack near-duplicate shots and surface the best frame.",
-                           action: .toggleGroupStacks)
         quickActions
-        Toggle("Auto-Advance on P, X and U", isOn: $cull.autoAdvance)
-            .accessibilityLabel("Auto-advance after marking")
-            .optionTooltip("Auto-Advance", detail: "Step to the next item immediately after pressing P or X.")
-        Toggle("Show Eye Loupe", isOn: $cull.showFaceLoupe)
-            .accessibilityLabel("Face and eye loupe")
-            .optionTooltip("Eye Loupe", detail: "Inspect faces at 100% to check eye focus and blinks. It also opens "
-                           + "on its own when eyes look closed or a face looks soft.", action: .toggleFaceLoupe)
-        Toggle("Show Quality Overlay", isOn: $cull.showOverlay)
-            .accessibilityLabel("Cull quality overlay")
-            .optionTooltip("Toggle Quality Overlay", detail: "Score, best-in-group rank and issues over the preview. "
-                           + "It never changes what exports.", action: .toggleCullOverlay)
         footer
+        LuttyDisclosure("Cull Options", id: "media.cull.options", level: .group) {
+            LuttyFormRow("Burst Grouping") {
+                LuttySegments(
+                    title: "Burst grouping sensitivity",
+                    selection: $cull.sensitivity,
+                    choices: CullSensitivity.allCases.map { .init($0, $0.rawValue.capitalized) },
+                    showsTitle: true,
+                    detail: { _ in "Adjust how tightly near-duplicate shots are grouped." }
+                )
+            }
+            Toggle("Group Bursts", isOn: $cull.stacksEnabled)
+                .accessibilityLabel("Group burst stacks")
+                .optionTooltip("Group Bursts", detail: "Stack near-duplicate shots and surface the best frame.",
+                               action: .toggleGroupStacks)
+            Toggle("Auto-Advance on P, X and U", isOn: $cull.autoAdvance)
+                .accessibilityLabel("Auto-advance after marking")
+                .optionTooltip("Auto-Advance", detail: "Step to the next item immediately after pressing P or X.")
+            Toggle("Show Eye Loupe", isOn: $cull.showFaceLoupe)
+                .accessibilityLabel("Face and eye loupe")
+                .optionTooltip("Eye Loupe", detail: "Inspect faces at 100% to check eye focus and blinks. It also opens "
+                               + "on its own when eyes look closed or a face looks soft.", action: .toggleFaceLoupe)
+            Toggle("Show Quality Overlay", isOn: $cull.showOverlay)
+                .accessibilityLabel("Cull quality overlay")
+                .optionTooltip("Toggle Quality Overlay", detail: "Score, best-in-group rank and issues over the preview. "
+                               + "It never changes what exports.", action: .toggleCullOverlay)
+        }
     }
 
     // MARK: Marking Row (UX-093)
 
     private var markingRow: some View {
         let currentMark = workspace.selection.map { workspace.workflow.mark(for: $0) }
+        let currentAnalysis = workspace.selection.flatMap { cull.analyses[$0] }
+        let signalsSuffix: String = {
+            guard let currentAnalysis else { return "" }
+            let scorePrefix = currentAnalysis.analysisFailed
+                ? ""
+                : "Score \(CullBrowsing.displayScore(currentAnalysis)) · "
+            return "\n\(scorePrefix)\(CullBrowsing.signalSummary(currentAnalysis))"
+        }()
         let marksLoaded = workspace.libraryMarksLoaded
         let hasTarget = !workspace.markTargets.isEmpty
         let disabled = !marksLoaded || !hasTarget
@@ -51,23 +61,23 @@ struct CullInspectorControls: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                markButton(title: "Reject (X)", symbol: "xmark.circle", tint: .red,
+                markButton(title: "Reject (X)", symbol: "xmark.circle", tint: LuttyTheme.error,
                            selected: currentMark == .reject, disabled: disabled,
-                           tooltip: disabled ? disabledReason : "Mark as Reject (X). Undoable with ⌘Z.") {
+                           tooltip: disabled ? disabledReason : "Mark as Reject (X). Undoable with ⌘Z.\(signalsSuffix)") {
                     workspace.markCurrent(.reject)
                 }
                 .accessibilityIdentifier("lutty.cull.mark.reject")
 
                 markButton(title: "Clear Mark (U)", symbol: "circle", tint: LuttyTheme.secondary,
                            selected: currentMark == .unmarked, disabled: disabled,
-                           tooltip: disabled ? disabledReason : "Clear Pick or Reject mark (U). Undoable with ⌘Z.") {
+                           tooltip: disabled ? disabledReason : "Clear Pick or Reject mark (U). Undoable with ⌘Z.\(signalsSuffix)") {
                     workspace.markCurrent(.unmarked)
                 }
                 .accessibilityIdentifier("lutty.cull.mark.clear")
 
-                markButton(title: "Pick (P)", symbol: "flag.fill", tint: .green,
+                markButton(title: "Pick (P)", symbol: "flag.fill", tint: LuttyTheme.success,
                            selected: currentMark == .pick, disabled: disabled,
-                           tooltip: disabled ? disabledReason : "Mark as Pick (P). Undoable with ⌘Z.") {
+                           tooltip: disabled ? disabledReason : "Mark as Pick (P). Undoable with ⌘Z.\(signalsSuffix)") {
                     workspace.markCurrent(.pick)
                 }
                 .accessibilityIdentifier("lutty.cull.mark.pick")
@@ -88,7 +98,7 @@ struct CullInspectorControls: View {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
                     .foregroundStyle(selected ? tint : LuttyTheme.secondary)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                 Text(title)
                     .font(LuttyTheme.captionFont.weight(selected ? .semibold : .medium))
                     .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.secondary)
@@ -96,13 +106,13 @@ struct CullInspectorControls: View {
                     .minimumScaleFactor(0.85)
             }
             .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 28)
+            .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
             .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .opacity(disabled ? 0.42 : 1)
+        .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .optionTooltip(title, detail: tooltip)
@@ -113,7 +123,6 @@ struct CullInspectorControls: View {
     private var header: some View {
         let summary = cull.summary
         let failed = summary.failedURLs
-        let currentAnalysis = workspace.selection.flatMap { cull.analyses[$0] }
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 if cull.progress.running && !cull.progress.paused {
@@ -137,27 +146,18 @@ struct CullInspectorControls: View {
                     .accessibilityLabel("Cull analysis progress")
             }
             Text("\(summary.picks) Picks · \(summary.rejects) Rejects · \(summary.unreviewed) Unreviewed")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            Text("Score 0–10: sharpness, exposure, faces and look. Higher is better; ★ is best in its burst.")
-                .font(LuttyTheme.captionFont)
+                .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let currentAnalysis {
-                let scorePrefix = currentAnalysis.analysisFailed
-                    ? ""
-                    : "Score \(CullBrowsing.displayScore(currentAnalysis)) · "
-                Text("\(scorePrefix)\(CullBrowsing.signalSummary(currentAnalysis))")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Current file signals: \(scorePrefix)\(CullBrowsing.signalSummary(currentAnalysis))")
-            }
+                .optionTooltip("Cull Score",
+                               detail: "Score 0–10: sharpness, exposure, faces and look. Higher is better; ★ is best in its burst.")
             if !failed.isEmpty {
                 Label("\(failed.count) file\(failed.count == 1 ? "" : "s") couldn't be analysed",
                       systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
-                    .help(failed.prefix(8).map(\.lastPathComponent).joined(separator: "\n")
-                          + (failed.count > 8 ? "\n…" : ""))
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.warning)
+                    .optionTooltip("Couldn't Analyse",
+                                   detail: failed.prefix(8).map(\.lastPathComponent).joined(separator: "\n")
+                                       + (failed.count > 8 ? "\n…" : ""))
             }
             if !CullScoring.isAestheticsAvailable {
                 Label("Technical quality only", systemImage: "info.circle")
@@ -166,9 +166,7 @@ struct CullInspectorControls: View {
                                    detail: "Neural aesthetics require macOS 15 or later; using technical quality and heuristic utility detection.")
             }
         }
-        .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { LuttyTheme.optionSurface(selected: false) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cull status")
     }
@@ -176,22 +174,15 @@ struct CullInspectorControls: View {
     // MARK: Filter
 
     private var filterPills: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 6)], alignment: .leading, spacing: 6) {
+        LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
             ForEach(CullFilter.allCases, id: \.self) { choice in
-                let selected = cull.filter == choice
-                Button { cull.filter = choice } label: {
-                    Text(choice.title)
-                        .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
-                        .contentShape(Rectangle())
+                LuttyChip(
+                    choice.title,
+                    detail: Self.filterDetail(choice),
+                    isSelected: cull.filter == choice
+                ) {
+                    cull.filter = choice
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(choice.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .optionTooltip("Filter Cull Results", detail: Self.filterDetail(choice))
             }
         }
         .accessibilityElement(children: .contain)
@@ -240,11 +231,6 @@ struct CullInspectorControls: View {
                             showsTitle: true, action: workspace.cullAutoPick)
                 .disabled(autoPickDisabled)
                 .accessibilityLabel("Auto-pick best in groups")
-            if let autoPickReason {
-                Text(autoPickReason)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
             rejectMenu
         }
     }
@@ -272,51 +258,59 @@ struct CullInspectorControls: View {
             "No blurry or utility shots found"
         }
 
-        return VStack(alignment: .leading, spacing: 4) {
-            Menu {
-                Button("Blurry & Utility (\(primaryCount))") {
-                    workspace.cullRejectFlagged(primary, label: "Reject Blurry & Utility")
-                }
-                .disabled(!marksLoaded || primaryCount == 0)
-                Button("Blurry Only (\(blurryCount))") {
-                    workspace.cullRejectFlagged([.blurry], label: "Reject Blurry")
-                }
-                .disabled(!marksLoaded || blurryCount == 0)
-                Button("Utility Only (\(utilityCount))") {
-                    workspace.cullRejectFlagged([.utility], label: "Reject Utility")
-                }
-                .disabled(!marksLoaded || utilityCount == 0)
-                Button("Eyes Closed (\(eyesClosedCount))") {
-                    workspace.cullRejectFlagged([.eyesClosed], label: "Reject Eyes Closed")
-                }
-                .disabled(!marksLoaded || eyesClosedCount == 0)
-                Button("Exposure Problems (\(exposureCount))") {
-                    workspace.cullRejectFlagged([.overexposed, .underexposed], label: "Reject Exposure Problems")
-                }
-                .disabled(!marksLoaded || exposureCount == 0)
-            } label: {
-                Label(buttonTitle, systemImage: "xmark")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-            } primaryAction: {
-                if marksLoaded && primaryCount > 0 {
-                    workspace.cullRejectFlagged(primary, label: "Reject Blurry & Utility")
-                }
+        return Menu {
+            Button("Blurry & Utility (\(primaryCount))") {
+                workspace.cullRejectFlagged(primary, label: "Reject Blurry & Utility")
             }
-            .menuStyle(.button)
-            .fixedSize()
-            .disabled(!marksLoaded || !anyRejectable)
-            .accessibilityLabel("Reject flagged media")
-            .optionTooltip("Reject Blurry & Utility",
-                           detail: disabledReason
-                               ?? "Marks unmarked shots with detected technical issues as Reject. Eyes Closed and exposure are in the menu. Undoable with ⌘Z.")
-
-            if let disabledReason {
-                Text(disabledReason)
-                    .font(LuttyTheme.captionFont)
+            .disabled(!marksLoaded || primaryCount == 0)
+            Button("Blurry Only (\(blurryCount))") {
+                workspace.cullRejectFlagged([.blurry], label: "Reject Blurry")
+            }
+            .disabled(!marksLoaded || blurryCount == 0)
+            Button("Utility Only (\(utilityCount))") {
+                workspace.cullRejectFlagged([.utility], label: "Reject Utility")
+            }
+            .disabled(!marksLoaded || utilityCount == 0)
+            Button("Eyes Closed (\(eyesClosedCount))") {
+                workspace.cullRejectFlagged([.eyesClosed], label: "Reject Eyes Closed")
+            }
+            .disabled(!marksLoaded || eyesClosedCount == 0)
+            Button("Exposure Problems (\(exposureCount))") {
+                workspace.cullRejectFlagged([.overexposed, .underexposed], label: "Reject Exposure Problems")
+            }
+            .disabled(!marksLoaded || exposureCount == 0)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "xmark")
+                    .font(LuttyTheme.captionFont.weight(.medium))
                     .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(buttonTitle)
+                    .font(LuttyTheme.secondaryFont)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 9)
+            .frame(minHeight: LuttyTheme.formControlHeight)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .contentShape(Rectangle())
+        } primaryAction: {
+            if marksLoaded && primaryCount > 0 {
+                workspace.cullRejectFlagged(primary, label: "Reject Blurry & Utility")
             }
         }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!marksLoaded || !anyRejectable)
+        .opacity((!marksLoaded || !anyRejectable) ? LuttyTheme.disabledOpacity : 1)
+        .accessibilityLabel("Reject flagged media")
+        .optionTooltip("Reject Blurry & Utility",
+                       detail: disabledReason
+                           ?? "Marks unmarked shots with detected technical issues as Reject. Eyes Closed and exposure are in the menu. Undoable with ⌘Z.")
     }
 
     // MARK: Footer
@@ -327,20 +321,17 @@ struct CullInspectorControls: View {
         let pickedURLs = Set(workspace.media.filter { workspace.workflow.mark(for: $0) == .pick })
         let selectionDiffersFromPicks = picks > 0 && !workspace.batchSelection.isEmpty
             && workspace.batchSelection != pickedURLs
+        let batchDetail = selectionDiffersFromPicks
+            ? "Open Batch with all picked items selected. \(picksVsSelectionNote(pickedURLs: pickedURLs, picksCount: picks))"
+            : "Open Batch with all picked items selected."
 
         return VStack(alignment: .leading, spacing: 6) {
             LuttyIconButton(title: "Select \(picks) Pick\(picks == 1 ? "" : "s") for Batch", systemImage: "flag.fill",
-                            detail: "Open Batch with all picked items selected.", showsTitle: true,
+                            detail: batchDetail, showsTitle: true,
                             action: workspace.selectPicksForBatch)
                 .disabled(picks == 0)
                 .accessibilityLabel("Select picks for batch")
                 .accessibilityValue(countValue)
-            if selectionDiffersFromPicks {
-                Text(picksVsSelectionNote(pickedURLs: pickedURLs, picksCount: picks))
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             LuttyIconButton(title: "Export \(picks) Pick\(picks == 1 ? "" : "s")…", systemImage: "square.and.arrow.up",
                             detail: "Open Export scoped to Picks.", showsTitle: true,
                             action: workspace.exportPicks)

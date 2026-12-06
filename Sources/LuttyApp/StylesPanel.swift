@@ -64,14 +64,8 @@ struct StylesPanel: View {
             LuttyDisclosure("Style Library", id: "styles.library", systemImage: "camera.filters",
                             detail: libraryDetail,
                             revealed: tutorialStyle != nil) {
-                Text("Click a style to use it on its own. Double-click to add it as a layer.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 HStack(spacing: 6) {
-                    TextField("Search styles", text: $workspace.styleSearch)
-                        .focused($searchFocused)
+                    LuttySearchField("Search styles", text: $workspace.styleSearch, focusBinding: $searchFocused)
                         .frame(minWidth: 72)
                         .optionTooltip("Search Styles", detail: "Filters styles by name.")
                         .onAppear {
@@ -91,40 +85,26 @@ struct StylesPanel: View {
                 }
 
                 LuttyPicker("Collection", selection: $workspace.styleCollection,
-                            choices: [.init(nil, "All Styles")] + StyleCollection.allCases.map { .init($0, $0.rawValue) })
+                            choices: [.init(nil, "All Styles")] + StyleCollection.allCases.map { .init($0, $0.rawValue) },
+                            isActive: workspace.styleCollection != nil)
                     .optionTooltip("Collection", detail: collectionTooltip(workspace.styleCollection))
 
-                HStack(spacing: 6) {
-                    LuttyPicker("Tile Preview", selection: tilePreviewMode,
-                                choices: StyleTilePreviewMode.allCases.map { .init($0, $0.title) })
-                        .optionTooltip("Tile Preview",
-                                       detail: "Shows styles on this picture by default, or switches to the shared sample scene as a cross-file reference.")
-                    if workspace.canResetStyleLibraryFilters {
-                        Button("Clear Search & Collection") {
-                            workspace.resetStyleLibraryFilters()
-                        }
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .buttonStyle(LuttyButtonStyle())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .optionTooltip("Clear Search & Collection", detail: "Clears the search box and returns Collection to All Styles.")
-                    }
+                if let firstWarning = workspace.grade.lutWarnings.first {
+                    let extra = workspace.grade.lutWarnings.count - 1
+                    Label(extra > 0 ? "\(firstWarning) (+\(extra) more)" : firstWarning,
+                          systemImage: "exclamationmark.triangle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .optionTooltip("Style Warnings", detail: workspace.grade.lutWarnings.joined(separator: "\n"))
+                } else if let notice = workspace.styleNotice {
+                    LuttyRowNote(notice)
                 }
 
-                if let notice = workspace.styleNotice {
-                    Text(notice).font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
-                }
-                ForEach(workspace.grade.lutWarnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.bodyFont)
-                        .foregroundStyle(.orange)
-                }
                 if workspace.styleCollection == .custom && workspace.visibleCustomStyles.isEmpty {
-                    Text(workspace.customStyles.isEmpty
-                         ? "No saved custom styles yet. Move any slider in Adjustments, then click Save as Custom Style…."
-                         : "No custom styles match “\(workspace.styleSearch)”.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyRowNote(workspace.customStyles.isEmpty
+                                 ? "No saved custom styles yet. Move any slider in Adjustments, then click Save as Custom Style…."
+                                 : "No custom styles match “\(workspace.styleSearch)”.")
                 }
 
                 let tilePhoto = tilePreviewMode.wrappedValue == .thisPicture ? workspace.styleLibraryThumbnailPhoto : nil
@@ -148,11 +128,29 @@ struct StylesPanel: View {
                         }
                         ForEach(workspace.unsupportedStyles.keys.sorted { $0.path < $1.path }, id: \.self) { url in
                             Image(systemName: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(LuttyTheme.warning)
                                 .frame(maxWidth: .infinity, minHeight: 43)
                                 .optionTooltip(url.lastPathComponent, detail: workspace.unsupportedStyles[url] ?? "Unsupported style.")
                                 .accessibilityLabel("Unsupported style \(url.lastPathComponent)")
                         }
+                    }
+                }
+
+                LuttyDisclosure("Display", id: "styles.library.display",
+                                detail: libraryDisplayDetail,
+                                level: .group) {
+                    LuttyPicker("Tile Preview", selection: tilePreviewMode,
+                                choices: StyleTilePreviewMode.allCases.map { .init($0, $0.title) })
+                        .optionTooltip("Tile Preview",
+                                       detail: "Shows styles on this picture by default, or switches to the shared sample scene as a cross-file reference.")
+                    if workspace.canResetStyleLibraryFilters {
+                        Button("Clear Search & Collection") {
+                            workspace.resetStyleLibraryFilters()
+                        }
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .buttonStyle(LuttyButtonStyle(compact: true))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .optionTooltip("Clear Search & Collection", detail: "Clears the search box and returns Collection to All Styles.")
                     }
                 }
             }
@@ -196,7 +194,7 @@ struct StylesPanel: View {
                         )
                     }
                 } else {
-                    // Whole-image group separated from the target sliders by a divider (`UX-058`).
+                    // Whole-image group separated from the target sliders by a divider (`UX-058`, Plan 100 `A2-19`).
                     VStack(alignment: .leading, spacing: 6) {
                         ShotPictureScopeHeader(workspace: workspace)
                         HStack(spacing: 6) {
@@ -206,56 +204,11 @@ struct StylesPanel: View {
                             MatchToReferenceButton(workspace: workspace)
                                 .paletteTarget(.shotMatch)
                         }
-                        if !workspace.isEditingShotPicture {
-                            HStack(spacing: 6) {
-                                autoMethodMenu
-                                Spacer(minLength: 4)
-                                if !settings.isSectionExpanded("styles.source", default: LuttySectionRegistry.defaultExpanded) {
-                                    PersonalAutoBadge(workspace: workspace)
-                                }
-                            }
-                            if !starterTipDismissed && workspace.grade.picture.withoutDepth == PictureAdjustments() {
-                                adjustmentsStarterTip
-                            }
-                            if let match = workspace.activeShotMatch {
-                                let name = ShotMatchFormat.referenceName(match.reference)
-                                HStack(spacing: 4) {
-                                    Text("Matched to \(name) —")
-                                        .font(LuttyTheme.secondaryFont)
-                                        .foregroundStyle(LuttyTheme.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Button("Adjust") {
-                                        LuttySectionRegistry.open("styles.layers")
-                                    }
-                                    .buttonStyle(.link)
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                                    .optionTooltip("Adjust Shot Match", detail: "Opens Style Layers to adjust this file's Shot Match card.")
-                                }
-                            }
-                            if let sourceNormalisedPrefix {
-                                HStack(spacing: 4) {
-                                    Text(sourceNormalisedPrefix)
-                                        .font(LuttyTheme.secondaryFont)
-                                        .foregroundStyle(LuttyTheme.secondary)
-                                        .lineLimit(1)
-                                    Button("change in Source") {
-                                        LuttySectionRegistry.open("styles.source")
-                                    }
-                                    .buttonStyle(.link)
-                                    .font(LuttyTheme.secondaryFont)
-                                    .optionTooltip("Normalise Source", detail: "Opens Source to change or turn off Normalise Source.")
-                                }
-                            }
-                        }
-                        ShotMatchStatusNotes(workspace: workspace)
+                        adjustmentsStatusSlot
                         if !workspace.isEditingShotPicture { autoNotes }
                     }
 
-                    Rectangle()
-                        .fill(LuttyTheme.divider)
-                        .frame(height: 1)
-                        .accessibilityHidden(true)
+                    LuttyDivider()
 
                     if workspace.isEditingShotPicture {
                         PictureAdjustmentControls(adjustments: workspace.shotPictureAdjustmentsBinding,
@@ -428,12 +381,13 @@ struct StylesPanel: View {
                     .paletteTarget(.personalAuto)
                 if let adjustment = workspace.grade.autoAdjustment, adjustment.mode != .off {
                     let exposure = adjustment.exposureStops.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)))
+                    let wbDetail = "White balance gains: " + adjustment.whiteBalanceGains.map {
+                        $0.formatted(.number.precision(.fractionLength(2)))
+                    }.joined(separator: " / ")
                     Text("Source normalised (\(exposure) EV)")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
-                        .help("White balance gains: " + adjustment.whiteBalanceGains.map {
-                            $0.formatted(.number.precision(.fractionLength(2)))
-                        }.joined(separator: " / "))
+                        .optionTooltip("Source Normalised", detail: wbDetail)
                 }
             }
             .resetAction(title: "Reset Source Settings",
@@ -464,6 +418,11 @@ struct StylesPanel: View {
             if !enabled {
                 StylesBrushConflictNotice.shared.clear()
                 workspace.endBrushOverlayDefault()
+            }
+        }
+        .onChange(of: workspace.styleAutoRunning) { _, running in
+            if running && !starterTipDismissed {
+                starterTipDismissed = true
             }
         }
         .onChange(of: workspace.grade.picture) { _, next in
@@ -513,6 +472,11 @@ struct StylesPanel: View {
     }
 
     // MARK: Collapsed Header Summaries (`UX-048`, `UX-049`, `UX-050`, `UX-132`)
+
+    private var libraryDisplayDetail: String {
+        let mode = tilePreviewMode.wrappedValue.title
+        return workspace.canResetStyleLibraryFilters ? "\(mode) · Filtered" : mode
+    }
 
     private var libraryDetail: String? {
         var parts: [String] = []
@@ -609,7 +573,12 @@ struct StylesPanel: View {
             item: folderLabel,
             requirement: "add more files to the folder first"
         )
-        return Menu {
+        return LuttyTitleMenu(
+            "Apply to…",
+            systemImage: "square.stack",
+            detail: "Copies this file's styles to other files in your selection, filter or folder. ⌘Z restores them.",
+            accessibilityLabel: "Apply to…"
+        ) {
             Button(selectedAvailability.inlineLabel(FileScopeLabel.selectedFiles(counts.selected))) {
                 workspace.applyStyle(to: workspace.selectedTargets)
             }
@@ -640,32 +609,8 @@ struct StylesPanel: View {
 
             Toggle("Also Copy Input Profile", isOn: $workspace.copyStyleInput)
                 .help("Also copies this file's Input Profile and log Conversion alongside its styles.")
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "square.stack")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                Text("Apply to…")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 7)
-            .frame(minHeight: LuttyTheme.actionMinSize)
-            .background { LuttyTheme.optionSurface(selected: false) }
-            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Apply to…")
-        .optionTooltip(
-            "Apply to…",
-            detail: "Copies this file's styles to other files in your selection, filter or folder. ⌘Z restores them."
-        )
         .disabled(workspace.selection == nil)
     }
 
@@ -698,7 +643,12 @@ struct StylesPanel: View {
     }
 
     private var addLayerMenu: some View {
-        Menu {
+        LuttyTitleMenu(
+            "Add",
+            systemImage: "plus",
+            detail: "Creates a new adjustment brush or style layer, or jumps to Style Library.",
+            accessibilityLabel: "Add layer"
+        ) {
             Button("New Adjustment Brush") { workspace.newAdjustmentBrush() }
                 .disabled(workspace.selection == nil)
                 .accessibilityIdentifier("lutty.styles.target.newBrush")
@@ -716,28 +666,8 @@ struct StylesPanel: View {
                 workspace.styleLibraryScrollRequest += 1
             }
             .accessibilityIdentifier("lutty.styles.target.library")
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "plus")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                Text("Add")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                Image(systemName: "chevron.down")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 7)
-            .frame(minHeight: LuttyTheme.actionMinSize)
-            .background { LuttyTheme.optionSurface(selected: false) }
-            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Add layer")
-        .optionTooltip("Add Layer", detail: "Creates a new adjustment brush or style layer, or jumps to Style Library.")
         .tutorialTarget(.addStyleLayer)
     }
 
@@ -808,6 +738,54 @@ struct StylesPanel: View {
         .disabled(workspace.selection == nil)
     }
 
+    /// Single priority status line under Auto + Match (`Plan 100 A2-19`):
+    /// running/error match status > active match link > source normalised link > starter tip.
+    @ViewBuilder
+    private var adjustmentsStatusSlot: some View {
+        let matchState = workspace.shotMatchState
+        let layersExpanded = settings.isSectionExpanded("styles.layers", default: LuttySectionRegistry.defaultExpanded)
+            || workspace.styleBrush.enabled
+            || tutorials.expected == .adjustMatchStrength
+        let cardVisible = workspace.activeShotMatch != nil && layersExpanded
+        let hasActiveMatchNote = (!cardVisible && matchState.phase == .matchingSingle && matchState.showSpinner)
+            || (!cardVisible && matchState.singleErrorMessage != nil)
+            || (matchState.phase == .idle && (matchState.singleLastSummary?.contains("cancelled") ?? false))
+
+        if hasActiveMatchNote {
+            ShotMatchStatusNotes(workspace: workspace)
+        } else if !workspace.isEditingShotPicture {
+            if let match = workspace.activeShotMatch {
+                let name = ShotMatchFormat.referenceName(match.reference)
+                HStack(spacing: 4) {
+                    Text("Matched to \(name) —")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Adjust") {
+                        LuttySectionRegistry.open("styles.layers")
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip("Adjust Shot Match", detail: "Opens Style Layers to adjust this file's Shot Match card.")
+                }
+            } else if let sourceNormalisedPrefix {
+                HStack(spacing: 4) {
+                    Text(sourceNormalisedPrefix)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                    Button("change in Source") {
+                        LuttySectionRegistry.open("styles.source")
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                    .optionTooltip("Normalise Source", detail: "Opens Source to change or turn off Normalise Source.")
+                }
+            } else if !starterTipDismissed && workspace.grade.picture.withoutDepth == PictureAdjustments() && currentReport == nil {
+                adjustmentsStarterTip
+            }
+        }
+    }
+
     private var adjustmentsStarterTip: some View {
         HStack(spacing: 6) {
             Text("New to this? Try Auto Adjust, then Exposure and Warmth.")
@@ -833,43 +811,6 @@ struct StylesPanel: View {
         .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
     }
 
-    private var autoMethodMenu: some View {
-        Menu {
-            ForEach(StyleAutoMethod.allCases) { method in
-                Button {
-                    settings.styleAutoMethod = method
-                } label: {
-                    let itemTitle = "\(method.title) — \(Self.methodSubtitle(method))"
-                    if settings.styleAutoMethod == method {
-                        Label(itemTitle, systemImage: "checkmark")
-                    } else {
-                        Text(itemTitle)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text("Method: \(settings.styleAutoMethod.title)")
-                    .font(LuttyTheme.secondaryFont)
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 7)
-            .frame(minHeight: 24)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Auto Adjust method: \(settings.styleAutoMethod.title)")
-        .optionTooltip("Auto Adjust Method", detail: settings.styleAutoMethod.summary)
-    }
-
     private static func methodSubtitle(_ method: StyleAutoMethod) -> String {
         switch method {
         case .balanced: "full correction"
@@ -888,8 +829,22 @@ struct StylesPanel: View {
                             showsTitle: true) {
                 workspace.runAutoStyleControls(method: settings.styleAutoMethod)
             }
-            LuttyIconMenu(title: "Run Auto Adjust On", systemImage: "chevron.down",
-                          detail: shotScope ? shotReason : "Runs Auto Adjust on a single control or group instead of all controls.") {
+            LuttyIconMenu(title: "Auto Adjust Options", systemImage: "chevron.down",
+                          detail: shotScope ? shotReason : "Choose Auto Adjust method (\(settings.styleAutoMethod.title)) or run on a single control.") {
+                Section("Method") {
+                    ForEach(StyleAutoMethod.allCases) { method in
+                        Button {
+                            settings.styleAutoMethod = method
+                        } label: {
+                            let itemTitle = "\(method.title) — \(Self.methodSubtitle(method))"
+                            if settings.styleAutoMethod == method {
+                                Label(itemTitle, systemImage: "checkmark")
+                            } else {
+                                Text(itemTitle)
+                            }
+                        }
+                    }
+                }
                 Section("Run Auto Adjust On") {
                     Button("Everything Auto Adjust Can Set") { workspace.runAutoStyleControls(method: settings.styleAutoMethod) }
                     Button("Exposure") { workspace.runAutoStyleControls([.exposure], method: settings.styleAutoMethod) }
@@ -903,7 +858,7 @@ struct StylesPanel: View {
                     Button("Vibrance") { workspace.runAutoStyleControls([.vibrance], method: settings.styleAutoMethod) }
                 }
             }
-            .opacity(shotScope ? 0.42 : 1)
+            .opacity(shotScope ? LuttyTheme.disabledOpacity : 1)
             if workspace.styleAutoRunning {
                 ProgressView().controlSize(.small).accessibilityLabel("Measuring")
             }
@@ -975,9 +930,8 @@ private struct CustomStyleTile: View {
 
         VStack(spacing: 0) {
             VStack(spacing: 1) {
-                Text(style.name.uppercased())
+                Text(style.name)
                     .font(LuttyTheme.captionFont.weight(.semibold))
-                    .tracking(0.25)
                     .lineLimit(2)
                     .minimumScaleFactor(0.85)
             }
@@ -1020,7 +974,7 @@ private struct CustomStyleTile: View {
             RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                 .strokeBorder(.white.opacity(0.22), lineWidth: 1)
         }
-        .opacity(workspace.selection == nil ? 0.65 : 1)
+        .opacity(workspace.selection == nil ? LuttyTheme.disabledOpacity : 1)
         .contentShape(Rectangle())
         .overlay {
             if workspace.selection != nil {
@@ -1099,7 +1053,7 @@ struct StylesEditingTargetHeader: View {
                             .truncationMode(.middle)
                             .layoutPriority(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .help(workspace.editingTargetTitle)
+                            .optionTooltip("Editing Target", detail: workspace.editingTargetTitle)
                         Button("Done") {
                             workspace.endBrushing()
                         }
@@ -1122,10 +1076,14 @@ struct StylesEditingTargetHeader: View {
                         }
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(minHeight: 30)
-                .background { LuttyTheme.optionSurface(selected: active, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                .padding(.horizontal, workspace.isStyleBrushTargetActive ? 8 : 0)
+                .padding(.vertical, workspace.isStyleBrushTargetActive ? 4 : 0)
+                .frame(minHeight: LuttyTheme.formControlHeight)
+                .background {
+                    if workspace.isStyleBrushTargetActive {
+                        LuttyTheme.optionSurface(selected: active, cornerRadius: LuttyTheme.fieldCornerRadius)
+                    }
+                }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Editing target")
                 .accessibilityValue(workspace.editingTargetTitle)
@@ -1134,7 +1092,7 @@ struct StylesEditingTargetHeader: View {
                 if let conflictMessage = conflict.message, workspace.isStyleBrushTargetActive {
                     Label(conflictMessage, systemImage: "exclamationmark.circle")
                         .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                         .lineLimit(1)
                 }
             }
@@ -1145,7 +1103,14 @@ struct StylesEditingTargetHeader: View {
         let isWholeImage = !workspace.isEditingAdjustmentLayer && !workspace.isEditingShotPicture
         let hasShots = workspace.shotPictureShots.count > 1 || workspace.isEditingShotPicture
 
-        return Menu {
+        return LuttyTitleMenu(
+            workspace.editingTargetTitle,
+            systemImage: workspace.editingTargetSymbol,
+            isActive: active,
+            fillsWidth: true,
+            detail: "Chooses whether Adjustments sliders change Whole Image, an adjustment layer, or the shot under the playhead.",
+            accessibilityLabel: "Editing target"
+        ) {
             Button {
                 workspace.selectWholeImageTarget()
             } label: {
@@ -1189,32 +1154,7 @@ struct StylesEditingTargetHeader: View {
                 }
                 .disabled(workspace.showingTimelineGap)
             }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: workspace.editingTargetSymbol)
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.secondary)
-                    .accessibilityHidden(true)
-                Text(workspace.editingTargetTitle)
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Editing target")
         .accessibilityValue(workspace.editingTargetTitle)
-        .optionTooltip("Editing Target", detail: "Chooses whether Adjustments sliders change Whole Image, an adjustment layer, or the shot under the playhead.")
     }
 }

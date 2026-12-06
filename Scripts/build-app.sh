@@ -9,8 +9,8 @@ fi
 
 version=${LUTTY_VERSION:-0.1.0}
 build_number=${LUTTY_BUILD_NUMBER:-2}
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
-    printf '%s\n' 'Use a version such as 0.1.0 and a positive integer build number.' >&2
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' 'Use a version such as 0.1.0 or 1.0.0-rc1 and a positive integer build number.' >&2
     exit 1
 fi
 output_dir=${LUTTY_OUTPUT_DIR:-"$PWD/dist"}

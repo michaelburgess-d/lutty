@@ -81,7 +81,7 @@ struct MediaInfoSection: View {
                             } else if placeNames.isResolving {
                                 HStack(spacing: 6) {
                                     ProgressView().controlSize(.small)
-                                    Text("Looking up place name…").foregroundStyle(.secondary)
+                                    Text("Looking up place name…").foregroundStyle(LuttyTheme.secondary)
                                 }
                                 .padding(.top, 4)
                                 .accessibilityElement(children: .combine)
@@ -89,12 +89,12 @@ struct MediaInfoSection: View {
                         }
                     case .failed(let message):
                         Text("Couldn’t read info: \(message)")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(LuttyTheme.secondary)
                     }
                 } else {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
-                        Text("Reading info…").foregroundStyle(.secondary)
+                        Text("Reading info…").foregroundStyle(LuttyTheme.secondary)
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -172,28 +172,46 @@ private struct MediaInfoRows: View {
     var editedDimensions: String?
 
     var body: some View {
-        let rows = MediaInfoFormatting.rows(metadata, file: file, placeName: placeName, versionInfo: versionInfo,
-                                            editedDuration: editedDuration, editedDimensions: editedDimensions)
-        if rows.isEmpty {
-            Text("No details available for this file.").foregroundStyle(.secondary)
+        let split = MediaInfoFormatting.splitRows(metadata, file: file, placeName: placeName, versionInfo: versionInfo,
+                                                  editedDuration: editedDuration, editedDimensions: editedDimensions)
+        if split.core.isEmpty && split.technical.isEmpty {
+            Text("No details available for this file.").foregroundStyle(LuttyTheme.secondary)
         } else {
-            ForEach(rows, id: \.title) { row in
-                // The form grid: the title at the leading edge, the value at the trailing edge.
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(row.title).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(row.value).textSelection(.enabled)
-                        if let note = row.note {
-                            Text(note).foregroundStyle(.secondary)
+            ForEach(split.core, id: \.title) { row in
+                infoRowView(row, tooltipDetail: (row.title == "Captured" || row.title == "Place") ? split.coordinatesTooltip : nil)
+            }
+            if !split.technical.isEmpty {
+                LuttyDisclosure("Technical Details", id: "media.info.technical", level: .group) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(split.technical, id: \.title) { row in
+                            infoRowView(row, tooltipDetail: nil)
                         }
                     }
-                    .multilineTextAlignment(.trailing)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(row.title)
-                .accessibilityValue([row.value, row.note].compactMap { $0 }.joined(separator: ", "))
             }
+        }
+    }
+
+    @ViewBuilder
+    private func infoRowView(_ row: MediaInfoFormatting.Row, tooltipDetail: String?) -> some View {
+        let base = VStack(alignment: .trailing, spacing: 1) {
+            LuttyValueRow(row.title, value: row.value)
+                .textSelection(.enabled)
+            if let note = row.note {
+                Text(note)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.title)
+        .accessibilityValue([row.value, row.note].compactMap { $0 }.joined(separator: ", "))
+
+        if let tooltipDetail, !tooltipDetail.isEmpty {
+            base.optionTooltip(row.title, detail: "Coordinates: \(tooltipDetail)")
+        } else {
+            base
         }
     }
 }
@@ -205,12 +223,18 @@ enum MediaInfoFormatting {
         var note: String?
     }
 
-    /// Leads with shot-identifying facts (`UX-040`, `UX-095`): Capture date (with UTC offset and place name),
-    /// Filename, Folder, Camera, Dimensions and Source → Edited Duration, demoting File Created and codec rows below.
-    static func rows(_ metadata: MediaMetadata, file: URL? = nil, placeName: String? = nil,
-                     versionInfo: String? = nil, editedDuration: Double? = nil,
-                     editedDimensions: String? = nil, currentZone: TimeZone = .current) -> [Row] {
-        var rows: [Row] = []
+    struct SplitRows {
+        let core: [Row]
+        let technical: [Row]
+        let coordinatesTooltip: String?
+    }
+
+    /// Splits shot-identifying core rows (`Captured` → `Versions` / `Place`) from demoted technical codec/filesystem
+    /// rows (`File Created`, `Frame Rate`, `Transfer`, `Audio`, `File Size`). Coordinates move off Level 1 into a tooltip.
+    static func splitRows(_ metadata: MediaMetadata, file: URL? = nil, placeName: String? = nil,
+                          versionInfo: String? = nil, editedDuration: Double? = nil,
+                          editedDimensions: String? = nil, currentZone: TimeZone = .current) -> SplitRows {
+        var core: [Row] = []
         let cleanPlace = placeName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         if let date = metadata.captureDate {
             var capturedRow = captured(date, offset: metadata.utcOffsetSeconds,
@@ -219,60 +243,79 @@ enum MediaInfoFormatting {
             if let cleanPlace {
                 capturedRow.note = [capturedRow.note, cleanPlace].compactMap { $0 }.joined(separator: " · ")
             }
-            rows.append(capturedRow)
+            core.append(capturedRow)
         }
         if let file {
-            rows.append(Row(title: "Filename", value: file.lastPathComponent))
+            core.append(Row(title: "Filename", value: file.lastPathComponent))
             let folderName = file.deletingLastPathComponent().lastPathComponent
             if !folderName.isEmpty {
-                rows.append(Row(title: "Folder", value: folderName))
+                core.append(Row(title: "Folder", value: folderName))
             }
         }
         if let camera = cameraText(make: metadata.make, model: metadata.model) {
-            rows.append(Row(title: "Camera", value: camera))
+            core.append(Row(title: "Camera", value: camera))
         }
         if let size = metadata.pixelSize {
             let orientation = metadata.orientation.map { " · \($0.rawValue.capitalized)" } ?? ""
             let source = "\(size.width) × \(size.height)"
             if let editedDimensions, editedDimensions != source {
-                rows.append(Row(title: "Dimensions", value: "\(source) → \(editedDimensions)\(orientation)",
+                core.append(Row(title: "Dimensions", value: "\(source) → \(editedDimensions)\(orientation)",
                                 note: "Source → Edited"))
             } else {
-                rows.append(Row(title: "Dimensions", value: "\(source)\(orientation)"))
+                core.append(Row(title: "Dimensions", value: "\(source)\(orientation)"))
             }
         }
         if let duration = metadata.duration {
             if let editedDuration, editedDuration.isFinite, abs(editedDuration - duration) > 0.05 {
-                rows.append(Row(title: "Duration",
+                core.append(Row(title: "Duration",
                                 value: "\(durationText(duration)) → \(durationText(editedDuration))",
                                 note: "Source → Edited"))
             } else {
-                rows.append(Row(title: "Duration", value: durationText(duration)))
+                core.append(Row(title: "Duration", value: durationText(duration)))
             }
         }
         if let versions = versionInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !versions.isEmpty {
-            rows.append(Row(title: "Versions", value: versions))
-        }
-        // Demoted filesystem & technical codec rows below.
-        if let date = metadata.fileCreationDate {
-            rows.append(Row(title: "File Created", value: dateText(date, zone: currentZone),
-                            note: metadata.captureDate == nil ? "No capture date stored" : nil))
-        }
-        if let fps = metadata.frameRate {
-            rows.append(Row(title: "Frame Rate", value: "\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps"))
-        }
-        if let transfer = metadata.transfer { rows.append(Row(title: "Transfer", value: transferText(transfer))) }
-        if let tracks = metadata.audioTracks { rows.append(Row(title: "Audio", value: audioText(tracks))) }
-        if let bytes = metadata.fileSize {
-            rows.append(Row(title: "File Size", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
+            core.append(Row(title: "Versions", value: versions))
         }
         if let cleanPlace, metadata.captureDate == nil {
-            rows.append(Row(title: "Place", value: cleanPlace))
+            core.append(Row(title: "Place", value: cleanPlace))
         }
-        if let latitude = metadata.latitude, let longitude = metadata.longitude {
-            rows.append(Row(title: "Coordinates", value: coordinateText(latitude: latitude, longitude: longitude)))
+
+        var technical: [Row] = []
+        if let date = metadata.fileCreationDate {
+            technical.append(Row(title: "File Created", value: dateText(date, zone: currentZone),
+                                 note: metadata.captureDate == nil ? "No capture date stored" : nil))
         }
-        return rows
+        if let fps = metadata.frameRate {
+            technical.append(Row(title: "Frame Rate", value: "\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps"))
+        }
+        if let transfer = metadata.transfer { technical.append(Row(title: "Transfer", value: transferText(transfer))) }
+        if let tracks = metadata.audioTracks { technical.append(Row(title: "Audio", value: audioText(tracks))) }
+        if let bytes = metadata.fileSize {
+            technical.append(Row(title: "File Size", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
+        }
+
+        let coords: String? = if let latitude = metadata.latitude, let longitude = metadata.longitude {
+            coordinateText(latitude: latitude, longitude: longitude)
+        } else {
+            nil
+        }
+        return SplitRows(core: core, technical: technical, coordinatesTooltip: coords)
+    }
+
+    /// Leads with shot-identifying facts (`UX-040`, `UX-095`): Capture date (with UTC offset and place name),
+    /// Filename, Folder, Camera, Dimensions and Source → Edited Duration, demoting File Created and codec rows below.
+    static func rows(_ metadata: MediaMetadata, file: URL? = nil, placeName: String? = nil,
+                     versionInfo: String? = nil, editedDuration: Double? = nil,
+                     editedDimensions: String? = nil, currentZone: TimeZone = .current) -> [Row] {
+        let split = splitRows(metadata, file: file, placeName: placeName, versionInfo: versionInfo,
+                              editedDuration: editedDuration, editedDimensions: editedDimensions,
+                              currentZone: currentZone)
+        var result = split.core + split.technical
+        if let coords = split.coordinatesTooltip {
+            result.append(Row(title: "Coordinates", value: coords))
+        }
+        return result
     }
 
     /// A stored offset shows the clip's own local time. Without one, the reader assumed the Mac's current zone, so

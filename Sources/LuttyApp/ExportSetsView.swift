@@ -32,15 +32,9 @@ struct ExportSetsControls: View {
             set: { workspace.selectedExportSetID = $0 }
         )
         VStack(alignment: .leading, spacing: 8) {
-            Text("Exports every preset in the set; the preset chosen above is not used.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyRowNote("Exports every preset in the set; the preset chosen above is not used.")
             if let loadError = ExportSetStore.shared.loadError {
-                Label(loadError, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning, message: loadError)
             }
             if let deleted = presentation.lastDeletedSet,
                !workspace.exportSets.contains(where: { $0.id == deleted.id }) {
@@ -112,15 +106,9 @@ struct ExportSetsControls: View {
                     }
                 }
                 if let unavailable {
-                    Label(unavailable, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyBanner(severity: .warning, message: unavailable)
                 } else if let skip = workspace.exportSetSkipSummary(set, in: scoped) {
-                    Label(skip, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyBanner(severity: .warning, message: skip)
                 }
             } else {
                 LuttyIconButton(
@@ -173,12 +161,9 @@ struct BatchExportSetControls: View {
             set: { workspace.batchExportSetID = $0 }
         )
         let count = targets.count
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if let loadError = ExportSetStore.shared.loadError {
-                Label(loadError, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(severity: .warning, message: loadError)
             }
             if !workspace.exportSets.isEmpty {
                 LuttyPicker("Export Set", selection: selectionBinding,
@@ -189,16 +174,12 @@ struct BatchExportSetControls: View {
                 let compatible = count > 0 ? workspace.exportSetCompatibleOutputCount(set, in: targets) : 0
                 let allIncompatible = count > 0 && compatible == 0
                 if allIncompatible {
-                    Label("None of the \(count) selected \(count == 1 ? "item is" : "items are") compatible with \(set.name).",
-                          systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyBanner(
+                        severity: .warning,
+                        message: "None of the \(count) selected \(count == 1 ? "item is" : "items are") compatible with \(set.name)."
+                    )
                 } else if let skip = workspace.exportSetSkipSummary(set, in: targets) {
-                    Label(skip, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyBanner(severity: .warning, message: skip)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Destination: export-batch/ beside each source (fixed for Batch)")
@@ -217,36 +198,13 @@ struct BatchExportSetControls: View {
                         .foregroundStyle(LuttyTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: 8) {
-                    LuttyIconButton(
-                        title: count == 0 ? "Export Set" : "Export Set (\(compatible) \(compatible == 1 ? "output" : "outputs"))",
-                        systemImage: "square.stack.3d.up",
-                        detail: count == 0 ? "Select files to export."
-                            : allIncompatible ? "None of the selected files are compatible with \(set.name)."
-                            : "Queue every compatible preset in \"\(set.name)\" for the \(count) selected \(count == 1 ? "file" : "files").",
-                        shortcut: .exportBatch,
-                        prominent: true,
-                        showsTitle: true
-                    ) {
-                        workspace.exportBatchSet()
-                    }
-                    .disabled(count == 0 || allIncompatible)
-                    if !workspace.exportJobs.isEmpty {
-                        LuttyIconButton(
-                            title: "Export Queue",
-                            systemImage: "tray.full",
-                            detail: "Open the Export tab to follow the queued exports.",
-                            showsTitle: true
-                        ) {
-                            workspace.page = .export
-                        }
-                    }
-                }
             }
+            // Single Export & Queue buttons live in the pinned Batch header (A5-02).
             if count == 0 {
-                Text("Select files to export.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+                Button("Select files to export — Selection") {
+                    workspace.openInspectorSection("batch.selection")
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
             }
         }
     }
@@ -271,7 +229,7 @@ struct ExportGroupQueueCard: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: disclosure.expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                         Text(summary.name)
                             .font(LuttyTheme.bodyFont.weight(.semibold))
@@ -286,7 +244,7 @@ struct ExportGroupQueueCard: View {
                 Spacer(minLength: 4)
                 Text(summary.statusText)
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(summary.failedCount > 0 ? Color.orange : LuttyTheme.secondary)
+                    .foregroundStyle(summary.failedCount > 0 ? LuttyTheme.warning : LuttyTheme.secondary)
                     .monospacedDigit()
             }
             ProgressView(value: summary.fraction)
@@ -316,8 +274,8 @@ struct ExportGroupQueueCard: View {
                 .padding(.leading, 8)
             }
         }
-        .padding(9)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 7))
+        .padding(LuttyTheme.rowSpacing)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.controlCornerRadius) }
     }
 }
 
@@ -350,7 +308,7 @@ struct ExportJobRowView: View {
                 }
                 ForEach(job.warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -493,154 +451,165 @@ private struct ExportSetEditorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(editor.draft.editingID == nil ? "New Export Set" : "Edit Export Set")
-                .font(.headline)
-            if editor.draft.editingBuiltIn {
-                Text("Built-in sets are read-only. Saving creates a custom export set.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+        LuttySheet(
+            title: editor.draft.editingID == nil ? "New Export Set" : "Edit Export Set",
+            subtitle: editor.draft.editingBuiltIn ? "Built-in sets are read-only. Saving creates a custom export set." : nil,
+            primaryTitle: editor.draft.editingBuiltIn ? "Save Copy" : "Save",
+            primaryDisabled: editor.draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editor.draft.members.isEmpty,
+            width: 480,
+            onCancel: { dismiss() },
+            onPrimary: {
+                do {
+                    _ = try workspace.saveExportSet(
+                        id: editor.draft.editingID,
+                        name: editor.draft.name,
+                        members: editor.draft.members
+                    )
+                    onSaved()
+                    dismiss()
+                } catch {
+                    editor.errorMessage = error.localizedDescription
+                }
             }
-            TextField("Export set name", text: $editor.draft.name)
-                .textFieldStyle(.roundedBorder)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(editor.draft.members) { member in
-                        let currentIndex = editor.draft.members.firstIndex(where: { $0.id == member.id })
-                        let isFirst = currentIndex == 0
-                        let isLast = currentIndex.map { $0 + 1 >= editor.draft.members.count } ?? true
-                        let currentRaw = editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
-                        let catalogIDs = ExportPresetCatalog.all
-                            .filter { $0.id != "prototype" && !$0.isLegacyAlias }
-                            .map(\.id)
-                        let pickerIDs = catalogIDs.contains(currentRaw) ? catalogIDs : [currentRaw] + catalogIDs
-                        HStack(spacing: 8) {
-                            Picker("Preset", selection: Binding(
-                                get: {
-                                    editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
-                                },
-                                set: { newPresetID in
-                                    guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
-                                    if editor.draft.members[idx].preset != newPresetID {
-                                        editor.draft.members[idx].preset = newPresetID
-                                        editor.draft.members[idx].settings = [:]
-                                        editor.draft.members[idx].stillSettings = nil
-                                        editor.draft.members[idx].videoSettings = nil
-                                    }
+        ) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                TextField("Export set name", text: $editor.draft.name)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                        ForEach(editor.draft.members) { member in
+                            let currentIndex = editor.draft.members.firstIndex(where: { $0.id == member.id })
+                            let isFirst = currentIndex == 0
+                            let isLast = currentIndex.map { $0 + 1 >= editor.draft.members.count } ?? true
+                            let currentRaw = editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
+                            let catalogIDs = ExportPresetCatalog.all
+                                .filter { $0.id != "prototype" && !$0.isLegacyAlias }
+                                .map(\.id)
+                            let pickerIDs = catalogIDs.contains(currentRaw) ? catalogIDs : [currentRaw] + catalogIDs
+                            HStack(spacing: 6) {
+                                LuttyPicker(
+                                    "Preset",
+                                    selection: Binding(
+                                        get: {
+                                            editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
+                                        },
+                                        set: { newPresetID in
+                                            guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
+                                            if editor.draft.members[idx].preset != newPresetID {
+                                                editor.draft.members[idx].preset = newPresetID
+                                                editor.draft.members[idx].settings = [:]
+                                                editor.draft.members[idx].stillSettings = nil
+                                                editor.draft.members[idx].videoSettings = nil
+                                            }
+                                        }
+                                    ),
+                                    choices: pickerIDs.map { .init($0, ExportSet.presetTitle(for: $0)) },
+                                    showsTitle: false
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                LuttyPicker(
+                                    "Aspect",
+                                    selection: Binding(
+                                        get: {
+                                            let raw = editor.draft.members.first(where: { $0.id == member.id })?.aspect ?? member.aspect
+                                            return ExportAspect(rawValue: raw) ?? .set
+                                        },
+                                        set: { newAspect in
+                                            guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
+                                            editor.draft.members[idx].aspect = newAspect.rawValue
+                                        }
+                                    ),
+                                    choices: [.init(ExportAspect.set, "Set"), .init(ExportAspect.keep, "Keep")],
+                                    showsTitle: false
+                                )
+
+                                LuttyIconButton(
+                                    title: "Move Preset Up",
+                                    systemImage: "arrow.up",
+                                    detail: "Move preset earlier in the export set."
+                                ) {
+                                    guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }), idx > 0 else { return }
+                                    editor.draft.members.swapAt(idx, idx - 1)
                                 }
-                            )) {
-                                ForEach(pickerIDs, id: \.self) { presetID in
-                                    Text(ExportSet.presetTitle(for: presetID)).tag(presetID)
+                                .disabled(isFirst)
+
+                                LuttyIconButton(
+                                    title: "Move Preset Down",
+                                    systemImage: "arrow.down",
+                                    detail: "Move preset later in the export set."
+                                ) {
+                                    guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }),
+                                          idx + 1 < editor.draft.members.count else { return }
+                                    editor.draft.members.swapAt(idx, idx + 1)
                                 }
-                            }
-                            .labelsHidden()
-                            Picker("Aspect", selection: Binding(
-                                get: {
-                                    let raw = editor.draft.members.first(where: { $0.id == member.id })?.aspect ?? member.aspect
-                                    return ExportAspect(rawValue: raw) ?? .set
-                                },
-                                set: { newAspect in
-                                    guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
-                                    editor.draft.members[idx].aspect = newAspect.rawValue
+                                .disabled(isLast)
+
+                                LuttyIconButton(
+                                    title: "Remove Preset",
+                                    systemImage: "trash",
+                                    detail: "Remove this preset from the export set.",
+                                    role: .destructive
+                                ) {
+                                    guard editor.draft.members.count > 1,
+                                          let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
+                                    editor.draft.members.remove(at: idx)
                                 }
-                            )) {
-                                Text("Set").tag(ExportAspect.set)
-                                Text("Keep").tag(ExportAspect.keep)
+                                .disabled(editor.draft.members.count <= 1)
                             }
-                            .labelsHidden()
-                            .frame(width: 78)
-                            Button {
-                                guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }), idx > 0 else { return }
-                                editor.draft.members.swapAt(idx, idx - 1)
-                            } label: {
-                                Image(systemName: "arrow.up")
-                            }
-                            .disabled(isFirst)
-                            .accessibilityLabel("Move preset up")
-                            .help("Move preset earlier in the export set.")
-                            Button {
-                                guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }),
-                                      idx + 1 < editor.draft.members.count else { return }
-                                editor.draft.members.swapAt(idx, idx + 1)
-                            } label: {
-                                Image(systemName: "arrow.down")
-                            }
-                            .disabled(isLast)
-                            .accessibilityLabel("Move preset down")
-                            .help("Move preset later in the export set.")
-                            Button(role: .destructive) {
-                                guard editor.draft.members.count > 1,
-                                      let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
-                                editor.draft.members.remove(at: idx)
-                            } label: {
-                                Image(systemName: "trash")
-                            }
-                            .disabled(editor.draft.members.count <= 1)
-                            .accessibilityLabel("Remove preset")
-                            .help("Remove this preset from the export set.")
                         }
                     }
                 }
-            }
-            .frame(maxHeight: 240)
-            Button {
-                editor.draft.members.append(ExportSetMember(preset: ExportTarget.posterFrame.rawValue, aspect: "set"))
-            } label: {
-                Label("Add Preset", systemImage: "plus")
-            }
-            .disabled(editor.draft.members.count >= ExportSet.maxMemberCount)
-            if let errorMessage = editor.errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if let editingID = editor.draft.editingID,
-                   let existing = workspace.exportSets.first(where: { $0.id == editingID && !$0.isBuiltIn }) {
-                    Button("Delete", role: .destructive) {
-                        editor.confirmingDelete = true
-                    }
-                    .confirmationDialog(
-                        "Delete \"\(existing.name)\"?",
-                        isPresented: $editor.confirmingDelete,
-                        titleVisibility: .visible
+                .frame(maxHeight: 240)
+
+                HStack(spacing: LuttyTheme.rowSpacing) {
+                    LuttyIconButton(
+                        title: "Add Preset",
+                        systemImage: "plus",
+                        detail: "Add another preset to this export set.",
+                        showsTitle: true
                     ) {
-                        Button("Delete Export Set", role: .destructive) {
-                            do {
-                                try workspace.deleteExportSet(existing)
-                                onDeleted(existing)
-                                dismiss()
-                            } catch {
-                                editor.errorMessage = error.localizedDescription
-                            }
+                        editor.draft.members.append(ExportSetMember(preset: ExportTarget.posterFrame.rawValue, aspect: "set"))
+                    }
+                    .disabled(editor.draft.members.count >= ExportSet.maxMemberCount)
+
+                    Spacer(minLength: 4)
+
+                    if let editingID = editor.draft.editingID,
+                       let existing = workspace.exportSets.first(where: { $0.id == editingID && !$0.isBuiltIn }) {
+                        LuttyIconButton(
+                            title: "Delete Set…",
+                            systemImage: "trash",
+                            detail: "Delete this custom export set.",
+                            role: .destructive,
+                            showsTitle: true
+                        ) {
+                            editor.confirmingDelete = true
                         }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("You can immediately restore this set with Undo after deleting.")
+                        .confirmationDialog(
+                            "Delete \"\(existing.name)\"?",
+                            isPresented: $editor.confirmingDelete,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Delete Export Set", role: .destructive) {
+                                do {
+                                    try workspace.deleteExportSet(existing)
+                                    onDeleted(existing)
+                                    dismiss()
+                                } catch {
+                                    editor.errorMessage = error.localizedDescription
+                                }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("You can immediately restore this set with Undo after deleting.")
+                        }
                     }
                 }
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(editor.draft.editingBuiltIn ? "Save Copy" : "Save") {
-                    do {
-                        _ = try workspace.saveExportSet(
-                            id: editor.draft.editingID,
-                            name: editor.draft.name,
-                            members: editor.draft.members
-                        )
-                        onSaved()
-                        dismiss()
-                    } catch {
-                        editor.errorMessage = error.localizedDescription
-                    }
+
+                if let errorMessage = editor.errorMessage {
+                    LuttyBanner(severity: .warning, message: errorMessage)
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(editor.draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editor.draft.members.isEmpty)
             }
         }
-        .padding(16)
-        .frame(width: 460)
     }
 }

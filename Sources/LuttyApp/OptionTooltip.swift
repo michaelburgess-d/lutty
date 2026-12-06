@@ -35,8 +35,14 @@ private struct OptionTooltip: ViewModifier {
     }
 
     private func show(keyboard: Bool) {
+        let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDistinctDetail = !trimmedDetail.isEmpty
+            && trimmedDetail.caseInsensitiveCompare(trimmedTitle) != .orderedSame
+        guard hasDistinctDetail || action != nil else { return }
         guard tutorials?.run == nil, let view = anchor.view, let window = view.window else { return }
-        OptionTooltips.controller(for: window).schedule(anchor.id, view: view, title: title, detail: detail,
+        OptionTooltips.controller(for: window).schedule(anchor.id, view: view, title: title,
+            detail: hasDistinctDetail ? detail : "",
             placement: placement, action: action, keyboard: keyboard, reduceMotion: reduceMotion)
     }
 }
@@ -183,17 +189,17 @@ private final class OptionTooltipWindow {
         let tip = NSHostingView(rootView: VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                 if let shortcut {
                     Text(shortcut)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .font(LuttyTheme.captionFont.weight(.medium).monospaced())
                         .foregroundStyle(LuttyTheme.accent)
                 }
             }
             if !detail.isEmpty {
                 Text(detail)
-                    .font(LuttyTheme.secondaryFont)
+                    .font(LuttyTheme.captionFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(3)
             }
@@ -202,8 +208,12 @@ private final class OptionTooltipWindow {
         .padding(10)
         .frame(width: width, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 7).fill(LuttyTheme.raised)
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.divider))
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                .fill(LuttyTheme.raised)
+                .overlay(
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .strokeBorder(LuttyTheme.divider)
+                )
         }
         .preferredColorScheme(.dark))
         guard let bounds = TooltipLayout.frame(size: tip.fittingSize, for: anchor, in: available,

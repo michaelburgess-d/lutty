@@ -72,13 +72,8 @@ struct TransportView: View {
             .accessibilityHint("Click to return to start.")
             .optionTooltip("Timecode", detail: timeTooltip)
 
-            if compact {
-                SpeedMenu(speed: $workspace.speed)
-            } else {
-                Divider().frame(height: 16)
-                SpeedControl(speed: $workspace.speed)
-                    .frame(height: TrayIconButton.rowSize.height)
-            }
+            LuttyDivider(vertical: true).frame(height: 16)
+            SpeedMenu(speed: $workspace.speed)
         }
         .padding(.leading, 8)
         .padding(.trailing, compact ? 2 : 6)
@@ -155,7 +150,8 @@ struct TimelineControl: View {
     }
 }
 
-/// Preview Speed as a compact menu of the same rates for narrow transport widths (`UX-027`).
+/// Labelled **Preview Speed** menu (`1× ▾`) used at all transport widths (`A1-11`), replacing the dotted speed
+/// rail so Play/Pause, scrubber, and timecode breathe cleanly.
 private struct SpeedMenu: View {
     @Binding var speed: Double
 
@@ -163,6 +159,7 @@ private struct SpeedMenu: View {
 
     var body: some View {
         let speedText = speed.formatted(.number.precision(.fractionLength(0...2)))
+        let isCustom = speed != 1
         Menu {
             ForEach(PlaybackRates.forward, id: \.self) { rate in
                 let title = rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
@@ -174,130 +171,32 @@ private struct SpeedMenu: View {
             }
             Divider()
             Button("Reset to 1×") { speed = 1 }
-                .disabled(speed == 1)
+                .disabled(!isCustom)
         } label: {
-            Text("\(speedText)×")
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(speed == 1 ? LuttyTheme.secondary : LuttyTheme.accent)
-                .lineLimit(1)
-                .padding(.horizontal, 4)
-                .frame(minHeight: TrayIconButton.rowSize.height)
-                .contentShape(Rectangle())
+            HStack(spacing: 3) {
+                Text("\(speedText)×")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(isCustom ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(isCustom ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: TrayIconButton.rowSize.height)
+            .background {
+                if isCustom {
+                    LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                }
+            }
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Preview Speed")
-        .accessibilityValue("\(speedText) times")
-        .optionTooltip("Preview Speed", detail: Self.tooltipDetail)
-    }
-}
-
-/// Full-width **Preview Speed** dotted-stop control (`UX-027`): shows hovered/dragged rate under the pointer,
-/// labels the readout `"1× preview"`, and resets to `1×` when the readout is clicked (removing the standalone reset icon).
-private struct SpeedControl: View {
-    @Binding var speed: Double
-    private let rates = PlaybackRates.forward
-    @StateObject private var interaction = SpeedInteractionState()
-
-    @MainActor
-    private final class SpeedInteractionState: ObservableObject {
-        @Published var hoveredIndex: Int? = nil
-        @Published var draggingIndex: Int? = nil
-    }
-
-    var body: some View {
-        let speedText = speed.formatted(.number.precision(.fractionLength(0...2)))
-        let trackWidth = 76.0
-        let inset = 4.0
-        let lineWidth = trackWidth - 2 * inset
-        let step = lineWidth / Double(max(1, rates.count - 1))
-        let selected = rates.firstIndex(of: speed)
-        let activeStop = interaction.draggingIndex ?? interaction.hoveredIndex
-
-        HStack(spacing: 5) {
-            ZStack {
-                Capsule().fill(LuttyTheme.primary.opacity(0.18))
-                    .frame(width: lineWidth, height: 2)
-                ForEach(rates.indices, id: \.self) { index in
-                    let isSelected = index == selected
-                    let isHovered = index == activeStop
-                    Circle()
-                        .fill(isSelected ? LuttyTheme.primary : (isHovered ? LuttyTheme.accent : LuttyTheme.secondary))
-                        .frame(width: isSelected ? 8 : (isHovered ? 5.5 : 3), height: isSelected ? 8 : (isHovered ? 5.5 : 3))
-                        .position(x: inset + Double(index) * step, y: 14)
-                }
-            }
-            .frame(width: trackWidth, height: TrayIconButton.rowSize.height)
-            .contentShape(Rectangle())
-            .overlay(alignment: .topLeading) {
-                if let activeStop, rates.indices.contains(activeStop) {
-                    let rate = rates[activeStop]
-                    let rateText = rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
-                    let x = inset + Double(activeStop) * step
-                    Text(rateText)
-                        .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(LuttyTheme.primary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                                .strokeBorder(LuttyTheme.divider, lineWidth: 1)
-                        }
-                        .fixedSize()
-                        .offset(x: max(0, min(trackWidth - 28, x - 14)), y: -16)
-                        .allowsHitTesting(false)
-                }
-            }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location):
-                    let idx = Int(((location.x - inset) / step).rounded())
-                    interaction.hoveredIndex = min(rates.count - 1, max(0, idx))
-                case .ended:
-                    interaction.hoveredIndex = nil
-                }
-            }
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    let idx = min(rates.count - 1, max(0, Int(((value.location.x - inset) / step).rounded())))
-                    interaction.draggingIndex = idx
-                    let rate = rates[idx]
-                    if speed != rate { speed = rate }
-                }
-                .onEnded { _ in
-                    interaction.draggingIndex = nil
-                })
-            .contextMenu {
-                Button("Reset Preview Speed to 1×") { speed = 1 }
-                    .disabled(speed == 1)
-            }
-
-            Button {
-                speed = 1
-            } label: {
-                Text("\(speedText)× preview")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(speed == 1 ? LuttyTheme.secondary : LuttyTheme.accent)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 2)
-                    .frame(minHeight: TrayIconButton.rowSize.height)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Reset Preview Speed to 1×")
-            .optionTooltip(
-                "Preview Speed",
-                detail: speed == 1
-                    ? SpeedMenu.tooltipDetail
-                    : "Click to reset Preview Speed to 1×. " + SpeedMenu.tooltipDetail
-            )
-        }
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview Speed")
         .accessibilityValue("\(speedText) times preview")
         .accessibilityAdjustableAction { direction in
@@ -310,6 +209,6 @@ private struct SpeedControl: View {
         .accessibilityAction(named: "Reset Preview Speed") {
             speed = 1
         }
-        .optionTooltip("Preview Speed", detail: SpeedMenu.tooltipDetail)
+        .optionTooltip("Preview Speed", detail: Self.tooltipDetail)
     }
 }

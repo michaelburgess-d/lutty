@@ -3,9 +3,9 @@ import SwiftUI
 
 /// A collapsible inspector section. Every subtitle in every inspector is one of these.
 ///
-/// A `section` is a pane's subtitle: a slight gap above, the title with a chevron at the trailing edge, a thin bar
-/// across the pane under the title, then its content while open. A `group` sits inside a section: a smaller title
-/// with its chevron first and no bar.
+/// A `section` is a pane's subtitle: a gap above, the title with a trailing chevron, a thin bar across the pane
+/// under the title, then its content while open. A `group` sits inside a section: a quieter secondary title with
+/// a matching trailing chevron, no divider bar, and tighter vertical rhythm.
 ///
 /// Each disclosure has a stable `id`. Whether it is open is saved per person in `LuttySettings`, so a section
 /// stays as it was left across tabs and launches. An id never toggled uses `defaultExpanded`. A caller that drives
@@ -38,7 +38,7 @@ struct LuttyDisclosure<Content: View>: View {
     var expanded: Binding<Bool>?
     /// One-shot expand trigger (`IDEAS #1`): expands the section once when flipping true, without locking collapse.
     var revealed = false
-    /// Optional Help topic ID or search query opened via `?` in the header (`UX-127`).
+    /// Retained as a no-op compatibility property while call sites remove explicit `.helpTopic(...)` hooks (Plan 100).
     var helpTopic: String? = nil
     private var accessory: AnyView?
     private var resetConfig: ResetConfig?
@@ -47,6 +47,7 @@ struct LuttyDisclosure<Content: View>: View {
     @Environment(\.luttySectionTracker) private var tracker
     @Environment(\.luttyStartingSectionState) private var startingState
     @Environment(\.luttyCaptureSession) private var captureSession
+    @Environment(\.luttySectionTint) private var sectionTint
     /// This mounted disclosure's key in the tracker.
     @StateObject private var token = LuttySectionReportToken()
 
@@ -61,7 +62,7 @@ struct LuttyDisclosure<Content: View>: View {
         let action: () -> Void
     }
 
-    /// `locked` is retained as a no-op compatibility parameter while panel call sites drop it (`IDEAS #1`).
+    /// `locked` and `helpTopic` are retained as no-op compatibility parameters while panel call sites drop them.
     init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
          level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
          expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false,
@@ -80,28 +81,24 @@ struct LuttyDisclosure<Content: View>: View {
         self.content = content
     }
 
-    /// Optional `?` help link rendered in the title row before the reset button and chevron (`UX-127`).
-    /// Opens Help filtered to `topic` without cancelling an active tutorial or committing any edit.
+    /// No-op compatibility modifier retained while panels strip explicit `.helpTopic(...)` calls (Plan 100).
     func helpTopic(_ topic: String?) -> LuttyDisclosure {
-        var copy = self
-        copy.helpTopic = topic
-        return copy
+        _ = topic
+        return self
     }
 
-    /// Controls at the end of the title row, before the chevron, such as a reset button. They are not part of the
-    /// title's click area.
+    /// Controls at the end of the title row while expanded, before any reset button and chevron.
+    /// They are not part of the title's click area.
     func accessory<Accessory: View>(@ViewBuilder _ accessory: () -> Accessory) -> LuttyDisclosure {
         var copy = self
         copy.accessory = AnyView(accessory())
         return copy
     }
 
-    /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron on
-    /// sections, or at the trailing edge of group headers. The icon is always shown: at the default it is dimmed
-    /// and disabled with a "Nothing to reset" tooltip (`O-21`). Pass `target` to name what the reset restores, and
-    /// the shared button words the tooltip as "Reset <thing> to <target>. ⌘Z restores it." (UXP-7); until a caller
-    /// names its target, its `detail` is shown as written, because the shared component cannot invent one — some
-    /// resets here are view or Settings resets, which ⌘Z does not restore.
+    /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron.
+    /// Rendered only when `!disabled` (actionable); at default, nothing is shown in the header (Plan 100).
+    /// Pass `target` to name what the reset restores, and `LuttyResetButton` words the tooltip as
+    /// `"Reset <thing> to <target>. ⌘Z restores it."` (UXP-7); otherwise `detail` is shown as written.
     func resetAction(
         title: String,
         detail: String,
@@ -132,95 +129,29 @@ struct LuttyDisclosure<Content: View>: View {
         isExpanded && LuttySectionRegistry.entry(id)?.storage != .tool
     }
 
-    /// Resolved Help topic ID for the `?` link (`UX-127`): honours an explicit `helpTopic`, or automatically
-    /// derives a default topic from top-level section ID prefixes (skipping `help.*` and `updates.*`).
-    private var effectiveHelpTopic: String? {
-        if let explicit = helpTopic {
-            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        guard level == .section else { return nil }
-        return Self.defaultHelpTopic(for: id)
-    }
-
-    private static func defaultHelpTopic(for sectionID: String) -> String? {
-        if sectionID.hasPrefix("help.") || sectionID.hasPrefix("updates.") {
-            return nil
-        }
-        if sectionID == "media.cull" || sectionID.hasPrefix("media.cull.") {
-            return "culling"
-        }
-        if sectionID.hasPrefix("media.") {
-            return "media-library"
-        }
-        if sectionID == "styles.mask" || sectionID.hasPrefix("styles.mask.") {
-            return "smart-masks"
-        }
-        if sectionID.hasPrefix("styles.") || sectionID.hasPrefix("styleLayers.") {
-            return "styles-looks"
-        }
-        if sectionID == "picture.depth" || sectionID.hasPrefix("picture.depth.") {
-            return "depth-blur-haze"
-        }
-        if sectionID.hasPrefix("picture.") {
-            return "picture-crop"
-        }
-        if sectionID.hasPrefix("audio.") {
-            return "audio-sound"
-        }
-        if sectionID.hasPrefix("text.") {
-            return "text-captions"
-        }
-        if sectionID.hasPrefix("export.") {
-            return "export"
-        }
-        if sectionID.hasPrefix("unify.") {
-            return "unify-reels"
-        }
-        if sectionID.hasPrefix("batch.") {
-            return "batch"
-        }
-        if sectionID.hasPrefix("workflows.") {
-            return "workflows-automation"
-        }
-        if sectionID.hasPrefix("generation.") {
-            return "ai-generation"
-        }
-        if sectionID.hasPrefix("record.composite.") {
-            return "composite"
-        }
-        if sectionID.hasPrefix("record.") {
-            return "record-stream"
-        }
-        if sectionID.hasPrefix("settings.shortcuts.") || sectionID.hasPrefix("settings.keys.") {
-            return "keyboard-shortcuts"
-        }
-        if sectionID.hasPrefix("settings.") {
-            return "settings-privacy"
-        }
-        return nil
-    }
-
     var body: some View {
         let open = isExpanded
         let section = level == .section
+        let headingTint = section ? (sectionTint ?? LuttyTheme.primary) : LuttyTheme.secondary
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Button(action: toggle) {
                     HStack(spacing: 7) {
-                        if !section { chevron(open) }
                         if let systemImage {
-                            Image(systemName: systemImage).foregroundStyle(LuttyTheme.secondary)
+                            Image(systemName: systemImage)
+                                .foregroundStyle(headingTint)
                         }
                         Text(title)
                             .font(section ? LuttyTheme.sectionFont : LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(headingTint)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                         Spacer(minLength: 6)
                         if busy { ProgressView().controlSize(.small) }
                         if let detail {
                             Text(detail)
-                                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                                .font(LuttyTheme.captionFont.monospacedDigit())
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -235,30 +166,29 @@ struct LuttyDisclosure<Content: View>: View {
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("lutty.disclosure.\(id)")
-                if let accessory { accessory }
-                if let topic = effectiveHelpTopic {
-                    LuttyDisclosureHelpButton(id: id, section: section, title: title, topic: topic)
-                }
-                if let reset = resetConfig {
-                    LuttyDisclosureResetButton(
-                        id: id,
-                        section: section,
+                if open, let accessory { accessory }
+                if let reset = resetConfig, !reset.disabled {
+                    LuttyResetButton(
                         title: reset.title,
                         detail: reset.detail,
                         target: reset.target,
-                        disabled: reset.disabled,
+                        undoable: reset.target != nil,
                         shortcut: reset.shortcut,
+                        glyphFont: section ? LuttyTheme.captionFont.weight(.medium) : LuttyTheme.microFont.weight(.medium),
+                        width: section ? 22 : 20,
+                        height: section ? 24 : 20,
+                        accessibilityIdentifier: "lutty.disclosure.reset.\(id)",
                         action: reset.action
                     )
                 }
-                if section {
-                    // The same toggle as the title, so the chevron stays at the trailing edge past any accessory.
-                    Button(action: toggle) {
-                        chevron(open).frame(width: 16, height: 28).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHidden(true)
+                // Trailing chevron on both `.section` and `.group` so the right scan line never zigzags.
+                Button(action: toggle) {
+                    chevron(open)
+                        .frame(width: 16, height: section ? 28 : 24)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
             }
             if section {
                 Rectangle().fill(LuttyTheme.divider).frame(height: 1)
@@ -266,12 +196,16 @@ struct LuttyDisclosure<Content: View>: View {
                     .accessibilityHidden(true)
             }
             if open {
-                VStack(alignment: .leading, spacing: section ? 10 : 8, content: content)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, section ? 11 : 6)
+                VStack(
+                    alignment: .leading,
+                    spacing: section ? LuttyTheme.controlSpacing : LuttyTheme.rowSpacing,
+                    content: content
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, section ? 12 : 6)
             }
         }
-        .padding(.top, section ? 6 : 0)
+        .padding(.top, section ? 10 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .onAppear {
@@ -327,7 +261,7 @@ struct LuttyDisclosure<Content: View>: View {
 
     private func chevron(_ open: Bool) -> some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 11, weight: .semibold))
+            .font(LuttyTheme.captionFont.weight(.semibold))
             .foregroundStyle(LuttyTheme.secondary)
             .rotationEffect(.degrees(open ? 90 : 0))
             .frame(width: 12)
@@ -355,91 +289,14 @@ struct LuttyDisclosure<Content: View>: View {
     }
 }
 
-private struct LuttyDisclosureResetButton: View {
-    let id: String
-    let section: Bool
-    let title: String
-    let detail: String
-    let target: String?
-    let disabled: Bool
-    let shortcut: ShortcutAction?
-    let action: () -> Void
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
-
-    /// The one tooltip wording every section reset shares (UXP-7, `O-21`): at the default it says there is nothing
-    /// to do; with a named target it says exactly what ⌘Z can bring back.
-    private var tooltipDetail: String {
-        if disabled { return "Nothing to reset" }
-        guard let target else { return detail }
-        let thing = title.hasPrefix("Reset ") ? String(title.dropFirst("Reset ".count)) : title
-        return "Reset \(thing) to \(target). ⌘Z restores it."
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: section ? 11.5 : 10.5, weight: .medium))
-                .foregroundStyle(!disabled && hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
-                .frame(width: section ? 22 : 20, height: section ? 24 : 20)
-                .background {
-                    if !disabled && hover.isHovered {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(LuttyTheme.primary.opacity(0.08))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.28 : 0.85)
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel(title)
-        .accessibilityHint(tooltipDetail)
-        .accessibilityIdentifier("lutty.disclosure.reset.\(id)")
-        .optionTooltip(title, detail: tooltipDetail, action: shortcut)
-    }
+private struct LuttySectionTintKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
 }
 
-@MainActor
-private final class LuttyDisclosureHelpHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
-private struct LuttyDisclosureHelpButton: View {
-    let id: String
-    let section: Bool
-    let title: String
-    let topic: String
-    @StateObject private var hover = LuttyDisclosureHelpHoverState()
-
-    var body: some View {
-        Button {
-            OptionTooltips.dismissAll()
-            LuttySettingsFocusBus.shared.openHelpTopic(topic)
-        } label: {
-            Image(systemName: "questionmark.circle")
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
-                .frame(width: section ? 22 : 20, height: section ? 24 : 20)
-                .background {
-                    if hover.isHovered {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.primary.opacity(0.08))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .opacity(hover.isHovered ? 1.0 : 0.8)
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel("Help for \(title)")
-        .accessibilityHint("Opens Help filtered to \(title) without cancelling an active tutorial.")
-        .accessibilityIdentifier("lutty.disclosure.help.\(id)")
-        .optionTooltip("Help: \(title)", detail: "Open Help for \(title).")
+extension EnvironmentValues {
+    /// Active tab's rail accent colour applied to top-level `.section` disclosure headers (`LuttyDisclosure`).
+    var luttySectionTint: Color? {
+        get { self[LuttySectionTintKey.self] }
+        set { self[LuttySectionTintKey.self] = newValue }
     }
 }

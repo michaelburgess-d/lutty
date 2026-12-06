@@ -79,27 +79,24 @@ private struct RecordSetupStage: View {
                             .background(LuttyTheme.inspector.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-            hint
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+            if !record.hasCompletedTake || !record.hasAnySource {
+                hint
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+            }
         }
         .sheet(isPresented: $studioPrompt.showingSaveSheet) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Save Layout As")
-                    .font(LuttyTheme.sectionFont)
+            LuttySheet(
+                title: "Save Layout As",
+                primaryTitle: "Save",
+                primaryDisabled: studioPrompt.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                width: 320,
+                onCancel: { studioPrompt.showingSaveSheet = false },
+                onPrimary: commitSaveLayout
+            ) {
                 TextField("Layout name", text: $studioPrompt.draftName)
-                    .textFieldStyle(.roundedBorder)
                     .onSubmit { commitSaveLayout() }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { studioPrompt.showingSaveSheet = false }
-                    Button("Save") { commitSaveLayout() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(studioPrompt.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
             }
-            .padding(16)
-            .frame(width: 300)
         }
     }
 
@@ -211,12 +208,12 @@ private struct RecordSetupStage: View {
         if record.phase == .idle {
             if record.previewPaused {
                 HStack(spacing: 8) {
-                    Image(systemName: "pause.circle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "pause.circle.fill").foregroundStyle(LuttyTheme.warning)
                     Text("Live preview paused")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     Button("Resume") { record.setPreviewPaused(false) }
-                        .font(.system(size: 11, weight: .semibold))
-                        .buttonStyle(LuttyButtonStyle(prominent: true))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -224,7 +221,7 @@ private struct RecordSetupStage: View {
                 .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
             } else if record.previewSuspendedByOcclusion {
                 HStack(spacing: 6) {
-                    Image(systemName: "eye.slash").foregroundStyle(.yellow)
+                    Image(systemName: "eye.slash").foregroundStyle(LuttyTheme.warning)
                     Text("Window covered — live preview paused until visible")
                         .font(LuttyTheme.secondaryFont)
                 }
@@ -233,21 +230,6 @@ private struct RecordSetupStage: View {
                 .background(LuttyTheme.inspector.opacity(0.92), in: Capsule())
                 .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
                 .allowsHitTesting(false)
-            } else if record.screenPermissionRequested && record.permission(.screen) != .authorized {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield").foregroundStyle(.yellow)
-                    Text("Screen Recording permission requires relaunching Lutty")
-                        .font(LuttyTheme.secondaryFont)
-                    if record.canRelaunchAppBundle {
-                        Button("Restart Lutty") { record.relaunchAppForPermissions() }
-                            .font(.system(size: 11, weight: .semibold))
-                            .buttonStyle(LuttyButtonStyle(prominent: true))
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(LuttyTheme.inspector.opacity(0.94), in: Capsule())
-                .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
             }
         }
     }
@@ -272,24 +254,14 @@ private struct RecordSetupStage: View {
 
     @ViewBuilder private var hint: some View {
         let keys = LuttySettings.shared.shortcuts.bindings(for: .startRecording).first?.display
-        VStack(spacing: 4) {
-            Text(record.hasAnySource
-                 ? "\(record.layoutName) layout. Press Record\(keys.map { " (\($0))" } ?? "") to start after a "
-                    + "3-second countdown. Lutty’s own windows are left out of the screen recording."
-                 : "Choose a camera, microphone or screen in Sources. Any of them can be None.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !record.isLayoutStudioOpen {
-                Text("Records camera, microphone and screen as separate synced files. This layout is your starting point in Composite — nothing is baked in.")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+        Text(record.hasAnySource
+             ? "\(record.layoutName) layout · Records synced files separately for Composite · Press Record\(keys.map { " (\($0))" } ?? "") to start."
+             : "Choose a camera, microphone or screen in Sources. Any of them can be None.")
+            .font(LuttyTheme.captionFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.center)
     }
 }
 
@@ -310,7 +282,8 @@ struct RecordLayoutPreview: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = Self.fit(geometry.size)
+            let fitted = CGSize.aspectFit(aspectRatio: 16.0 / 9.0, in: geometry.size)
+            let size = CGSize(width: max(1, fitted.width), height: max(1, fitted.height))
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(Color.black)
 
@@ -348,11 +321,6 @@ struct RecordLayoutPreview: View {
         .accessibilityValue("\(record.layoutName): " + record.layoutSlots(in: CGSize(width: 16, height: 9))
             .map { $0.filled ? $0.title : "\($0.title), empty" }.joined(separator: ", ")
             + (cameraPreview.failure.map { ". \($0)" } ?? ""))
-    }
-
-    private static func fit(_ size: CGSize) -> CGSize {
-        let width = min(size.width, size.height * 16 / 9)
-        return CGSize(width: max(1, width), height: max(1, width * 9 / 16))
     }
 
     @ViewBuilder
@@ -397,13 +365,13 @@ struct RecordLayoutPreview: View {
                 visualBorderOverlay(visualBorder, in: slotSize, slotOpacity: slot.opacity)
             }
 
-            // Filled-slot source caption so the stage reads as a setup summary at a glance (UX-112).
-            if record.phase == .idle, slot.filled, let caption = filledSlotCaption(for: slot) {
+            // Filled-slot source caption shown only while Studio is open so idle preview stays calm.
+            if record.phase == .idle, record.isLayoutStudioOpen, slot.filled, let caption = filledSlotCaption(for: slot) {
                 VStack {
                     Spacer(minLength: 0)
                     HStack {
                         Text(caption)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(LuttyTheme.captionFont.weight(.medium))
                             .foregroundStyle(.white.opacity(0.92))
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -461,16 +429,16 @@ struct RecordLayoutPreview: View {
                     .aspectRatio(contentMode: slot.fit == .fill ? .fill : .fit)
                     .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
             } else if record.previewPaused {
-                stateBadge(symbol: "pause.circle", title: "Camera Paused", color: .yellow)
+                stateBadge(symbol: "pause.circle", title: "Camera Paused", color: LuttyTheme.warning)
             } else if record.previewSuspendedByOcclusion {
-                stateBadge(symbol: "eye.slash", title: "Window Occluded", color: .yellow)
+                stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
             } else if record.permission(.camera) != .authorized {
                 let status = record.permission(.camera)
                 actionBadge(
                     symbol: "video.slash",
                     title: status == .notDetermined ? "Allow Camera…" : "Open Settings",
                     subtitle: status == .notDetermined ? "Camera not yet allowed" : "Camera permission \(status.displayTitle.lowercased())",
-                    color: .yellow
+                    color: LuttyTheme.warning
                 ) {
                     if status == .notDetermined {
                         record.requestPermission(.camera)
@@ -479,7 +447,7 @@ struct RecordLayoutPreview: View {
                     }
                 }
             } else if let failure = cameraPreview.failure {
-                stateBadge(symbol: "video.slash", title: failure, color: .yellow)
+                stateBadge(symbol: "video.slash", title: failure, color: LuttyTheme.warning)
             } else if cameraPreview.deviceID != nil {
                 RecordCameraPreviewView(session: cameraPreview.session, fit: slot.fit)
                     .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
@@ -610,7 +578,7 @@ struct RecordLayoutPreview: View {
                         symbol: "arrow.clockwise.circle",
                         title: "Restart Lutty to Apply",
                         subtitle: "Screen Recording requires a restart",
-                        color: .yellow
+                        color: LuttyTheme.warning
                     ) {
                         record.relaunchAppForPermissions()
                     }
@@ -620,7 +588,7 @@ struct RecordLayoutPreview: View {
                         symbol: "lock.shield",
                         title: status == .notDetermined ? "Allow Screen Recording…" : "Open Settings",
                         subtitle: "Or use Choose Screen… in Sources",
-                        color: .yellow
+                        color: LuttyTheme.warning
                     ) {
                         if status == .notDetermined {
                             record.requestPermission(.screen)
@@ -652,11 +620,11 @@ struct RecordLayoutPreview: View {
                     .padding(10)
                     .background(LuttyTheme.inspector.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                 case .paused:
-                    stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: .yellow)
+                    stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: LuttyTheme.warning)
                 case .occluded:
-                    stateBadge(symbol: "eye.slash", title: "Window Occluded", color: .yellow)
+                    stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
                 case let .failed(message):
-                    stateBadge(symbol: "display.trianglebadge.exclamationmark", title: message, color: .yellow)
+                    stateBadge(symbol: "display.trianglebadge.exclamationmark", title: message, color: LuttyTheme.warning)
                 case .idle, .stopped:
                     stateBadge(symbol: "display", title: slot.title, color: LuttyTheme.secondary)
                 }
@@ -879,7 +847,7 @@ private struct RecordingStatusStage: View {
                     ProgressView().controlSize(.small)
                     Text("Finishing files…").font(LuttyTheme.sectionFont)
                 } else {
-                    Image(systemName: "record.circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+                    Image(systemName: "record.circle.fill").foregroundStyle(LuttyTheme.live).accessibilityHidden(true)
                     Text("Recording").font(LuttyTheme.sectionFont)
                 }
             }
@@ -915,12 +883,12 @@ private struct RecordingStatusStage: View {
             }
             if let warning = record.diskWarning {
                 Label(warning, systemImage: "externaldrive.badge.exclamationmark")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .font(LuttyTheme.secondaryFont)
             }
             ForEach(record.faults) { fault in
                 Label(fault.message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .font(LuttyTheme.secondaryFont)
             }
             if record.cueCount > 0 {
@@ -1003,8 +971,8 @@ struct RecordLevelMeter: View {
                     Spacer(minLength: 0)
                     if isClipped {
                         Text("CLIP")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.red)
+                            .font(LuttyTheme.microFont.weight(.bold))
+                            .foregroundStyle(LuttyTheme.live)
                     }
                 }
             }
@@ -1024,11 +992,11 @@ struct RecordLevelMeter: View {
                     onClearClip?()
                 } label: {
                     RoundedRectangle(cornerRadius: 2.5)
-                        .fill(isClipped ? Color.red : LuttyTheme.inspector)
+                        .fill(isClipped ? LuttyTheme.live : LuttyTheme.inspector)
                         .frame(width: 10, height: stereo ? 14 : 8)
                         .overlay {
                             RoundedRectangle(cornerRadius: 2.5)
-                                .strokeBorder(isClipped ? Color.red.opacity(0.9) : LuttyTheme.divider, lineWidth: 1)
+                                .strokeBorder(isClipped ? LuttyTheme.live.opacity(0.9) : LuttyTheme.divider, lineWidth: 1)
                         }
                 }
                 .buttonStyle(.plain)
@@ -1046,9 +1014,9 @@ struct RecordLevelMeter: View {
     private func channelBarRow(prefix: String, rms: Double, peak: Double, clipping: Bool) -> some View {
         HStack(spacing: 4) {
             Text(prefix)
-                .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
                 .foregroundStyle(LuttyTheme.secondary)
-                .frame(width: 9, alignment: .leading)
+                .frame(width: 10, alignment: .leading)
             barTrack(rms: rms, peak: peak, clipping: clipping)
                 .frame(height: 6)
         }
@@ -1060,7 +1028,7 @@ struct RecordLevelMeter: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(LuttyTheme.inspector)
                 Capsule()
-                    .fill(clipping ? Color.red : (rms > 0.85 ? Color.yellow : Color.green))
+                    .fill(clipping ? LuttyTheme.live : (rms > 0.85 ? LuttyTheme.warning : LuttyTheme.success))
                     .frame(width: width * CGFloat(min(1, max(0, rms))))
                 Rectangle()
                     .fill(LuttyTheme.primary)

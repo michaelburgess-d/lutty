@@ -265,7 +265,7 @@ struct AudioVisualizerCanvas: View, Equatable {
             draw(in: &context, size: size)
         }
         .background(Palette.panel, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
-        .overlay(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).strokeBorder(.white.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).strokeBorder(LuttyTheme.divider))
         .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
     }
 

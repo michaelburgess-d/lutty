@@ -50,7 +50,7 @@ struct TonalRGBControls: View {
         .accessibilityIdentifier("lutty.rgb.controls")
     }
 
-    /// Labelled icon group for All / Shadows / Midtones / Highlights fitting inside 304–342 pt inspector width.
+    /// Labelled icon group for All / Shadows / Midtones / Highlights fitting inside 332–360 pt inspector width.
     private var rangeSwitcher: some View {
         HStack(spacing: 4) {
             ForEach(TonalRGBRange.allCases) { range in
@@ -146,7 +146,7 @@ struct TonalRGBControls: View {
                     .font(LuttyTheme.secondaryFont.monospacedDigit().weight(current != 0 ? .semibold : .regular))
                     .foregroundStyle(current != 0 ? LuttyTheme.primary : LuttyTheme.secondary)
             }
-            .opacity(isEnabled ? 1 : 0.42)
+            .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
             .padding(.bottom, 2)
             .contentShape(Rectangle())
             .overlay {

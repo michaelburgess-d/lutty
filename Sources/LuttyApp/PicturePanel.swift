@@ -106,10 +106,10 @@ struct PicturePanel: View {
         ),
         FramingDestination(
             id: "ig-reel",
-            title: "Instagram Reel/Story 9:16",
+            title: "Reel/Story 9:16",
             preset: .vertical,
             safeZoneGuide: .instagramReel,
-            detail: "Frame 9:16 for Reels and Stories and show the Instagram Reel safe-zone guide (view only)."
+            detail: "Frame 9:16 for Instagram Reels and Stories and show the Instagram Reel safe-zone guide (view only)."
         ),
         FramingDestination(
             id: "youtube",
@@ -120,7 +120,7 @@ struct PicturePanel: View {
         ),
         FramingDestination(
             id: "square",
-            title: "Square Post 1:1",
+            title: "Square 1:1",
             preset: .square,
             safeZoneGuide: nil,
             detail: "Frame a 1:1 square post for social grids and carousels."
@@ -155,14 +155,29 @@ struct PicturePanel: View {
         LuttyDisclosure("Crop & Framing", id: "picture.crop", systemImage: "crop",
                         detail: cropAndFramingHeaderSummary,
                         revealed: revealsCrop) {
+            // Level 1: Primary action row + Destinations + everyday Rotate/Flip & Straighten
             cropPrimaryBar
             autoFramePinnedNotice
             cropPixelReadout
             destinationStrip
-            aspectRatioGroup
-            savedCropsGroup
-            framingGeometryGroup
-            guidesGroup
+            framingEverydayGroup
+
+            // Level 2: Collapsed nested groups (auto-revealed when non-default, tutorial-targeted, or palette-jumped)
+            LuttyDisclosure("More Ratios & Saved Crops", id: "picture.crop.allRatios",
+                            detail: moreRatiosGroupDetail,
+                            level: .group,
+                            revealed: revealsAllRatios) {
+                aspectRatioGroup
+                savedCropsGroup
+            }
+
+            LuttyDisclosure("Scale & Guides", id: "picture.crop.guides",
+                            detail: scaleAndGuidesGroupDetail,
+                            level: .group,
+                            revealed: revealsScaleAndGuides) {
+                cropScaleControl
+                guidesGroup
+            }
         }
         .resetAction(title: "Reset Crop",
                      detail: "Reset the active crop to the original frame while preserving geometry and saved crops.",
@@ -247,6 +262,48 @@ struct PicturePanel: View {
         return tutorials.expected == .applyCrop
     }
 
+    private var revealsAllRatios: Bool {
+        if case .crop = tutorials.expected { return true }
+        let destinationPresets = Set(Self.destinations.map(\.preset))
+        let active = workspace.activeCropPreset
+        return !destinationPresets.contains(active)
+            || active == .custom
+            || !workspace.activeCropVariants.isEmpty
+    }
+
+    private var moreRatiosGroupDetail: String? {
+        guard workspace.selection != nil else { return nil }
+        var parts: [String] = []
+        let destinationPresets = Set(Self.destinations.map(\.preset))
+        let active = workspace.activeCropPreset
+        if !destinationPresets.contains(active) {
+            parts.append(active == .custom
+                ? (workspace.activeCustomCropRatio.map(FrameCrop.formatRatio) ?? "Custom")
+                : active.rawValue)
+        }
+        let savedCount = workspace.activeCropVariants.count
+        if savedCount > 0 {
+            parts.append(savedCount == 1 ? "1 saved" : "\(savedCount) saved")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var revealsScaleAndGuides: Bool {
+        workspace.cropScale > 1.005
+    }
+
+    private var scaleAndGuidesGroupDetail: String? {
+        guard workspace.selection != nil else { return nil }
+        var parts: [String] = []
+        if workspace.cropScale > 1.005 {
+            parts.append(workspace.cropScale.formatted(.percent.precision(.fractionLength(0))))
+        }
+        if workspace.layout.safeZoneGuide != .off {
+            parts.append(workspace.layout.safeZoneGuide.title)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private var editCropButtonTitle: String {
         switch workspace.activeCropPreset {
         case .original: "Edit Crop"
@@ -273,7 +330,7 @@ struct PicturePanel: View {
                         HStack(spacing: 5) {
                             if workspace.cropDraftChanged {
                                 Circle()
-                                    .fill(Color.orange)
+                                    .fill(LuttyTheme.warning)
                                     .frame(width: 6, height: 6)
                                     .accessibilityHidden(true)
                             }
@@ -292,22 +349,21 @@ struct PicturePanel: View {
                     .tutorialTarget(.applyCrop)
                     Spacer(minLength: 0)
                 }
+                autoFrameControls
             } else {
-                HStack(spacing: 6) {
+                LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                     LuttyIconButton(title: editCropButtonTitle, systemImage: "crop",
                                     detail: "Open crop handles on the picture to drag, resize, or pan the crop box.",
                                     shortcut: .crop, prominent: true, showsTitle: true, action: workspace.beginCrop)
                         .disabled(workspace.sourceSize == .zero)
-                    Spacer(minLength: 0)
+                    autoFrameControls
                 }
             }
-
-            autoFrameRow
         }
     }
 
-    private var autoFrameRow: some View {
-        HStack(spacing: 6) {
+    private var autoFrameControls: some View {
+        HStack(spacing: 4) {
             LuttyIconButton(title: "Auto Frame", systemImage: "viewfinder",
                             detail: "Level, correct and recompose this picture automatically. Review the suggestion, then apply the crop.",
                             shortcut: .autoFrame, showsTitle: true) {
@@ -324,7 +380,6 @@ struct PicturePanel: View {
                     Button("Recompose Around Subject Only") { workspace.runAutoFrame(mode: .compose) }
                 }
             }
-            Spacer(minLength: 0)
         }
         .disabled(workspace.sourceSize == .zero)
         .paletteTarget(.autoFrame)
@@ -340,35 +395,43 @@ struct PicturePanel: View {
                     .foregroundStyle(LuttyTheme.secondary)
             }
         } else if let reason = workspace.cropRegion.autoFrameReason, !reason.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(reason)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if workspace.cropRegion.autoFrameHasPendingSuggestion && workspace.cropEditing {
+            if workspace.cropRegion.autoFrameHasPendingSuggestion && workspace.cropEditing {
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                    Text(reason)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 6) {
                         Button("Apply") {
                             workspace.finishCrop()
                         }
                         .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .buttonStyle(LuttyButtonStyle(prominent: true))
+                        .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
                         .optionTooltip("Apply Auto Frame", detail: "Keep this Auto Frame suggestion as one undoable step.")
 
                         Button("Undo") {
                             _ = workspace.revertAutoFrameSuggestion()
                         }
                         .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .buttonStyle(LuttyButtonStyle())
+                        .buttonStyle(LuttyButtonStyle(compact: true))
                         .optionTooltip("Undo Auto Frame", detail: "Restore the framing from before this Auto Frame suggestion.")
 
                         Spacer(minLength: 0)
                     }
                 }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .fill(LuttyTheme.accent.opacity(0.10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                                .strokeBorder(LuttyTheme.accent.opacity(0.35), lineWidth: 1)
+                        )
+                }
+            } else {
+                LuttyBanner(severity: .info, message: reason)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
         }
     }
 
@@ -380,22 +443,13 @@ struct PicturePanel: View {
             let kept = workspace.activeCropPixelSize
             let sourceW = max(1, Int(workspace.sourceSize.width.rounded()))
             let sourceH = max(1, Int(workspace.sourceSize.height.rounded()))
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Keeping \(kept.width) × \(kept.height) of \(sourceW) × \(sourceH)")
                     .font(LuttyTheme.secondaryFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.primary)
                     .accessibilityLabel("Keeping \(kept.width) by \(kept.height) pixels of \(sourceW) by \(sourceH)")
                 if let warning = workspace.activeCropUpscaleWarning {
-                    HStack(alignment: .top, spacing: 5) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(Color.orange)
-                            .accessibilityHidden(true)
-                        Text(warning)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(Color.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    LuttyBanner(severity: .warning, message: warning)
                 }
             }
         }
@@ -405,47 +459,26 @@ struct PicturePanel: View {
 
     private var destinationStrip: some View {
         let active = workspace.activeCropPreset
-        return VStack(alignment: .leading, spacing: 5) {
-            groupLabel("Destinations")
-            LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
+        return VStack(alignment: .leading, spacing: 6) {
+            LuttyGroupLabel("Destinations")
+                .optionTooltip("Destinations", detail: "Pick a common framing shape. Export will offer the matching preset.")
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
                 ForEach(Self.destinations) { dest in
                     let selected = active == dest.preset
                     let hasSaved = workspace.hasSavedCropVariant(for: dest.preset)
-                    Button {
+                    LuttyChip(
+                        dest.title,
+                        detail: hasSaved ? "\(dest.detail) Saved crop · Click to load it." : dest.detail,
+                        isSelected: selected
+                    ) {
                         workspace.selectFramingDestination(preset: dest.preset, safeZoneGuide: dest.safeZoneGuide)
                         if workspace.selection == tutorials.run?.source {
                             tutorials.perform(.crop(dest.preset))
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(dest.title)
-                                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
-                                .lineLimit(1)
-                            if hasSaved {
-                                Circle()
-                                    .fill(LuttyTheme.accent)
-                                    .frame(width: 5, height: 5)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: LuttyTheme.segmentMinHeight)
-                        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel(hasSaved ? "\(dest.title), has saved crop" : dest.title)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .optionTooltip(
-                        dest.title,
-                        detail: hasSaved ? "\(dest.detail) Saved crop · Click to load it." : dest.detail
-                    )
                 }
             }
-            Text("Export will offer the matching preset.")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
         }
         .disabled(workspace.selection == nil)
     }
@@ -457,14 +490,7 @@ struct PicturePanel: View {
         let active = workspace.activeCropPreset
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                groupLabel("Aspect Ratio")
-                Spacer(minLength: 4)
-                Text(activeRatioSummary)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityLabel("Current aspect ratio, \(activeRatioSummary)")
+                LuttyGroupLabel("Aspect Ratio", detail: activeRatioSummary)
                 LuttyIconButton(title: "Swap", systemImage: "rectangle.portrait.rotate",
                                 detail: "Swap Orientation — Exchange portrait and landscape, keeping the crop centred.",
                                 showsTitle: true) {
@@ -577,7 +603,7 @@ struct PicturePanel: View {
             Text(parsed == nil && entered ? "Enter width:height between 1:5 and 5:1, such as 16:10."
                                           : "Width:height, from 1:5 to 5:1.")
                 .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(parsed == nil && entered ? Color.orange : LuttyTheme.secondary)
+                .foregroundStyle(parsed == nil && entered ? LuttyTheme.warning : LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .disabled(workspace.selection == nil)
@@ -627,31 +653,29 @@ struct PicturePanel: View {
                 Spacer(minLength: 0)
             }
 
-            if workspace.activeCropPreset == .original {
-                Text("Original always uses the full frame.")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
+            if !keys.isEmpty || workspace.cropEditing {
+                LuttyGroupLabel("Saved Crops")
 
-            groupLabel("Saved Crops")
-
-            if keys.isEmpty {
-                Text("No saved crops yet. Frame a ratio, then Save Crop for… Exports at that ratio will reuse it.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 6)], alignment: .leading, spacing: 6) {
-                    ForEach(keys, id: \.self) { key in
-                        let isActive = activeKey == key
-                        chip(key, selected: isActive) { workspace.selectCropVariant(key) }
+                if keys.isEmpty {
+                    LuttyRowNote("No saved crops yet. Frame a ratio, then Save Crop so exports at that ratio reuse it.")
+                } else {
+                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                        ForEach(keys, id: \.self) { key in
+                            let isActive = activeKey == key
+                            LuttyChip(
+                                key,
+                                detail: "Saved crop · Click to load it.",
+                                isSelected: isActive
+                            ) {
+                                workspace.selectCropVariant(key)
+                            }
                             .accessibilityLabel("Saved crop, \(key)")
-                            .optionTooltip("Saved \(key) Crop", detail: "Saved crop · Click to load it.")
+                        }
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Saved crops")
+                    .disabled(workspace.sourceSize == .zero)
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Saved crops")
-                .disabled(workspace.sourceSize == .zero)
             }
 
             if workspace.cropEditing, let staged = workspace.cropRegion.savedVariantStagedNotice {
@@ -665,14 +689,9 @@ struct PicturePanel: View {
 
     // MARK: - Live Framing Geometry inside Crop & Framing (UX-060, UX-064)
 
-    private var framingGeometryGroup: some View {
-        let pixels = workspace.activeCropPixelSize
-        let scalePercent = workspace.cropScale.formatted(.percent.precision(.fractionLength(0)))
-        let scaleReadout = pixels.width > 0 && pixels.height > 0
-            ? "\(scalePercent) · \(pixels.width) × \(pixels.height) kept"
-            : scalePercent
-        return VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(LuttyTheme.divider)
+    private var framingEverydayGroup: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LuttyDivider()
             orientationRow
             VStack(alignment: .leading, spacing: 4) {
                 geometrySlider(
@@ -689,26 +708,31 @@ struct PicturePanel: View {
 
                 if workspace.cropRegion.straightenHintAsset != nil,
                    workspace.cropRegion.straightenHintAsset == workspace.selection {
-                    Text("The crop shrinks to avoid empty corners.")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyRowNote("The crop shrinks to avoid empty corners.", font: LuttyTheme.captionFont)
                 }
             }
-            geometrySlider(
-                "Crop Scale",
-                accessibilityTitle: "Crop Scale",
-                value: Binding(get: { workspace.cropScale }, set: workspace.setCropScale),
-                range: 1...max(8, workspace.cropScale),
-                step: 0.01,
-                keyStep: 0.05,
-                readout: scaleReadout,
-                resetTo: 1,
-                detail: "Scale the delivered crop in or out around its centre, reducing kept pixels. Applies live."
-            )
-            .disabled(workspace.sourceSize == .zero)
-            .paletteTarget(.cropScale)
         }
+    }
+
+    private var cropScaleControl: some View {
+        let pixels = workspace.activeCropPixelSize
+        let scalePercent = workspace.cropScale.formatted(.percent.precision(.fractionLength(0)))
+        let scaleReadout = pixels.width > 0 && pixels.height > 0
+            ? "\(scalePercent) · \(pixels.width) × \(pixels.height) kept"
+            : scalePercent
+        return geometrySlider(
+            "Crop Scale",
+            accessibilityTitle: "Crop Scale",
+            value: Binding(get: { workspace.cropScale }, set: workspace.setCropScale),
+            range: 1...max(8, workspace.cropScale),
+            step: 0.01,
+            keyStep: 0.05,
+            readout: scaleReadout,
+            resetTo: 1,
+            detail: "Scale the delivered crop in or out around its centre, reducing kept pixels. Applies live."
+        )
+        .disabled(workspace.sourceSize == .zero)
+        .paletteTarget(.cropScale)
     }
 
     private var orientationRow: some View {
@@ -726,10 +750,7 @@ struct PicturePanel: View {
                             shortcut: .rotateRight) {
                 workspace.turnPicture(clockwise: true)
             }
-            Text("·")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .accessibilityHidden(true)
+            LuttyMiddleDot(font: LuttyTheme.secondaryFont)
             Text("Flip")
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
@@ -752,8 +773,8 @@ struct PicturePanel: View {
 
     private var guidesGroup: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Divider().overlay(LuttyTheme.divider)
-            groupLabel("Guides")
+            LuttyDivider()
+            LuttyGroupLabel("Guides")
             LuttyPicker(
                 "Composition Guide",
                 selection: $workspace.cropGuide,
@@ -780,25 +801,24 @@ struct PicturePanel: View {
 
     private var perspectiveAndLensSection: some View {
         let geometry = workspace.activeGeometry
+        let hasLensAdjustments = abs(geometry.distortion) > 0.005
+            || abs(geometry.stretch - 1.0) > 0.005
+            || geometry.removeVignetting
+            || geometry.removeFringing
+            || (workspace.isRawStill && !geometry.rawLensCorrection)
+        let revealsLensCorrection = hasLensAdjustments
+            || workspace.isRawStill
+            || form.hasNonSquarePixels
+        let lensDetail: String? = hasLensAdjustments
+            ? "Adjusted"
+            : (form.hasNonSquarePixels ? "Non-square pixels" : nil)
         let showAnamorphicChips = abs(geometry.stretch - 1.0) > 0.005 || form.hasNonSquarePixels
+
         return LuttyDisclosure("Perspective & Lens", id: "picture.perspective",
                                systemImage: "perspective", detail: perspectiveHeaderSummary) {
             VStack(alignment: .leading, spacing: 8) {
-                if workspace.isRawStill {
-                    Toggle(
-                        "Lens Profile from This RAW File: \(geometry.rawLensCorrection ? "On" : "Off")",
-                        isOn: workspace.geometryBoolBinding(\.rawLensCorrection)
-                    )
-                    .font(LuttyTheme.secondaryFont)
-                    .optionTooltip(
-                        "Lens Profile from This RAW File",
-                        detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture."
-                    )
-                    Divider().overlay(LuttyTheme.divider)
-                }
-
                 VStack(alignment: .leading, spacing: 8) {
-                    groupLabel("Perspective")
+                    LuttyGroupLabel("Perspective")
                     geometrySlider("Vertical", accessibilityTitle: "Vertical Perspective",
                                    value: geometryValue(\.vertical),
                                    range: PictureGeometry.perspectiveRange, step: 0.5,
@@ -812,44 +832,62 @@ struct PicturePanel: View {
                 }
                 .paletteTarget(.perspective)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    groupLabel("Lens").padding(.top, 2)
-                    geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
-                                   value: geometryValue(\.distortion),
-                                   range: PictureGeometry.distortionRange, step: 0.01,
-                                   readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
-                                   resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature. Applies live.")
-                    geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
-                                   range: PictureGeometry.stretchRange, step: 0.01,
-                                   readout: String(format: "%.2f×", geometry.stretch),
-                                   resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels. Applies live.")
-                    if showAnamorphicChips {
-                        HStack(spacing: 6) {
-                            ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
-                                let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
-                                chip(title, selected: abs(geometry.stretch - factor) < 0.005) {
-                                    setGeometry(\.stretch, to: factor)
-                                }
-                                .accessibilityLabel("Stretch \(title)")
-                                .optionTooltip("\(title) Stretch", detail: factor == 1
-                                    ? "No stretch: square pixels."
-                                    : "De-squeeze a \(title) anamorphic lens.")
-                            }
-                        }
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Anamorphic stretch presets")
-                    }
-
+                LuttyDisclosure("Lens Correction", id: "picture.perspective.lens",
+                                detail: lensDetail, level: .group, revealed: revealsLensCorrection) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
-                            .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens. Applies live.")
-                        Toggle("Remove Colour Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
-                            .optionTooltip("Remove Colour Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges. Applies live.")
+                        if workspace.isRawStill {
+                            Toggle(
+                                "Lens Profile from This RAW File: \(geometry.rawLensCorrection ? "On" : "Off")",
+                                isOn: workspace.geometryBoolBinding(\.rawLensCorrection)
+                            )
+                            .font(LuttyTheme.secondaryFont)
+                            .optionTooltip(
+                                "Lens Profile from This RAW File",
+                                detail: "Apply the lens correction profile embedded in this RAW file. Turn it off to see the uncorrected picture."
+                            )
+                            LuttyDivider()
+                        }
+
+                        geometrySlider("Distortion", accessibilityTitle: "Lens Distortion",
+                                       value: geometryValue(\.distortion),
+                                       range: PictureGeometry.distortionRange, step: 0.01,
+                                       readout: geometry.distortion.formatted(.percent.precision(.fractionLength(0))),
+                                       resetTo: 0, detail: "Correct barrel (positive) or pincushion (negative) lens curvature. Applies live.")
+                        geometrySlider("Anamorphic Stretch", value: geometryValue(\.stretch),
+                                       range: PictureGeometry.stretchRange, step: 0.01,
+                                       readout: String(format: "%.2f×", geometry.stretch),
+                                       resetTo: 1, detail: "De-squeeze anamorphic footage or fix non-square pixels. Applies live.")
+                        if showAnamorphicChips {
+                            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                                ForEach([1.0, 1.33, 1.5, 1.8, 2.0], id: \.self) { factor in
+                                    let title = factor.formatted(.number.precision(.fractionLength(0...2))) + "×"
+                                    LuttyChip(
+                                        title,
+                                        detail: factor == 1
+                                            ? "No stretch: square pixels."
+                                            : "De-squeeze a \(title) anamorphic lens.",
+                                        isSelected: abs(geometry.stretch - factor) < 0.005
+                                    ) {
+                                        setGeometry(\.stretch, to: factor)
+                                    }
+                                    .accessibilityLabel("Stretch \(title)")
+                                }
+                            }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel("Anamorphic stretch presets")
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Toggle("Remove Optical Vignetting", isOn: workspace.geometryBoolBinding(\.removeVignetting))
+                                .optionTooltip("Remove Optical Vignetting", detail: "Brighten corners darkened by the lens. Applies live.")
+                            Toggle("Remove Colour Fringing", isOn: workspace.geometryBoolBinding(\.removeFringing))
+                                .optionTooltip("Remove Colour Fringing", detail: "Recolour thin purple, green or red outlines along contrast edges. Applies live.")
+                        }
+                        .font(LuttyTheme.secondaryFont)
+                        .padding(.top, 2)
                     }
-                    .font(LuttyTheme.secondaryFont)
-                    .padding(.top, 2)
+                    .paletteTarget(.lensCorrection)
                 }
-                .paletteTarget(.lensCorrection)
             }
             .disabled(workspace.selection == nil)
         }
@@ -924,29 +962,6 @@ struct PicturePanel: View {
 
     // MARK: - Shared Pieces
 
-    private func groupLabel(_ title: String) -> some View {
-        Text(title)
-            .font(LuttyTheme.secondaryFont.weight(.semibold))
-            .foregroundStyle(LuttyTheme.secondary)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .padding(.horizontal, 6)
-                .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
-                .background { LuttyTheme.optionSurface(selected: selected) }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
     private func geometrySlider(
         _ title: String,
         accessibilityTitle: String? = nil,
@@ -968,9 +983,14 @@ struct PicturePanel: View {
             let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + steps * step))
             if next != value.wrappedValue { value.wrappedValue = next }
         }
-        return VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: title, value: readout)
-            Slider(value: position, in: range, label: { Text(name) }, onEditingChanged: { editing in
+        return LuttySlider(
+            title: title,
+            value: position,
+            range: range,
+            readout: readout,
+            resetTo: defaultValue,
+            accessibilityTitle: name,
+            onEditingChanged: { editing in
                 workspace.geometryDragging = editing
                 workspace.sliderEditing(editing)
                 if !editing {
@@ -978,31 +998,24 @@ struct PicturePanel: View {
                 } else if isStraighten, workspace.cropRegion.straightenHintAsset != workspace.selection {
                     workspace.cropRegion.straightenHintAsset = workspace.selection
                 }
-            })
-            .labelsHidden()
-            .accessibilityValue(readout)
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: position.wrappedValue += nudge
-                case .decrement: position.wrappedValue -= nudge
-                @unknown default: break
-                }
             }
-            .onKeyPress(phases: [.down, .repeat]) { press in
-                switch press.key {
-                case .rightArrow, .upArrow: position.wrappedValue += nudge
-                case .leftArrow, .downArrow: position.wrappedValue -= nudge
-                case .home: position.wrappedValue = range.lowerBound
-                case .end: position.wrappedValue = range.upperBound
-                default: return .ignored
-                }
-                return .handled
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: position.wrappedValue += nudge
+            case .decrement: position.wrappedValue -= nudge
+            @unknown default: break
             }
-            .sliderReset(name, value: value, to: defaultValue, onReset: {
-                workspace.geometryDragging = false
-                workspace.sliderEditing(false)
-                form.carriedCrop = nil
-            })
+        }
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            switch press.key {
+            case .rightArrow, .upArrow: position.wrappedValue += nudge
+            case .leftArrow, .downArrow: position.wrappedValue -= nudge
+            case .home: position.wrappedValue = range.lowerBound
+            case .end: position.wrappedValue = range.upperBound
+            default: return .ignored
+            }
+            return .handled
         }
         .optionTooltip(name, detail: detail)
         .disabled(workspace.selection == nil)

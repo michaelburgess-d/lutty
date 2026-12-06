@@ -158,23 +158,15 @@ struct AudioLaneContextMenuItems: View {
     }
 }
 
-/// File-scope hover state for the compact audio rail button (avoids `@State` under CLT).
-@MainActor
-private final class AudioRailHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
-/// Leading audio controls shared by `AudioTimeline` and `WorkspaceTray` (`UX-075`, `UX-089`).
+/// Leading audio controls shared by `AudioTimeline` and `WorkspaceTray` (`UX-075`, `UX-089`, `A1-13`).
 ///
-/// Sized for the narrow vertical LHS icon rail (`~54 pt`):
-/// - When the clip has no audio track, renders a quiet dimmed speaker-slash icon (the `"No audio track"` text
-///   is already shown inside the empty audio lane, so no wide LHS label steals timeline width).
-/// - Otherwise renders one stable-size three-state **Mute Audio** icon button (plain speaker, speaker + accent
+/// Uses `LuttyRailCell` (`26 × 24` minimum target) inside the LHS rail:
+/// - When the clip has no audio track, renders a quiet dimmed speaker-slash icon.
+/// - Otherwise renders one stable three-state **Mute Audio** cell (plain speaker, speaker + accent
 ///   dot when audio processing or channel mutes are active, slashed speaker when muted/removed).
 struct AudioTimelineLeadingControls: View {
     @ObservedObject var workspace: Workspace
     var compact = false
-    @StateObject private var hover = AudioRailHoverState()
 
     init(workspace: Workspace, compact: Bool = false) {
         self.workspace = workspace
@@ -191,9 +183,9 @@ struct AudioTimelineLeadingControls: View {
         let edits = workspace.grade.audio
         if workspace.audioChannelCount == 0 {
             Image(systemName: "speaker.slash")
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(LuttyTheme.secondary.opacity(0.45))
-                .frame(width: 28, height: 24)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary.opacity(LuttyTheme.disabledOpacity))
+                .frame(minWidth: 26, minHeight: 24)
                 .accessibilityLabel("No audio track")
                 .optionTooltip("No Audio Track", detail: "This clip has no audio track.")
         } else {
@@ -207,7 +199,11 @@ struct AudioTimelineLeadingControls: View {
                     : (showEditedDot
                         ? "Mutes this clip's audio in preview and export. Audio edits are active."
                         : "Mutes this clip's audio in preview and export."))
-            Button {
+            LuttyRailCell(
+                title: title,
+                detail: detail,
+                tint: isSilent ? LuttyTheme.secondary : LuttyTheme.primary
+            ) {
                 var next = workspace.grade
                 if next.audio.removed {
                     next.audio.removed = false
@@ -226,8 +222,7 @@ struct AudioTimelineLeadingControls: View {
             } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: isSilent ? "speaker.slash" : "speaker.wave.2")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(isSilent ? LuttyTheme.secondary : LuttyTheme.primary)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
                     if showEditedDot {
                         Circle()
                             .fill(LuttyTheme.accent)
@@ -235,20 +230,8 @@ struct AudioTimelineLeadingControls: View {
                             .offset(x: 3, y: -2)
                     }
                 }
-                .frame(width: 28, height: 24)
-                .background {
-                    if hover.isHovered {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(LuttyTheme.raised.opacity(0.85))
-                    }
-                }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .onHover { hover.isHovered = $0 }
-            .accessibilityLabel(title)
             .accessibilityValue(isSilent ? "Muted" : (showEditedDot ? "Active with edits" : "Active"))
-            .optionTooltip(title, detail: detail)
         }
     }
 }

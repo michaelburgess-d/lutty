@@ -132,6 +132,12 @@ struct HistoryStatusItem: View {
         let detail = navigation.target.flatMap { target in
             stepScope.flatMap { history.availability(navigation.direction, scope: $0, target: target).reason }
         }
+        let oppositeDirection: EditDirection = navigation.direction == .undo ? .redo : .undo
+        var oppositeChoices = history.choices(oppositeDirection, scope: pickedEditScope)
+        if navigation.scopeSelection == .currentFile, let currentMedia {
+            oppositeChoices = oppositeChoices.filter { $0.media.contains(currentMedia) }
+        }
+        let hasOpposite = !oppositeChoices.isEmpty
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 if let reel {
@@ -143,15 +149,22 @@ struct HistoryStatusItem: View {
                 } else if let workflowGraph {
                     WorkflowGraphHistoryQuickButtons(automation: workflowGraph) { apply($0, nil, nil) }
                 } else {
-                    quickButton(.undo, icon: "arrow.uturn.backward")
-                    quickButton(.redo, icon: "arrow.uturn.forward")
+                    Text(navigation.direction.title)
+                        .font(LuttyTheme.sectionFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if hasOpposite {
+                    Button(oppositeDirection.title) {
+                        navigation.direction = oppositeDirection
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                    .fixedSize()
+                    .optionTooltip("Switch to \(oppositeDirection.title)", detail: "Browse edits available to \(oppositeDirection.title.lowercased()).")
                 }
                 Spacer(minLength: 4)
                 LuttyPicker("History scope", selection: $navigation.scopeSelection, choices: scopes, showsTitle: false)
             }
-            LuttySegments(title: "History direction", selection: $navigation.direction,
-                          choices: [.init(.undo, "Undo"), .init(.redo, "Redo")],
-                          symbol: { $0 == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward" })
 
             // Name the file and tab the next step acts on (UX-009) — under All Edits it is often a file that is
             // not on screen. On tabs whose ⌘Z acts on another document (reel, Composite, graph), those quick
@@ -159,14 +172,15 @@ struct HistoryStatusItem: View {
             if reel == nil, composite == nil, recordCapture == nil, workflowGraph == nil,
                let next = history.availability(navigation.direction).entry {
                 Text(EditHistoryLabelFormatter.nextHeader(for: navigation.direction, entry: next))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(2)
             }
 
             if choices.isEmpty {
                 Text("No edits to \(navigation.direction.title.lowercased()).")
-                    .foregroundStyle(.secondary)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
                     .frame(maxWidth: .infinity, minHeight: 102)
             } else {
                 ScrollView {
@@ -177,15 +191,17 @@ struct HistoryStatusItem: View {
                             } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(entry.label).lineLimit(1)
+                                        Text(entry.label)
+                                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                                            .lineLimit(1)
                                         Text(entrySubtitle(entry))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .font(LuttyTheme.captionFont)
+                                            .foregroundStyle(LuttyTheme.secondary)
                                             .lineLimit(1)
                                     }
                                     Spacer()
                                     if navigation.target == entry.id {
-                                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                        Image(systemName: "checkmark").foregroundStyle(LuttyTheme.accent)
                                     }
                                 }
                                 .padding(5)
@@ -199,12 +215,13 @@ struct HistoryStatusItem: View {
                 .frame(maxHeight: 245)
 
                 if let detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(detail).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
                 }
                 LuttyIconButton(title: count == 0 ? navigation.direction.title :
                                     "\(navigation.direction.title) \(count) \(count == 1 ? "Edit" : "Edits")",
                                 systemImage: navigation.direction == .undo ? "arrow.uturn.backward" : "arrow.uturn.forward",
-                                prominent: true) {
+                                prominent: true,
+                                showsTitle: true) {
                     guard let target = navigation.target else { return }
                     apply(navigation.direction, stepScope, target)
                     showHistory = false
@@ -224,18 +241,6 @@ struct HistoryStatusItem: View {
                 navigation.scopeSelection = .allEdits
             }
         }
-    }
-
-    private func quickButton(_ direction: EditDirection, icon: String) -> some View {
-        let availability = history.availability(direction)
-        let detail = availability.reason
-            ?? availability.entry.map { "\(EditHistoryLabelFormatter.title(for: direction, entry: $0))." }
-            ?? "No edits to \(direction.title.lowercased())."
-        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
-                               shortcut: direction == .undo ? .undo : .redo) {
-            apply(direction, nil, nil)
-        }
-        .disabled(!availability.canApply)
     }
 
     private var scopes: [LuttyChoice<HistoryScopeSelection>] {

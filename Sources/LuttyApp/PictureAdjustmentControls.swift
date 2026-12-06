@@ -60,16 +60,19 @@ struct PictureAdjustmentControls: View {
                     // A label inside the Adjustments section, not a section of its own.
                     Text(headerTitle).font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
-                        .opacity(isEnabled ? 1 : 0.42)
+                        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    if showsHeaderReset {
-                        LuttyIconButton(title: resetTitle, systemImage: "arrow.counterclockwise") {
+                    if showsHeaderReset && !isNeutral {
+                        LuttyResetButton(
+                            title: resetTitle,
+                            target: "neutral",
+                            undoable: true
+                        ) {
                             if let onResetAll { onResetAll() } else { adjustments = PictureAdjustments() }
                         }
-                        .disabled(isNeutral)
                     }
                 }
             }
@@ -185,14 +188,14 @@ struct PictureAdjustmentControls: View {
         .onChange(of: mode) { _, _ in draggedScales.scales.removeAll() }
     }
 
-    /// Tiers the Adjustments slider groups on first visit and after Reset UI (`UX-055`): Light and Colour start
-    /// open while RGB and Detail stay collapsed. Once any group has a saved choice, the user's state wins.
+    /// Tiers the Adjustments slider groups on first visit and after Reset UI (`UX-055`, Plan 100): only Light starts
+    /// open while Colour, RGB and Detail stay collapsed. Once any group has a saved choice, the user's state wins.
     private func seedAdjustmentGroupsIfNeeded() {
         guard !captureSession else { return }
         let groupIDs = ["styles.controls.light", "styles.controls.color", "styles.controls.rgb", "styles.controls.detail"]
         let saved = settings.collapsedSections.union(settings.expandedSections)
         guard !groupIDs.contains(where: { saved.contains($0) }) else { return }
-        settings.setSections(["styles.controls.light", "styles.controls.color"], expanded: true)
+        settings.setSections(["styles.controls.light"], expanded: true)
     }
 
     private func resetGroup(_ group: PictureAdjustmentGroup) {
@@ -240,7 +243,8 @@ struct PictureAdjustmentControls: View {
     private func adjustedDetail(_ values: [Double]) -> String? {
         let count = values.filter { $0 != 0 }.count
         guard count > 0 else { return nil }
-        return count == 1 ? "Adjusted" : "\(count) adjusted"
+        let base = count == 1 ? "Adjusted" : "\(count) adjusted"
+        return isShotDelta ? "Shot · \(base)" : base
     }
 
     private var isShotDelta: Bool { mode == .shotDelta }
@@ -326,7 +330,7 @@ struct PictureAdjustmentControls: View {
                     .font(LuttyTheme.secondaryFont.monospacedDigit().weight(hasOffset ? .semibold : .regular))
                     .foregroundStyle(hasOffset ? LuttyTheme.primary : LuttyTheme.secondary)
             }
-            .opacity(isEnabled ? 1 : 0.42)
+            .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
             // The gap above the slider belongs to the title, so no point between them misses both.
             .padding(.bottom, 2)
             .contentShape(Rectangle())

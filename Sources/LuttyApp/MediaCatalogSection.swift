@@ -1130,9 +1130,9 @@ struct MediaDurationBadge: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .fixedSize()
-                    .padding(.horizontal, 3)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 1)
-                    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
+                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     .padding(inset)
             } else {
                 Color.clear.frame(width: 1, height: 1)
@@ -1239,15 +1239,14 @@ struct MediaCatalogStatus: View {
         if case .reading(let done, let total) = catalog.phase {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Reading capture info… \(done) of \(total)").foregroundStyle(.secondary)
+                Text("Reading capture info… \(done) of \(total)").foregroundStyle(LuttyTheme.secondary)
             }
             .font(LuttyTheme.secondaryFont)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(filtering
                 ? "Reading capture info, \(done) of \(total) files. Matching items appear as info arrives."
                 : "Reading capture info, \(done) of \(total) files. The order updates as info arrives.")
-        }
-        if unreadable > 0 {
+        } else if unreadable > 0 {
             Label(filtering
                   ? (unreadable == 1 ? "Couldn’t read info for 1 item. Filters hide it."
                      : "Couldn’t read info for \(unreadable) items. Filters hide them.")
@@ -1255,7 +1254,7 @@ struct MediaCatalogStatus: View {
                      : "Couldn’t read info for \(unreadable) items. They are listed last."),
                   systemImage: "exclamationmark.triangle")
                 .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(LuttyTheme.secondary)
                 .optionTooltip("Some files have no readable capture info",
                                detail: filtering
                                ? "A filter matches only known values, so these files are hidden until the filters are cleared. Info is read again when the folder is reopened or files are added."
@@ -1291,7 +1290,12 @@ struct MediaSortPicker: View {
             : (workspace.mediaSort == .name ? "Reverse Order (Z–A)" : "Highest First")
         let directionChecked = direction == .descending
 
-        let menu = Menu {
+        let menu = LuttyTitleMenu(
+            buttonTitle,
+            fillsWidth: showsTitle,
+            detail: "Order files in the catalogue and media tray. Toggle direction in the menu.",
+            accessibilityLabel: "Sort"
+        ) {
             ForEach(MediaSort.allCases, id: \.self) { choice in
                 let label = choice.displayTitle(hasCullAnalyses: hasCull, hasMomentAnalyses: hasMoments)
                 Button {
@@ -1315,26 +1319,8 @@ struct MediaSortPicker: View {
                     Text(directionLabel)
                 }
             }
-        } label: {
-            HStack(spacing: 7) {
-                Text(buttonTitle).lineLimit(1).truncationMode(.tail)
-                if showsTitle { Spacer(minLength: 0) }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .foregroundStyle(LuttyTheme.primary)
-            .padding(.horizontal, 9)
-            .frame(maxWidth: showsTitle ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-            .contentShape(Rectangle())
         }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .accessibilityLabel("Sort")
         .accessibilityValue("\(workspace.mediaSort.rawValue), \(direction == .ascending ? "ascending" : "descending")")
-        .optionTooltip("Sort", detail: "Order files in the catalogue and media tray. Toggle direction in the menu.")
 
         if showsTitle {
             LuttyFormRow("Sort", field: true) { menu }
@@ -1362,8 +1348,8 @@ struct MediaGroupPicker: View {
             let label = (choice == .stacks && !hasCull) ? "Stacks (needs analysis)" : choice.rawValue
             return LuttyChoice(choice, label)
         }
-        MediaHighlightedPicker(
-            title: "Group by",
+        LuttyPicker(
+            "Group by",
             selection: Binding(
                 get: { workspace.mediaGroup },
                 set: {
@@ -1372,14 +1358,14 @@ struct MediaGroupPicker: View {
                 }
             ),
             choices: choices,
-            isActive: workspace.mediaGroup != .none,
-            showsTitle: showsTitle
+            showsTitle: showsTitle,
+            isActive: workspace.mediaGroup != .none
         )
         .optionTooltip("Group by", detail: "Organise files into collapsible sections by day, event, place, camera, orientation or burst stacks.")
     }
 }
 
-/// A flat form-row picker whose surface highlights with `LuttyTheme.optionSurface(selected: true)` when active (`UX-036`).
+/// Compatibility alias forwarding to `LuttyPicker(..., isActive:)` for any external call sites (`Plan 100 A2-23`).
 struct MediaHighlightedPicker<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
@@ -1389,47 +1375,14 @@ struct MediaHighlightedPicker<Value: Hashable>: View {
     var accessibilityTitle: String? = nil
 
     var body: some View {
-        if showsTitle {
-            LuttyFormRow(title, field: true) { menu(fills: true) }
-        } else {
-            menu(fills: false)
-        }
-    }
-
-    private func menu(fills: Bool) -> some View {
-        let current = choices.first { $0.id == selection }?.title ?? "Choose"
-        return Menu {
-            ForEach(choices) { choice in
-                Button {
-                    selection = choice.id
-                } label: {
-                    if selection == choice.id {
-                        Label(choice.title, systemImage: "checkmark")
-                    } else {
-                        Text(choice.title)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Text(current).lineLimit(1).truncationMode(.tail)
-                if fills { Spacer(minLength: 0) }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
-            }
-            .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.primary)
-            .padding(.horizontal, 9)
-            .frame(maxWidth: fills ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
-            .background { LuttyTheme.optionSurface(selected: isActive, cornerRadius: LuttyTheme.fieldCornerRadius) }
-            .contentShape(Rectangle())
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityTitle ?? title)
-        .accessibilityValue(current)
-        .disabled(choices.isEmpty)
+        LuttyPicker(
+            title,
+            selection: $selection,
+            choices: choices,
+            showsTitle: showsTitle,
+            accessibilityTitle: accessibilityTitle,
+            isActive: isActive
+        )
     }
 }
 
@@ -1454,31 +1407,24 @@ struct MediaFilterControls: View {
         let hasMoments = !moments.analyzed.isEmpty
         let stillsPresent = hasStills
 
-        VStack(alignment: .leading, spacing: 10) {
-            MediaHighlightedPicker(
-                title: "Orientation",
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyPicker(
+                "Orientation",
                 selection: $workspace.mediaFilter.orientation,
                 choices: MediaOrientationFilter.allCases.map { .init($0, $0.rawValue) },
                 isActive: workspace.mediaFilter.orientation != .any
             )
 
-            VStack(alignment: .leading, spacing: 3) {
-                MediaHighlightedPicker(
-                    title: "Length",
-                    selection: $workspace.mediaFilter.length,
-                    choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) },
-                    isActive: workspace.mediaFilter.length != .any
-                )
-                .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
-                if stillsPresent {
-                    Text("Videos only — stills hidden while set")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-            }
+            LuttyPicker(
+                "Length",
+                selection: $workspace.mediaFilter.length,
+                choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) },
+                isActive: workspace.mediaFilter.length != .any
+            )
+            .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
 
-            MediaHighlightedPicker(
-                title: "Issue",
+            LuttyPicker(
+                "Issue",
                 selection: $workspace.mediaFilter.flag,
                 choices: MediaFlagFilter.allCases.map { choice in
                     let label = (choice == .accidental && !hasCull) ? "Accidental (needs analysis)" : choice.rawValue
@@ -1488,38 +1434,48 @@ struct MediaFilterControls: View {
             )
             .optionTooltip("Issue", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
 
-            VStack(alignment: .leading, spacing: 3) {
-                MediaHighlightedPicker(
-                    title: "Moments",
-                    selection: $workspace.mediaFilter.moments,
-                    choices: MediaMomentsFilter.allCases.map { choice in
-                        let needsAnalysis = !hasMoments && (choice == .hasMoments || choice == .noMoments)
-                        return .init(choice, needsAnalysis ? "\(choice.rawValue) (needs analysis)" : choice.rawValue)
-                    },
-                    isActive: workspace.mediaFilter.moments != .any
-                )
-                .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
-                if stillsPresent {
-                    Text("Videos only — stills hidden while set")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
+            LuttyPicker(
+                "Moments",
+                selection: $workspace.mediaFilter.moments,
+                choices: MediaMomentsFilter.allCases.map { choice in
+                    let needsAnalysis = !hasMoments && (choice == .hasMoments || choice == .noMoments)
+                    return .init(choice, needsAnalysis ? "\(choice.rawValue) (needs analysis)" : choice.rawValue)
+                },
+                isActive: workspace.mediaFilter.moments != .any
+            )
+            .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
+
+            LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                LuttyChip(
+                    "Has Audio",
+                    detail: "Show only videos with an audio track.",
+                    isSelected: workspace.mediaFilter.hasAudio
+                ) {
+                    workspace.mediaFilter.hasAudio.toggle()
+                }
+                LuttyChip(
+                    "HDR",
+                    detail: "Show only HDR media.",
+                    isSelected: workspace.mediaFilter.hdr
+                ) {
+                    workspace.mediaFilter.hdr.toggle()
+                }
+                LuttyChip(
+                    "Has Location",
+                    detail: "Show only files with saved location coordinates.",
+                    isSelected: workspace.mediaFilter.hasLocation
+                ) {
+                    workspace.mediaFilter.hasLocation.toggle()
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Media filters")
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
-                    Toggle("Has Audio", isOn: $workspace.mediaFilter.hasAudio)
-                    Toggle("HDR", isOn: $workspace.mediaFilter.hdr)
-                    Toggle("Has Location", isOn: $workspace.mediaFilter.hasLocation)
-                }
-                .toggleStyle(MediaFilterChipStyle())
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Media filters")
-                if stillsPresent {
-                    Text("Has Audio: videos only — stills hidden while set")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
+            if stillsPresent {
+                LuttyRowNote(
+                    "Length, Moments and Has Audio match videos only — stills are hidden while set.",
+                    font: LuttyTheme.captionFont
+                )
             }
         }
     }
@@ -1559,11 +1515,7 @@ struct MediaFilterEmptyStatus: View {
             let summary = recipe.isEmpty
                 ? "0 shown"
                 : "0 shown · \(recipe.joined(separator: " · "))"
-            VStack(alignment: .leading, spacing: 6) {
-                Text(summary)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            LuttyEmptyState(summary, systemImage: "line.3.horizontal.decrease.circle") {
                 if workspace.activeFiltersIncludeCull {
                     LuttyIconButton(
                         title: "Clear Filters",
@@ -1574,34 +1526,7 @@ struct MediaFilterEmptyStatus: View {
                     )
                 }
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background { LuttyTheme.optionSurface(selected: false) }
-            .accessibilityElement(children: .contain)
             .accessibilityLabel(summary)
-        }
-    }
-}
-
-/// A compact on/off chip. VoiceOver reads it as a checkbox with its state.
-private struct MediaFilterChipStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            configuration.label
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .lineLimit(1)
-                .foregroundStyle(configuration.isOn ? LuttyTheme.accent : LuttyTheme.primary)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 28)
-                .background { LuttyTheme.optionSurface(selected: configuration.isOn) }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityRepresentation {
-            Toggle(isOn: configuration.$isOn) { configuration.label }
-                .toggleStyle(.checkbox)
         }
     }
 }

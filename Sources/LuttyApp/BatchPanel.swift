@@ -170,114 +170,71 @@ struct BatchPrimaryActionHeader: View {
             "Apply to \(targetSummary.eligibleCount)"
         }
 
-        VStack(alignment: .leading, spacing: 8) {
+        let applyBlockedReason: PrimaryActionHeader.BlockedReason? = {
+            if let blocked = applyBlocked {
+                return .init(message: blocked.message, detail: blocked.detail) {
+                    workspace.openInspectorSection(blocked.sectionID)
+                }
+            }
+            if applyModelReport.isFullyBlocked, let msg = applyModelReport.headerSummary {
+                return .init(
+                    message: msg,
+                    detail: "Download the required ML model in Settings › Plugins before applying."
+                ) {
+                    workspace.openInspectorSection("settings.models.available")
+                }
+            }
+            return nil
+        }()
+
+        let exportBlockedReason: PrimaryActionHeader.BlockedReason? = exportInfo.blocked.map { blocked in
+            .init(message: blocked.message, detail: blocked.detail) {
+                workspace.openInspectorSection(blocked.sectionID)
+            }
+        }
+
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             // Row 1: Apply to N (or live Applying… progress + Cancel)
-            VStack(alignment: .leading, spacing: 4) {
-                if running {
-                    BatchApplyProgressRow(workspace: workspace)
-                } else {
+            if running {
+                BatchApplyProgressRow(workspace: workspace)
+                    .tutorialTarget(.apply)
+            } else {
+                PrimaryActionHeader(
+                    title: applyTitle,
+                    systemImage: "checkmark.circle",
+                    consequence: applyConsequenceLine,
+                    blockedReason: applyBlockedReason,
+                    identifier: "lutty.batch.primaryApply",
+                    action: onApply
+                )
+                .tutorialTarget(.apply)
+            }
+
+            // Row 2: Export N + consequence line + optional Queue shortcut + model preflight banner
+            PrimaryActionHeader(
+                title: exportInfo.title,
+                systemImage: "square.and.arrow.up",
+                consequence: exportInfo.consequence,
+                blockedReason: exportBlockedReason,
+                identifier: "lutty.batch.primaryExport",
+                trailingActions: workspace.exportJobs.isEmpty ? nil : AnyView(
                     LuttyIconButton(
-                        title: applyTitle,
-                        systemImage: "checkmark.circle",
-                        detail: applyBlocked?.detail ?? applyConsequenceLine,
-                        prominent: true,
-                        showsTitle: true,
-                        action: onApply
-                    )
-                    .disabled(applyBlocked != nil || applyModelReport.isFullyBlocked)
-                    .accessibilityIdentifier("lutty.batch.primaryApply.button")
-                }
-
-                if !running {
-                    if let blocked = applyBlocked {
-                        Button {
-                            workspace.openInspectorSection(blocked.sectionID)
-                        } label: {
-                            Text(blocked.message)
-                                .font(LuttyTheme.secondaryFont)
-                                .underline()
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(LuttyTheme.accent)
-                        .accessibilityIdentifier("lutty.batch.primaryApply.blockedReason")
-                    } else if applyModelReport.isFullyBlocked, let msg = applyModelReport.headerSummary {
-                        Button {
-                            workspace.openInspectorSection("settings.models.available")
-                        } label: {
-                            Text(msg)
-                                .font(LuttyTheme.secondaryFont)
-                                .underline()
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(LuttyTheme.accent)
-                    } else {
-                        Text(applyConsequenceLine)
-                            .font(LuttyTheme.secondaryFont.monospacedDigit())
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("lutty.batch.primaryApply.consequence")
+                        title: "Queue (\(workspace.exportJobs.count))",
+                        systemImage: "tray.full",
+                        detail: "Open the Export tab to follow queued exports.",
+                        showsTitle: true
+                    ) {
+                        workspace.page = .export
                     }
-                }
-            }
-
-            // Row 2: Export N + consequence line
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    LuttyIconButton(
-                        title: exportInfo.title,
-                        systemImage: "square.and.arrow.up",
-                        detail: exportInfo.blocked?.detail ?? exportInfo.consequence,
-                        shortcut: .exportBatch,
-                        showsTitle: true,
-                        action: workspace.exportBatch
-                    )
-                    .disabled(exportInfo.blocked != nil)
-                    .accessibilityIdentifier("lutty.batch.primaryExport.button")
-
-                    if !workspace.exportJobs.isEmpty {
-                        LuttyIconButton(
-                            title: "Queue (\(workspace.exportJobs.count))",
-                            systemImage: "tray.full",
-                            detail: "Open the Export tab to follow queued exports.",
-                            showsTitle: true
-                        ) {
-                            workspace.page = .export
-                        }
+                ),
+                banner: combinedModelReport.isReady ? nil : AnyView(
+                    ModelPreflightHeaderBanner(report: combinedModelReport, showsSummary: showsBannerSummary) {
+                        workspace.downloadRequiredModels(from: combinedModelReport)
                     }
-                }
-                if let blocked = exportInfo.blocked {
-                    Button {
-                        workspace.openInspectorSection(blocked.sectionID)
-                    } label: {
-                        Text(blocked.message)
-                            .font(LuttyTheme.secondaryFont)
-                            .underline()
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(LuttyTheme.accent)
-                    .accessibilityIdentifier("lutty.batch.primaryExport.blockedReason")
-                } else if !exportInfo.consequence.isEmpty {
-                    Text(exportInfo.consequence)
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("lutty.batch.primaryExport.consequence")
-                }
-            }
-
-            if !combinedModelReport.isReady {
-                ModelPreflightHeaderBanner(report: combinedModelReport, showsSummary: showsBannerSummary) {
-                    workspace.downloadRequiredModels(from: combinedModelReport)
-                }
-            }
+                ),
+                action: workspace.exportBatch
+            )
+            .tutorialTarget(.batchExport)
         }
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
@@ -452,7 +409,6 @@ struct BatchPanel: View {
                 BatchAudioMatchSheet(workspace: workspace, controller: audioMatch)
             }
         LuttyDisclosure("Match", id: "batch.match", detail: matchHeaderDetail) {
-            note("Also commits to the selected files, like Apply above.")
             MatchBatchControls(workspace: workspace)
         }
         LuttyDisclosure("Export", id: "batch.export", detail: exportHeaderDetail, revealed: expects { step in
@@ -478,12 +434,6 @@ struct BatchPanel: View {
         LibrarySelection.ordered(workspace.batchSelection, shown: workspace.visibleMedia, library: workspace.media)
     }
 
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: Selection (`UX-104`)
 
     @ViewBuilder private var selectionSection: some View {
@@ -500,19 +450,14 @@ struct BatchPanel: View {
             .accessibilityIdentifier("lutty.batch.selectionCount")
 
         if workspace.media.isEmpty {
-            note("No files are open. Open a folder or import from Photos, then select the files to work on.")
+            LuttyRowNote("No files are open. Open a folder or import from Photos, then select the files to work on.")
         } else if hidden > 0 {
-            HStack(spacing: 8) {
-                note("\(hidden) selected \(hidden == 1 ? "file is" : "files are") hidden by filters. "
-                     + "Apply and Export include \(hidden == 1 ? "it" : "them").")
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                LuttyRowNote("\(hidden) selected \(hidden == 1 ? "file is" : "files are") hidden by filters. "
+                             + "Apply and Export include \(hidden == 1 ? "it" : "them").")
                 Spacer(minLength: 4)
-                LuttyIconButton(
-                    title: "Clear Filters",
-                    systemImage: "line.3.horizontal.decrease.circle",
-                    detail: "Clear active library and cull filters so all files are shown.",
-                    showsTitle: true,
-                    action: workspace.clearAllMediaFilters
-                )
+                Button("Clear Filters", action: workspace.clearAllMediaFilters)
+                    .buttonStyle(LuttyLinkButtonStyle())
             }
         }
 
@@ -528,130 +473,81 @@ struct BatchPanel: View {
             .accessibilityIdentifier("lutty.batch.showMedia")
         }
 
-        // Permanent labelled selection buttons with live counts (`UX-104`, `UXP-11`).
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                LuttyIconButton(
-                    title: "Select All (\(total))",
-                    systemImage: "checklist.checked",
-                    detail: "Select every file in the library, including files hidden by filters.",
-                    showsTitle: true
-                ) {
+        // Primary selection row: Select Shown + Clear + Select… menu (A5-03).
+        HStack(spacing: 6) {
+            LuttyIconButton(
+                title: "Select Shown (\(shown))",
+                systemImage: "checklist",
+                detail: "Add every currently shown file to the selection.",
+                shortcut: .selectVisible,
+                showsTitle: true,
+                action: workspace.selectShown
+            )
+            .disabled(workspace.visibleMedia.isEmpty)
+
+            LuttyIconButton(
+                title: "Clear",
+                systemImage: "xmark",
+                detail: "Deselect every file, including files hidden by filters.",
+                shortcut: .clearSelection,
+                showsTitle: true,
+                action: workspace.clearSelection
+            )
+            .disabled(count == 0)
+
+            LuttyTitleMenu("Select…", detail: "Select all files, picks, current file, or clear filters.") {
+                Button("Select All (\(total))") {
                     workspace.batchSelection = Set(workspace.media)
                 }
                 .disabled(workspace.media.isEmpty || count == total)
 
-                LuttyIconButton(
-                    title: "Select Shown (\(shown))",
-                    systemImage: "checklist",
-                    detail: "Add every currently shown file to the selection.",
-                    shortcut: .selectVisible,
-                    showsTitle: true,
-                    action: workspace.selectShown
-                )
-                .disabled(workspace.visibleMedia.isEmpty)
-            }
-            HStack(spacing: 6) {
-                LuttyIconButton(
-                    title: "Select Picks (\(picks))",
-                    systemImage: "flag.fill",
-                    detail: picks == 0
-                        ? "Mark files as Pick in Media › Cull first."
-                        : "Select all \(picks) picked \(picks == 1 ? "file" : "files") across the library.",
-                    showsTitle: true,
-                    action: workspace.selectPicks
-                )
-                .disabled(picks == 0)
-                .accessibilityIdentifier("lutty.batch.selectPicks")
+                Button("Select Picks (\(picks))", action: workspace.selectPicks)
+                    .disabled(picks == 0)
+                    .accessibilityIdentifier("lutty.batch.selectPicks")
 
-                LuttyIconButton(
-                    title: "Clear",
-                    systemImage: "xmark",
-                    detail: "Deselect every file, including files hidden by filters.",
-                    shortcut: .clearSelection,
-                    showsTitle: true,
-                    action: workspace.clearSelection
-                )
-                .disabled(count == 0)
-            }
-        }
-
-        // Empty-state quick selection helpers (`UX-104`).
-        if count == 0 && (!workspace.media.isEmpty || filtered) {
-            HStack(spacing: 6) {
                 if let current = workspace.selection {
-                    LuttyIconButton(
-                        title: "Select Current File",
-                        systemImage: "plus.circle",
-                        detail: "Select \(workspace.mediaTitle(current)) for Batch.",
-                        showsTitle: true
-                    ) {
+                    Button("Select Current File") {
                         workspace.batchSelection = [current]
                     }
                 }
-                if picks > 0 {
-                    LuttyIconButton(
-                        title: "Select \(picks) \(picks == 1 ? "Pick" : "Picks")",
-                        systemImage: "flag.fill",
-                        detail: "Select every file marked Pick.",
-                        showsTitle: true,
-                        action: workspace.selectPicks
-                    )
-                }
+
                 if filtered {
-                    LuttyIconButton(
-                        title: "Clear Filters",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        detail: "Clear active library filters so hidden files appear.",
-                        showsTitle: true,
-                        action: workspace.clearAllMediaFilters
-                    )
+                    Divider()
+                    Button("Clear Filters", action: workspace.clearAllMediaFilters)
                 }
             }
         }
 
         currentAsset
 
-        // Visual separation between membership actions and display arrangement (`UX-104`).
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("Arrange")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                Rectangle()
-                    .fill(LuttyTheme.divider)
-                    .frame(height: 1)
-                    .accessibilityHidden(true)
-            }
-            .padding(.top, 2)
+        LuttyDisclosure("Arrange & More", id: "batch.selection.arrange", level: .group) {
             MediaSortPicker(workspace: workspace)
             MediaGroupPicker(workspace: workspace)
+            MediaVersionsBar(workspace: workspace, versions: versions)
+            PhotosImportControl(workspace: workspace, selectsImported: true) {
+                LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
+                // Triage first: Media in Cull mode scores, stacks and marks the shoot; Select Picks for Batch comes back.
+                LuttyIconButton(title: "Cull Folder…", systemImage: "checkmark.rectangle.stack",
+                                detail: "Open Media in Cull mode to score shots, group bursts and mark picks with P and X. "
+                                    + "Select Picks for Batch brings them back here.",
+                                action: workspace.cullFolder)
+                    .accessibilityIdentifier("lutty.batch.cullFolder")
+            }
+            // The section's hand-offs to Unify and Record › Composite.
+            LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
+                            detail: count == 0 ? "Select files first."
+                                : "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of the Unify reel in "
+                                    + "library order, then open Unify. Files already in the reel keep their place.",
+                            showsTitle: true, action: workspace.makeReelFromSelection)
+                .disabled(count == 0)
+                .accessibilityIdentifier("lutty.batch.makeReel")
+            LuttyIconButton(title: "Compose Selected in Record › Composite…", systemImage: "rectangle.3.group",
+                            detail: count < 2 ? "Select 2 or more files to compose together in Record › Composite."
+                                : "Add the \(count) selected files to Record › Composite with smart roles and fit the best starter layout.",
+                            showsTitle: true, action: workspace.composeSelectedInComposite)
+                .disabled(count < 2)
+                .accessibilityIdentifier("lutty.batch.composeInRecord")
         }
-
-        MediaVersionsBar(workspace: workspace, versions: versions)
-        PhotosImportControl(workspace: workspace, selectsImported: true) {
-            LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, action: workspace.openFolder)
-            // Triage first: Media in Cull mode scores, stacks and marks the shoot; Select Picks for Batch comes back.
-            LuttyIconButton(title: "Cull Folder…", systemImage: "checkmark.rectangle.stack",
-                            detail: "Open Media in Cull mode to score shots, group bursts and mark picks with P and X. "
-                                + "Select Picks for Batch brings them back here.",
-                            action: workspace.cullFolder)
-                .accessibilityIdentifier("lutty.batch.cullFolder")
-        }
-        // The section's hand-offs to Unify and Record › Composite.
-        LuttyIconButton(title: "Make Reel from Selection", systemImage: Page.unify.icon,
-                        detail: count == 0 ? "Select files first."
-                            : "Add the \(count) selected \(count == 1 ? "file" : "files") to the end of the Unify reel in "
-                                + "library order, then open Unify. Files already in the reel keep their place.",
-                        showsTitle: true, action: workspace.makeReelFromSelection)
-            .disabled(count == 0)
-            .accessibilityIdentifier("lutty.batch.makeReel")
-        LuttyIconButton(title: "Compose Selected in Record › Composite…", systemImage: "rectangle.3.group",
-                        detail: count < 2 ? "Select 2 or more files to compose together in Record › Composite."
-                            : "Add the \(count) selected files to Record › Composite with smart roles and fit the best starter layout.",
-                        showsTitle: true, action: workspace.composeSelectedInComposite)
-            .disabled(count < 2)
-            .accessibilityIdentifier("lutty.batch.composeInRecord")
     }
 
     /// The file in the preview and whether it is selected, with the same toggle as its check in the grid.
@@ -682,8 +578,6 @@ struct BatchPanel: View {
     // MARK: Apply (`UX-103`, `UX-286`)
 
     @ViewBuilder private var applySection: some View {
-        note("Commits edits to the selected files. One Undo reverses an Apply.")
-
         // Permanent text labels on all four Apply kinds (`UX-103`, `UXP-11`).
         LuttySegments(
             title: "What",
@@ -704,60 +598,42 @@ struct BatchPanel: View {
         case .recipe:
             RecipeControls(workspace: workspace, batch: true)
             if let recipe = workspace.workflow.batchRecipe {
-                if recipe.hasPointFocusDepth && workspace.workflow.batchRecipeGroups.contains(.picture) {
-                    note("Depth focus point is specific to source framing; enable Auto-focus foreground to focus each target automatically.")
-                    Toggle("Auto-focus foreground per file", isOn: Binding(
-                        get: { workspace.workflow.batchAutoFocusDepth },
-                        set: { workspace.workflow.batchAutoFocusDepth = $0 }
-                    ))
-                    .font(LuttyTheme.secondaryFont)
-                }
-                if recipe.hasClickSmartMasks && workspace.workflow.batchRecipeGroups.contains(.styles) {
-                    note("Click mask is specific to source framing; review prompts on target media.")
+                let hasDepthWarning = recipe.hasPointFocusDepth && workspace.workflow.batchRecipeGroups.contains(.picture)
+                let hasMaskWarning = recipe.hasClickSmartMasks && workspace.workflow.batchRecipeGroups.contains(.styles)
+                let warningCount = (hasDepthWarning ? 1 : 0) + (hasMaskWarning ? 1 : 0)
+                if warningCount > 0 {
+                    LuttyDisclosure(
+                        "Details",
+                        id: "batch.apply.details",
+                        detail: "\(warningCount) \(warningCount == 1 ? "warning" : "warnings")",
+                        level: .group
+                    ) {
+                        if hasDepthWarning {
+                            LuttyRowNote("Depth focus point is specific to source framing; enable Auto-focus foreground to focus each target automatically.")
+                            Toggle("Auto-focus foreground per file", isOn: Binding(
+                                get: { workspace.workflow.batchAutoFocusDepth },
+                                set: { workspace.workflow.batchAutoFocusDepth = $0 }
+                            ))
+                            .font(LuttyTheme.secondaryFont)
+                        }
+                        if hasMaskWarning {
+                            LuttyRowNote("Click mask is specific to source framing; review prompts on target media.")
+                        }
+                    }
                 }
             }
         case .workflow: workflowControls
         }
 
-        // In-place progress + Cancel for EVERY Apply kind (`UX-286`).
-        if workspace.isAnyBatchApplyRunning {
-            BatchApplyProgressRow(workspace: workspace)
-                .tutorialTarget(.apply)
-        } else {
-            let availability = applyAvailability
-            let targetSummary = workspace.batchApplyTargetSummary(for: workspace.batchApplyKind, targets: targets)
-            let buttonTitle = applyButtonTitle(summary: targetSummary)
-            let tooltipDetail: String = {
-                if let reason = availability.disabledReason { return reason }
-                if let extra = targetSummary.tooltipNote {
-                    return "\(applyDetail) \(extra)"
+        // Single Apply button lives in the pinned header (A5-02); show only a clickable blocker link here if blocked.
+        if !workspace.isAnyBatchApplyRunning, let reason = applyAvailability.disabledReason {
+            if count == 0 {
+                Button(reason) {
+                    workspace.openInspectorSection("batch.selection")
                 }
-                return applyDetail
-            }()
-            LuttyIconButton(
-                title: buttonTitle,
-                systemImage: "checkmark.circle",
-                detail: tooltipDetail,
-                prominent: true,
-                showsTitle: true,
-                action: apply
-            )
-            .disabled(availability.isDisabled)
-            .accessibilityIdentifier("lutty.batch.apply")
-            .tutorialTarget(.apply)
-
-            if let reason = availability.disabledReason {
-                if count == 0 {
-                    Button(reason) {
-                        workspace.openInspectorSection("batch.selection")
-                    }
-                    .buttonStyle(.plain)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.accent)
-                    .underline()
-                } else {
-                    note(reason)
-                }
+                .buttonStyle(LuttyLinkButtonStyle())
+            } else {
+                LuttyRowNote(reason)
             }
         }
 
@@ -786,53 +662,15 @@ struct BatchPanel: View {
                 Button("Show") {
                     workspace.openInspectorSection("workflows.lastRun")
                 }
-                .buttonStyle(.plain)
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.accent)
+                .buttonStyle(LuttyLinkButtonStyle())
             }
         }
-    }
-
-    private func applyButtonTitle(summary: Workspace.BatchApplyTargetSummary) -> String {
-        let eligible = summary.eligibleCount
-        guard eligible > 0 else {
-            return workspace.batchApplyKind == .copiedEdits ? "Apply Copied Edits" : "Apply"
-        }
-        let fileWord = eligible == 1 ? "file" : "files"
-        var title: String
-        switch workspace.batchApplyKind {
-        case .copiedEdits:
-            title = "Apply Copied Edits to \(eligible) \(fileWord)"
-        case .enhance, .recipe, .workflow:
-            title = "Apply to \(eligible) selected \(fileWord)"
-        }
-        var qualifiers: [String] = []
-        if summary.hiddenCount > 0 {
-            qualifiers.append("\(summary.hiddenCount) hidden by filters")
-        }
-        if let skip = summary.skipSummary {
-            qualifiers.append(skip)
-        }
-        if !qualifiers.isEmpty {
-            title += " (\(qualifiers.joined(separator: ", ")))"
-        }
-        return title
     }
 
     /// The step the tutorial expects when `matches` accepts it, so a control whose step carries a value (a kind or
     /// a preset) is marked with that exact step.
     private func expectedTarget(_ matches: (TutorialTarget) -> Bool) -> TutorialTarget? {
         tutorials.expected.flatMap { matches($0) ? $0 : nil }
-    }
-
-    private var applyDetail: String {
-        let what = switch workspace.batchApplyKind {
-        case .enhance: "Run the corrections chosen in Settings › Editing › Enhance on"
-        case .copiedEdits: "Paste the copied Styles, Picture and Auto Adjust edits onto"
-        case .recipe: "Apply the recipe's ticked groups to"
-        case .workflow: "Apply the workflow's steps to"
-        }
-        return what + " eligible selected files, including files hidden by filters. One Undo restores them all."
     }
 
     private var applyHeaderBlocker: (message: String, detail: String, sectionID: String)? {
@@ -910,13 +748,11 @@ struct BatchPanel: View {
             Button("Change in Settings →") {
                 workspace.openInspectorSection("settings.editing.enhance")
             }
-            .buttonStyle(.plain)
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.accent)
+            .buttonStyle(LuttyLinkButtonStyle())
             .optionTooltip("Enhance Settings", detail: "Choose which corrections Enhance runs on photos and videos.")
         }
         if let summary = state.summary, !state.running {
-            note(summary).accessibilityIdentifier("lutty.batch.enhanceSummary")
+            LuttyRowNote(summary).accessibilityIdentifier("lutty.batch.enhanceSummary")
         }
     }
 
@@ -924,11 +760,10 @@ struct BatchPanel: View {
     @ViewBuilder
     private var copiedEditsControls: some View {
         let _ = clipboard.pasteboardChangeCount
-        note(workspace.canPasteEdits || clipboard.applying
-             ? "Edits are copied. Apply pastes Styles, Picture and Auto Adjust; Paste Special chooses the groups. "
-                + "The file they were copied from is skipped."
-             : "Copy the edits of the current file, then apply them to the selection.")
-        HStack(spacing: 8) {
+        LuttyRowNote(workspace.canPasteEdits || clipboard.applying
+                     ? "Pastes copied Styles, Picture and Auto Adjust onto the selection (source file skipped)."
+                     : "Copy the edits of the current file, then apply them to the selection.")
+        HStack(spacing: LuttyTheme.rowSpacing) {
             LuttyIconButton(title: "Copy from Current", systemImage: "doc.on.doc",
                             detail: workspace.selection == nil ? "Show a file in the preview to copy its edits."
                                 : "Copy the edits of the file in the preview.", showsTitle: true) {
@@ -951,39 +786,33 @@ struct BatchPanel: View {
     private var workflowControls: some View {
         let workflows = automation.saved.filter(\.runsOnFiles)
         if let staleNotice = session.staleUnifyWorkflowNotice {
-            Label(staleNotice, systemImage: "exclamationmark.triangle")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyBanner(severity: .warning, message: staleNotice)
                 .accessibilityIdentifier("lutty.batch.staleWorkflowNotice")
         }
         LuttyPicker("Workflow", selection: $automation.batchWorkflowID,
                     choices: [.init(nil, "None")] + workflows.map { .init($0.id, $0.name) })
             .disabled(automation.running)
         if automation.loaded, workflows.isEmpty {
-            note("Record and save a workflow on the Workflows page to apply it to the selection.")
+            LuttyRowNote("Record and save a workflow on the Workflows page to apply it to the selection.")
         }
         if let workflow = automation.batchWorkflow {
-            LuttySegments(
-                title: "Batch Pipeline View",
-                selection: $automation.batchViewMode,
-                choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
-                showsTitle: true,
-                symbol: { $0.symbol }
-            )
-            if workflow.hasBranchingGraph {
-                let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
-                Text("Branched · \(nodeCount) \(nodeCount == 1 ? "node" : "nodes")")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.accent)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(LuttyTheme.accent.opacity(0.14)))
-            }
-            ForEach(workflow.smartMaskWarnings(), id: \.self) { warning in
-                note(warning)
-            }
-            HStack(spacing: 8) {
+            let maskWarnings = workflow.smartMaskWarnings()
+            let report = (automation.dryRunWorkflowID == workflow.id) ? automation.dryRunReport : nil
+            let detailParts: [String] = {
+                var parts: [String] = []
+                if !maskWarnings.isEmpty {
+                    parts.append("\(maskWarnings.count) \(maskWarnings.count == 1 ? "warning" : "warnings")")
+                }
+                if let report {
+                    parts.append("Flow \(report.completedItems) matched")
+                } else if workflow.hasBranchingGraph {
+                    let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
+                    parts.append("\(nodeCount) \(nodeCount == 1 ? "node" : "nodes")")
+                }
+                return parts
+            }()
+
+            HStack(spacing: LuttyTheme.rowSpacing) {
                 LuttyIconButton(title: "Preview", systemImage: "eye",
                                 detail: "Check which selected files the workflow can run on. Nothing is changed.",
                                 showsTitle: true) {
@@ -991,21 +820,48 @@ struct BatchPanel: View {
                     workspace.runAutomation(workflow, on: targets, purpose: .preview)
                 }
                 .disabled(count == 0 || automation.running || !automation.canEdit)
-                LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
-                                systemImage: "play.circle",
-                                detail: "Inspect live branch counts across the active media selection.",
-                                showsTitle: true) {
-                    workspace.runWorkflowDryRun()
+
+                if workflow.hasBranchingGraph {
+                    let nodeCount = workflow.effectiveGraph.nodes.count(where: { !$0.isInput })
+                    LuttyPill("Branched · \(nodeCount) \(nodeCount == 1 ? "node" : "nodes")", tint: LuttyTheme.accent)
                 }
-                .disabled(workspace.workflowDryRunTargets.isEmpty || automation.dryRunRunning)
             }
-            if automation.batchViewMode == .graph {
-                LuttyIconButton(title: "Edit in Workflows", systemImage: "pencil",
-                                detail: "Open this workflow in Workflows › Graph to edit nodes and branches.",
-                                showsTitle: true) {
-                    workspace.openBatchWorkflowInGraphEditor(selectingNodeID: automation.selectedBatchNodeID)
+
+            LuttyDisclosure(
+                "Details",
+                id: "batch.apply.details",
+                detail: detailParts.isEmpty ? nil : detailParts.joined(separator: " · "),
+                level: .group
+            ) {
+                LuttySegments(
+                    title: "Batch Pipeline View",
+                    selection: $automation.batchViewMode,
+                    choices: WorkflowViewMode.allCases.map { .init($0, $0.title) },
+                    showsTitle: true,
+                    symbol: { $0.symbol }
+                )
+                ForEach(maskWarnings, id: \.self) { warning in
+                    LuttyRowNote(warning)
                 }
-                if let nodeID = automation.selectedBatchNodeID,
+                HStack(spacing: LuttyTheme.rowSpacing) {
+                    LuttyIconButton(title: automation.dryRunRunning ? "Flow…" : "Preview Flow",
+                                    systemImage: "play.circle",
+                                    detail: "Inspect live branch counts across the active media selection.",
+                                    showsTitle: true) {
+                        workspace.runWorkflowDryRun()
+                    }
+                    .disabled(workspace.workflowDryRunTargets.isEmpty || automation.dryRunRunning)
+
+                    if automation.batchViewMode == .graph {
+                        LuttyIconButton(title: "Edit in Workflows", systemImage: "pencil",
+                                        detail: "Open this workflow in Workflows › Graph to edit nodes and branches.",
+                                        showsTitle: true) {
+                            workspace.openBatchWorkflowInGraphEditor(selectingNodeID: automation.selectedBatchNodeID)
+                        }
+                    }
+                }
+                if automation.batchViewMode == .graph,
+                   let nodeID = automation.selectedBatchNodeID,
                    let node = workflow.effectiveGraph.node(id: nodeID) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -1021,64 +877,64 @@ struct BatchPanel: View {
                             .foregroundStyle(LuttyTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(8)
+                    .padding(LuttyTheme.rowSpacing)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
                 }
-            }
-            if let report = automation.dryRunReport, automation.dryRunWorkflowID == workflow.id {
-                let graph = workflow.effectiveGraph
-                let branchPills: [(id: String, label: String, count: Int, paths: [String])] = graph.nodes.flatMap { node -> [(String, String, Int, [String])] in
-                    guard let countsByPort = report.portCounts[node.id], !countsByPort.isEmpty else { return [] }
-                    switch node.kind {
-                    case .ifElse:
-                        return [WorkflowPort.trueBranch, .falseBranch].compactMap { port in
-                            let c = countsByPort[port.rawToken] ?? 0
-                            guard c > 0 else { return nil }
-                            let name = port == .trueBranch ? "True" : "False"
-                            let paths = report.portItems[node.id]?[port.rawToken] ?? []
-                            return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
-                        }
-                    case .switchRoute(let cases):
-                        let ports = (0..<cases.count).map { WorkflowPort.route($0) } + [.elseBranch]
-                        return ports.compactMap { port in
-                            let c = countsByPort[port.rawToken] ?? 0
-                            guard c > 0 else { return nil }
-                            let name: String
-                            if case .route(let idx) = port, cases.indices.contains(idx) {
-                                name = cases[idx].label
-                            } else {
-                                name = "Else"
+                if let report {
+                    let graph = workflow.effectiveGraph
+                    let branchPills: [(id: String, label: String, count: Int, paths: [String])] = graph.nodes.flatMap { node -> [(String, String, Int, [String])] in
+                        guard let countsByPort = report.portCounts[node.id], !countsByPort.isEmpty else { return [] }
+                        switch node.kind {
+                        case .ifElse:
+                            return [WorkflowPort.trueBranch, .falseBranch].compactMap { port in
+                                let c = countsByPort[port.rawToken] ?? 0
+                                guard c > 0 else { return nil }
+                                let name = port == .trueBranch ? "True" : "False"
+                                let paths = report.portItems[node.id]?[port.rawToken] ?? []
+                                return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
                             }
-                            let paths = report.portItems[node.id]?[port.rawToken] ?? []
-                            return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
-                        }
-                    default:
-                        return []
-                    }
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Flow: \(report.completedItems) matched"
-                         + (report.filteredOutItems > 0 ? ", \(report.filteredOutItems) filtered out" : "")
-                         + (report.failedItems > 0 ? ", \(report.failedItems) failed" : ""))
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                    if !branchPills.isEmpty {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 5)], alignment: .leading, spacing: 5) {
-                            ForEach(branchPills, id: \.id) { pill in
-                                Button {
-                                    workspace.selectRoutedWorkflowFiles(pill.paths, label: pill.label)
-                                } label: {
-                                    Text(pill.label)
-                                        .font(LuttyTheme.captionFont.weight(.medium))
-                                        .foregroundStyle(LuttyTheme.accent)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                        case .switchRoute(let cases):
+                            let ports = (0..<cases.count).map { WorkflowPort.route($0) } + [.elseBranch]
+                            return ports.compactMap { port in
+                                let c = countsByPort[port.rawToken] ?? 0
+                                guard c > 0 else { return nil }
+                                let name: String
+                                if case .route(let idx) = port, cases.indices.contains(idx) {
+                                    name = cases[idx].label
+                                } else {
+                                    name = "Else"
                                 }
-                                .buttonStyle(.plain)
+                                let paths = report.portItems[node.id]?[port.rawToken] ?? []
+                                return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
+                            }
+                        default:
+                            return []
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Flow: \(report.completedItems) matched"
+                             + (report.filteredOutItems > 0 ? ", \(report.filteredOutItems) filtered out" : "")
+                             + (report.failedItems > 0 ? ", \(report.failedItems) failed" : ""))
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                        if !branchPills.isEmpty {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 5)], alignment: .leading, spacing: 5) {
+                                ForEach(branchPills, id: \.id) { pill in
+                                    Button {
+                                        workspace.selectRoutedWorkflowFiles(pill.paths, label: pill.label)
+                                    } label: {
+                                        Text(pill.label)
+                                            .font(LuttyTheme.captionFont.weight(.medium))
+                                            .foregroundStyle(LuttyTheme.accent)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
                     }
@@ -1097,15 +953,16 @@ struct BatchPanel: View {
     /// Match Audio for the selected videos: one sheet measures them, previews the changes and applies them as one
     /// undoable step.
     @ViewBuilder private var audioSection: some View {
-        note("Also commits to the selected files, like Apply above.")
         let selected = targets
         let videos = selected.filter(GradeEngine.isVideo).count
         let stills = selected.count - videos
-        Text(videos == 0 ? "No videos selected" : "\(videos) selected \(videos == 1 ? "video" : "videos")")
+        let countLine: String = {
+            let base = videos == 0 ? "No videos selected" : "\(videos) selected \(videos == 1 ? "video" : "videos")"
+            return stills > 0 ? "\(base) · \(stills) \(stills == 1 ? "photo" : "photos") skipped" : base
+        }()
+        Text(countLine)
             .font(LuttyTheme.bodyFont.weight(.medium))
             .accessibilityIdentifier("lutty.batch.audioCount")
-        note("Match Audio sets each selected video’s gain, rumble filter, denoise and EQ so they sound alike, "
-             + "with one Undo." + (stills > 0 ? " \(stills) selected \(stills == 1 ? "photo is" : "photos are") skipped." : ""))
         // One predicate for the button, its tooltip and the note below (`UX-010`).
         let availability = ActionAvailability.firstBlocker([
             .when(videos > 0, disabledReason: "Select one or more videos first."),
@@ -1115,24 +972,22 @@ struct BatchPanel: View {
         let reason = availability.disabledReason
         LuttyIconButton(title: "Match Audio…", systemImage: "waveform",
                         detail: reason ?? "Measure the \(videos) selected \(videos == 1 ? "video" : "videos") and "
-                            + "preview matched levels and tone.",
+                            + "set each clip’s gain, rumble filter, denoise and EQ so they sound alike, with one Undo.",
                         showsTitle: true) {
             audioMatch.open(workspace: workspace)
         }
         .disabled(availability.isDisabled)
         .accessibilityIdentifier("lutty.batch.matchAudio")
-        if let reason, videos > 0 { note(reason) }
+        if let reason, videos > 0 { LuttyRowNote(reason) }
         // Shown only while the matched selection is still selected, so its Undo claim stays true to what is shown.
         if let summary = audioMatch.lastSummary, audioMatch.lastSummarySelection == workspace.batchSelection {
-            note("Last match: " + summary).accessibilityIdentifier("lutty.batch.matchAudioSummary")
+            LuttyRowNote("Last match: " + summary).accessibilityIdentifier("lutty.batch.matchAudioSummary")
         }
     }
 
     // MARK: Export (`UX-098`, `UX-100`, `UX-102`, `UX-250`, `UX-251`)
 
     @ViewBuilder private var exportSection: some View {
-        note("Exports the selected files. To export one file with framing and captions, use the Export tab.")
-
         let guidedBatchExport = expects { step in
             if case .batchPreset = step { return true }
             return step == .batchExport
@@ -1149,37 +1004,11 @@ struct BatchPanel: View {
                 options: workspace.batchCarouselOptions
             )
             BatchCarouselExportControls(workspace: workspace, targets: carouselTargets, plan: previewPlan)
-            let eligible = previewPlan.slides.count
-            let exportTitle = eligible == 0 ? "Export Carousel" : "Export \(eligible) \(eligible == 1 ? "Slide" : "Slides")"
-            let exportDetail: String = if count == 0 {
-                "Select files to export as a carousel."
-            } else if eligible == 0 {
-                "None of the selected files are compatible with \(workspace.batchCarouselOptions.frame.title)."
-            } else {
-                "Export \(eligible) ordered carousel \(eligible == 1 ? "slide" : "slides") into one numbered subfolder."
-            }
-            HStack(spacing: 8) {
-                LuttyIconButton(title: exportTitle, systemImage: "square.and.arrow.up",
-                                detail: exportDetail,
-                                shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
-                    .disabled(count == 0 || eligible == 0)
-                    .accessibilityIdentifier("lutty.batch.export")
-                    .tutorialTarget(.batchExport)
-                if !workspace.exportJobs.isEmpty {
-                    LuttyIconButton(title: "Export Queue", systemImage: "tray.full",
-                                    detail: "Open the Export tab to follow the queued exports.",
-                                    showsTitle: true) {
-                        workspace.page = .export
-                    }
-                }
-            }
             if count == 0 {
                 Button("Select files to export — Selection") {
                     workspace.openInspectorSection("batch.selection")
                 }
-                .buttonStyle(.plain)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.accent)
+                .buttonStyle(LuttyLinkButtonStyle())
             }
         } else if !guidedBatchExport && workspace.batchExportMode == .exportSet {
             BatchExportSetControls(workspace: workspace, targets: targets)
@@ -1208,45 +1037,20 @@ struct BatchPanel: View {
             }
             let incompatible = workspace.exportMediaIncompatibleCount(for: workspace.batchTarget, in: targets)
             if count > 0, incompatible > 0 {
-                Label(
-                    incompatible == count
+                LuttyBanner(
+                    severity: .warning,
+                    message: incompatible == count
                         ? "All \(count) selected \(count == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped."
-                        : "\(incompatible) of \(count) selected \(incompatible == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped.",
-                    systemImage: "exclamationmark.triangle"
+                        : "\(incompatible) of \(count) selected \(incompatible == 1 ? "item is" : "items are") incompatible with \(workspace.batchTarget.title) and will be skipped."
                 )
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
             }
-            note("Each selected file exports with the edits it has now to an export-batch folder beside its source. "
-                 + "Nothing is added at export time, so apply edits first.")
-            let allIncompatible = count > 0 && incompatible == count
-            let exportDetail: String = if count == 0 {
-                "Select files to export."
-            } else if allIncompatible {
-                "None of the selected files are compatible with \(workspace.batchTarget.title)."
-            } else {
-                "Queue every selected file for export, including files hidden by filters."
-            }
-            HStack(spacing: 8) {
-                LuttyIconButton(title: count == 0 ? "Export"
-                                    : FileScopeLabel.actionTargetLabel(verb: "Export", count: count),
-                                systemImage: "square.and.arrow.up",
-                                detail: exportDetail,
-                                shortcut: .exportBatch, prominent: true, showsTitle: true, action: workspace.exportBatch)
-                    .disabled(count == 0 || allIncompatible)
-                    .accessibilityIdentifier("lutty.batch.export")
-                    .tutorialTarget(.batchExport)
-                if !workspace.exportJobs.isEmpty {
-                    // Not Paste Special's clipboard list, which sits just above in Copied Edits.
-                    LuttyIconButton(title: "Export Queue", systemImage: "tray.full",
-                                    detail: "Open the Export tab to follow the queued exports.",
-                                    showsTitle: true) {
-                        workspace.page = .export
-                    }
+            LuttyRowNote("Each selected file exports with its current edits to an export-batch folder beside its source.")
+            if count == 0 {
+                Button("Select files to export — Selection") {
+                    workspace.openInspectorSection("batch.selection")
                 }
+                .buttonStyle(LuttyLinkButtonStyle())
             }
-            if count == 0 { note("Select files to export.") }
         }
     }
 }

@@ -202,20 +202,17 @@ struct BatchCarouselExportControls: View {
             Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)
 
             if !plan.skipped.isEmpty {
-                Label(
-                    plan.slides.isEmpty
+                LuttyBanner(
+                    severity: .warning,
+                    message: plan.slides.isEmpty
                         ? "All \(targets.count) selected \(targets.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title)."
-                        : "\(plan.skipped.count) of \(targets.count) selected \(plan.skipped.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title) and will be skipped.",
-                    systemImage: "exclamationmark.triangle"
+                        : "\(plan.skipped.count) of \(targets.count) selected \(plan.skipped.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title) and will be skipped."
                 )
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(plan.preflight) { notice in
                 Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                    .foregroundStyle(notice.severity == .warning ? LuttyTheme.warning : LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -271,18 +268,18 @@ struct BatchCarouselExportControls: View {
                                 }
                             }
                             .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                             .overlay {
-                                RoundedRectangle(cornerRadius: 5)
+                                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                                     .strokeBorder(focused ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: focused ? 2 : 1)
                             }
 
                         Text(badge)
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
+                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                             .padding(3)
                     }
                     .contentShape(Rectangle())
@@ -473,7 +470,7 @@ struct CarouselQueueGroupRow: View {
                 ForEach(warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

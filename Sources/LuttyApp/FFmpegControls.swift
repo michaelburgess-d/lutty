@@ -14,16 +14,15 @@ struct FFmpegControls: View {
         let capabilities = MediaFormats.capabilities
         let ffmpegOverridden = settings.isOverridden("tools.ffmpegPath")
         let ffprobeOverridden = settings.isOverridden("tools.ffprobePath")
-        Text("FFmpeg for MKV")
-            .font(LuttyTheme.bodyFont.weight(.semibold))
+        LuttyGroupLabel("FFmpeg for MKV")
         Label(capabilities.ffmpegAvailable ? "MKV import and export available" : "FFmpeg and FFprobe are required for MKV",
               systemImage: capabilities.ffmpegAvailable ? "checkmark.circle" : "exclamationmark.circle")
             .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(capabilities.ffmpegAvailable ? Color.secondary : .orange)
-        VStack(alignment: .leading, spacing: 6) {
+            .foregroundStyle(capabilities.ffmpegAvailable ? LuttyTheme.secondary : LuttyTheme.warning)
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
-                LuttySettingOverriddenDot(isOverridden: ffmpegOverridden)
                 Text("FFmpeg")
+                    .font(LuttyTheme.secondaryFont)
                     .frame(width: 56, alignment: .leading)
                 TextField("FFmpeg path", text: $paths.ffmpeg, prompt: Text(capabilities.ffmpegPath ?? "Automatic"))
                     .labelsHidden()
@@ -35,8 +34,8 @@ struct FFmpegControls: View {
             .paletteSettingTarget("tools.ffmpegPath")
 
             HStack(spacing: 6) {
-                LuttySettingOverriddenDot(isOverridden: ffprobeOverridden)
                 Text("FFprobe")
+                    .font(LuttyTheme.secondaryFont)
                     .frame(width: 56, alignment: .leading)
                 TextField("FFprobe path", text: $paths.ffprobe, prompt: Text(capabilities.ffprobePath ?? "Automatic"))
                     .labelsHidden()

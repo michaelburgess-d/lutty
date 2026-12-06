@@ -774,7 +774,7 @@ private struct CompareControl: View {
             }
         }
         .contentShape(Rectangle())
-        .opacity(disabledReason != nil ? 0.42 : 1)
+        .opacity(disabledReason != nil ? LuttyTheme.disabledOpacity : 1)
         .focusable(disabledReason == nil)
         .onKeyPress(keys: [.return, .space]) { press in
             guard disabledReason == nil else { return .ignored }
@@ -1052,14 +1052,14 @@ struct MultiEntryOfferBanner: View {
 
 // MARK: - Still Controls Row (UX-031, UX-032)
 
-/// The preview's controls row for a still or no media (`UX-031`, `UX-032`): shows leading still identity
-/// (`"filename · W × H · Style"`), Multi paging / fallback / entry offer, and the grouped `PreviewControls`.
+/// The preview's controls row for a still or no media (`UX-031`, `UX-032`, `A1-06`): shows Multi paging /
+/// fallback / entry offer on the leading side (file identity lives once in `InfoTray`), and the grouped `PreviewControls`.
 @MainActor
 struct PreviewControlsRow: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: LuttyTheme.rowSpacing) {
             if workspace.multiPreviewEffective {
                 MultiPreviewPaging(workspace: workspace, model: workspace.multiPreview, compact: false)
             } else if workspace.layout.arrangement == .multi {
@@ -1071,8 +1071,6 @@ struct PreviewControlsRow: View {
                     .accessibilityIdentifier("lutty.stage.multiPreview.note")
             } else if workspace.batchSelection.count >= 2 {
                 MultiEntryOfferBanner(workspace: workspace)
-            } else if let file = workspace.selection {
-                stillIdentityLabel(for: file)
             }
             Spacer(minLength: 4)
             ViewThatFits(in: .horizontal) {
@@ -1085,30 +1083,6 @@ struct PreviewControlsRow: View {
         .frame(maxWidth: .infinity)
         .frame(height: LuttyCore.PreviewLayout.transportHeight)
         .background(LuttyTheme.rail)
-    }
-
-    private func stillIdentityLabel(for file: URL) -> some View {
-        let sizeText: String? = {
-            let size = workspace.sourceSize
-            guard size.width > 0, size.height > 0 else { return nil }
-            return "\(Int(size.width.rounded())) × \(Int(size.height.rounded()))"
-        }()
-        let trailing = [sizeText, workspace.previewIdentityStyleText].compactMap { $0 }.joined(separator: " · ")
-        return HStack(spacing: 4) {
-            Text(file.lastPathComponent)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if !trailing.isEmpty {
-                Text("· \(trailing)")
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-        }
-        .font(LuttyTheme.secondaryFont)
-        .foregroundStyle(LuttyTheme.secondary)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("lutty.stage.stillIdentity")
     }
 }
 

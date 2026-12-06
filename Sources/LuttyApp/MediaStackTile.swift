@@ -83,9 +83,9 @@ struct MediaStackTile<Content: View>: View {
     }
 
     private var card: some View {
-        RoundedRectangle(cornerRadius: 6)
+        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
             .fill(LuttyTheme.canvas)
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.divider) }
+            .overlay { RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius).strokeBorder(LuttyTheme.divider) }
     }
 
     private var pill: some View {
@@ -101,14 +101,14 @@ struct MediaStackTile<Content: View>: View {
                     Text("⧉ \(count)").monospacedDigit().lineLimit(1)
                     if isBest {
                         Text("·").foregroundStyle(LuttyTheme.secondary)
-                        Image(systemName: "star.fill").foregroundStyle(.yellow)
+                        Image(systemName: "star.fill").foregroundStyle(LuttyTheme.warning)
                         Text("Best").lineLimit(1)
                     }
                 }
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(LuttyTheme.microFont.weight(.bold))
             }
-            .font(.system(size: 9.5, weight: .semibold))
+            .font(LuttyTheme.microFont.weight(.semibold))
             .foregroundStyle(LuttyTheme.primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -118,7 +118,7 @@ struct MediaStackTile<Content: View>: View {
             )
             .overlay {
                 Capsule().strokeBorder(
-                    isVersion ? LuttyTheme.accent.opacity(0.7) : (isBest ? Color.yellow.opacity(0.45) : LuttyTheme.divider),
+                    isVersion ? LuttyTheme.accent.opacity(0.7) : (isBest ? LuttyTheme.warning.opacity(0.55) : LuttyTheme.divider),
                     lineWidth: 1
                 )
             }
@@ -146,16 +146,16 @@ struct CullQualityBadges: View {
         if let analysis {
             HStack(spacing: 3) {
                 if isBest && !analysis.analysisFailed {
-                    badge(symbol: "star.fill", text: compact ? nil : "Best", color: .yellow)
+                    badge(symbol: "star.fill", text: compact ? nil : "Best", color: LuttyTheme.warning)
                 }
                 if analysis.analysisFailed {
                     badge(symbol: "exclamationmark.triangle", text: nil, color: LuttyTheme.secondary)
-                        .help(analysis.failureReason ?? "This file couldn't be analysed.")
+                        .optionTooltip("Analysis Failed", detail: analysis.failureReason ?? "This file couldn't be analysed.")
                 } else if let first = analysis.issues.first {
                     let extra = analysis.issues.count - 1
                     badge(symbol: "exclamationmark.triangle.fill",
-                          text: compact ? nil : first.title + (extra > 0 ? " +\(extra)" : ""), color: .orange)
-                        .help(analysis.issues.map(\.title).joined(separator: ", "))
+                          text: compact ? nil : first.title + (extra > 0 ? " +\(extra)" : ""), color: LuttyTheme.warning)
+                        .optionTooltip("Quality Issues", detail: analysis.issues.map(\.title).joined(separator: ", "))
                 }
             }
             .accessibilityElement(children: .ignore)
@@ -168,7 +168,7 @@ struct CullQualityBadges: View {
             Image(systemName: symbol).foregroundStyle(color)
             if let text { Text(text).lineLimit(1) }
         }
-        .font(.system(size: 9, weight: .semibold))
+        .font(LuttyTheme.microFont.weight(.semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 4)
         .padding(.vertical, 2)

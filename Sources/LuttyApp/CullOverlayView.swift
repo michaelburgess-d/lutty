@@ -58,9 +58,9 @@ private struct CullOverlayContent: View {
     private func hud(_ url: URL, analysis: CullAnalysis?, group: CullGroup?) -> some View {
         let mark = workspace.workflow.mark(for: url)
         let marksLoaded = workspace.libraryMarksLoaded
-        return CullChipFlowLayout(spacing: 5, lineSpacing: 4) {
+        return LuttyFlowLayout(spacing: 5, rowSpacing: 4) {
             if showsHUDMarkButtons {
-                hudMarkChip("Reject (X)", systemImage: "xmark.circle", tint: .red,
+                hudMarkChip("Reject (X)", systemImage: "xmark.circle", tint: LuttyTheme.error,
                             active: mark == .reject, disabled: !marksLoaded) {
                     workspace.markCurrent(.reject)
                 }
@@ -68,17 +68,17 @@ private struct CullOverlayContent: View {
                             active: mark == .unmarked, disabled: !marksLoaded) {
                     workspace.markCurrent(.unmarked)
                 }
-                hudMarkChip("Pick (P)", systemImage: "flag.fill", tint: .green,
+                hudMarkChip("Pick (P)", systemImage: "flag.fill", tint: LuttyTheme.success,
                             active: mark == .pick, disabled: !marksLoaded) {
                     workspace.markCurrent(.pick)
                 }
             } else if mark != .unmarked {
-                chip(mark.title, systemImage: mark.icon, tint: mark == .pick ? .green : .red)
+                chip(mark.title, systemImage: mark.icon, tint: mark == .pick ? LuttyTheme.success : LuttyTheme.error)
             }
             if let analysis {
                 if analysis.analysisFailed {
-                    chip("Not analysed", systemImage: "exclamationmark.triangle", tint: .orange)
-                        .help(analysis.failureReason ?? "This file couldn't be analysed.")
+                    chip("Not analysed", systemImage: "exclamationmark.triangle", tint: LuttyTheme.warning)
+                        .optionTooltip("Analysis Failed", detail: analysis.failureReason ?? "This file couldn't be analysed.")
                 } else {
                     chip("Score \(CullBrowsing.displayScore(analysis))", systemImage: nil, tint: nil)
                         .optionTooltip("Cull Score",
@@ -86,13 +86,16 @@ private struct CullOverlayContent: View {
                     if let group, let rank = CullBrowsing.rank(of: url, in: group) {
                         if group.bestURL == url {
                             chip("Best in Group (\(rank)/\(group.members.count))", systemImage: "star.fill",
-                                 tint: .yellow)
+                                 tint: LuttyTheme.warning)
                         } else {
                             chip("\(rank) of \(group.members.count) in Group", systemImage: "square.stack", tint: nil)
                         }
                     }
-                    ForEach(analysis.issues, id: \.self) { issue in
-                        chip(issue.title, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+                    if let firstIssue = analysis.issues.first {
+                        let extra = analysis.issues.count - 1
+                        let issueLabel = extra > 0 ? "\(firstIssue.title) +\(extra)" : firstIssue.title
+                        chip(issueLabel, systemImage: "exclamationmark.triangle.fill", tint: LuttyTheme.warning)
+                            .optionTooltip("Quality Issues", detail: analysis.issues.map(\.title).joined(separator: ", "))
                     }
                 }
             } else if cull.progress.running {
@@ -103,17 +106,16 @@ private struct CullOverlayContent: View {
                 .modifier(CullChipStyle())
             }
             if cull.compareWithBest || workspace.canCompareWithBest {
-                Button(action: workspace.toggleCompareWithBest) {
-                    Label(cull.compareWithBest ? "Exit Compare" : "Compare Best",
-                          systemImage: "rectangle.split.2x1")
-                        .lineLimit(1)
-                        .modifier(CullChipStyle(highlighted: cull.compareWithBest))
-                }
-                .buttonStyle(.plain)
+                LuttyChip(
+                    cull.compareWithBest ? "Exit Compare" : "Compare Best",
+                    icon: "rectangle.split.2x1",
+                    detail: "View this shot beside the top-ranked frame in its group.",
+                    isSelected: cull.compareWithBest,
+                    overImage: true,
+                    action: workspace.toggleCompareWithBest
+                )
                 .accessibilityLabel("Compare with best in group")
                 .accessibilityValue(cull.compareWithBest ? "On" : "Off")
-                .optionTooltip("Compare with Best", detail: "View this shot beside the top-ranked frame in its group.",
-                               action: .compareGroupBest)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,19 +126,16 @@ private struct CullOverlayContent: View {
 
     private func hudMarkChip(_ title: String, systemImage: String, tint: Color,
                              active: Bool, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: systemImage).foregroundStyle(active ? tint : .white)
-                Text(title).lineLimit(1)
-            }
-            .modifier(CullChipStyle(highlighted: active))
-        }
-        .buttonStyle(.plain)
+        LuttyChip(
+            title,
+            icon: systemImage,
+            detail: disabled ? "Loading marks…" : "Mark the current shot. Undoable with ⌘Z.",
+            isSelected: active,
+            overImage: true,
+            tint: tint,
+            action: action
+        )
         .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .optionTooltip(title, detail: disabled ? "Loading marks…" : "Mark the current shot. Undoable with ⌘Z.")
     }
 
     private func chip(_ text: String, systemImage: String?, tint: Color?) -> some View {
@@ -149,65 +148,19 @@ private struct CullOverlayContent: View {
     }
 }
 
-/// Wrapping horizontal layout for HUD chips so narrow previews wrap cleanly instead of clipping Compare Best.
-private struct CullChipFlowLayout: Layout {
-    var spacing: CGFloat = 5
-    var lineSpacing: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil))
-            let itemWidth = min(size.width, maxWidth)
-            if x > 0 && x + itemWidth > maxWidth {
-                y += rowHeight + lineSpacing
-                x = 0
-                rowHeight = 0
-            }
-            usedWidth = max(usedWidth, x + itemWidth)
-            x += itemWidth + spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-        return CGSize(width: maxWidth.isFinite ? min(usedWidth, maxWidth) : usedWidth, height: y + rowHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let maxWidth = bounds.width
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            let itemWidth = min(size.width, maxWidth)
-            if x > 0 && x + itemWidth > maxWidth {
-                y += rowHeight + lineSpacing
-                x = 0
-                rowHeight = 0
-            }
-            subview.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y),
-                          proposal: ProposedViewSize(width: itemWidth, height: size.height))
-            x += itemWidth + spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-    }
-}
-
 private struct CullChipStyle: ViewModifier {
     var highlighted = false
 
     func body(content: Content) -> some View {
         content
-            .font(.system(size: 11, weight: .semibold))
+            .font(LuttyTheme.captionFont.weight(.semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(highlighted ? Color.accentColor.opacity(0.85) : Color.black.opacity(0.62), in: Capsule())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                highlighted ? LuttyTheme.accent.opacity(0.85) : Color.black.opacity(0.62),
+                in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+            )
     }
 }
 
@@ -239,32 +192,34 @@ private struct FaceLoupeStrip: View {
                             } else {
                                 Image(systemName: "person.crop.square")
                                     .font(.system(size: 20))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(LuttyTheme.secondary)
                             }
                         } else {
                             ProgressView().controlSize(.small)
                         }
                     }
                     .frame(width: Self.side, height: Self.side)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(face.eyesClosed ? Color.orange : Color.white.opacity(0.4), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .strokeBorder(face.eyesClosed ? LuttyTheme.warning : Color.white.opacity(0.4), lineWidth: 1)
                     }
-                    HStack(spacing: 3) {
-                        Image(systemName: face.eyesClosed ? "eye.slash" : "eye")
-                            .foregroundStyle(face.eyesClosed ? .orange : .green)
-                        Text(faceLabel(face, primary: index == 0))
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: face.eyesClosed ? "eye.slash.fill" : "eye.fill")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(face.eyesClosed ? LuttyTheme.warning : LuttyTheme.success)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                            .padding(3)
                     }
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Face \(index + 1), \(faceLabel(face, primary: index == 0))")
             }
         }
         .padding(6)
-        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Face and eye loupe")
         .accessibilityValue(reason ?? "")
@@ -562,60 +517,73 @@ private struct CompareBestView: View {
     }
 
     private func headerControls(hasFace: Bool) -> some View {
-        HStack(spacing: 4) {
-            Text(viewState.zoomReadout)
-                .monospacedDigit()
-                .modifier(CullChipStyle())
-                .accessibilityLabel("Compare zoom \(viewState.zoomReadout)")
-
-            Button { viewState.reset() } label: {
-                Text("Fit").modifier(CullChipStyle(highlighted: viewState.zoom <= 1.01))
+        HStack(spacing: 5) {
+            Menu {
+                Button { viewState.reset() } label: {
+                    if viewState.zoom <= 1.01 { Label("Fit (0)", systemImage: "checkmark") }
+                    else { Text("Fit (0)") }
+                }
+                Button { viewState.setZoom(2.0) } label: {
+                    if abs(viewState.zoom - 2.0) < 0.05 { Label("100% (1)", systemImage: "checkmark") }
+                    else { Text("100% (1)") }
+                }
+                Button { viewState.setZoom(4.0) } label: {
+                    if abs(viewState.zoom - 4.0) < 0.05 { Label("200% (2)", systemImage: "checkmark") }
+                    else { Text("200% (2)") }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(viewState.zoomReadout).monospacedDigit()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                }
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .frame(minHeight: LuttyTheme.segmentMinHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                        .fill(Color.black.opacity(0.56))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                        )
+                )
             }
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
             .buttonStyle(.plain)
-            .optionTooltip("Fit Both Panes (0)", detail: "Reset zoom and pan on both panes.")
-
-            Button { viewState.setZoom(2.0) } label: {
-                Text("100%").modifier(CullChipStyle(highlighted: abs(viewState.zoom - 2.0) < 0.05))
-            }
-            .buttonStyle(.plain)
-            .optionTooltip("Zoom to 100% (1)", detail: "Zoom both panes to 100%.")
-
-            Button { viewState.setZoom(4.0) } label: {
-                Text("200%").modifier(CullChipStyle(highlighted: abs(viewState.zoom - 4.0) < 0.05))
-            }
-            .buttonStyle(.plain)
-            .optionTooltip("Zoom to 200% (2)", detail: "Zoom both panes to 200%.")
+            .fixedSize()
+            .accessibilityLabel("Compare zoom \(viewState.zoomReadout)")
+            .optionTooltip("Compare Zoom", detail: "Switch zoom level (0: Fit, 1: 100%, 2: 200%).")
 
             if hasFace {
-                Button {
+                LuttyChip(
+                    "Face",
+                    icon: "face.smiling",
+                    detail: "Centre both panes on the primary detected face (F).",
+                    overImage: true
+                ) {
                     viewState.centreOnPrimaryFace(
                         currentAnalysis: cull.analyses[current],
                         bestAnalysis: cull.analyses[best],
                         in: viewState.lastPaneSize
                     )
-                } label: {
-                    Label("Face", systemImage: "face.smiling")
-                        .lineLimit(1)
-                        .modifier(CullChipStyle())
                 }
-                .buttonStyle(.plain)
-                .optionTooltip("Centre on Face (F)", detail: "Centre both panes on the primary detected face.")
             }
 
-            Button {
+            LuttyChip(
+                "Linked",
+                icon: viewState.linked ? "link" : "link.badge.plus",
+                detail: "Move and zoom both panes together. Turn off or hold ⌥ while dragging to pan one pane independently.",
+                isSelected: viewState.linked,
+                overImage: true
+            ) {
                 viewState.linked.toggle()
-            } label: {
-                Label("Linked", systemImage: viewState.linked ? "link" : "link.badge.plus")
-                    .lineLimit(1)
-                    .modifier(CullChipStyle(highlighted: viewState.linked))
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("Linked zoom and pan")
             .accessibilityValue(viewState.linked ? "On" : "Off")
-            .optionTooltip(
-                "Linked Zoom & Pan",
-                detail: "Move and zoom both panes together. Turn off or hold ⌥ while dragging to pan one pane independently."
-            )
         }
     }
 
@@ -638,7 +606,7 @@ private struct CompareBestView: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 HStack(spacing: 4) {
-                    if url == best { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    if url == best { Image(systemName: "star.fill").foregroundStyle(LuttyTheme.warning) }
                     Text(title)
                     if let analysis, !analysis.analysisFailed {
                         Text("· \(CullBrowsing.displayScore(analysis))")

@@ -407,8 +407,7 @@ struct TextTokenContentField: View {
                                 textFocused = false
                                 editorState.editingRawText = false
                             }
-                            .buttonStyle(.borderless)
-                            .font(LuttyTheme.secondaryFont)
+                            .buttonStyle(LuttyLinkButtonStyle())
                         }
                     }
                 }
@@ -416,8 +415,8 @@ struct TextTokenContentField: View {
                 if !issues.isEmpty {
                     ForEach(Array(issues.prefix(3).enumerated()), id: \.offset) { _, issue in
                         Label(issue.message, systemImage: "exclamationmark.triangle")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(.orange)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -607,17 +606,15 @@ struct TextOverlayEditor: View {
                 editorHeight: 62,
                 tokenInsertedSerial: tokenSignal.insertedSerial
             )
-            editSlider("Size", value: setting(overlay, \.fontScale), in: 0.015...0.25, defaultValue: defaults.fontScale)
-            editSlider("Opacity", value: setting(overlay, \.opacity), in: 0...1, defaultValue: defaults.opacity)
             ColorPicker("Text colour", selection: colorBinding(overlay, \.color), supportsOpacity: false)
-            editSlider("Horizontal", value: position(overlay, axis: \.x), in: 0...1, defaultValue: defaults.position.x)
-            editSlider("Vertical", value: position(overlay, axis: \.y), in: 0...1, defaultValue: defaults.position.y)
-            LuttyDisclosure("Canvas Scale", id: "text.canvasScale", level: .group, defaultExpanded: false) {
+            editPercentSlider("Horizontal", value: position(overlay, axis: \.x), in: 0...1, defaultValue: Double(defaults.position.x))
+            editPercentSlider("Vertical", value: position(overlay, axis: \.y), in: 0...1, defaultValue: Double(defaults.position.y))
+            LuttyDisclosure("Canvas Scale", id: "text.canvasScale", level: .group) {
                 VStack(alignment: .leading, spacing: 8) {
-                    editSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
-                               defaultValue: 1)
-                    editSlider("Height", value: axisScale(overlay, key: \.scaleY), in: TextOverlay.canvasScaleRange,
-                               defaultValue: 1)
+                    editPercentSlider("Width", value: axisScale(overlay, key: \.scaleX), in: TextOverlay.canvasScaleRange,
+                                      defaultValue: 1)
+                    editPercentSlider("Height", value: axisScale(overlay, key: \.scaleY), in: TextOverlay.canvasScaleRange,
+                                      defaultValue: 1)
                 }
             }
             .resetAction(title: "Reset Canvas Scale",
@@ -636,42 +633,30 @@ struct TextOverlayEditor: View {
                 }
             }
             if workspace.isVideo, workspace.duration > 0 {
-                videoTiming(overlay)
+                Toggle("Limit to a time range", isOn: Binding(get: { overlay.start != nil }, set: { enabled in
+                    let start = min(workspace.playhead, max(0, workspace.duration - 0.05))
+                    update {
+                        $0.start = enabled ? start : nil
+                        $0.end = enabled ? min(workspace.duration, start + 3) : nil
+                    }
+                }))
+                .optionTooltip("Limit to a Time Range",
+                               detail: "Show this text only for a short window starting at the playhead. Adjust exact timing from the inline editor or Timing menu.")
             }
             Toggle("Visible", isOn: setting(overlay, \.enabled))
         }
     }
 
-    private func videoTiming(_ overlay: TextOverlay) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Limit to a time range", isOn: Binding(get: { overlay.start != nil }, set: { enabled in
-                let start = min(workspace.playhead, max(0, workspace.duration - 0.05))
-                update {
-                    $0.start = enabled ? start : nil
-                    $0.end = enabled ? min(workspace.duration, start + 3) : nil
-                }
-            }))
-            if let start = overlay.start {
-                let duration = workspace.duration
-                let end = min(duration, max(start, overlay.end ?? duration))
-                editSlider("Start \(min(start, end).formatted(.number.precision(.fractionLength(2)))) s",
-                           value: Binding(get: { min(start, end) }, set: { value in
-                    update { $0.start = min(value, max(0, end - 0.01)) }
-                }), in: 0...max(0.01, end), defaultValue: 0, resetTitle: "Start")
-                editSlider("End \(end.formatted(.number.precision(.fractionLength(2)))) s",
-                           value: Binding(get: { end }, set: { value in
-                    update { $0.end = min(duration, max(start + 0.01, value)) }
-                }), in: min(start, duration - 0.001)...duration, defaultValue: duration, resetTitle: "End")
-            }
-        }
-    }
-
-    private func editSlider<Value: BinaryFloatingPoint>(_ title: String, value: Binding<Value>,
-                                                        in range: ClosedRange<Value>, defaultValue: Value,
-                                                        resetTitle: String? = nil) -> some View
-        where Value.Stride: BinaryFloatingPoint {
-        Slider(value: value, in: range, label: { Text(title) }, onEditingChanged: workspace.automation.sliderEditing)
-            .sliderReset(resetTitle ?? title, value: value, to: defaultValue, onReset: workspace.automation.finishGesture)
+    private func editPercentSlider(_ title: String, value: Binding<Double>,
+                                   in range: ClosedRange<Double>, defaultValue: Double) -> some View {
+        LuttySlider(
+            title: title,
+            value: value,
+            range: range,
+            readout: value.wrappedValue.formatted(.percent.precision(.fractionLength(0))),
+            resetTo: defaultValue,
+            onEditingChanged: workspace.automation.sliderEditing
+        )
     }
 
     private func fontNames(_ current: String) -> [String] {
@@ -694,10 +679,10 @@ struct TextOverlayEditor: View {
         })
     }
 
-    private func position(_ overlay: TextOverlay, axis: WritableKeyPath<CGPoint, CGFloat>) -> Binding<CGFloat> {
+    private func position(_ overlay: TextOverlay, axis: WritableKeyPath<CGPoint, CGFloat>) -> Binding<Double> {
         let point = setting(overlay, \.position)
-        return Binding(get: { point.wrappedValue[keyPath: axis] }, set: { value in
-            point.wrappedValue[keyPath: axis] = value
+        return Binding(get: { Double(point.wrappedValue[keyPath: axis]) }, set: { value in
+            point.wrappedValue[keyPath: axis] = CGFloat(value)
         })
     }
 

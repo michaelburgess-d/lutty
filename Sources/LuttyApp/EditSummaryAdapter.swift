@@ -141,18 +141,17 @@ struct EditsSummaryLine: View {
                 }
                 ForEach(Array(line.visibleSegments.enumerated()), id: \.element.id) { index, segment in
                     if index > 0 {
-                        Text("·").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
+                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                     }
                     Button(segment.title) {
                         workspace.openInspectorSection(segment.sectionID)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(LuttyTheme.accent)
+                    .buttonStyle(LuttyLinkButtonStyle())
                     .lineLimit(1)
                     .accessibilityHint("Opens the section that made this edit.")
                 }
                 if line.overflowCount > 0 {
-                    Text("·").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                     Text("+\(line.overflowCount)").foregroundStyle(LuttyTheme.secondary).lineLimit(1)
                 }
             }

@@ -32,17 +32,17 @@ struct GenerationStagePreview: View {
         if waiting || [.submitting, .pending, .running].contains(job.state) {
             placeholder(symbol: waiting ? nil : "pause.circle", title: inProgressTitle, detail: inProgressDetail)
         } else if job.state == .ready {
-            placeholder(symbol: "arrow.down.circle", title: "Result ready to download",
-                        detail: "Download saves it to this job’s folder on this Mac; click Show in Media to import.")
+            placeholder(symbol: "arrow.down.circle", title: "Ready to download",
+                        detail: "Download from the job row to preview it here.")
         } else if job.state != .completed {
             placeholder(symbol: job.statusSymbol(waiting: false), title: job.state.title,
-                        detail: job.message ?? "This job produced no file.", tint: .orange)
+                        detail: job.message ?? "This job produced no file.", tint: LuttyTheme.warning)
         } else if let file {
             switch GenerationOutputKind(file) {
             case .missing:
                 placeholder(symbol: "questionmark.folder", title: "File not found",
-                            detail: "\(file.lastPathComponent) was moved or deleted. Reveal in Finder opens its folder if it still exists.",
-                            tint: .orange)
+                            detail: "\(file.lastPathComponent) was moved or deleted.",
+                            tint: LuttyTheme.warning)
             case .video:
                 GenerationVideoPreview(url: file) {
                     if workspace.playing { workspace.stopTransport() }
@@ -52,11 +52,10 @@ struct GenerationStagePreview: View {
                 GenerationStillPreview(url: file, anchor: workspace.pictureAnchor)
             case .vector:
                 placeholder(symbol: GenerationKind.svg.symbol, title: "SVG artwork",
-                            detail: "SVG is not drawn here. The PNG preview saved with it is the other file of this job; "
-                                + "open the SVG in another app. The CLI still creates SVG.")
+                            detail: "Open in another app, or switch to this job’s PNG preview.")
             case .other:
                 placeholder(symbol: "doc", title: file.lastPathComponent,
-                            detail: "Lutty cannot preview this file. Open it in another app.")
+                            detail: "Lutty cannot preview this file.")
             }
         } else {
             placeholder(symbol: "tray", title: "No files", detail: job.message ?? "This job finished without a file.")
@@ -69,8 +68,8 @@ struct GenerationStagePreview: View {
     }
 
     private var inProgressDetail: String {
-        if waiting { return "The result opens here when it arrives. Stop Waiting leaves any remote job running." }
-        return "OpenRouter may still be working on this job. Resume Waiting checks it again."
+        if waiting { return "Opens here when ready." }
+        return "Resume waiting on the job row to check status."
     }
 
     private func placeholder(symbol: String?, title: String, detail: String, tint: Color = LuttyTheme.secondary) -> some View {
@@ -138,7 +137,7 @@ private struct GenerationStillPreview: View {
                     .accessibilityLabel("Image preview of \(url.lastPathComponent)")
             } else if content.failed {
                 VStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true)
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(LuttyTheme.warning).accessibilityHidden(true)
                     Text("This image could not be read.").font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

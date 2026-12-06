@@ -240,9 +240,8 @@ struct WorkflowNodeCanvas: View {
     private var topStripBar: some View {
         let targetCount = workspace.workflowDryRunTargets.count
         return ViewThatFits(in: .horizontal) {
-            topStripBarContent(targetCount: targetCount, showScope: true, showZoomMenu: true, compactPreview: false)
-            topStripBarContent(targetCount: targetCount, showScope: true, showZoomMenu: false, compactPreview: true)
-            topStripBarContent(targetCount: targetCount, showScope: false, showZoomMenu: false, compactPreview: true)
+            topStripBarContent(targetCount: targetCount, showScope: true, compactPreview: false)
+            topStripBarContent(targetCount: targetCount, showScope: false, compactPreview: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.workflows.graphModeBar")
@@ -251,7 +250,6 @@ struct WorkflowNodeCanvas: View {
     private func topStripBarContent(
         targetCount: Int,
         showScope: Bool,
-        showZoomMenu: Bool,
         compactPreview: Bool
     ) -> some View {
         let workflowTitle = displayedWorkflow?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -262,7 +260,7 @@ struct WorkflowNodeCanvas: View {
             if isBatchInspectMode {
                 HStack(spacing: 5) {
                     Image(systemName: WorkflowViewMode.graph.symbol)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.accent)
                         .accessibilityHidden(true)
                     if showScope {
@@ -271,10 +269,7 @@ struct WorkflowNodeCanvas: View {
                             .foregroundStyle(LuttyTheme.primary)
                             .lineLimit(1)
                             .fixedSize()
-                        Text("·")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .accessibilityHidden(true)
+                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                     }
                     Text(workflowTitle)
                         .font(LuttyTheme.secondaryFont.weight(showScope ? .regular : .semibold))
@@ -303,28 +298,6 @@ struct WorkflowNodeCanvas: View {
             } else {
                 addNodeMenu
 
-                PreviewTopStripButton(
-                    systemImage: "arrow.uturn.backward",
-                    accessibilityLabel: automation.undoGraphTitle ?? "Undo"
-                ) {
-                    automation.undoGraph()
-                }
-                .fixedSize()
-                .disabled(!automation.canUndoGraph)
-                .opacity(automation.canUndoGraph ? 1 : 0.38)
-                .help(automation.undoGraphTitle ?? "Undo graph edit")
-
-                PreviewTopStripButton(
-                    systemImage: "arrow.uturn.forward",
-                    accessibilityLabel: automation.redoGraphTitle ?? "Redo"
-                ) {
-                    automation.redoGraph()
-                }
-                .fixedSize()
-                .disabled(!automation.canRedoGraph)
-                .opacity(automation.canRedoGraph ? 1 : 0.38)
-                .help(automation.redoGraphTitle ?? "Redo graph edit")
-
                 if let selectedEdgeID = automation.selectedEdgeID {
                     PreviewTopStripButton(
                         systemImage: "scissors",
@@ -335,46 +308,19 @@ struct WorkflowNodeCanvas: View {
                     }
                     .fixedSize()
                     .disabled(!isEditable)
-                    .opacity(isEditable ? 1 : 0.38)
+                    .opacity(isEditable ? 1 : LuttyTheme.disabledOpacity)
                     .help("Disconnect the selected wire (⌫).")
                 }
 
                 if showScope {
                     PreviewTopStripDivider()
-                    scopePickerMenu
+                    scopeStatusLabel
                 }
             }
         } trailing: {
             previewFlowButton(targetCount: targetCount, compact: compactPreview)
 
-            if !isBatchInspectMode {
-                PreviewTopStripButton(
-                    systemImage: "rectangle.3.group",
-                    accessibilityLabel: "Tidy Layout"
-                ) {
-                    automation.tidyGraphLayout()
-                    fitGraph()
-                }
-                .fixedSize()
-                .disabled(!isEditable)
-                .opacity(isEditable ? 1 : 0.38)
-                .help("Tidy Layout")
-            }
-
-            PreviewTopStripButton(
-                systemImage: "arrow.up.left.and.arrow.down.right",
-                accessibilityLabel: "Fit Graph"
-            ) {
-                fitGraph()
-            }
-            .fixedSize()
-            .help("Fit Graph")
-
-            if showZoomMenu {
-                zoomMenu
-            }
-
-            miniMapToggleButton
+            canvasViewMenu
 
             PreviewTopStripDivider()
 
@@ -456,50 +402,21 @@ struct WorkflowNodeCanvas: View {
         .help("Add a step, branch, switch, filter, merge, or export node.")
     }
 
-    private var scopePickerMenu: some View {
-        Menu {
-            ForEach(workspace.availableWorkflowRunScopes) { scope in
-                Button {
-                    automation.runScope = scope
-                } label: {
-                    if automation.runScope == scope {
-                        Label(workspace.workflowScopeLabel(scope), systemImage: "checkmark")
-                    } else {
-                        Text(workspace.workflowScopeLabel(scope))
-                    }
-                }
-            }
-        } label: {
-            PreviewTopStripMenuLabel(
-                title: workspace.workflowScopeLabel(automation.runScope),
-                systemImage: nil
-            )
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(automation.dryRunRunning)
-        .opacity(automation.dryRunRunning ? 0.45 : 1)
-        .accessibilityLabel("Preview Flow scope")
-        .help("Scope shared with Run and Preview Flow.")
+    private var scopeStatusLabel: some View {
+        let scopeTitle = workspace.workflowScopeLabel(automation.runScope)
+        return Text("Scope: \(scopeTitle) · change in header")
+            .font(LuttyTheme.captionFont)
+            .foregroundStyle(LuttyTheme.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help("Change Run Scope in the Workflows header.")
     }
 
     private func batchConsequenceBanner(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(LuttyTheme.accent)
-            Text(text)
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(LuttyTheme.accent.opacity(0.10))
-        .accessibilityIdentifier("lutty.workflows.batchConsequence")
+        LuttyBanner(severity: .info, message: text, systemImage: "arrow.triangle.branch")
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .accessibilityIdentifier("lutty.workflows.batchConsequence")
     }
 
     private func previewFlowButton(targetCount: Int, compact: Bool = false) -> some View {
@@ -523,7 +440,7 @@ struct WorkflowNodeCanvas: View {
             title,
             systemImage: icon,
             isSelected: isDryRunStale || (matchingDryRunReport != nil && !isDryRunStale),
-            tint: isDryRunStale ? .orange : nil,
+            tint: isDryRunStale ? LuttyTheme.warning : nil,
             accessibilityLabel: isDryRunStale
                 ? "Preview again"
                 : "Preview Flow (\(targetCount) \(filesUnit))"
@@ -532,16 +449,52 @@ struct WorkflowNodeCanvas: View {
         }
         .fixedSize()
         .disabled(disabled)
-        .opacity(disabled ? 0.38 : 1)
+        .opacity(disabled ? LuttyTheme.disabledOpacity : 1)
         .help(isDryRunStale
               ? "Flow counts are out of date — click to re-evaluate routing across \(targetCount) \(filesUnit)."
               : "Evaluate routing across \(targetCount) \(filesUnit) without changing any files.")
         .accessibilityIdentifier(isDryRunStale ? "lutty.workflows.previewAgain" : "lutty.workflows.previewFlow")
     }
 
-    private var zoomMenu: some View {
+    private var canvasViewMenu: some View {
         let percent = Int((state.zoom * 100).rounded())
-        return Menu {
+        return LuttyTitleMenu(
+            "View",
+            detail: "Undo, Redo, Tidy, Fit, Zoom (\(percent)%), Minimap, and Mini Preview.",
+            accessibilityLabel: "View (\(percent)%)"
+        ) {
+            if !isBatchInspectMode {
+                Button {
+                    automation.undoGraph()
+                } label: {
+                    Label(automation.undoGraphTitle ?? "Undo", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!automation.canUndoGraph)
+
+                Button {
+                    automation.redoGraph()
+                } label: {
+                    Label(automation.redoGraphTitle ?? "Redo", systemImage: "arrow.uturn.forward")
+                }
+                .disabled(!automation.canRedoGraph)
+
+                Divider()
+
+                Button {
+                    automation.tidyGraphLayout()
+                    fitGraph()
+                } label: {
+                    Label("Tidy Layout", systemImage: "rectangle.3.group")
+                }
+                .disabled(!isEditable)
+            }
+
+            Button { fitGraph() } label: {
+                Label("Fit Graph", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+
+            Divider()
+
             Button { setZoom(state.zoom * 1.2) } label: {
                 Label("Zoom In", systemImage: "plus.magnifyingglass")
             }
@@ -549,42 +502,36 @@ struct WorkflowNodeCanvas: View {
                 Label("Zoom Out", systemImage: "minus.magnifyingglass")
             }
             Button { setZoom(1.0) } label: {
-                Label("Actual Size (100%)", systemImage: "1.magnifyingglass")
+                if percent == 100 {
+                    Label("Actual Size (100%)", systemImage: "checkmark")
+                } else {
+                    Text("Actual Size (100%) — now \(percent)%")
+                }
             }
+
             Divider()
-            Button { fitGraph() } label: {
-                Label("Fit Graph", systemImage: "arrow.up.left.and.arrow.down.right")
+
+            Button {
+                state.showMiniMap.toggle()
+            } label: {
+                if state.showMiniMap {
+                    Label("Minimap", systemImage: "checkmark")
+                } else {
+                    Text("Minimap")
+                }
             }
-            Divider()
+
             Button {
                 automation.showMiniPreview.toggle()
             } label: {
-                Label(
-                    automation.showMiniPreview ? "Hide Mini Preview" : "Show Mini Preview",
-                    systemImage: "rectangle.inset.bottomleft.filled"
-                )
+                if automation.showMiniPreview {
+                    Label("Mini Preview", systemImage: "checkmark")
+                } else {
+                    Text("Mini Preview")
+                }
             }
-        } label: {
-            PreviewTopStripMenuLabel(title: "\(percent)%", systemImage: nil)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Zoom \(percent) percent")
-        .help("Canvas zoom & view options")
-    }
-
-    private var miniMapToggleButton: some View {
-        PreviewTopStripButton(
-            systemImage: "map",
-            isSelected: state.showMiniMap,
-            accessibilityLabel: "Toggle Minimap"
-        ) {
-            state.showMiniMap.toggle()
         }
         .fixedSize()
-        .help(state.showMiniMap ? "Hide Minimap" : "Show Minimap")
     }
 
     private var viewModeToggle: some View {
@@ -625,49 +572,28 @@ struct WorkflowNodeCanvas: View {
     }
 
     private func errorBanner(_ error: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text(error)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.primary)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-            Button {
-                automation.clearGraphError()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Graph Error")
-        }
+        LuttyBanner(
+            severity: .warning,
+            message: error,
+            dismissAction: { automation.clearGraphError() }
+        )
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color.orange.opacity(0.14))
+        .padding(.vertical, 6)
     }
 
     private var batchEmptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 32))
-                .foregroundStyle(LuttyTheme.secondary)
-            Text("Choose a saved workflow in Batch › Apply › Workflow to inspect its pipeline graph.")
-                .font(LuttyTheme.bodyFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
-            LuttyIconButton(
-                title: "Open Workflows",
-                systemImage: Page.automation.icon,
-                detail: "Switch to Workflows to build or edit a workflow graph.",
-                prominent: true,
-                showsTitle: true
+        VStack(spacing: LuttyTheme.controlSpacing) {
+            LuttyEmptyState(
+                "Choose a saved workflow in Batch › Apply › Workflow to inspect its pipeline graph.",
+                systemImage: "point.3.connected.trianglepath.dotted"
             ) {
-                automation.viewMode = .graph
-                workspace.page = .automation
+                Button("Open Workflows") {
+                    automation.viewMode = .graph
+                    workspace.page = .automation
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
             }
+            .frame(maxWidth: 360)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1048,7 +974,7 @@ struct WorkflowNodeCanvas: View {
                     }
                 } label: {
                     Text(text)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
                         .foregroundStyle(LuttyTheme.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -1066,10 +992,10 @@ struct WorkflowNodeCanvas: View {
                     HStack(spacing: 3) {
                         if text.isEmpty {
                             Text("Disconnect")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(LuttyTheme.microFont.weight(.semibold))
                         }
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(LuttyTheme.microFont.weight(.bold))
                     }
                     .foregroundStyle(LuttyTheme.accent)
                 }
@@ -1108,7 +1034,7 @@ struct WorkflowNodeCanvas: View {
             let p3 = WorkflowCanvasGeometry.inputPortPosition(for: target)
             let mid = canvasToScreen(WorkflowCanvasGeometry.bezierMidpoint(from: p0, to: p3))
             Text("Drop to insert")
-                .font(.system(size: 10, weight: .semibold))
+                .font(LuttyTheme.microFont.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -1198,17 +1124,17 @@ struct WorkflowNodeCanvas: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
                     Image(systemName: nodeIcon(for: node.kind))
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(nodeTint(for: node.kind))
                         .accessibilityHidden(true)
                     Text(node.displayTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.primary)
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     if preflight != .bypassed && preflight != .onDevice {
                         Image(systemName: preflight.symbolName)
-                            .font(.system(size: 11))
+                            .font(LuttyTheme.captionFont)
                             .foregroundStyle(preflightColor(preflight))
                             .help(preflight.displayTitle)
                             .accessibilityLabel(preflight.displayTitle)
@@ -1218,16 +1144,16 @@ struct WorkflowNodeCanvas: View {
                             automation.toggleGraphNodeEnabled(node.id)
                         } label: {
                             Text(node.enabled ? "Skip" : "Skipped")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(node.enabled ? LuttyTheme.secondary : Color.orange)
+                                .font(LuttyTheme.microFont.weight(.semibold))
+                                .foregroundStyle(node.enabled ? LuttyTheme.secondary : LuttyTheme.warning)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background {
                                     Capsule()
-                                        .fill(node.enabled ? LuttyTheme.raised.opacity(0.6) : Color.orange.opacity(0.18))
+                                        .fill(node.enabled ? LuttyTheme.raised.opacity(0.6) : LuttyTheme.warning.opacity(0.18))
                                         .overlay {
                                             Capsule().strokeBorder(
-                                                node.enabled ? LuttyTheme.divider : Color.orange.opacity(0.55),
+                                                node.enabled ? LuttyTheme.divider : LuttyTheme.warning.opacity(0.55),
                                                 lineWidth: 1
                                             )
                                         }
@@ -1244,7 +1170,7 @@ struct WorkflowNodeCanvas: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(summaryText)
-                        .font(.system(size: 11))
+                        .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(2)
                         .truncationMode(isConditionNode ? .middle : .tail)
@@ -1252,7 +1178,7 @@ struct WorkflowNodeCanvas: View {
                         .help(summaryText)
                     if let branchSummary {
                         Text(partial ? "\(branchSummary) · partial" : branchSummary)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
                             .foregroundStyle(LuttyTheme.accent)
                             .lineLimit(1)
                             .padding(.horizontal, 6)
@@ -1262,7 +1188,7 @@ struct WorkflowNodeCanvas: View {
                     } else if let itemCount {
                         let countLabel = "\(itemCount) \(itemCount == 1 ? "file" : "files")" + (partial ? " · partial" : "")
                         Text(countLabel)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
                             .foregroundStyle(LuttyTheme.accent)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -1277,27 +1203,27 @@ struct WorkflowNodeCanvas: View {
             .padding(.vertical, 9)
             .frame(width: width, height: height, alignment: .topLeading)
             .background {
-                RoundedRectangle(cornerRadius: 9)
+                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                     .fill(LuttyTheme.inspector)
                     .overlay {
                         if !node.enabled {
-                            RoundedRectangle(cornerRadius: 9)
+                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                                 .strokeBorder(LuttyTheme.divider, style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
                         } else if isSelected {
-                            RoundedRectangle(cornerRadius: 9)
+                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                                 .strokeBorder(LuttyTheme.accent, lineWidth: 2)
                         } else if isVisited {
-                            RoundedRectangle(cornerRadius: 9)
-                                .strokeBorder(Color.green.opacity(0.75), lineWidth: 1.6)
+                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                                .strokeBorder(LuttyTheme.success.opacity(0.75), lineWidth: 1.6)
                         } else {
-                            RoundedRectangle(cornerRadius: 9)
+                            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                                 .strokeBorder(LuttyTheme.divider, lineWidth: 1)
                         }
                     }
-                    .shadow(color: isVisited ? Color.green.opacity(0.22) : Color.black.opacity(0.32), radius: isVisited ? 8 : 4)
+                    .shadow(color: isVisited ? LuttyTheme.success.opacity(0.22) : Color.black.opacity(0.32), radius: isVisited ? 8 : 4)
             }
             .opacity(node.enabled ? 1.0 : 0.55)
-            .contentShape(RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
             .onTapGesture(count: 2) {
                 setSelectedNodeID(node.id)
                 LuttySectionRegistry.open(isBatchInspectMode ? "batch.apply" : "workflows.nodeInspector")
@@ -1359,7 +1285,7 @@ struct WorkflowNodeCanvas: View {
 
                 if ports.count > 1 {
                     Text(label)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(LuttyTheme.microFont.weight(.semibold))
                         .foregroundStyle(tint)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1517,10 +1443,10 @@ struct WorkflowNodeCanvas: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(12)
             } else if isDryRunStale {
-                HStack(spacing: 8) {
+                HStack(spacing: LuttyTheme.rowSpacing) {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.orange)
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.warning)
                     Text("Flow counts are out of date")
                         .font(LuttyTheme.captionFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.secondary)
@@ -1536,7 +1462,7 @@ struct WorkflowNodeCanvas: View {
                 .background {
                     Capsule()
                         .fill(LuttyTheme.inspector.opacity(0.95))
-                        .overlay { Capsule().strokeBorder(Color.orange.opacity(0.45), lineWidth: 1) }
+                        .overlay { Capsule().strokeBorder(LuttyTheme.warning.opacity(0.45), lineWidth: 1) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(12)
@@ -1573,7 +1499,7 @@ struct WorkflowNodeCanvas: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(selection.lastPathComponent)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1583,7 +1509,7 @@ struct WorkflowNodeCanvas: View {
                         workspace.inspectWorkflowNodePreview(nodeID: nodeID)
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                     }
                     .buttonStyle(.plain)
@@ -1594,7 +1520,7 @@ struct WorkflowNodeCanvas: View {
                     automation.showMiniPreview = false
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(LuttyTheme.microFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                 }
                 .buttonStyle(.plain)
@@ -1603,16 +1529,16 @@ struct WorkflowNodeCanvas: View {
             }
 
             ZStack {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
                     .fill(Color.black.opacity(0.65))
                 if let image {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
                 } else {
                     Image(systemName: GradeEngine.isVideo(selection) ? "film" : "photo")
-                        .font(.system(size: 20))
+                        .font(LuttyTheme.sectionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                 }
             }
@@ -1623,20 +1549,20 @@ struct WorkflowNodeCanvas: View {
                     .fill(LuttyTheme.accent)
                     .frame(width: 6, height: 6)
                 Text(statusText)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(LuttyTheme.microFont.weight(.medium))
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
             }
         }
-        .padding(8)
+        .padding(LuttyTheme.rowSpacing)
         .frame(width: 208, height: 140)
         .background {
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                 .fill(LuttyTheme.inspector.opacity(0.94))
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(LuttyTheme.divider, lineWidth: 1) }
+                .overlay { RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius).strokeBorder(LuttyTheme.divider, lineWidth: 1) }
                 .shadow(color: Color.black.opacity(0.45), radius: 8)
         }
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
         .onTapGesture {}
         .gesture(DragGesture(minimumDistance: 2))
     }
@@ -1676,7 +1602,7 @@ struct WorkflowNodeCanvas: View {
                 let color: Color = if selectedNodeID == node.id {
                     LuttyTheme.accent
                 } else if visitedSet.contains(node.id) {
-                    Color.green
+                    LuttyTheme.success
                 } else {
                     Color.white.opacity(0.6)
                 }
@@ -1718,8 +1644,8 @@ struct WorkflowNodeCanvas: View {
 
     private func portColor(_ port: WorkflowPort) -> Color {
         switch port {
-        case .trueBranch: return .green
-        case .falseBranch: return .orange
+        case .trueBranch: return LuttyTheme.success
+        case .falseBranch: return LuttyTheme.warning
         case .elseBranch: return .purple
         case .route(let idx):
             let palette: [Color] = [.cyan, .mint, .yellow, .pink, .indigo, .teal]
@@ -1768,9 +1694,9 @@ struct WorkflowNodeCanvas: View {
         switch kind {
         case .input: LuttyTheme.accent
         case .step: LuttyTheme.primary
-        case .ifElse: .green
+        case .ifElse: LuttyTheme.success
         case .switchRoute: .cyan
-        case .filter: .orange
+        case .filter: LuttyTheme.warning
         case .merge: .purple
         case .exportPreset: .pink
         case .audioMatch: .teal
@@ -1781,9 +1707,9 @@ struct WorkflowNodeCanvas: View {
 
     private func preflightColor(_ status: WorkflowNodePreflight) -> Color {
         switch status {
-        case .onDevice: .green
+        case .onDevice: LuttyTheme.success
         case .requiresVideo: LuttyTheme.accent
-        case .warning: .orange
+        case .warning: LuttyTheme.warning
         case .bypassed: LuttyTheme.secondary
         }
     }

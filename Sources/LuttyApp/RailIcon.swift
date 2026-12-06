@@ -8,8 +8,7 @@ struct RailIcon: View {
     static let compactGlyphSize: CGFloat = 12
     static let size = CGSize(width: 34, height: 28)
     static let compactSize = CGSize(width: 18, height: 24)
-    /// 8 pt at the old 36-point width, kept in proportion.
-    static let cornerRadius: CGFloat = 7
+    static let cornerRadius: CGFloat = LuttyTheme.fieldCornerRadius
 
     let symbol: String
     var selected = false
@@ -35,16 +34,14 @@ struct RailIcon: View {
         let accent = tint ?? LuttyTheme.accent
         let glyphColor: Color = if selected || hovered {
             accent
-        } else if tint != nil {
-            accent.opacity(emphasise ? 0.92 : 0.72)
         } else {
-            LuttyTheme.secondary
+            emphasise ? LuttyTheme.primary.opacity(0.85) : LuttyTheme.secondary
         }
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius)
         let glyph = Image(systemName: symbol)
             .font(.system(size: compact ? Self.compactGlyphSize : Self.glyphSize, weight: selected ? .semibold : .medium))
             .foregroundStyle(glyphColor)
-            .opacity(dimmed ? 0.42 : 1)
+            .opacity(dimmed ? LuttyTheme.disabledOpacity : 1)
             .frame(width: frame.width, height: frame.height)
             .background {
                 if selected {

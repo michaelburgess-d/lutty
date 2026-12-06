@@ -330,7 +330,7 @@ private struct TimelineHiddenEditsTrace: View {
         .padding(.vertical, 4)
         .background(LuttyTheme.rail)
         .overlay(alignment: .top) {
-            Rectangle().fill(LuttyTheme.divider.opacity(0.6)).frame(height: 1)
+            LuttyDivider()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.tray.timelineHiddenTrace")
@@ -419,7 +419,7 @@ private struct ShotSuggestionsReviewPill: View {
         .padding(.vertical, 4)
         .background(LuttyTheme.raised.opacity(0.65))
         .overlay(alignment: .top) {
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.tray.shotSuggestionsPill")
@@ -515,7 +515,7 @@ private struct WorkspaceTrayTimelineStack: View {
         let upperRailHeight = max(0, totalHeight - audioHeight)
 
         HStack(alignment: .top, spacing: TimelineLaneLayout.columnSpacing) {
-            // 1. Sleek vertical LHS icon rail (~54 pt, matching MediaSelector's left edge)
+            // 1. Calm vertical LHS rail (58 pt): Zoom −/+ cells, clear Edit ▾ menu, and Audio Mute cell (`A1-13`).
             VStack(alignment: .center, spacing: 0) {
                 VStack(alignment: .center, spacing: 0) {
                     NLEZoomToolbarControls(
@@ -529,43 +529,25 @@ private struct WorkspaceTrayTimelineStack: View {
                         anchorTimeProvider: { workspace.playhead }
                     )
 
-                    Rectangle()
-                        .fill(LuttyTheme.divider)
-                        .frame(width: 28, height: 1)
-                        .padding(.vertical, 2)
-                        .accessibilityHidden(true)
+                    LuttyDivider()
+                        .frame(width: 28)
+                        .padding(.vertical, 3)
 
-                    if showsMoments || hasOverlays {
-                        HStack(spacing: 2) {
-                            if showsMoments {
-                                WorkspaceTrayMomentsLeading(workspace: workspace, actions: momentActions)
-                            }
-                            if hasOverlays {
-                                WorkspaceTrayAddTextButton {
-                                    // UX-089: Add Text creates a title selected at the playhead without switching tabs.
-                                    workspace.addTextOverlay(.openingTitle)
-                                }
-                            }
-                        }
-                        .frame(width: 52, height: 18, alignment: .center)
-
-                        Rectangle()
-                            .fill(LuttyTheme.divider)
-                            .frame(width: 28, height: 1)
-                            .padding(.vertical, 2)
-                            .accessibilityHidden(true)
-                    }
-
-                    TimelineEditorLeadingControls(workspace: workspace, compact: true)
+                    TimelineEditorLeadingControls(
+                        workspace: workspace,
+                        compact: true,
+                        showsMoments: showsMoments,
+                        hasOverlays: hasOverlays,
+                        onAddMoment: { momentActions.add?(workspace.playhead) },
+                        onAddText: { workspace.addTextOverlay(.openingTitle) }
+                    )
 
                     Spacer(minLength: 0)
                 }
                 .frame(width: leadingWidth, height: upperRailHeight, alignment: .top)
 
-                Rectangle()
-                    .fill(LuttyTheme.divider)
-                    .frame(width: 28, height: 1)
-                    .accessibilityHidden(true)
+                LuttyDivider()
+                    .frame(width: 28)
 
                 AudioTimelineLeadingControls(workspace: workspace, compact: true)
                     .frame(width: leadingWidth, height: max(0, audioHeight - 1), alignment: .center)
@@ -1006,90 +988,6 @@ private struct WorkspaceTrayRulerTrack: View {
     }
 }
 
-/// File-scope hover state for compact vertical-rail tray buttons (avoids `@State` under CLT).
-@MainActor
-private final class WorkspaceTrayRailHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
-/// Compact Add Text button (`25 × 18 pt`) for the vertical LHS timeline rail when text overlays are present.
-@MainActor
-private struct WorkspaceTrayAddTextButton: View {
-    let action: () -> Void
-    @StateObject private var hover = WorkspaceTrayRailHoverState()
-
-    init(action: @escaping () -> Void) {
-        self.action = action
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "text.badge.plus")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(LuttyTheme.primary)
-                .frame(width: 25, height: 18)
-                .background {
-                    if hover.isHovered {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(LuttyTheme.raised.opacity(0.85))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel("Add Text")
-        .optionTooltip("Add Text", detail: "Adds a title at the playhead without leaving this tab.")
-    }
-}
-
-/// Isolates `workspace.playhead` observation for compact Moments leading icon in the vertical LHS rail.
-@MainActor
-private struct WorkspaceTrayMomentsLeading: View {
-    @ObservedObject var workspace: Workspace
-    let actions: MomentsLaneActions
-    @StateObject private var hover = WorkspaceTrayRailHoverState()
-
-    init(workspace: Workspace, actions: MomentsLaneActions) {
-        self.workspace = workspace
-        self.actions = actions
-    }
-
-    var body: some View {
-        let canAdd = workspace.canAddMoment
-            && actions.add != nil
-            && workspace.duration > 0
-            && workspace.playhead >= 0
-            && workspace.playhead < workspace.duration
-
-        Button {
-            actions.add?(workspace.playhead)
-        } label: {
-            Image(systemName: "sparkles")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(LuttyTheme.primary)
-                .frame(width: 25, height: 18)
-                .background {
-                    if hover.isHovered && canAdd {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(LuttyTheme.raised.opacity(0.85))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!canAdd)
-        .opacity(canAdd ? 1 : 0.38)
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel("Add Moment at Playhead")
-        .optionTooltip(
-            "Add Moment at Playhead",
-            detail: "Mark a moment from 2 seconds before to 3 seconds after the playhead, within the footage around it.",
-            action: .addMoment
-        )
-    }
-}
-
 /// Isolates `workspace.playhead` observation for compact Moments `<` `>` navigation in the trailing column.
 @MainActor
 private struct WorkspaceTrayMomentsTrailing: View {
@@ -1108,14 +1006,14 @@ private struct WorkspaceTrayMomentsTrailing: View {
                 if let previous { activate(previous) }
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
-                    .frame(width: 19, height: 20)
+                    .frame(width: 19, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(previous == nil)
-            .opacity(previous == nil ? 0.35 : 1)
+            .opacity(previous == nil ? LuttyTheme.disabledOpacity : 1)
             .accessibilityLabel("Previous Moment")
             .optionTooltip(
                 "Previous Moment (\(countText))",
@@ -1127,14 +1025,14 @@ private struct WorkspaceTrayMomentsTrailing: View {
                 if let next { activate(next) }
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LuttyTheme.microFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.primary)
-                    .frame(width: 19, height: 20)
+                    .frame(width: 19, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(next == nil)
-            .opacity(next == nil ? 0.35 : 1)
+            .opacity(next == nil ? LuttyTheme.disabledOpacity : 1)
             .accessibilityLabel("Next Moment")
             .optionTooltip(
                 "Next Moment (\(countText))",

@@ -79,7 +79,7 @@ struct WorkspaceView: View {
                                      windowWidth: geometry.size.width,
                                      windowHeight: geometry.size.height)
                     if regions.showsRail {
-                        Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                        LuttyDivider(vertical: true)
                             .ignoresSafeArea(.container, edges: chromeBleed)
                         NavigationRail(workspace: workspace, side: railSide, topInset: railTopInset)
                             .devLabel("NavigationRail")
@@ -96,7 +96,7 @@ struct WorkspaceView: View {
                 // Split bottom trays (`UX-131`, `UX-132`, `OA-1`, `OA-2`, `OA-4`): PreviewTray ends flush at the
                 // preview/inspector divider and InfoTray sits under Inspector + Rail, swapping columns with `side`.
                 if regions.showsRail {
-                    Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+                    LuttyDivider()
                     bottomTrays(regions: regions,
                                 statusTray: statusTray,
                                 recovery: recovery,
@@ -218,13 +218,13 @@ struct WorkspaceView: View {
                         onRecoveryAction: handleRecoveryTap
                     )
                     .frame(width: infoColumnWidth)
-                    Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                    LuttyDivider(vertical: true)
                     previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
                         .frame(maxWidth: .infinity)
                 } else {
                     previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
                         .frame(maxWidth: .infinity)
-                    Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                    LuttyDivider(vertical: true)
                     InfoTrayHost(
                         workspace: workspace,
                         regions: regions,
@@ -256,8 +256,6 @@ struct WorkspaceView: View {
             onToggleMedia: {
                 if regions.selectorEligible {
                     workspace.toggleLayoutRegion(.selector)
-                } else {
-                    workspace.openFolder()
                 }
             },
             onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
@@ -958,16 +956,10 @@ extension Workspace {
         } else if !regions.selectorEligible {
             toggles.append(StatusToggle(
                 id: "media", title: "Media",
-                note: "Add",
-                shown: false, enabled: true,
-                symbol: "folder.badge.plus",
-                value: nil,
-                usesToggleValue: false,
-                tooltipTitle: "Add Media",
-                detail: "Open a folder of photos or videos to show the media selector.",
-                shortcut: .openFolder) { [weak self] in
-                    self?.openFolder()
-                })
+                note: "",
+                shown: false, enabled: false,
+                detail: "Open a folder or add media to show the media selector.",
+                shortcut: .toggleMediaSelector) {})
         } else {
             let mediaDetail: String = if isCompositeActive {
                 "Media Selector — click to add sources to Composite."
@@ -1090,7 +1082,8 @@ struct StatusItem: View {
                     Text(title)
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     if !note.isEmpty {
-                        Text("· " + note)
+                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                        Text(note)
                             .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(noteTint ?? LuttyTheme.secondary)
                     }
@@ -1104,7 +1097,7 @@ struct StatusItem: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
+        .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
         .optionTooltip(tooltip, detail: detail, action: shortcut)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value ?? "")

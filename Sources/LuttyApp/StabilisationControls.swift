@@ -33,12 +33,8 @@ struct StabilisationControls: View {
                 Button("Reanalyse") {
                     workspace.reanalyseStabilisation()
                 }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.accent)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
-                .buttonStyle(.plain)
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .buttonStyle(LuttyButtonStyle(compact: true))
                 .accessibilityLabel("Reanalyse camera motion")
                 .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
             }
@@ -50,7 +46,7 @@ struct StabilisationControls: View {
             workspace.resetStabilisation()
         }
         .disabled(!isAvailable)
-        .opacity(isAvailable ? 1 : 0.45)
+        .opacity(isAvailable ? 1 : LuttyTheme.disabledOpacity)
         .modifier(StabilisationUnavailableTooltip(active: !isAvailable))
         .paletteTarget(.stabilisation)
     }
@@ -140,48 +136,31 @@ struct StabilisationControls: View {
         }
     }
 
-    // MARK: - Idle (UX-069 pre-analysis controls + crop-cost feedforward)
+    // MARK: - Idle (Plan 100 calm CTA + concise feedforward)
 
     private var idleView: some View {
         let defaultCropInPercent = Int((StabilisationSettings.defaultMaxZoom * 100).rounded())
-        let settings = workspace.grade.stabilisation
-        return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    workspace.enableStabilisation()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "camera.metering.center.weighted")
-                        Text("Stabilise Video")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            Button {
+                workspace.enableStabilisation()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "camera.metering.center.weighted")
+                    Text("Stabilise Video")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
                 }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .accessibilityLabel("Enable video stabilisation")
-                .optionTooltip("Enable Stabilisation",
-                               detail: "Smooths handheld camera shake on-device using Vision motion analysis.",
-                               action: .toggleStabilisation)
-                .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
-
-                Text("Steadies handheld shake by zooming in up to \(defaultCropInPercent)% (Max Crop-In, adjustable after analysis). Smooth keeps pans; Tripod locks the frame. Analysis runs in the background; settings stay undoable.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                OnDeviceBadge(detail: badgeDetail)
+                .frame(maxWidth: .infinity)
             }
+            .buttonStyle(LuttyButtonStyle(prominent: true))
+            .accessibilityLabel("Enable video stabilisation")
+            .optionTooltip("Enable Stabilisation",
+                           detail: "Smooths handheld camera shake on-device using Vision motion analysis.",
+                           action: .toggleStabilisation)
+            .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
 
-            // Preview of ready controls disabled in place so enabling after analysis has zero layout jump (UX-069).
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Run Stabilise Video to adjust")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                stabilisationParametersGroup(settings: settings, includeAdvanced: false)
-                    .disabled(true)
-                    .opacity(0.55)
-            }
-            .optionTooltip("Stabilisation Settings", detail: "Run Stabilise Video to adjust Mode, Strength, Max Crop-In, and Framing.")
+            LuttyRowNote("Steadies handheld shake; crops in up to \(defaultCropInPercent)%. Analysis runs in the background.")
+
+            OnDeviceBadge(detail: badgeDetail)
         }
     }
 
@@ -206,7 +185,7 @@ struct StabilisationControls: View {
 
             stabilisationParametersGroup(settings: settings, includeAdvanced: true)
                 .disabled(!settings.enabled)
-                .opacity(settings.enabled ? 1 : 0.55)
+                .opacity(settings.enabled ? 1 : LuttyTheme.disabledOpacity)
 
             if settings.enabled, let solution = workspace.activeStabilisationSolution {
                 if solution.clampedFrameCount > 0 {
@@ -225,14 +204,21 @@ struct StabilisationControls: View {
     private func stabilisationParametersGroup(settings: StabilisationSettings, includeAdvanced: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             LuttyFormRow("Mode") {
-                Picker("Stabilisation mode", selection: modeBinding) {
-                    Text("Smooth").tag(StabilisationSettings.Mode.smooth)
-                    Text("Tripod").tag(StabilisationSettings.Mode.tripod)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Stabilisation mode")
-                .accessibilityValue(settings.mode.title)
+                LuttySegments(
+                    title: "Stabilisation mode",
+                    selection: modeBinding,
+                    choices: [
+                        LuttyChoice(.smooth, "Smooth"),
+                        LuttyChoice(.tripod, "Tripod"),
+                    ],
+                    showsTitle: true,
+                    detail: { mode in
+                        switch mode {
+                        case .smooth: "Dampens handheld shake while keeping pans and tilts."
+                        case .tripod: "Locks the frame to a single reference pose."
+                        }
+                    }
+                )
             }
             .optionTooltip("Mode",
                            detail: "Smooth dampens hand shake while keeping pans and tilts. Tripod locks the frame to a single reference pose.")
@@ -262,14 +248,21 @@ struct StabilisationControls: View {
             )
 
             LuttyFormRow("Framing") {
-                Picker("Stabilisation framing", selection: framingBinding) {
-                    Text("Crop to Fill").tag(StabilisationSettings.Framing.cropToFill)
-                    Text("Fit (Border)").tag(StabilisationSettings.Framing.keepFullFrame)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Stabilisation framing")
-                .accessibilityValue(settings.framing.title)
+                LuttySegments(
+                    title: "Stabilisation framing",
+                    selection: framingBinding,
+                    choices: [
+                        LuttyChoice(.cropToFill, "Crop to Fill"),
+                        LuttyChoice(.keepFullFrame, "Fit (Border)"),
+                    ],
+                    showsTitle: true,
+                    detail: { framing in
+                        switch framing {
+                        case .cropToFill: "Crops in by the minimum needed to hide black edges."
+                        case .keepFullFrame: "Shows raw warp edges without cropping."
+                        }
+                    }
+                )
             }
             .optionTooltip("Framing",
                            detail: "Crop to Fill crops in by the minimum needed to hide black edges. Fit (Border) shows raw warp edges.")
@@ -279,16 +272,20 @@ struct StabilisationControls: View {
                                 detail: advancedDetail, level: .group) {
                     VStack(alignment: .leading, spacing: 8) {
                         LuttyFormRow("Rolling Shutter") {
-                            Picker("Rolling shutter reduction", selection: rollingShutterBinding) {
-                                Text("Off").tag(StabilisationSettings.RollingShutterLevel.off)
-                                Text("Low").tag(StabilisationSettings.RollingShutterLevel.low)
-                                Text("Med").tag(StabilisationSettings.RollingShutterLevel.medium)
-                                Text("High").tag(StabilisationSettings.RollingShutterLevel.high)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .accessibilityLabel("Rolling shutter reduction")
-                            .accessibilityValue(settings.rollingShutter.title)
+                            LuttySegments(
+                                title: "Rolling shutter reduction",
+                                selection: rollingShutterBinding,
+                                choices: [
+                                    LuttyChoice(.off, "Off"),
+                                    LuttyChoice(.low, "Low"),
+                                    LuttyChoice(.medium, "Med"),
+                                    LuttyChoice(.high, "High"),
+                                ],
+                                showsTitle: true,
+                                detail: { _ in
+                                    "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on."
+                                }
+                            )
                         }
                         .optionTooltip("Rolling Shutter",
                                        detail: "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on.")
@@ -313,7 +310,7 @@ struct StabilisationControls: View {
                             }
                         }
                     }
-                    .padding(.leading, 19)
+                    .padding(.leading, LuttyTheme.groupIndent)
                 }
                 .resetAction(title: "Reset Rolling Shutter & Lock",
                              detail: "Reset rolling shutter reduction and tripod reference lock.",
@@ -464,32 +461,31 @@ struct StabilisationControls: View {
             let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + steps * step))
             if next != value.wrappedValue { value.wrappedValue = next }
         }
-        return VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: title, value: readout)
-            Slider(value: position, in: range, label: { Text(accessibilityName) },
-                   onEditingChanged: workspace.sliderEditing)
-                .labelsHidden()
-                .accessibilityLabel(accessibilityName)
-                .accessibilityValue(readout)
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: position.wrappedValue += step
-                    case .decrement: position.wrappedValue -= step
-                    @unknown default: break
-                    }
-                }
-                .onKeyPress(phases: [.down, .repeat]) { press in
-                    switch press.key {
-                    case .rightArrow, .upArrow: position.wrappedValue += step
-                    case .leftArrow, .downArrow: position.wrappedValue -= step
-                    case .home: position.wrappedValue = range.lowerBound
-                    case .end: position.wrappedValue = range.upperBound
-                    default: return .ignored
-                    }
-                    return .handled
-                }
-                .sliderReset(accessibilityName, value: value, to: defaultValue,
-                             onReset: { workspace.sliderEditing(false) })
+        return LuttySlider(
+            title: title,
+            value: position,
+            range: range,
+            readout: readout,
+            resetTo: defaultValue,
+            accessibilityTitle: accessibilityName,
+            onEditingChanged: workspace.sliderEditing
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: position.wrappedValue += step
+            case .decrement: position.wrappedValue -= step
+            @unknown default: break
+            }
+        }
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            switch press.key {
+            case .rightArrow, .upArrow: position.wrappedValue += step
+            case .leftArrow, .downArrow: position.wrappedValue -= step
+            case .home: position.wrappedValue = range.lowerBound
+            case .end: position.wrappedValue = range.upperBound
+            default: return .ignored
+            }
+            return .handled
         }
         .optionTooltip(title, detail: detail)
     }

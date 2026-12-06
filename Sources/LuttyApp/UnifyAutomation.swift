@@ -41,9 +41,10 @@ extension Workspace {
     }
 }
 
-/// Shared transient status notice for Open / Save Reel Settings, displayed inside the Reel section body.
+/// Shared transient status notice for Open / Save Reel Settings, displayed via workspace status and the `⋯` menu.
 @MainActor final class UnifyWorkflowNotice: ObservableObject {
     @Published var text: String?
+    @Published var lastCLICommand: String?
 }
 
 /// Compact `⋯` menu in the Reel header row: workflow recording/application and Open/Save Reel Settings.
@@ -82,7 +83,16 @@ struct UnifyWorkflowControls: View {
                 action: saveSettings
             )
             .disabled(unify.selection.isEmpty)
+            Button("Copy CLI Command", action: copyCLICommand)
+                .disabled(status.lastCLICommand == nil)
         }
+    }
+
+    private func copyCLICommand() {
+        guard let command = status.lastCLICommand else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        workspace.status = "Copied Unify CLI command to clipboard."
     }
 
     /// Replace the reel with a settings folder's `files.json` and `options.json`, as one undoable step.
@@ -97,9 +107,12 @@ struct UnifyWorkflowControls: View {
         do {
             let settings = try UnifyCommit.read(from: folder, waitingForLock: false)
             unify.replay(settings, label: "Open Reel Settings")
-            status.text = "Opened Reel Settings from \(folder.lastPathComponent)."
+            let message = "Opened Reel Settings from \(folder.lastPathComponent)."
+            status.text = message
+            workspace.status = message
         } catch {
             status.text = error.localizedDescription
+            workspace.status = error.localizedDescription
         }
     }
 
@@ -125,11 +138,15 @@ struct UnifyWorkflowControls: View {
         }
         do {
             try unify.commit.write(to: folder, replacing: !existing.isEmpty, waitingForLock: false)
-            status.text = "Saved Reel Settings to \(folder.lastPathComponent). Render with: lutty-cli unify run OUT.mp4 --files-from " +
+            status.lastCLICommand = "lutty-cli unify run OUT.mp4 --files-from " +
                 "\(folder.appending(path: UnifyCommit.filesName).path) --options-file " +
                 "\(folder.appending(path: UnifyCommit.optionsName).path)"
+            let message = "Saved Reel Settings to \(folder.lastPathComponent)."
+            status.text = message
+            workspace.status = message
         } catch {
             status.text = error.localizedDescription
+            workspace.status = error.localizedDescription
         }
     }
 }

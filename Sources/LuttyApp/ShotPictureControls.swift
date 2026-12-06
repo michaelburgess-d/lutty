@@ -5,7 +5,7 @@ import SwiftUI
 /// one kept shot, or one that already has per-shot overrides. In Shot scope the sliders below edit additive offsets
 /// for the shot under the playhead, on top of the clip's own Style Controls.
 ///
-/// The layout is three compact rows so it fits the narrowest inspector (about 304 pt inside) without wrapping a
+/// The layout is compact so it fits the inspector width (332–360 pt inside) without wrapping a
 /// button or shifting the sliders underneath when overrides change.
 struct ShotPictureScopeHeader: View {
     @ObservedObject var workspace: Workspace
@@ -14,17 +14,26 @@ struct ShotPictureScopeHeader: View {
         if workspace.showsShotPictureScope {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    HStack(spacing: 2) {
-                        segment(.clip, title: "Clip",
-                                detail: "Edit Adjustments for the whole clip. Per-shot overrides stay on top.")
-                        segment(.shot, title: shotTitle,
-                                detail: "Edit offsets for the shot under the playhead. "
-                                    + "They layer on the clip's Adjustments.")
-                    }
-                    .padding(2)
-                    .background { LuttyTheme.optionSurface(selected: false) }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Adjustments Scope")
+                    LuttySegments(
+                        title: "Adjustments Scope",
+                        selection: Binding(
+                            get: { workspace.pictureEditScope },
+                            set: { if workspace.pictureEditScope != $0 { workspace.pictureEditScope = $0 } }
+                        ),
+                        choices: [
+                            LuttyChoice(.clip, "Clip"),
+                            LuttyChoice(.shot, shotTitle),
+                        ],
+                        showsTitle: true,
+                        detail: { scope in
+                            switch scope {
+                            case .clip:
+                                "Edit Adjustments for the whole clip. Per-shot overrides stay on top."
+                            case .shot:
+                                "Edit offsets for the shot under the playhead. They layer on the clip's Adjustments."
+                            }
+                        }
+                    )
                     LuttyIconButton(title: "Previous Shot", systemImage: "chevron.left",
                                     detail: "Step to the start of the previous shot.") {
                         stepShot(workspace.selectPreviousShot)
@@ -59,38 +68,6 @@ struct ShotPictureScopeHeader: View {
         workspace.activeShotPictureShot.map { "Shot \($0.index)" } ?? "Shot"
     }
 
-    private var shotAccessibilityValue: String {
-        if isResolvingBoundaries { return "Finding shot boundaries" }
-        if boundariesUnavailable {
-            return workspace.previewLoadFailed ? "Video preview unavailable" : "Shot boundaries unavailable"
-        }
-        guard let shot = workspace.activeShotPictureShot else { return "Playhead in a gap" }
-        return "Shot \(shot.index) of \(workspace.shotPictureShots.count)"
-    }
-
-    private func segment(_ scope: PictureEditScope, title: String, detail: String) -> some View {
-        let selected = workspace.pictureEditScope == scope
-        let spokenLabel = scope == .clip ? "Clip" : "Shot"
-        return Button {
-            // The scope's didSet ends any pinned slider gesture.
-            if workspace.pictureEditScope != scope { workspace.pictureEditScope = scope }
-        } label: {
-            Text(title)
-                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity, minHeight: 28)
-                .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: 6) } }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(spokenLabel)
-        .accessibilityValue(scope == .shot ? shotAccessibilityValue : "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(spokenLabel, detail: detail)
-    }
-
     private func stepShot(_ action: () -> Void) {
         action()
         guard let shot = workspace.activeShotPictureShot else { return }
@@ -103,25 +80,41 @@ struct ShotPictureScopeHeader: View {
 
     @ViewBuilder private var status: some View {
         if workspace.isEditingShotPicture {
-            if isResolvingBoundaries {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                        .accessibilityHidden(true)
-                    caption("Finding shot boundaries…")
+                    LuttyStatusPill(
+                        "Editing \(shotTitle) offsets",
+                        icon: "slider.horizontal.3",
+                        tint: LuttyTheme.accent
+                    )
+                    if let shot = workspace.activeShotPictureShot, !isResolvingBoundaries, !boundariesUnavailable {
+                        Text("\(shot.index) of \(workspace.shotPictureShots.count)")
+                            .font(LuttyTheme.captionFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    Spacer(minLength: 0)
                 }
-                .accessibilityElement(children: .combine)
-            } else if boundariesUnavailable {
-                caption(workspace.previewLoadFailed
-                        ? "Video preview unavailable."
-                        : "Shot boundaries unavailable.")
-            } else if workspace.activeShotPictureOwner == nil {
-                caption("In a gap. Use arrows to step to a shot.")
-            } else if let shot = workspace.activeShotPictureShot {
-                let count = workspace.shotPictureShots.count
-                caption("Shot \(shot.index) of \(count) · "
-                        + (workspace.activeShotHasPictureOverride ? "Has overrides" : "No overrides"))
-            } else {
-                caption("Offsets layer on Clip Adjustments.")
+
+                if isResolvingBoundaries {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                            .accessibilityHidden(true)
+                        caption("Finding shot boundaries…")
+                    }
+                    .accessibilityElement(children: .combine)
+                } else if boundariesUnavailable {
+                    caption(workspace.previewLoadFailed
+                            ? "Video preview unavailable."
+                            : "Shot boundaries unavailable.")
+                } else if workspace.activeShotPictureOwner == nil {
+                    caption("In a gap. Use arrows to step to a shot.")
+                } else if workspace.activeShotPictureShot != nil {
+                    caption(workspace.activeShotHasPictureOverride
+                            ? "Has overrides · layers on Clip Adjustments."
+                            : "No overrides yet · layers on Clip Adjustments.")
+                } else {
+                    caption("Offsets layer on Clip Adjustments.")
+                }
             }
         } else if workspace.hasAnyShotPictureOverride {
             let count = workspace.shotPictureOverrideCount

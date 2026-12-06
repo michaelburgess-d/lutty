@@ -110,13 +110,13 @@ struct ReleaseChangelogTests {
         #expect(!loaded.releases.isEmpty)
 
         let expectedVersions = [
-            "v0.11.0", "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.3.1", "v0.3.0", "v0.2.0", "v0.1.0",
+            "v1.0.0-rc1", "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.3.1", "v0.3.0", "v0.2.0", "v0.1.0",
         ]
         for version in expectedVersions {
             let match = loaded.release(matching: version)
             #expect(match != nil, "Missing expected release \(version)")
         }
-        #expect(loaded.release(matching: "latest")?.version == "v0.11.0")
+        #expect(loaded.release(matching: "latest")?.version == "v1.0.0-rc1")
 
         var seenReleaseIDs: Set<String> = []
         for entry in loaded.releases {
@@ -254,9 +254,9 @@ struct ReleaseChangelogTests {
 
     @Test func repositoryWhatsNewMarkersResolveValidTargetsAndTutorials() throws {
         let loaded = ReleaseChangelog.loadDefault()
-        let v011 = try #require(loaded.release(matching: "v0.11.0"))
-        let whatsNewChanges = v011.changes.filter(\.isWhatsNew)
-        #expect(!whatsNewChanges.isEmpty, "v0.11.0 should have whats-new highlights in CHANGELOG.md")
+        let v100rc1 = try #require(loaded.release(matching: "v1.0.0-rc1"))
+        let whatsNewChanges = v100rc1.changes.filter(\.isWhatsNew)
+        #expect(!whatsNewChanges.isEmpty, "v1.0.0-rc1 should have whats-new highlights in CHANGELOG.md")
 
         let validPrefixes: Set<String> = ["page", "control", "section", "setting"]
         let specialControls: Set<String> = ["timeline", "export.deliver", "commandPalette", "palette", "composite"]
@@ -264,7 +264,7 @@ struct ReleaseChangelogTests {
         for change in whatsNewChanges {
             let destination = try #require(
                 change.tryItDestination?.trimmingCharacters(in: .whitespacesAndNewlines),
-                "Missing try: destination for v0.11.0 highlight '\(change.title ?? change.id)'"
+                "Missing try: destination for v1.0.0-rc1 highlight '\(change.title ?? change.id)'"
             )
             #expect(!destination.isEmpty)
             let parts = destination.split(separator: ":", maxSplits: 1).map(String.init)

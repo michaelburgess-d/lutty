@@ -251,7 +251,7 @@ struct RecordLayoutEditorCanvas: View {
                         RecordSlotShape(shape: hoveredLayer.shape)
                             .strokeBorder(LuttyTheme.accent, lineWidth: 2.5)
                         Text("Drop into \(hoveredLayer.name)")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(LuttyTheme.captionFont.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -400,10 +400,10 @@ struct RecordLayoutEditorCanvas: View {
                 HStack(spacing: 4) {
                     if layer.isLocked {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 9))
+                            .font(LuttyTheme.microFont)
                     }
                     Text(layer.name)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
@@ -500,103 +500,94 @@ struct RecordLayoutEditorCanvas: View {
             .filter { $0.id != layer.id && !$0.isHidden }
             .map(\.frame)
 
-        return ForEach(CompositeResizeHandle.allCases, id: \.self) { handle in
-            let point = handlePoint(handle, in: layer.rect)
-            ZStack {
-                Color.clear.frame(width: 18, height: 18)
-                Group {
-                    if handle.isCorner {
-                        Circle()
-                            .fill(Color.white)
-                            .overlay { Circle().stroke(LuttyTheme.accent, lineWidth: 1.5) }
-                            .frame(width: 9, height: 9)
-                    } else {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.white)
-                            .overlay { RoundedRectangle(cornerRadius: 2).stroke(LuttyTheme.accent, lineWidth: 1.5) }
-                            .frame(
-                                width: (handle == .top || handle == .bottom) ? 12 : 7,
-                                height: (handle == .left || handle == .right) ? 12 : 7
+        return ZStack(alignment: .topLeading) {
+            LuttyResizeHandles(
+                rect: layer.rect,
+                tint: LuttyTheme.accent,
+                onDragChanged: { handle, value in
+                    guard studio.isEditable, !layer.isLocked else { return }
+                    if interaction.resizingHandle != handle || interaction.draggingPartID != layer.id {
+                        interaction.draggingPartID = layer.id
+                        interaction.resizingHandle = handle
+                        if layer.shape == .circle, canvasSize.width > 0, canvasSize.height > 0 {
+                            interaction.dragStartFrame = CompositeRect(
+                                x: Double(layer.rect.minX / canvasSize.width),
+                                y: Double(layer.rect.minY / canvasSize.height),
+                                width: Double(layer.rect.width / canvasSize.width),
+                                height: Double(layer.rect.height / canvasSize.height)
                             )
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .position(point)
-            .onTapGesture(count: 2) {
-                guard handle.isCorner else { return }
-                interaction.cornerPopoverPartID = layer.id
-            }
-            .popover(isPresented: Binding(
-                get: { handle == .topLeft && interaction.cornerPopoverPartID == layer.id },
-                set: { if !$0 { interaction.cornerPopoverPartID = nil } }
-            )) {
-                cornerRadiusPopover(for: layer)
-            }
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        guard studio.isEditable, !layer.isLocked else { return }
-                        if interaction.resizingHandle != handle || interaction.draggingPartID != layer.id {
-                            interaction.draggingPartID = layer.id
-                            interaction.resizingHandle = handle
-                            if layer.shape == .circle, canvasSize.width > 0, canvasSize.height > 0 {
-                                interaction.dragStartFrame = CompositeRect(
-                                    x: Double(layer.rect.minX / canvasSize.width),
-                                    y: Double(layer.rect.minY / canvasSize.height),
-                                    width: Double(layer.rect.width / canvasSize.width),
-                                    height: Double(layer.rect.height / canvasSize.height)
-                                )
-                            } else {
-                                interaction.dragStartFrame = layer.frame
-                            }
-                        }
-                        guard let startFrame = interaction.dragStartFrame,
-                              canvasSize.width > 0, canvasSize.height > 0 else { return }
-                        let dx = Double(value.translation.width / canvasSize.width)
-                        let dy = Double(value.translation.height / canvasSize.height)
-                        let flags = NSEvent.modifierFlags
-                        let lockAspect = flags.contains(.shift) || layer.shape == .circle
-                        let symmetric = flags.contains(.option)
-                        let bypassSnap = flags.contains(.command) || !studio.snapEnabled
-
-                        let resized = CompositeLayoutGeometry.resize(
-                            frame: startFrame,
-                            handle: handle,
-                            deltaX: dx,
-                            deltaY: dy,
-                            canvasSize: studio.logicalCanvasSize,
-                            lockAspect: lockAspect,
-                            symmetricAroundCenter: symmetric
-                        )
-
-                        let finalFrame: CompositeRect
-                        if bypassSnap || lockAspect || symmetric {
-                            finalFrame = resized
-                            interaction.activeSnapGuides = []
                         } else {
-                            let snapped = CompositeLayoutGeometry.snapResize(
-                                resized,
-                                handle: handle,
-                                canvasSize: studio.logicalCanvasSize,
-                                siblingFrames: siblingFrames
-                            )
-                            finalFrame = snapped.frame
-                            interaction.activeSnapGuides = snapped.activeGuides
+                            interaction.dragStartFrame = layer.frame
                         }
+                    }
+                    guard let startFrame = interaction.dragStartFrame,
+                          canvasSize.width > 0, canvasSize.height > 0 else { return }
+                    let dx = Double(value.translation.width / canvasSize.width)
+                    let dy = Double(value.translation.height / canvasSize.height)
+                    let flags = NSEvent.modifierFlags
+                    let lockAspect = flags.contains(.shift) || layer.shape == .circle
+                    let symmetric = flags.contains(.option)
+                    let bypassSnap = flags.contains(.command) || !studio.snapEnabled
 
-                        let updated = applyFrame(finalFrame, to: layer.id)
-                        studio.onPreviewLayout(updated)
-                    }
-                    .onEnded { _ in
-                        guard interaction.draggingPartID == layer.id else { return }
-                        interaction.draggingPartID = nil
-                        interaction.resizingHandle = nil
-                        interaction.dragStartFrame = nil
+                    let resized = CompositeLayoutGeometry.resize(
+                        frame: startFrame,
+                        handle: handle,
+                        deltaX: dx,
+                        deltaY: dy,
+                        canvasSize: studio.logicalCanvasSize,
+                        lockAspect: lockAspect,
+                        symmetricAroundCenter: symmetric
+                    )
+
+                    let finalFrame: CompositeRect
+                    if bypassSnap || lockAspect || symmetric {
+                        finalFrame = resized
                         interaction.activeSnapGuides = []
-                        studio.onCommitPreviewedLayout("Resize Part · \(layer.name)")
+                    } else {
+                        let snapped = CompositeLayoutGeometry.snapResize(
+                            resized,
+                            handle: handle,
+                            canvasSize: studio.logicalCanvasSize,
+                            siblingFrames: siblingFrames
+                        )
+                        finalFrame = snapped.frame
+                        interaction.activeSnapGuides = snapped.activeGuides
                     }
+
+                    let updated = applyFrame(finalFrame, to: layer.id)
+                    studio.onPreviewLayout(updated)
+                },
+                onDragEnded: { _, _ in
+                    guard interaction.draggingPartID == layer.id else { return }
+                    interaction.draggingPartID = nil
+                    interaction.resizingHandle = nil
+                    interaction.dragStartFrame = nil
+                    interaction.activeSnapGuides = []
+                    studio.onCommitPreviewedLayout("Resize Part · \(layer.name)")
+                },
+                onDragCancelled: {
+                    guard interaction.resizingHandle != nil else { return }
+                    interaction.draggingPartID = nil
+                    interaction.resizingHandle = nil
+                    interaction.dragStartFrame = nil
+                    interaction.activeSnapGuides = []
+                },
+                onDoubleTap: { handle in
+                    guard handle.isCorner else { return }
+                    interaction.cornerPopoverPartID = layer.id
+                }
             )
+
+            Color.clear
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .position(CompositeResizeHandle.topLeft.point(in: layer.rect))
+                .popover(isPresented: Binding(
+                    get: { interaction.cornerPopoverPartID == layer.id },
+                    set: { if !$0 { interaction.cornerPopoverPartID = nil } }
+                )) {
+                    cornerRadiusPopover(for: layer)
+                }
         }
     }
 
@@ -638,19 +629,6 @@ struct RecordLayoutEditorCanvas: View {
         .frame(width: 220)
     }
 
-    private func handlePoint(_ handle: CompositeResizeHandle, in rect: CGRect) -> CGPoint {
-        switch handle {
-        case .topLeft: CGPoint(x: rect.minX, y: rect.minY)
-        case .top: CGPoint(x: rect.midX, y: rect.minY)
-        case .topRight: CGPoint(x: rect.maxX, y: rect.minY)
-        case .right: CGPoint(x: rect.maxX, y: rect.midY)
-        case .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
-        case .bottom: CGPoint(x: rect.midX, y: rect.maxY)
-        case .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY)
-        case .left: CGPoint(x: rect.minX, y: rect.midY)
-        }
-    }
-
     private func applyFrame(_ frame: CompositeRect, to id: String) -> CompositeLayout {
         if studio.layout.slot(id: id, aspectClass: studio.aspectClass) != nil {
             return studio.layout.updatingSlot(id: id, aspectClass: studio.aspectClass) { $0.frame = frame }
@@ -678,10 +656,10 @@ struct RecordLayoutEditorCanvas: View {
                     path.addLine(to: CGPoint(x: size.width, y: y))
                 }
                 let color: Color = switch guide.kind {
-                case .canvasCenter: .cyan
-                case .safeMargin: .yellow
-                case .siblingEdge, .siblingCenter: .orange
-                default: .cyan.opacity(0.8)
+                case .canvasCenter: LuttyTheme.accent
+                case .safeMargin: LuttyTheme.warning
+                case .siblingEdge, .siblingCenter: LuttyTheme.warning.opacity(0.85)
+                default: LuttyTheme.accent.opacity(0.8)
                 }
                 context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
@@ -698,7 +676,7 @@ struct RecordLayoutEditorCanvas: View {
                 let rect = CGRect(x: insetX, y: insetY, width: max(0, size.width - insetX * 2), height: max(0, size.height - insetY * 2))
                 context.stroke(
                     Path(rect),
-                    with: .color(Color.yellow.opacity(opacity)),
+                    with: .color(LuttyTheme.warning.opacity(opacity)),
                     style: StrokeStyle(lineWidth: 1, dash: [5, 5])
                 )
             }

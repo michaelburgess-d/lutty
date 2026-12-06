@@ -112,7 +112,7 @@ struct UndoNoticeBanner: View {
             if let onDismiss {
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.secondary)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
@@ -127,9 +127,12 @@ struct UndoNoticeBanner: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 7)
+            RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
                 .fill(LuttyTheme.raised)
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.divider))
+                .overlay(
+                    RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        .strokeBorder(LuttyTheme.divider)
+                )
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.undoNotice")

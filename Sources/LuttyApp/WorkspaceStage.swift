@@ -132,7 +132,7 @@ struct WorkspaceStage: View {
         case (false, true): "Click a file in the media selector below to preview it. Command-click or its check adds it "
             + "to the selection that Batch applies edits to and exports."
         }
-        return VStack(spacing: 14) {
+        return VStack(spacing: LuttyTheme.controlSpacing) {
             Image(systemName: batch ? Page.batch.icon : "photo.on.rectangle.angled").font(.system(size: 34))
                 .accessibilityHidden(true)
             Text(message)
@@ -140,23 +140,55 @@ struct WorkspaceStage: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 420)
-            HStack(spacing: 8) {
+            LuttyFlowLayout(spacing: LuttyTheme.rowSpacing, rowSpacing: LuttyTheme.rowSpacing) {
                 if nothingOpen {
-                    LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, showsTitle: true,
-                                    action: workspace.openFolder)
-                    LuttyIconButton(title: "Add Media Files", systemImage: "plus", detail: "Choose photos or videos from disk.",
-                                    shortcut: .importMedia, showsTitle: true, action: workspace.importMedia)
+                    LuttyIconButton(
+                        title: "Open Folder",
+                        systemImage: "folder",
+                        detail: "Open a folder of photos or videos from disk.",
+                        shortcut: .openFolder,
+                        showsTitle: true,
+                        action: workspace.openFolder
+                    )
+                    if workspace.hasBundledExamples && workspace.examples.isEmpty {
+                        LuttyIconButton(
+                            title: "Load Examples",
+                            systemImage: "sparkles.rectangle.stack",
+                            detail: "Try Lutty with bundled sample photos and videos.",
+                            showsTitle: true
+                        ) {
+                            Task { await workspace.loadExamples() }
+                        }
+                    }
+                    LuttyIconButton(
+                        title: "Add Media Files",
+                        systemImage: "plus",
+                        detail: "Choose photos or videos from disk.",
+                        shortcut: .importMedia,
+                        showsTitle: true,
+                        action: workspace.importMedia
+                    )
                 }
                 if workspace.columnRegions.selectorCollapsed {
-                    LuttyIconButton(title: "Show Media Selector", systemImage: MediaSelector.symbol(.strip),
-                                    detail: "Show the media selector in the tray, as Show Media in the status line "
-                                        + "does. Applies on every tab.",
-                                    shortcut: .toggleMediaSelector, showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Show Media Selector",
+                        systemImage: MediaSelector.symbol(.strip),
+                        detail: "Show the media selector in the tray, as Show Media in the status line "
+                            + "does. Applies on every tab.",
+                        shortcut: .toggleMediaSelector,
+                        showsTitle: true
+                    ) {
                         workspace.showLayoutRegion(.selector)
                     }
                 }
                 if workspace.page != .media && !batch {
-                    LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Go to Media",
+                        systemImage: Page.media.icon,
+                        detail: "Switch to the Media tab to browse and filter your library.",
+                        shortcut: .mediaTab,
+                        showsTitle: true
+                    ) {
                         workspace.page = .media
                     }
                 }

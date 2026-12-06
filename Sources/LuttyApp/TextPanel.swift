@@ -63,15 +63,13 @@ struct TextPanel: View {
                 }
             }
             .disabled(workspace.selection == nil)
-
-            fontSection(selected)
         }
         .resetAction(title: "Reset Text Style",
                      detail: "Resets the selected layer's font, alignment and position to its preset. ⌘Z restores them.",
                      disabled: !workspace.canResetSelectedTextPresetStyle) {
             workspace.resetSelectedTextPresetStyle()
         }
-        .accessibilityHint("Add a title, caption or watermark, or choose the font for the selected text layer.")
+        .accessibilityHint("Add a title, caption or watermark.")
         .paletteTarget(.textPresets)
 
         LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d",
@@ -79,7 +77,7 @@ struct TextPanel: View {
             if workspace.grade.textOverlays.isEmpty {
                 LuttyRowNote(
                     "Add a title, caption or watermark above. Text can fill in each file's date, place or name: use Insert Token while editing.",
-                    font: LuttyTheme.bodyFont
+                    font: LuttyTheme.secondaryFont
                 )
             } else {
                 let tokenContext = workspace.currentTextTokenContext
@@ -97,7 +95,6 @@ struct TextPanel: View {
                 }
 
                 overlayRows(names: names, issuesByID: issuesByID)
-                tokenIssueCallout(names: names, issuesByID: issuesByID)
                 if !safeZoneOverlaps.isEmpty {
                     safeZoneOverlapCallout(overlaps: safeZoneOverlaps)
                 }
@@ -171,29 +168,19 @@ struct TextPanel: View {
             )
 
             HStack(spacing: 6) {
-                Menu {
+                LuttyTitleMenu(
+                    "Insert Token",
+                    systemImage: "curlybraces",
+                    detail: "Insert a token filled from capture metadata or saved place names."
+                ) {
                     ForEach(TextTokens.Kind.allCases, id: \.self) { kind in
                         Button(TextTokenContentField.tokenMenuLabel(kind, context: tokenContext)) {
                             presets.tokenInsertedSerial += 1
                             TextTokenContentField.insertToken(kind, into: overlay.id, workspace: workspace)
                         }
                     }
-                } label: {
-                    Label("Insert Token", systemImage: "curlybraces")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: LuttyTheme.formControlHeight)
-                        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                        .contentShape(Rectangle())
                 }
-                .menuIndicator(.hidden)
-                .menuStyle(.button)
-                .buttonStyle(.plain)
                 .fixedSize()
-                .accessibilityLabel("Insert Token")
-                .optionTooltip("Insert Token",
-                               detail: "Insert a token filled from capture metadata or saved place names.")
 
                 Spacer(minLength: 4)
 
@@ -204,6 +191,8 @@ struct TextPanel: View {
                     presets.adjusting = overlay.id
                 }
             }
+
+            fontSection(overlay)
 
             LuttyInlineSliderRow(
                 title: "Size",
@@ -267,9 +256,7 @@ struct TextPanel: View {
                         $0.end = nil
                     }
                 }
-                .buttonStyle(.borderless)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.accent)
+                .buttonStyle(LuttyLinkButtonStyle())
                 .optionTooltip("Show Throughout", detail: "Keep this text visible across the whole clip. ⌘Z restores its range.")
             } else {
                 Button("At playhead") {
@@ -280,9 +267,7 @@ struct TextPanel: View {
                         $0.end = min(duration, playheadStart + defaultSpan)
                     }
                 }
-                .buttonStyle(.borderless)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.accent)
+                .buttonStyle(LuttyLinkButtonStyle())
                 .optionTooltip("Show at Playhead", detail: "Limit this text to a short window starting at the current playhead. ⌘Z restores it.")
             }
         }
@@ -302,13 +287,11 @@ struct TextPanel: View {
         let resolvedGuide = workspace.layout.safeZoneGuide.resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue)
         let countLabel = overlaps.count == 1 ? "1 layer may be covered" : "\(overlaps.count) layers may be covered"
         let header = "Guide: \(resolvedGuide.title) — \(countLabel)"
-        return VStack(alignment: .leading, spacing: 4) {
-            Label(header, systemImage: "exclamationmark.triangle")
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-            tokenIssueLines(overlaps)
-        }
+        return LuttyBanner(
+            severity: .warning,
+            title: header,
+            message: overlaps.joined(separator: "\n")
+        )
     }
 
     // MARK: - Layer Rows
@@ -322,39 +305,6 @@ struct TextPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Text Layers")
-    }
-
-    @ViewBuilder
-    private func tokenIssueCallout(names: [UUID: String], issuesByID: [UUID: [TextTokens.Issue]]) -> some View {
-        if workspace.selection != nil {
-            let selectedIssues = workspace.selectedTextOverlay.flatMap { issuesByID[$0] } ?? []
-            if !selectedIssues.isEmpty {
-                tokenIssueLines(selectedIssues.map(\.message))
-            } else {
-                let flagged = workspace.grade.textOverlays.reversed().compactMap { overlay -> (TextOverlay, [TextTokens.Issue])? in
-                    let issues = issuesByID[overlay.id] ?? []
-                    return issues.isEmpty ? nil : (overlay, issues)
-                }
-                if !flagged.isEmpty {
-                    let messages = flagged.flatMap { overlay, issues in
-                        let layerName = names[overlay.id] ?? overlay.kind.title
-                        return issues.map { "\(layerName): \($0.message)" }
-                    }
-                    tokenIssueLines(messages)
-                }
-            }
-        }
-    }
-
-    private func tokenIssueLines(_ messages: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 
     private static func tooltipDetail(for issues: [TextTokens.Issue]) -> String {
@@ -405,20 +355,12 @@ struct TextPanel: View {
             Text(name).lineLimit(1)
             Spacer(minLength: 4)
             if isPlaceholder {
-                Text("Placeholder")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .strokeBorder(LuttyTheme.divider)
-                    }
+                LuttyStatusPill("Placeholder", tint: LuttyTheme.secondary)
             }
             if !issues.isEmpty {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(LuttyTheme.captionFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .accessibilityHidden(true)
             }
         }
@@ -480,52 +422,41 @@ struct TextPanel: View {
         }
     }
 
-    // MARK: - Font Section (UX-077: below groups, dimmed single line when no layer selected)
+    // MARK: - Font Section (inside Text Layers inline editor, Plan 100)
 
-    @ViewBuilder
-    private func fontSection(_ overlay: TextOverlay?) -> some View {
-        if let overlay {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Font").font(LuttyTheme.secondaryFont.weight(.semibold)).foregroundStyle(LuttyTheme.secondary)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    let readableCurrent = TextOverlayMenu.fontDisplayName(for: overlay.fontName)
-                    LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",
-                                  detail: "Current font: " + readableCurrent) {
-                        ForEach(fonts(overlay.fontName), id: \.self) { name in
-                            Button(name) { update(overlay.id) { $0.fontName = name } }
-                        }
+    private func fontSection(_ overlay: TextOverlay) -> some View {
+        let readableCurrent = TextOverlayMenu.fontDisplayName(for: overlay.fontName)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                LuttyGroupLabel("Font", detail: readableCurrent)
+                LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",
+                              detail: "Current font: " + readableCurrent) {
+                    ForEach(fonts(overlay.fontName), id: \.self) { name in
+                        Button(name) { update(overlay.id) { $0.fontName = name } }
                     }
-                    .accessibilityValue(readableCurrent)
                 }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-                    ForEach(commonFonts, id: \.0) { label, font in
-                        let familyName = TextOverlayMenu.fontDisplayName(for: font)
-                        Button {
-                            update(overlay.id) { $0.fontName = font }
-                        } label: {
-                            Text(label)
-                                .font(.custom(font, size: 16))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 30)
-                                .background { LuttyTheme.optionSurface(selected: overlay.fontName == font) }
-                        }
-                        .buttonStyle(.plain)
-                        .optionTooltip(label, detail: familyName)
-                        .accessibilityLabel(familyName)
-                        .accessibilityAddTraits(overlay.fontName == font ? .isSelected : [])
+                .accessibilityValue(readableCurrent)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                ForEach(commonFonts, id: \.0) { label, font in
+                    let familyName = TextOverlayMenu.fontDisplayName(for: font)
+                    Button {
+                        update(overlay.id) { $0.fontName = font }
+                    } label: {
+                        Text(label)
+                            .font(.custom(font, size: 16))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .background { LuttyTheme.optionSurface(selected: overlay.fontName == font) }
                     }
+                    .buttonStyle(.plain)
+                    .optionTooltip(label, detail: familyName)
+                    .accessibilityLabel(familyName)
+                    .accessibilityAddTraits(overlay.fontName == font ? .isSelected : [])
                 }
             }
-        } else {
-            Text("Font — add or select text first")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .opacity(0.72)
-                .accessibilityLabel("Font. Add or select text first.")
         }
     }
 
@@ -543,7 +474,6 @@ struct TextPanel: View {
         let isPreviewing = hoverHost.activePreset == preset
         return LargeIconButton(
             title: preset.tileTitle,
-            subtitle: preset.tileSubtitle,
             systemImage: preset.icon,
             isSelected: isPreviewing,
             size: .compact

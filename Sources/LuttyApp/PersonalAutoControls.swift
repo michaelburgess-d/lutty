@@ -42,18 +42,6 @@ struct PersonalAutoControls: View {
                 }
                 .disabled(workspace.selection == nil)
             }
-            if let reason = rememberAvailability.disabledReason, workspace.selection != nil {
-                Text(reason)
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if workspace.personalAutoUpdateAvailable {
-                Button("Update Remembered Tweaks", action: workspace.updateItemPersonalAuto)
-                    .buttonStyle(.link)
-                    .font(LuttyTheme.secondaryFont)
-                    .help(updateHelpText)
-            }
             if let notice = workspace.personalAutoNotice {
                 Text(notice)
                     .font(LuttyTheme.secondaryFont)
@@ -279,7 +267,7 @@ struct PersonalAutoSettings: View {
             if let message = model.message {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
             }
             if model.entries.isEmpty {
                 Text("No remembered tweaks saved. Choose Remember My Tweaks beside Normalise Source in Styles.")

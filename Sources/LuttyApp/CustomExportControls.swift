@@ -121,13 +121,24 @@ struct CustomExportControls: View {
 
     var body: some View {
         if showsStill {
+            let formatDetail: String = switch settings.imageFormat {
+            case .jpeg: "JPEG fills transparent pixels with the chosen background colour."
+            case .heif: "HEIF supports compact 8-bit SDR or 10-bit HDR (Display P3 HLG)."
+            case .png: targetSize
+                ? "PNG uses lossless encoding. Turn off Fit to Target Size to export PNG."
+                : "Lossless PNG preserves transparency."
+            case .tiff: targetSize
+                ? "Fit to Target Size writes JPEG instead of TIFF."
+                : "Uncompressed or lossless TIFF for print and archival workflows."
+            }
             LuttyPicker("Image format", selection: $settings.imageFormat,
                         choices: MediaFormats.StillFormat.allCases.map { .init($0, $0.rawValue.uppercased()) })
+                .optionTooltip("Image Format", detail: formatDetail)
             if settings.imageFormat == .jpeg || (targetSize && settings.imageFormat == .tiff) {
                 LuttyFormRow("JPEG background") {
                     ColorPicker("JPEG background", selection: jpegBackground, supportsOpacity: false).labelsHidden()
                 }
-                .help("Fills transparent pixels and any padding in a JPEG.")
+                .optionTooltip("JPEG Background", detail: "Fills transparent pixels and any padding in a JPEG.")
                 if !targetSize { numberField("JPEG quality (0–1)", value: $settings.jpegQuality) }
             }
             if settings.imageFormat == .heif {
@@ -140,30 +151,18 @@ struct CustomExportControls: View {
                         }
                     }
                 ))
-                if settings.heifHDR10 {
-                    Text("Preserves 10-bit HDR highlight headroom for Apple Photos and EDR displays (Display P3 HLG).")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                .optionTooltip("10-bit HDR HEIF", detail: "Preserves 10-bit HDR highlight headroom for Apple Photos and EDR displays (Display P3 HLG).")
                 if !targetSize { numberField("HEIF quality (0–1)", value: $settings.jpegQuality) }
             }
-            if settings.imageFormat == .png {
-                Text(targetSize ? "PNG uses lossless encoding. Turn off Fit to Target Size to export PNG."
-                                : "Lossless PNG preserves transparency.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                if !targetSize { Toggle("16-bit PNG", isOn: $settings.pngSixteenBit) }
+            if settings.imageFormat == .png, !targetSize {
+                Toggle("16-bit PNG", isOn: $settings.pngSixteenBit)
             }
-            if settings.imageFormat == .tiff {
-                if targetSize {
-                    Text("Fit to Target Size writes JPEG.")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                } else {
-                    Toggle("16-bit TIFF", isOn: $settings.tiffSixteenBit)
-                }
+            if settings.imageFormat == .tiff, !targetSize {
+                Toggle("16-bit TIFF", isOn: $settings.tiffSixteenBit)
             }
             let isHDRHEIF = settings.imageFormat == .heif && settings.heifHDR10
             LuttyPicker(
-                "Color space",
+                "Colour space",
                 selection: Binding(
                     get: { isHDRHEIF ? .displayP3 : settings.stillColorSpace },
                     set: { settings.stillColorSpace = isHDRHEIF ? .displayP3 : $0 }
@@ -175,7 +174,7 @@ struct CustomExportControls: View {
             LuttyPicker("DPI", selection: $settings.dpi, choices: Self.dpiChoices)
             LuttyPicker("Viewing", selection: $settings.viewing,
                         choices: ViewingTransform.allCases.map { .init($0, $0.title) })
-                .help("BT.1886 bakes in the darker shadows of a reference monitor.")
+                .optionTooltip("Viewing Transform", detail: "BT.1886 bakes in the darker shadows of a reference monitor.")
         }
         if showsVideo {
             if !targetSize {
@@ -189,15 +188,14 @@ struct CustomExportControls: View {
             if targetSize || !settings.usesProRes {
                 LuttyPicker("Container", selection: $settings.videoContainer,
                             choices: MediaFormats.VideoContainer.allCases.map { .init($0, $0.rawValue.uppercased()) })
-                if settings.videoContainer == .mkv {
-                    Text("MKV uses FFmpeg from Settings → Editing → Media Tools.")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                }
+                    .optionTooltip("Container", detail: settings.videoContainer == .mkv
+                        ? "MKV uses FFmpeg from Settings › Editing › Media Tools."
+                        : "Output container format for the video file.")
                 if !targetSize {
                     numberField("Video bitrate (Mbps)", value: $settings.videoBitrate)
                     if settings.videoBitsPerSecond == nil {
                         Text("Enter a bitrate from 0.1 to 500 Mbps.")
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                            .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
                     }
                 }
             } else {

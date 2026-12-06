@@ -267,6 +267,7 @@ struct RecordReviewTransportBar: View {
             .buttonStyle(LuttyButtonStyle())
             .disabled(!controller.isLoaded)
             .help("Previous frame")
+            .accessibilityLabel("Previous frame")
 
             Button {
                 controller.togglePlayback()
@@ -288,6 +289,7 @@ struct RecordReviewTransportBar: View {
             .buttonStyle(LuttyButtonStyle())
             .disabled(!controller.isLoaded)
             .help("Next frame")
+            .accessibilityLabel("Next frame")
 
             Slider(
                 value: Binding(
@@ -442,6 +444,7 @@ struct RecordReviewCueStrip: View {
                         .buttonStyle(.plain)
                         .offset(x: min(max(0, mx - 7), max(0, width - 14)))
                         .help("Mark at \(RecordWorkspace.timeText(mark.elapsed)) — click to seek.")
+                        .accessibilityLabel("Jump to mark at \(RecordWorkspace.timeText(mark.elapsed))")
                     }
 
                     // Playhead line

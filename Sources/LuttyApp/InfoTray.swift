@@ -84,17 +84,17 @@ struct AppVersion: Equatable, Sendable {
     }
 }
 
-/// The state tray under the inspector + rail column (`UX-132`, `UX-209`).
+/// CLT-safe state holder for `InfoTray`'s details popover (no `@State`).
+@MainActor
+private final class InfoTrayPopoverState: ObservableObject {
+    @Published var isShowingDetails = false
+}
+
+/// The state tray under the inspector + rail column (`UX-132`, `UX-209`, `A1-06`, `A1-12`).
 ///
-/// Renders five fixed slots (`Identity`, `Scope`, `Applied`, `Mode`, `Progress`), plus the `Recovery` override
-/// (replacing `Applied` while active), optional dismissible `Tip`, and lowest-precedence trailing `Version`.
-///
-/// When horizontal width tightens, slots drop in strict reverse precedence via `ViewThatFits(in: .horizontal)`
-/// (no layout loops), middle-truncating the filename before dropping Scope counts:
-///
-///     Mode > Recovery > Progress > Applied > Identity / Scope > Tip > Version
-///
-/// VoiceOver traversal follows the same precedence order via `.accessibilitySortPriority`.
+/// Shows at most **Identity + one highest-precedence status slot** inline, keeping the rest accessible through
+/// a single quiet `ⓘ` details popover reusing `fullTooltipLines` verbatim. Canvas tool mode lives in
+/// `CanvasModeBar`; the `mode` slot here is recording-only.
 struct InfoTray: View {
     let model: InfoAreaModel
     var onTapIdentity: (() -> Void)? = nil
@@ -108,157 +108,141 @@ struct InfoTray: View {
     var onTapTip: ((InfoTip) -> Void)? = nil
     var onDismissTip: (() -> Void)? = nil
 
+    @StateObject private var popoverState = InfoTrayPopoverState()
+
+    /// Highest-precedence non-identity status slot to display alongside Identity (mode is recording-only here).
+    private var primaryStatusSlot: InfoSlotKind? {
+        if model.effectiveRecordingMode != nil { return .mode }
+        if !model.recoveryMessages.isEmpty { return .recovery }
+        if model.progress != nil { return .progress }
+        if let scope = model.scope, !scope.isEmpty { return .scope }
+        if !model.applied.isEmpty, !model.isRecoveryOverridingApplied { return .applied }
+        if model.hasContent(.tip) { return .tip }
+        if model.hasContent(.version) { return .version }
+        return nil
+    }
+
+    private var hasExtraDetails: Bool {
+        let lines = model.fullTooltipLines
+        if lines.count > 2 { return true }
+        if model.identity?.detail != nil { return true }
+        if primaryStatusSlot != .version && model.hasContent(.version) { return true }
+        return false
+    }
+
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            Group {
-                // 1. Full: all populated slots, full identity metadata, trailing Version.
-                trayRow(excluding: [], compactIdentity: false, truncateIdentity: false)
+        HStack(alignment: .center, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                // 1. Identity (with detail when no competing status slot) + single status slot.
+                trayRow(
+                    compactIdentity: primaryStatusSlot != nil && primaryStatusSlot != .version,
+                    truncateIdentity: false,
+                    fixedWidth: true
+                )
 
-                // 2. Drop Version first (UX-209 lowest precedence).
-                if model.hasContent(.version) {
-                    trayRow(excluding: [.version], compactIdentity: false, truncateIdentity: false)
-                }
+                // 2. Truncated Identity + single status slot.
+                trayRow(
+                    compactIdentity: true,
+                    truncateIdentity: true,
+                    fixedWidth: true
+                )
 
-                // 3. Keep Tip visible while compacting Identity detail (`UX-129`, `UX-130`).
-                if model.hasContent(.tip), model.identity?.detail != nil {
-                    trayRow(excluding: [.version], compactIdentity: true, truncateIdentity: false)
-                }
-
-                // 4. Keep Tip visible while middle-truncating Identity filename.
-                if model.hasContent(.tip), model.hasContent(.identity) {
-                    trayRow(excluding: [.version], compactIdentity: true, truncateIdentity: true)
-                }
-
-                // 5. Keep Tip visible with flexible tail-truncation alongside compact/truncated Identity.
-                if model.hasContent(.tip) {
-                    trayRow(excluding: [.version], compactIdentity: true, truncateIdentity: true, compactTip: true)
-                }
+                // 3. Guaranteed-fit flexible fallback.
+                trayRow(
+                    compactIdentity: true,
+                    truncateIdentity: false,
+                    fixedWidth: false
+                )
             }
 
-            Group {
-                // 6. Drop Tip only after Identity & Tip compaction can no longer fit.
-                if model.hasContent(.tip) {
-                    trayRow(excluding: [.version, .tip], compactIdentity: false, truncateIdentity: false)
-                }
-
-                // 7. Compact Identity (filename + edited dot only, dropping metadata detail).
-                if model.identity?.detail != nil {
-                    trayRow(excluding: [.version, .tip], compactIdentity: true, truncateIdentity: false)
-                }
-
-                // 8. Middle-truncate filename BEFORE dropping Scope counts (and in single-file unfiltered mode).
-                if model.hasContent(.identity) {
-                    trayRow(excluding: [.version, .tip], compactIdentity: true, truncateIdentity: true)
-                }
-
-                // 9. Drop Scope, keeping middle-truncated Identity + higher-precedence slots.
-                if model.hasContent(.scope) {
-                    trayRow(excluding: [.version, .tip, .scope], compactIdentity: true, truncateIdentity: true)
-                }
-
-                // 10. Drop Identity when higher-precedence slots exist.
-                if model.hasContent(.identity), hasSlotsAboveIdentity {
-                    trayRow(excluding: [.version, .tip, .scope, .identity],
-                            compactIdentity: true, truncateIdentity: true)
-                }
-
-                // 11. Drop Applied when Progress / Recovery / Mode exist.
-                if model.hasContent(.applied), hasSlotsAboveApplied {
-                    trayRow(excluding: [.version, .tip, .scope, .identity, .applied],
-                            compactIdentity: true, truncateIdentity: true)
-                }
-
-                // 12. Drop Progress when Recovery / Mode exist.
-                if model.hasContent(.progress), hasSlotsAboveProgress {
-                    trayRow(excluding: [.version, .tip, .scope, .identity, .applied, .progress],
-                            compactIdentity: true, truncateIdentity: true)
-                }
-
-                // 13. Flexible fallback: always fits any pane width without overflow or clipping.
-                fallbackRow
+            if hasExtraDetails {
+                Spacer(minLength: 2)
+                infoDetailsButton
             }
         }
         .font(LuttyTheme.secondaryFont)
         .foregroundStyle(LuttyTheme.secondary)
-        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
         .padding(.horizontal, LuttyTheme.controlSpacing)
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
         .help(model.fullTooltip)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Workspace Info")
         .accessibilityIdentifier("lutty.status.info-area")
     }
 
-    private var hasSlotsAboveIdentity: Bool {
-        model.hasContent(.applied) || model.hasContent(.progress)
-            || model.hasContent(.recovery) || model.hasContent(.mode)
-    }
-
-    private var hasSlotsAboveApplied: Bool {
-        model.hasContent(.progress) || model.hasContent(.recovery) || model.hasContent(.mode)
-    }
-
-    private var hasSlotsAboveProgress: Bool {
-        model.hasContent(.recovery) || model.hasContent(.mode)
-    }
-
-    /// Left-to-right display order for the non-trailing slots (`Recovery` replaces `Applied` when active).
-    private static let leadingDisplayOrder: [InfoSlotKind] = [
-        .identity, .scope, .recovery, .applied, .mode, .progress, .tip,
-    ]
-
     private func trayRow(
-        excluding excluded: Set<InfoSlotKind>,
         compactIdentity: Bool,
         truncateIdentity: Bool,
-        compactTip: Bool = false
+        fixedWidth: Bool
     ) -> some View {
-        let leadingKinds = Self.leadingDisplayOrder.filter {
-            !excluded.contains($0) && model.hasContent($0)
-        }
-        let showVersion = !excluded.contains(.version) && model.hasContent(.version)
-
+        let status = primaryStatusSlot
+        let showIdentity = model.identity != nil
         return HStack(alignment: .center, spacing: 6) {
-            ForEach(Array(leadingKinds.enumerated()), id: \.element) { index, kind in
-                if index > 0 {
-                    middleDot
-                }
-                slotView(for: kind, compactIdentity: compactIdentity,
-                         truncateIdentity: truncateIdentity, compactTip: compactTip, fixedWidth: true)
+            if showIdentity {
+                slotView(
+                    for: .identity,
+                    compactIdentity: compactIdentity,
+                    truncateIdentity: truncateIdentity,
+                    compactTip: true,
+                    fixedWidth: fixedWidth
+                )
             }
-            if showVersion {
-                Spacer(minLength: LuttyTheme.rowSpacing)
-                versionSlot(fixedWidth: true)
+            if let status {
+                if status == .version {
+                    Spacer(minLength: LuttyTheme.rowSpacing)
+                    versionSlot(fixedWidth: fixedWidth)
+                } else {
+                    if showIdentity {
+                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                    }
+                    slotView(
+                        for: status,
+                        compactIdentity: compactIdentity,
+                        truncateIdentity: truncateIdentity,
+                        compactTip: true,
+                        fixedWidth: fixedWidth
+                    )
+                }
             }
         }
     }
 
-    /// Guaranteed-fit final candidate in `ViewThatFits`: shows highest-precedence surviving slot(s) flexibly.
-    private var fallbackRow: some View {
-        let surviving = model.visibleKinds(limit: model.hasContent(.mode) && model.hasContent(.recovery) ? 2 : 1)
-        let ordered = Self.leadingDisplayOrder.filter { surviving.contains($0) }
-        let showVersion = surviving == [.version]
-
-        return HStack(alignment: .center, spacing: 6) {
-            ForEach(Array(ordered.enumerated()), id: \.element) { index, kind in
-                if index > 0 {
-                    middleDot
-                }
-                slotView(for: kind, compactIdentity: true, truncateIdentity: false, compactTip: false, fixedWidth: false)
-            }
-            if showVersion {
-                Spacer(minLength: 0)
-                versionSlot(fixedWidth: false)
-            }
+    private var infoDetailsButton: some View {
+        Button {
+            popoverState.isShowingDetails.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(popoverState.isShowingDetails ? LuttyTheme.accent : LuttyTheme.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
         }
-    }
-
-    private var middleDot: some View {
-        Text("·")
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
-            .fixedSize()
-            .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .optionTooltip("Workspace Info", detail: "Show full file, scope, edits, and version details.")
+        .accessibilityLabel("Workspace Info Details")
+        .accessibilityIdentifier("lutty.status.info-details")
+        .popover(isPresented: $popoverState.isShowingDetails, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                ForEach(Array(model.fullTooltipLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.versionLabel != nil, let onTapVersion {
+                    LuttyDivider()
+                    Button("What’s New & About…") {
+                        popoverState.isShowingDetails = false
+                        onTapVersion()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                }
+            }
+            .padding(LuttyTheme.controlSpacing)
+            .frame(minWidth: 220, maxWidth: 320, alignment: .leading)
+        }
     }
 
     @ViewBuilder
@@ -339,7 +323,7 @@ struct InfoTray: View {
                     .accessibilityHidden(true)
             }
             if !compact, let detail = identity.detail, !detail.isEmpty {
-                middleDot
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 Text(detail)
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
@@ -378,24 +362,18 @@ struct InfoTray: View {
             }
             if scope.filtered {
                 if !counts.isEmpty {
-                    middleDot
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 }
                 Button {
                     onClearFilters?()
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("Filtered")
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .lineLimit(1)
-                        Image(systemName: "xmark")
-                            .font(LuttyTheme.captionFont.weight(.semibold))
-                            .accessibilityHidden(true)
-                    }
-                    .foregroundStyle(LuttyTheme.accent)
-                    .padding(.horizontal, 6)
+                    LuttyStatusPill(
+                        "Filtered",
+                        icon: "xmark",
+                        tint: LuttyTheme.accent,
+                        style: .capsule
+                    )
                     .frame(minHeight: 24)
-                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
-                    .overlay { Capsule().strokeBorder(LuttyTheme.accent.opacity(0.35), lineWidth: 1) }
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -414,7 +392,7 @@ struct InfoTray: View {
         HStack(spacing: 5) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 if index > 0 {
-                    middleDot
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
                 }
                 if let sectionID = segment.sectionID, let onOpenSection {
                     Button {
@@ -451,7 +429,7 @@ struct InfoTray: View {
         let content = HStack(spacing: 5) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(LuttyTheme.captionFont.weight(.semibold))
-                .foregroundStyle(Color.orange)
+                .foregroundStyle(LuttyTheme.warning)
                 .accessibilityHidden(true)
             Text(primaryMessage)
                 .font(LuttyTheme.secondaryFont.weight(.medium))
@@ -461,7 +439,7 @@ struct InfoTray: View {
             if onRecoveryAction != nil {
                 Text("Details…")
                     .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .lineLimit(1)
             }
         }
@@ -484,24 +462,18 @@ struct InfoTray: View {
         .accessibilityIdentifier("lutty.status.recovery")
     }
 
+    /// Recording-only mode slot (`A1-06`): canvas tool modes live exclusively in `CanvasModeBar`.
     private func modeSlot(fixedWidth: Bool) -> some View {
-        HStack(spacing: 6) {
+        Group {
             if let recording = model.effectiveRecordingMode {
                 let recordAction = onTapRecording ?? onTapMode
-                let pill = HStack(spacing: 5) {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(recording.displayLabel)
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 7)
+                let pill = LuttyStatusPill(
+                    recording.displayLabel,
+                    icon: "record.circle.fill",
+                    tint: LuttyTheme.live,
+                    style: .capsule
+                )
                 .frame(minHeight: 24)
-                .background(Color.red.opacity(0.16), in: Capsule())
-                .overlay { Capsule().strokeBorder(Color.red.opacity(0.45), lineWidth: 1) }
                 .contentShape(Capsule())
 
                 let recordingAXLabel = "Record Steps: \(recording.displayLabel)"
@@ -523,47 +495,17 @@ struct InfoTray: View {
                 .accessibilityIdentifier("lutty.status.recording")
                 .tutorialTarget(.pause)
             }
-
-            if let tool = model.effectiveToolMode {
-                let chip = Text(tool.displayLabel)
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.accent)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .frame(minHeight: 24)
-                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
-                    .overlay { Capsule().strokeBorder(LuttyTheme.accent.opacity(0.35), lineWidth: 1) }
-                    .contentShape(Capsule())
-
-                let toolAXLabel = "Mode: \(tool.displayLabel)"
-                Group {
-                    if let onTapMode {
-                        Button(action: onTapMode) { chip }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(toolAXLabel)
-                    } else {
-                        chip
-                            .accessibilityLabel(toolAXLabel)
-                    }
-                }
-                .fixedSize(horizontal: fixedWidth, vertical: false)
-                .optionTooltip(
-                    tool.name,
-                    detail: tool.tooltipDetail ?? tool.detail ?? "Active canvas mode. Click to focus or leave \(tool.name)."
-                )
-                .accessibilityIdentifier("lutty.status.mode")
-            }
         }
         .accessibilityElement(children: .contain)
     }
 
     private func progressSlot(_ progress: InfoProgress, fixedWidth: Bool) -> some View {
-        let tint: Color = progress.isPaused ? Color.orange : LuttyTheme.accent
+        let tint: Color = progress.isPaused ? LuttyTheme.warning : LuttyTheme.accent
         let label = HStack(spacing: 6) {
             if progress.isPaused {
                 Image(systemName: "pause.circle.fill")
                     .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(LuttyTheme.warning)
                     .accessibilityHidden(true)
             } else if let fraction = progress.fraction {
                 miniProgressBar(fraction: fraction, tint: tint)
@@ -574,7 +516,7 @@ struct InfoTray: View {
             }
             Text(progress.summary)
                 .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(progress.isPaused ? Color.orange : LuttyTheme.secondary)
+                .foregroundStyle(progress.isPaused ? LuttyTheme.warning : LuttyTheme.secondary)
                 .lineLimit(1)
         }
         .frame(minHeight: 24)

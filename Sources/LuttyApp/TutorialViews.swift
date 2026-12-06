@@ -93,6 +93,7 @@ struct TutorialAutoScroll: ViewModifier {
 @MainActor
 private final class HelpPanelState: ObservableObject {
     @Published var copiedCLI = false
+    @Published var quickStartExpanded = false
     private var cachedEntries: [PaletteEntry]?
     private var cachedIndex: PaletteIndex?
     private var cachedShortcutSignature: ShortcutProfile?
@@ -232,48 +233,19 @@ struct TutorialPanel: View {
 
     private func resumeBanner(guide: TutorialGuide, stepIndex: Int) -> some View {
         let clampedStep = min(max(0, stepIndex), max(0, guide.steps.count - 1))
-        return HStack(spacing: 8) {
-            Image(systemName: "play.circle.fill")
-                .font(LuttyTheme.bodyFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.accent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Resume: \(guide.title), step \(clampedStep + 1)")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 4)
-            Button("Resume") {
+        return LuttyBanner(
+            severity: .info,
+            message: "Resume: \(guide.title), step \(clampedStep + 1)",
+            systemImage: "play.circle.fill",
+            actionTitle: "Resume",
+            action: {
                 OptionTooltips.dismissAll()
                 workspace.resumeTutorial(guide, at: clampedStep)
-            }
-            .font(LuttyTheme.captionFont.weight(.semibold))
-            .buttonStyle(LuttyButtonStyle(prominent: true))
-            .accessibilityLabel("Resume \(guide.title), step \(clampedStep + 1)")
-            .optionTooltip("Resume Tutorial", detail: "Continue \(guide.title) from step \(clampedStep + 1).")
-
-            Button {
+            },
+            dismissAction: {
                 settings.clearResumeTutorial()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(LuttyTheme.captionFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss resume banner")
-            .optionTooltip("Dismiss Resume Banner", detail: "Clear saved tutorial progress.")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
-        .overlay(
-            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
-                .strokeBorder(LuttyTheme.accent.opacity(0.45))
         )
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.help.resumeBanner")
     }
 
@@ -297,61 +269,78 @@ struct TutorialPanel: View {
         ]
         if !settings.firstRunChecklistDismissed {
             let doneCount = steps.count(where: { settings.firstRunCompletedSteps.contains($0.id) })
+            let summaryText = settings.isFirstRunChecklistComplete
+                ? "Quick Start · Complete"
+                : "Quick Start · \(doneCount)/\(steps.count)"
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(settings.isFirstRunChecklistComplete ? "Quick Start · Complete" : "Quick Start (\(doneCount)/\(steps.count))")
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(settings.isFirstRunChecklistComplete ? LuttyTheme.accent : LuttyTheme.secondary)
-                    Spacer(minLength: 4)
-                    Button {
-                        settings.firstRunChecklistDismissed = true
-                    } label: {
-                        Image(systemName: "xmark")
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        panelState.quickStartExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(summaryText)
+                            .font(LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(settings.isFirstRunChecklistComplete ? LuttyTheme.accent : LuttyTheme.primary)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
                             .font(LuttyTheme.captionFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
+                            .rotationEffect(.degrees(panelState.quickStartExpanded ? 90 : 0))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss Quick Start checklist")
-                    .optionTooltip("Dismiss Quick Start", detail: "Hide the quick-start checklist. You can show it again any time.")
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(summaryText)
+                .accessibilityValue(panelState.quickStartExpanded ? "Expanded" : "Collapsed")
 
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(steps, id: \.id) { item in
-                        let completed = settings.firstRunCompletedSteps.contains(item.id)
-                        Button(action: item.action) {
-                            HStack(spacing: 6) {
-                                Image(systemName: completed ? "checkmark.circle.fill" : "circle")
-                                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                                    .foregroundStyle(completed ? LuttyTheme.accent : LuttyTheme.secondary)
-                                    .accessibilityHidden(true)
-                                Text(item.title)
-                                    .font(LuttyTheme.secondaryFont.weight(completed ? .regular : .medium))
-                                    .foregroundStyle(completed ? LuttyTheme.secondary : LuttyTheme.primary)
-                                    .strikethrough(completed, color: LuttyTheme.secondary)
-                                Spacer(minLength: 0)
+                if panelState.quickStartExpanded {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(steps, id: \.id) { item in
+                            let completed = settings.firstRunCompletedSteps.contains(item.id)
+                            Button(action: item.action) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: completed ? "checkmark.circle.fill" : "circle")
+                                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                                        .foregroundStyle(completed ? LuttyTheme.accent : LuttyTheme.secondary)
+                                        .accessibilityHidden(true)
+                                    Text(item.title)
+                                        .font(LuttyTheme.secondaryFont.weight(completed ? .regular : .medium))
+                                        .foregroundStyle(completed ? LuttyTheme.secondary : LuttyTheme.primary)
+                                        .strikethrough(completed, color: LuttyTheme.secondary)
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.title)
+                            .accessibilityValue(completed ? "Completed" : "Not completed")
+                            .optionTooltip(item.title, detail: item.detail)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(item.title)
-                        .accessibilityValue(completed ? "Completed" : "Not completed")
-                        .optionTooltip(item.title, detail: item.detail)
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button("Hide checklist") {
+                                settings.firstRunChecklistDismissed = true
+                            }
+                            .buttonStyle(LuttyLinkButtonStyle(quiet: true))
+                            .accessibilityLabel("Dismiss Quick Start checklist")
+                        }
+                        .padding(.top, 2)
                     }
                 }
             }
-            .padding(9)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.help.firstRunChecklist")
         } else {
             Button("Show checklist") {
                 settings.firstRunChecklistDismissed = false
+                panelState.quickStartExpanded = true
             }
-            .buttonStyle(.plain)
-            .font(LuttyTheme.captionFont.weight(.medium))
-            .foregroundStyle(LuttyTheme.secondary)
+            .buttonStyle(LuttyLinkButtonStyle(quiet: true))
             .optionTooltip("Show Checklist", detail: "Show the Quick Start checklist again.")
             .accessibilityIdentifier("lutty.help.showChecklist")
         }
@@ -393,7 +382,7 @@ struct TutorialPanel: View {
                     if completed {
                         Image(systemName: "checkmark.circle.fill")
                             .font(LuttyTheme.captionFont.weight(.bold))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(LuttyTheme.success)
                             .background(Circle().fill(LuttyTheme.canvas).padding(-1))
                             .offset(x: 8, y: -4)
                             .accessibilityHidden(true)
@@ -419,48 +408,52 @@ struct TutorialPanel: View {
     // MARK: - Search Help (`UX-127`)
 
     private var helpSearchResults: [PaletteEntry] {
-        let index = panelState.index(for: settings.shortcuts)
         let query = workspace.helpSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        let index = panelState.index(for: settings.shortcuts)
         let raw = index.search(query, limit: 36)
         // Rank tutorials, help topics and What’s New entries first, then matching settings & actions.
         let primary = raw.filter { $0.kind == .tutorial || $0.kind == .helpTopic || $0.kind == .whatsNew }
         let secondary = raw.filter { $0.kind != .tutorial && $0.kind != .helpTopic && $0.kind != .whatsNew }
-        if query.isEmpty {
-            return Array(primary.prefix(10))
-        }
         return Array((primary + secondary).prefix(20))
     }
 
     @ViewBuilder
     private var searchHelpSection: some View {
-        HStack(spacing: 6) {
-            TextField("Search tutorials, topics, settings…", text: $workspace.helpSearchQuery)
-                .accessibilityIdentifier("lutty.help.searchField")
-            if !workspace.helpSearchQuery.isEmpty {
-                Button {
-                    workspace.helpSearchQuery = ""
-                    workspace.expandedHelpTopicID = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear Help search")
-                .optionTooltip("Clear Search", detail: "Clear the Help search query.")
-            }
+        let query = workspace.helpSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        LuttySearchField(
+            "Search tutorials, topics, settings…",
+            text: $workspace.helpSearchQuery,
+            accessibilityIdentifier: "lutty.help.searchField"
+        )
+        .onChange(of: workspace.helpSearchQuery) { _, next in
+            if next.isEmpty { workspace.expandedHelpTopicID = nil }
         }
 
-        let results = helpSearchResults
-        if results.isEmpty {
-            Text("No matching tutorials, help topics, or settings.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        if query.isEmpty {
+            HStack(spacing: 6) {
+                Text("Popular:")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                ForEach(["Export", "Batch", "Shortcuts"], id: \.self) { term in
+                    Button(term) {
+                        workspace.helpSearchQuery = term
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                }
+            }
         } else {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(results) { entry in
-                    helpSearchRow(entry)
+            let results = helpSearchResults
+            if results.isEmpty {
+                LuttyRowNote("No matching tutorials, help topics, or settings.")
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { idx, entry in
+                        if idx > 0 {
+                            LuttyDivider().opacity(0.5)
+                        }
+                        helpSearchRow(entry)
+                    }
                 }
             }
         }
@@ -479,14 +472,14 @@ struct TutorialPanel: View {
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: helpEntrySymbol(entry.kind))
                         .font(LuttyTheme.captionFont.weight(.medium))
-                        .foregroundStyle(entry.kind == .tutorial || entry.kind == .helpTopic ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .foregroundStyle(isExpandedTopic || entry.kind == .tutorial || entry.kind == .helpTopic ? LuttyTheme.accent : LuttyTheme.secondary)
                         .frame(width: 15, alignment: .center)
                         .padding(.top, 2)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(entry.title)
                             .font(LuttyTheme.secondaryFont.weight(.medium))
-                            .foregroundStyle(LuttyTheme.primary)
+                            .foregroundStyle(isExpandedTopic ? LuttyTheme.accent : LuttyTheme.primary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                         if let subtitle = entry.subtitle, !subtitle.isEmpty {
@@ -497,17 +490,9 @@ struct TutorialPanel: View {
                         }
                     }
                     Spacer(minLength: 4)
-                    Text(helpEntryKindBadge(entry.kind))
-                        .font(LuttyTheme.captionFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(LuttyTheme.primary.opacity(0.06)))
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background { LuttyTheme.optionSurface(selected: isExpandedTopic, cornerRadius: LuttyTheme.fieldCornerRadius) }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -520,7 +505,7 @@ struct TutorialPanel: View {
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 9)
+                    .padding(.leading, 22)
                     .padding(.bottom, 6)
             }
         }
@@ -606,31 +591,26 @@ struct TutorialPanel: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Label("Command Line", systemImage: "terminal")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.primary)
-                Spacer(minLength: 4)
-                Button(panelState.copiedCLI ? "Copied" : "Copy") {
-                    panelState.copyCLIReference(Self.cliQuickReference)
+        LuttyDisclosure("Command Line", id: "help.reference.cli", systemImage: "terminal", level: .group) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                Text(Self.cliQuickReference)
+                    .font(LuttyTheme.captionFont.monospaced())
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(panelState.copiedCLI ? "Copied" : "Copy Commands") {
+                        panelState.copyCLIReference(Self.cliQuickReference)
+                    }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .accessibilityLabel("Copy CLI quick reference")
+                    .accessibilityValue(panelState.copiedCLI ? "Copied" : "Not copied")
+                    .optionTooltip("Copy CLI Quick Reference", detail: "Copy the lutty-cli commands to the clipboard.")
+                    Spacer(minLength: 0)
                 }
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel("Copy CLI quick reference")
-                .accessibilityValue(panelState.copiedCLI ? "Copied" : "Not copied")
-                .optionTooltip("Copy CLI Quick Reference", detail: "Copy the lutty-cli commands to the clipboard.")
             }
-
-            Text(Self.cliQuickReference)
-                .font(LuttyTheme.captionFont.monospaced())
-                .foregroundStyle(LuttyTheme.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
     }
 
     // MARK: - Last Tutorial (`help.feedback`)

@@ -1413,19 +1413,23 @@ enum LuttyTheme {
     static let bodyFont: Font = .system(size: 15)
     static let secondaryFont: Font = .system(size: 13)
     static let captionFont: Font = .system(size: 11)
-    static let sectionFont: Font = .system(size: 16, weight: .semibold)
+    static let microFont: Font = .system(size: 10)
+    static let sectionFont: Font = .system(size: 17, weight: .semibold)
     static let titleFont: Font = .system(size: 23, weight: .semibold)
     nonisolated static let actionMinSize: CGFloat = 32
     nonisolated static let segmentMinHeight: CGFloat = 28
     nonisolated static let trayControlSize = CGSize(width: 30, height: 28)
     nonisolated static let trayGlyphSize: CGFloat = 15
     nonisolated static let playButtonSize = CGSize(width: 26, height: 26)
+    nonisolated static let panelCornerRadius: CGFloat = 12
     nonisolated static let controlCornerRadius: CGFloat = 8
     nonisolated static let fieldCornerRadius: CGFloat = 6
     nonisolated static let badgeCornerRadius: CGFloat = 5
-    nonisolated static let sectionSpacing: CGFloat = 14
+    nonisolated static let sectionSpacing: CGFloat = 20
     nonisolated static let controlSpacing: CGFloat = 12
     nonisolated static let rowSpacing: CGFloat = 8
+    nonisolated static let groupIndent: CGFloat = 12
+    nonisolated static let disabledOpacity: Double = 0.45
 
     static func inspectorWidth(windowWidth: CGFloat) -> CGFloat {
         LayoutPreferences.automaticInspectorWidth(windowWidth: windowWidth)
@@ -1441,6 +1445,12 @@ enum LuttyTheme {
     static let primary = rgb(0xF0F1F3)
     static let secondary = rgb(0xB6BAC3)
     static let accent = rgb(0x72A6FF)
+    /// Muted semantic status colours tuned for dark inspector surfaces (Plan 100).
+    static var warning: Color { color(0xE0A85B, 0xE8B468) }
+    static var error: Color { color(0xE07373, 0xEA8080) }
+    static var success: Color { color(0x7EC48F, 0x8BD09B) }
+    /// High-clarity live / recording indicator red.
+    static var live: Color { color(0xE5484D, 0xEF5358) }
 
     /// Per-tab rail accent tokens derived from each tab's masthead artwork SVG palette (`IDEAS #2`).
     static func railAccent(for page: Page) -> Color {
@@ -1516,12 +1526,12 @@ struct LuttyOptionLabel: View {
     var body: some View {
         VStack(spacing: 2) {
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.92)
             Text(subtitle)
-                .font(.system(size: 14))
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(2)
         }

@@ -30,15 +30,19 @@ enum PrivacyPermissionStatus: Equatable {
     @MainActor
     var tint: Color {
         switch self {
-        case .allowed, .addOnly: .green
+        case .allowed, .addOnly: LuttyTheme.success
         case .limited: LuttyTheme.accent
         case .notDetermined, .notGranted: LuttyTheme.secondary
-        case .denied, .restricted: .orange
+        case .denied, .restricted: LuttyTheme.warning
         }
     }
 
     var isGranted: Bool {
         self == .allowed || self == .addOnly || self == .limited
+    }
+
+    var needsSystemSettings: Bool {
+        self == .denied || self == .restricted || self == .notGranted
     }
 }
 
@@ -166,21 +170,7 @@ struct PrivacySettingsView: View {
     }
 
     private var privacyHeaderBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "hand.raised.fill")
-                .foregroundStyle(LuttyTheme.accent)
-                .accessibilityHidden(true)
-            Text("Everything that can use the network or a macOS permission is listed here. "
-                 + "Network features default to off, and viewing this page never asks for permission.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(10)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1))
-        .accessibilityElement(children: .combine)
+        LuttyRowNote("Everything that can use the network or a macOS permission is listed here. Network features default to off, and viewing this page never asks for permission.")
     }
 
     private var networkSummaryDetail: String {
@@ -206,44 +196,35 @@ struct PrivacySettingsView: View {
             "Connected (gopass)"
         }
 
-        return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             // 1. Place Names (live toggle synced with Settings › Editing › Place Names and Media)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    LuttySettingToggleRow(
-                        key: "media.placeNames.enabled",
-                        isOn: $settings.lookUpPlaceNames,
-                        title: "Place Names"
-                    )
+            HStack(alignment: .center, spacing: 6) {
+                LuttySettingToggleRow(
+                    key: "media.placeNames.enabled",
+                    isOn: $settings.lookUpPlaceNames,
+                    title: "Place Names",
+                    detail: "Sends file coordinates rounded to about 100 m to Apple to look up place names."
+                )
+                Button("Show") {
+                    onOpenSection(.editing, "settings.editing.places")
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Sends file coordinates rounded to about 100 m to Apple to look up place names.")
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Show") {
-                        onOpenSection(.editing, "settings.editing.places")
-                    }
-                    .buttonStyle(.link)
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                }
+                .buttonStyle(LuttyLinkButtonStyle(quiet: true))
             }
 
-            Divider().overlay(LuttyTheme.divider)
+            LuttyDivider()
 
             // 2. AI Generation (OpenRouter)
             privacyIndexRow(
                 title: "AI Generation (OpenRouter)",
                 status: openRouterStatus,
                 statusTint: generation.credentialSource == .disconnected && !generation.hasCredential
-                    ? LuttyTheme.secondary : .green,
+                    ? LuttyTheme.secondary : LuttyTheme.success,
                 detail: "Sends prompts and selected reference media to OpenRouter only when you submit a generation job."
             ) {
                 workspace.openInspectorSection("generation.account")
             }
 
-            Divider().overlay(LuttyTheme.divider)
+            LuttyDivider()
 
             // 3. On-Device Model Downloads
             privacyIndexRow(
@@ -259,7 +240,7 @@ struct PrivacySettingsView: View {
 
             // 4. Any additional `.usesNetwork` or `.requiresPermission` descriptors from SettingsRegistry.privacyDescriptors
             if !extraDescriptors.isEmpty {
-                Divider().overlay(LuttyTheme.divider)
+                LuttyDivider()
                 ForEach(extraDescriptors) { descriptor in
                     LuttyRegistrySettingRow(descriptor: descriptor)
                 }
@@ -274,7 +255,7 @@ struct PrivacySettingsView: View {
             "Used to save exports into the “\($0)” album (requires library read/write access)."
         } ?? "Used by Save to Photos. Recents uses add-only access; choosing a named album requires library access."
 
-        return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             permissionRow(
                 title: "Camera",
                 symbol: "camera",
@@ -282,7 +263,7 @@ struct PrivacySettingsView: View {
                 detail: "Used by Record when capturing a camera feed.",
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
             )
-            Divider().overlay(LuttyTheme.divider)
+            LuttyDivider()
             permissionRow(
                 title: "Microphone",
                 symbol: "mic",
@@ -290,7 +271,7 @@ struct PrivacySettingsView: View {
                 detail: "Used by Record when capturing voice audio.",
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             )
-            Divider().overlay(LuttyTheme.divider)
+            LuttyDivider()
             permissionRow(
                 title: "Screen Recording",
                 symbol: "rectangle.dashed.badge.record",
@@ -298,8 +279,8 @@ struct PrivacySettingsView: View {
                 detail: "Used by Record when capturing a display, window, or application.",
                 settingsURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
             )
-            Divider().overlay(LuttyTheme.divider)
-            VStack(alignment: .leading, spacing: 6) {
+            LuttyDivider()
+            VStack(alignment: .leading, spacing: 4) {
                 permissionRow(
                     title: "Photos",
                     symbol: "photo.on.rectangle",
@@ -315,8 +296,7 @@ struct PrivacySettingsView: View {
                     Button("Show") {
                         onOpenSection(.editing, "settings.editing.export")
                     }
-                    .buttonStyle(.link)
-                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .buttonStyle(LuttyLinkButtonStyle(quiet: true))
                 }
             }
             HStack {
@@ -337,24 +317,31 @@ struct PrivacySettingsView: View {
         detail: String,
         onShow: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Button(action: onShow) {
+            HStack(alignment: .center, spacing: 6) {
                 Text(title)
-                    .font(LuttyTheme.bodyFont.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Button("Show", action: onShow)
-                    .buttonStyle(.link)
                     .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(status)
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                    .foregroundStyle(statusTint)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
             }
-            statusPill(status, tint: statusTint)
-                .fixedSize()
-            Text(detail)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 26)
+            .contentShape(Rectangle())
         }
-        .accessibilityElement(children: .contain)
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(status)
+        .accessibilityHint(detail)
+        .optionTooltip(title, detail: detail)
     }
 
     private func permissionRow(
@@ -364,41 +351,48 @@ struct PrivacySettingsView: View {
         detail: String,
         settingsURL: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 6) {
-                Image(systemName: symbol)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 16)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(LuttyTheme.bodyFont.weight(.medium))
-                Spacer(minLength: 4)
-                statusPill(status.label, tint: status.tint)
-                    .fixedSize()
-            }
-            Text(detail)
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Open System Settings") {
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
                 if let url = URL(string: settingsURL) {
                     NSWorkspace.shared.open(url)
                 }
+            } label: {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: symbol)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                    Spacer(minLength: 4)
+                    Text(status.label)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(status.tint)
+                    Image(systemName: "chevron.right")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 26)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.link)
-            .font(LuttyTheme.secondaryFont.weight(.medium))
-            .accessibilityLabel("Open System Settings for \(title)")
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(title), \(status.label)")
+            .accessibilityHint(detail)
+            .optionTooltip(title, detail: detail)
+
+            if status.needsSystemSettings {
+                Button("Open System Settings") {
+                    if let url = URL(string: settingsURL) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .accessibilityLabel("Open System Settings for \(title)")
+            }
         }
         .accessibilityElement(children: .contain)
-    }
-
-    private func statusPill(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(LuttyTheme.captionFont.weight(.medium))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(tint.opacity(0.35), lineWidth: 1))
     }
 }

@@ -51,7 +51,7 @@ struct EnhanceControl: View {
             }
             .buttonStyle(.plain)
             .disabled(!model.canRun)
-            .opacity(reason != nil ? 0.45 : 1)
+            .opacity(reason != nil ? LuttyTheme.disabledOpacity : 1)
             .accessibilityLabel("Enhance")
             .accessibilityValue(running ? "Enhancing" : engaged ? "Corrections on" : "")
             .optionTooltip("Enhance", detail: reason ?? Self.summary, action: .enhance)
@@ -67,7 +67,7 @@ struct EnhanceControl: View {
             }
             .buttonStyle(.plain)
             .disabled(model.modeLockReason != nil)
-            .opacity(model.modeLockReason != nil ? 0.45 : 1)
+            .opacity(model.modeLockReason != nil ? LuttyTheme.disabledOpacity : 1)
             .accessibilityLabel("Enhance Results and Steps")
             .optionTooltip(
                 "Enhance Results and Steps",
@@ -148,7 +148,7 @@ private struct EnhancePopover: View {
             } else if let text = model.popoverNote {
                 note(text)
             }
-            if !model.outcomeLines.isEmpty {
+            if chips.isEmpty && !model.outcomeLines.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     heading(model.video ? "Planned for this video" : "Planned for this photo")
                     ForEach(model.outcomeLines) { line in
@@ -185,13 +185,13 @@ private struct EnhancePopover: View {
                     note("Click a result to switch it off or on. Its arrow opens the control that owns it.")
                 }
             }
-            Divider()
+            LuttyDivider()
             HStack {
                 Button("Enhance Settings…") {
                     close()
                     model.actions.openSettings()
                 }
-                .buttonStyle(.link)
+                .buttonStyle(LuttyLinkButtonStyle())
                 Spacer()
                 LuttyIconButton(title: chips.isEmpty ? "Enhance" : "Enhance Again", systemImage: "wand.and.rays",
                                 shortcut: .enhance, prominent: true, showsTitle: true) {
@@ -245,7 +245,7 @@ struct EnhanceSettings: View {
                     Button("Show Control") {
                         workspace.beginPaletteJump(.folderEnhance, page: .media)
                     }
-                    .buttonStyle(.link)
+                    .buttonStyle(LuttyLinkButtonStyle())
                     .font(LuttyTheme.captionFont.weight(.medium))
                 }
             }

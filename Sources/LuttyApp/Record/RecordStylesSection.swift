@@ -734,6 +734,50 @@ enum RecordStudioShapeKind: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Shared Inline Name Prompt (A4-32)
+
+private struct RecordInlineNamePrompt: View {
+    let placeholder: String
+    let saveTitle: String
+    @Binding var text: String
+    let onCommit: (String) -> Void
+    let onCancel: () -> Void
+
+    init(
+        placeholder: String,
+        saveTitle: String = "Save",
+        text: Binding<String>,
+        onCommit: @escaping (String) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.placeholder = placeholder
+        self.saveTitle = saveTitle
+        _text = text
+        self.onCommit = onCommit
+        self.onCancel = onCancel
+    }
+
+    private var trimmed: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField(placeholder, text: $text)
+                .onSubmit {
+                    if !trimmed.isEmpty { onCommit(trimmed) }
+                }
+            Button(saveTitle) {
+                if !trimmed.isEmpty { onCommit(trimmed) }
+            }
+            .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
+            .disabled(trimmed.isEmpty)
+            Button("Cancel", action: onCancel)
+                .buttonStyle(LuttyButtonStyle(compact: true))
+        }
+    }
+}
+
 // MARK: - Layout Parts Inspector Section ("record.layoutParts")
 
 struct RecordLayoutPartsContent: View {
@@ -766,7 +810,7 @@ struct RecordLayoutPartsContent: View {
         let orderedFrontToBack = Array(studio.unifiedLayerIDs.reversed())
         let activeID = studio.effectiveInspectorTargetID
 
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 6) {
                 LuttyIconButton(
                     title: "Save Layout As…",
@@ -790,85 +834,49 @@ struct RecordLayoutPartsContent: View {
             .disabled(!studio.isEditable)
 
             if ui.showingSaveLayoutPrompt {
-                HStack(spacing: 6) {
-                    TextField("Layout name", text: $ui.newLayoutName)
-                        .onSubmit {
-                            let trimmed = ui.newLayoutName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                studio.onSaveNamedLayout(trimmed)
-                            }
-                            ui.showingSaveLayoutPrompt = false
-                        }
-                    Button("Save") {
-                        let trimmed = ui.newLayoutName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            studio.onSaveNamedLayout(trimmed)
-                        }
+                RecordInlineNamePrompt(
+                    placeholder: "Layout name",
+                    text: $ui.newLayoutName,
+                    onCommit: { name in
+                        studio.onSaveNamedLayout(name)
                         ui.showingSaveLayoutPrompt = false
-                    }
-                    .buttonStyle(LuttyButtonStyle(prominent: true))
-                    Button("Cancel") { ui.showingSaveLayoutPrompt = false }
-                        .buttonStyle(LuttyButtonStyle())
-                }
+                    },
+                    onCancel: { ui.showingSaveLayoutPrompt = false }
+                )
             }
 
-            if !studio.userLayouts.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Saved Layouts")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                    ForEach(studio.userLayouts, id: \.id) { saved in
-                        let isActive = studio.layout.id == saved.id
-                        HStack(spacing: 6) {
-                            Button {
-                                studio.onSelectNamedLayout(saved)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "rectangle.3.group")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
-                                    Text(saved.name)
-                                        .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                                        .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.primary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                studio.onDeleteNamedLayout(saved.id)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 10))
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red)
-                            .accessibilityLabel("Delete \(saved.name)")
-                            .help("Delete Saved Layout")
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background { LuttyTheme.optionSurface(selected: isActive, cornerRadius: 5) }
-                    }
-                }
-                .disabled(!studio.isEditable)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Parts (front to back)")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
+            LuttyDisclosure(
+                "Layers",
+                id: "record.layoutParts.layers",
+                detail: "\(orderedFrontToBack.count)",
+                level: .group
+            ) {
                 ForEach(orderedFrontToBack, id: \.self) { id in
                     layerRow(id, isSelected: studio.selectedPartID == id)
                 }
             }
 
             if let targetID = activeID {
-                Divider()
-                selectedLayerDetails(for: targetID)
+                LuttyDisclosure(
+                    "Selected Part",
+                    id: "record.layoutParts.selected",
+                    detail: studio.partName(for: targetID),
+                    level: .group
+                ) {
+                    selectedLayerDetails(for: targetID)
+                }
+
+                if let part = studio.layout.customPart(id: targetID),
+                   case let .text(spec) = part.content {
+                    LuttyDisclosure(
+                        "Text",
+                        id: "record.layoutParts.text",
+                        detail: spec.fontName,
+                        level: .group
+                    ) {
+                        textPartEditor(id: targetID, spec: spec)
+                    }
+                }
             }
         }
         .onAppear { ui.ensureFontsLoaded() }
@@ -890,97 +898,100 @@ struct RecordLayoutPartsContent: View {
         let locked = studio.isLocked(id)
         let isCustom = studio.isCustomPart(id)
 
-        return HStack(spacing: 6) {
-            Image(systemName: studio.partSymbol(for: id))
-                .font(.system(size: 11))
-                .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
-                .frame(width: 14)
-
-            Text(studio.partName(for: id))
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(hidden ? LuttyTheme.secondary : LuttyTheme.primary)
-                .strikethrough(hidden)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 0)
-
-            Button {
-                studio.toggleLock(id)
-            } label: {
-                Image(systemName: locked ? "lock.fill" : "lock.open")
-                    .font(.system(size: 10))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(locked ? LuttyTheme.accent : LuttyTheme.secondary)
-            .help(locked ? "Unlock Position" : "Lock Position")
-            .disabled(!studio.isEditable)
-
-            Button {
-                studio.toggleHidden(id)
-            } label: {
-                Image(systemName: hidden ? "eye.slash" : "eye")
-                    .font(.system(size: 10))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(hidden ? .yellow : LuttyTheme.secondary)
-            .help(hidden ? "Show Part" : "Hide Part")
-            .disabled(!studio.isEditable)
-
-            if isCustom {
+        return LuttyListRow(isSelected: isSelected, horizontalPadding: 8, verticalPadding: 5) {
+            HStack(spacing: 6) {
                 Button {
-                    studio.duplicateCustomPart(id)
+                    studio.onSelectPart(id)
                 } label: {
-                    Image(systemName: "plus.square.on.square")
-                        .font(.system(size: 10))
+                    HStack(spacing: 6) {
+                        Image(systemName: studio.partSymbol(for: id))
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
+                            .frame(width: 14)
+
+                        Text(studio.partName(for: id))
+                            .font(LuttyTheme.secondaryFont.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(hidden ? LuttyTheme.secondary : LuttyTheme.primary)
+                            .strikethrough(hidden)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(LuttyTheme.secondary)
-                .help("Duplicate Part")
-                .disabled(!studio.isEditable)
 
                 Button {
-                    studio.deleteCustomPart(id)
+                    studio.toggleLock(id)
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10))
-                        .frame(width: 20, height: 20)
+                    Image(systemName: locked ? "lock.fill" : "lock.open")
+                        .font(LuttyTheme.captionFont)
+                        .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(locked ? LuttyTheme.secondary.opacity(0.4) : .red)
-                .accessibilityLabel("Delete \(studio.partName(for: id))")
-                .help("Delete Custom Part")
-                .disabled(!studio.isEditable || locked)
+                .foregroundStyle(locked ? LuttyTheme.accent : LuttyTheme.secondary)
+                .optionTooltip(
+                    locked ? "Unlock Position" : "Lock Position",
+                    detail: locked ? "Allow dragging and resizing this part on the stage." : "Prevent accidental dragging or resizing of this part."
+                )
+                .accessibilityLabel(locked ? "Unlock \(studio.partName(for: id))" : "Lock \(studio.partName(for: id))")
+                .disabled(!studio.isEditable)
+
+                Button {
+                    studio.toggleHidden(id)
+                } label: {
+                    Image(systemName: hidden ? "eye.slash" : "eye")
+                        .font(LuttyTheme.captionFont)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(hidden ? LuttyTheme.warning : LuttyTheme.secondary)
+                .optionTooltip(
+                    hidden ? "Show Part" : "Hide Part",
+                    detail: hidden ? "Show this part in the layout." : "Hide this part without deleting it."
+                )
+                .accessibilityLabel(hidden ? "Show \(studio.partName(for: id))" : "Hide \(studio.partName(for: id))")
+                .disabled(!studio.isEditable)
+
+                if isCustom {
+                    Button {
+                        studio.duplicateCustomPart(id)
+                    } label: {
+                        Image(systemName: "plus.square.on.square")
+                            .font(LuttyTheme.captionFont)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .optionTooltip("Duplicate Part", detail: "Create a copy of this custom layout part.")
+                    .accessibilityLabel("Duplicate \(studio.partName(for: id))")
+                    .disabled(!studio.isEditable)
+
+                    Button {
+                        studio.deleteCustomPart(id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(LuttyTheme.captionFont)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(locked ? LuttyTheme.secondary.opacity(LuttyTheme.disabledOpacity) : LuttyTheme.error)
+                    .accessibilityLabel("Delete \(studio.partName(for: id))")
+                    .optionTooltip("Delete Custom Part", detail: "Remove this custom part from the layout.")
+                    .disabled(!studio.isEditable || locked)
+                }
             }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background { LuttyTheme.optionSurface(selected: isSelected, cornerRadius: 5) }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            studio.onSelectPart(id)
         }
     }
 
     @ViewBuilder
     private func selectedLayerDetails(for id: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Selected: \(studio.partName(for: id))")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.accent)
-                Spacer(minLength: 0)
-                if !studio.isCustomPart(id) {
-                    Button("Reset Part") {
-                        studio.onResetPart(id)
-                    }
-                    .font(.system(size: 11))
-                    .buttonStyle(LuttyButtonStyle())
-                    .disabled(!studio.isEditable)
-                }
-            }
-
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             HStack(spacing: 4) {
                 orderButton("Front", systemImage: "square.2.layers.3d.top.filled") { studio.bringToFront(id) }
                 orderButton("Up", systemImage: "arrow.up") { studio.bringForward(id) }
@@ -988,6 +999,18 @@ struct RecordLayoutPartsContent: View {
                 orderButton("Back", systemImage: "square.2.layers.3d.bottom.filled") { studio.sendToBack(id) }
             }
             .disabled(!studio.isEditable)
+
+            if !studio.isCustomPart(id) {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Reset Part") {
+                        studio.onResetPart(id)
+                    }
+                    .font(LuttyTheme.captionFont)
+                    .buttonStyle(LuttyButtonStyle(compact: true))
+                    .disabled(!studio.isEditable)
+                }
+            }
 
             if let part = studio.layout.customPart(id: id) {
                 LuttyFormRow("Name", field: true) {
@@ -1000,10 +1023,7 @@ struct RecordLayoutPartsContent: View {
                 }
                 .disabled(!studio.isEditable)
 
-                switch part.content {
-                case let .text(spec):
-                    textPartEditor(id: id, spec: spec)
-                case let .image(path, _):
+                if case let .image(path, _) = part.content {
                     imagePartEditor(id: id, path: path)
                 }
             } else {
@@ -1028,10 +1048,10 @@ struct RecordLayoutPartsContent: View {
     private func orderButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
-                .font(.system(size: 10, weight: .medium))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(LuttyButtonStyle())
+        .buttonStyle(LuttyButtonStyle(compact: true))
     }
 
     @ViewBuilder
@@ -1078,15 +1098,15 @@ struct RecordLayoutPartsContent: View {
         }
         .disabled(!studio.isEditable)
 
-        HStack(spacing: 4) {
+        LuttyFlowLayout(spacing: 4, rowSpacing: 4) {
             ForEach(["{date}", "{name}", "{camera}", "{title}"], id: \.self) { token in
                 Button(token) {
                     studio.updateTextSpec(for: id, label: "Insert Token") {
                         $0.text = $0.text.isEmpty ? token : "\($0.text) \(token)"
                     }
                 }
-                .font(.system(size: 10, design: .monospaced))
-                .buttonStyle(LuttyButtonStyle())
+                .font(LuttyTheme.captionFont.monospaced())
+                .buttonStyle(LuttyButtonStyle(compact: true))
             }
         }
         .disabled(!studio.isEditable)
@@ -1139,56 +1159,41 @@ struct RecordLayoutPartsContent: View {
         .disabled(!studio.isEditable)
 
         LuttyFormRow("Text colour", field: true) {
-            HStack(spacing: 4) {
-                ForEach(["#FFFFFF", "#111318", "#38BDF8", "#FACC15", "#F43F5E"], id: \.self) { hex in
-                    colorSwatchButton(hex: hex, selected: spec.textColorHex.caseInsensitiveCompare(hex) == .orderedSame) {
-                        studio.updateTextSpec(for: id, label: "Change Text Colour") { $0.textColorHex = hex }
-                    }
-                }
-                TextField("#FFFFFF", text: Binding(
+            LuttyColorSwatchRow(
+                presets: ["#FFFFFF", "#111318", "#38BDF8", "#FACC15", "#F43F5E"],
+                selectedHex: spec.textColorHex,
+                hexBinding: Binding(
                     get: { spec.textColorHex },
                     set: { hex in
                         let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
                         studio.updateTextSpec(for: id, label: "Change Text Colour", commit: false) { $0.textColorHex = trimmed }
                     }
-                ))
-                .focused($focusedField, equals: .textColor(id))
-                .onSubmit { studio.onCommitPreviewedLayout("Change Text Colour") }
-                .frame(maxWidth: 74)
+                ),
+                hexPlaceholder: "#FFFFFF",
+                swatchSize: 16
+            ) { hex in
+                studio.updateTextSpec(for: id, label: "Change Text Colour") { $0.textColorHex = hex }
             }
+            .focused($focusedField, equals: .textColor(id))
+            .onSubmit { studio.onCommitPreviewedLayout("Change Text Colour") }
         }
         .disabled(!studio.isEditable)
 
         LuttyFormRow("Label fill", field: true) {
-            HStack(spacing: 4) {
-                Button("None") {
+            LuttyColorSwatchRow(
+                presets: ["#111318CC", "#1E293BD9", "#38BDF8CC", "#FFFFFFE6"],
+                selectedHex: spec.backgroundHex,
+                clearTitle: "None",
+                onClear: {
                     studio.updateTextSpec(for: id, label: "Clear Text Fill") { $0.backgroundHex = nil }
-                }
-                .font(.system(size: 10))
-                .buttonStyle(LuttyButtonStyle(prominent: spec.backgroundHex == nil))
-
-                ForEach(["#111318CC", "#1E293BD9", "#38BDF8CC", "#FFFFFFE6"], id: \.self) { hex in
-                    colorSwatchButton(hex: hex, selected: spec.backgroundHex?.caseInsensitiveCompare(hex) == .orderedSame) {
-                        studio.updateTextSpec(for: id, label: "Change Text Fill") { $0.backgroundHex = hex }
-                    }
-                }
+                },
+                swatchSize: 16
+            ) { hex in
+                studio.updateTextSpec(for: id, label: "Change Text Fill") { $0.backgroundHex = hex }
             }
         }
         .disabled(!studio.isEditable)
-    }
-
-    private func colorSwatchButton(hex: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(RecordStudioAssetCache.color(fromHex: hex))
-                .frame(width: 15, height: 15)
-                .overlay {
-                    Circle().strokeBorder(selected ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: selected ? 2 : 1)
-                }
-        }
-        .buttonStyle(.plain)
-        .help(hex)
     }
 }
 
@@ -1218,7 +1223,7 @@ struct RecordStylesContent: View {
             return id
         }()
 
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if let targetID {
                 // 1. Copy / Paste / Save Style Bar
                 HStack(spacing: 6) {
@@ -1237,118 +1242,106 @@ struct RecordStylesContent: View {
                 }
 
                 if ui.showingSavePrompt {
-                    HStack(spacing: 6) {
-                        TextField("Style name", text: $ui.newStyleName)
-                        Button("Save") {
-                            let trimmed = ui.newStyleName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                studio.onSaveStyle(targetID, trimmed)
-                            }
+                    RecordInlineNamePrompt(
+                        placeholder: "Style name",
+                        text: $ui.newStyleName,
+                        onCommit: { name in
+                            studio.onSaveStyle(targetID, name)
                             ui.showingSavePrompt = false
-                        }
-                        .buttonStyle(LuttyButtonStyle(prominent: true))
-                        Button("Cancel") { ui.showingSavePrompt = false }
-                            .buttonStyle(LuttyButtonStyle())
-                    }
+                        },
+                        onCancel: { ui.showingSavePrompt = false }
+                    )
                 }
 
-                // 2. Built-in Curated Styles
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Built-in Styles")
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(LuttyTheme.secondary)
-                    let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-                    LazyVGrid(columns: columns, spacing: 6) {
+                // 2. Presets (Built-in + Saved)
+                LuttyDisclosure(
+                    "Presets",
+                    id: "record.styles.presets",
+                    level: .group
+                ) {
+                    LargeIconMenu(columns: 2, spacing: 6) {
                         ForEach(RecordPartStyle.builtIn) { style in
-                            styleSwatchTile(style, active: studio.styleID(of: targetID) == style.id) {
+                            LargeIconButton(
+                                title: style.name,
+                                isSelected: studio.styleID(of: targetID) == style.id,
+                                size: .compact
+                            ) {
                                 studio.onApplyStyle(style, targetID)
+                            } icon: {
+                                stylePreviewBadge(style)
+                                    .frame(width: 34, height: 24)
                             }
-                        }
-                    }
-                }
-                .disabled(!studio.isEditable)
-
-                // 3. Saved User Styles
-                if !studio.userStyles.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Saved Styles")
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                        ForEach(studio.userStyles) { style in
-                            userStyleRow(style, targetID: targetID)
                         }
                     }
                     .disabled(!studio.isEditable)
+
+                    if !studio.userStyles.isEmpty {
+                        LuttyGroupLabel("Saved Styles", detail: "\(studio.userStyles.count)")
+                        ForEach(studio.userStyles) { style in
+                            userStyleRow(style, targetID: targetID)
+                        }
+                        .disabled(!studio.isEditable)
+                    }
                 }
 
-                Divider()
+                // 3. Shape & Opacity
+                LuttyDisclosure(
+                    "Shape & Opacity",
+                    id: "record.styles.shape",
+                    level: .group
+                ) {
+                    shapeControls(for: targetID)
 
-                // 4. Shape & Corner Radius
-                shapeControls(for: targetID)
-
-                // 5. Opacity & Backdrop
-                LuttySlider(
-                    title: "Opacity",
-                    value: Binding(
-                        get: { studio.opacity(of: targetID) },
-                        set: { studio.setOpacity($0, for: targetID, commit: false) }
-                    ),
-                    range: 0.0...1.0,
-                    step: 0.02,
-                    readout: "\(Int((studio.opacity(of: targetID) * 100).rounded()))%",
-                    resetTo: 1.0,
-                    onEditingChanged: { editing in
-                        if !editing {
-                            studio.onCommitPreviewedLayout("Adjust Opacity")
+                    LuttySlider(
+                        title: "Opacity",
+                        value: Binding(
+                            get: { studio.opacity(of: targetID) },
+                            set: { studio.setOpacity($0, for: targetID, commit: false) }
+                        ),
+                        range: 0.0...1.0,
+                        step: 0.02,
+                        readout: "\(Int((studio.opacity(of: targetID) * 100).rounded()))%",
+                        resetTo: 1.0,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                studio.onCommitPreviewedLayout("Adjust Opacity")
+                            }
                         }
-                    }
-                )
-                .disabled(!studio.isEditable)
+                    )
+                    .disabled(!studio.isEditable)
 
-                LuttyPicker("Backdrop", selection: Binding(
-                    get: { studio.backdropStyle(of: targetID) },
-                    set: { studio.setBackdrop($0, for: targetID) }
-                ), choices: CompositeBackdropStyle.allCases.map { LuttyChoice($0, $0.displayName) })
-                .disabled(!studio.isEditable)
+                    LuttyPicker("Backdrop", selection: Binding(
+                        get: { studio.backdropStyle(of: targetID) },
+                        set: { studio.setBackdrop($0, for: targetID) }
+                    ), choices: CompositeBackdropStyle.allCases.map { LuttyChoice($0, $0.displayName) })
+                    .disabled(!studio.isEditable)
+                }
 
-                Divider()
+                // 4. Border & Shadow
+                LuttyDisclosure(
+                    "Border & Shadow",
+                    id: "record.styles.borderShadow",
+                    level: .group
+                ) {
+                    solidBorderControls(for: targetID)
+                    shadowControls(for: targetID)
+                }
 
-                // 6. Solid Border & Shadow
-                solidBorderControls(for: targetID)
-                shadowControls(for: targetID)
-
-                Divider()
-
-                // 7. Alpha-Cutout Visual Border
-                visualBorderControls(for: targetID)
+                // 5. Alpha-Cutout Visual Frame
+                LuttyDisclosure(
+                    "Frame",
+                    id: "record.styles.frame",
+                    detail: studio.visualBorder(of: targetID) == nil ? "None" : "Active",
+                    level: .group
+                ) {
+                    visualBorderControls(for: targetID)
+                }
             } else {
                 Text("Select a part on the stage")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
         }
-    }
-
-    private func styleSwatchTile(_ style: RecordPartStyle, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(LuttyTheme.canvas)
-                    stylePreviewBadge(style)
-                        .frame(width: 34, height: 24)
-                }
-                .frame(height: 36)
-                Text(style.name)
-                    .font(.system(size: 10, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(5)
-            .background { LuttyTheme.optionSurface(selected: active, cornerRadius: 6) }
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -1376,59 +1369,66 @@ struct RecordStylesContent: View {
 
     private func userStyleRow(_ style: RecordPartStyle, targetID: String) -> some View {
         let active = studio.styleID(of: targetID) == style.id
-        return HStack(spacing: 6) {
+        return LuttyListRow(isSelected: active, horizontalPadding: 8, verticalPadding: 5) {
             if ui.renamingStyleID == style.id {
-                TextField("Style name", text: $ui.renameDraft)
-                Button("OK") {
-                    let trimmed = ui.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty { studio.onRenameStyle(style.id, trimmed) }
-                    ui.renamingStyleID = nil
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
+                RecordInlineNamePrompt(
+                    placeholder: "Style name",
+                    saveTitle: "OK",
+                    text: $ui.renameDraft,
+                    onCommit: { name in
+                        studio.onRenameStyle(style.id, name)
+                        ui.renamingStyleID = nil
+                    },
+                    onCancel: { ui.renamingStyleID = nil }
+                )
             } else {
-                Button {
-                    studio.onApplyStyle(style, targetID)
-                } label: {
-                    HStack(spacing: 6) {
-                        stylePreviewBadge(style)
-                            .scaleEffect(0.72)
-                            .frame(width: 24, height: 18)
-                        Text(style.name)
-                            .font(.system(size: 12, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    ui.renamingStyleID = style.id
-                    ui.renameDraft = style.name
-                } label: {
-                    Image(systemName: "pencil").font(.system(size: 10))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(LuttyTheme.secondary)
-                .help("Rename Style")
-
-                Button {
-                    studio.onDeleteStyle(style.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10))
-                        .frame(width: 20, height: 20)
+                HStack(spacing: 6) {
+                    Button {
+                        studio.onApplyStyle(style, targetID)
+                    } label: {
+                        HStack(spacing: 6) {
+                            stylePreviewBadge(style)
+                                .scaleEffect(0.72)
+                                .frame(width: 24, height: 18)
+                            Text(style.name)
+                                .font(LuttyTheme.secondaryFont.weight(active ? .semibold : .regular))
+                                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
                         .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        ui.renamingStyleID = style.id
+                        ui.renameDraft = style.name
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(LuttyTheme.captionFont)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .optionTooltip("Rename Style", detail: "Change the name of this saved style.")
+                    .accessibilityLabel("Rename \(style.name)")
+
+                    Button {
+                        studio.onDeleteStyle(style.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(LuttyTheme.captionFont)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(LuttyTheme.error)
+                    .accessibilityLabel("Delete \(style.name)")
+                    .optionTooltip("Delete Style", detail: "Delete this saved style from your library.")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.red)
-                .accessibilityLabel("Delete \(style.name)")
-                .help("Delete Style")
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background { LuttyTheme.optionSurface(selected: active, cornerRadius: 5) }
     }
 
     @ViewBuilder
@@ -1506,23 +1506,12 @@ struct RecordStylesContent: View {
 
             if widthFrac > 0.0005 {
                 LuttyFormRow("Border colour", field: true) {
-                    HStack(spacing: 4) {
-                        ForEach(["#FFFFFF", "#2A2E37", "#38BDF8", "#A855F7", "#F43F5E", "#FACC15"], id: \.self) { hex in
-                            Button {
-                                studio.setSolidBorder(CompositeSlotBorder(widthFraction: widthFrac, colorHex: hex), for: targetID)
-                            } label: {
-                                Circle()
-                                    .fill(RecordStudioAssetCache.color(fromHex: hex))
-                                    .frame(width: 15, height: 15)
-                                    .overlay {
-                                        Circle().strokeBorder(
-                                            colorHex.caseInsensitiveCompare(hex) == .orderedSame ? LuttyTheme.accent : LuttyTheme.divider,
-                                            lineWidth: colorHex.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 1
-                                        )
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    LuttyColorSwatchRow(
+                        presets: ["#FFFFFF", "#2A2E37", "#38BDF8", "#A855F7", "#F43F5E", "#FACC15"],
+                        selectedHex: colorHex,
+                        swatchSize: 16
+                    ) { hex in
+                        studio.setSolidBorder(CompositeSlotBorder(widthFraction: widthFrac, colorHex: hex), for: targetID)
                     }
                 }
             }
@@ -1546,27 +1535,24 @@ struct RecordStylesContent: View {
     private func visualBorderControls(for targetID: String) -> some View {
         let current = studio.visualBorder(of: targetID)
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Frame")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
-                Spacer(minLength: 0)
-                if current != nil {
-                    Button("Clear") {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            if current != nil {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Clear Frame") {
                         studio.setVisualBorder(nil, for: targetID)
                     }
-                    .font(.system(size: 11))
-                    .buttonStyle(LuttyButtonStyle())
+                    .font(LuttyTheme.captionFont)
+                    .buttonStyle(LuttyButtonStyle(compact: true))
                 }
             }
 
-            let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-            LazyVGrid(columns: columns, spacing: 6) {
-                borderCatalogTile(
+            LargeIconMenu(columns: 2, spacing: 6) {
+                LargeIconButton(
                     title: "No Frame",
-                    selected: current == nil,
-                    image: nil
+                    systemImage: "nosign",
+                    isSelected: current == nil,
+                    size: .compact
                 ) {
                     studio.setVisualBorder(nil, for: targetID)
                 }
@@ -1578,11 +1564,27 @@ struct RecordStylesContent: View {
                         pixelSize: CGSize(width: 96, height: 96),
                         baseDirectory: studio.baseDirectory
                     )
-                    borderCatalogTile(title: item.title, selected: selected, image: previewImg) {
+                    LargeIconButton(
+                        title: item.title,
+                        isSelected: selected,
+                        size: .compact
+                    ) {
                         var next = current ?? VisualBorderSpec()
                         next.assetID = item.id
                         next.relativePath = nil
                         studio.setVisualBorder(next, for: targetID)
+                    } icon: {
+                        if let previewImg {
+                            Image(nsImage: previewImg)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(height: 24)
+                        } else {
+                            Image(systemName: "square.dashed")
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .frame(height: 24)
+                        }
                     }
                 }
             }
@@ -1659,72 +1661,24 @@ struct RecordStylesContent: View {
                 )
 
                 LuttyFormRow("Tint", field: true) {
-                    HStack(spacing: 4) {
-                        Button("None") {
+                    LuttyColorSwatchRow(
+                        presets: ["#38BDF8", "#A855F7", "#F43F5E", "#22C55E", "#F59E0B", "#FFFFFF"],
+                        selectedHex: spec.tintHex,
+                        clearTitle: "None",
+                        onClear: {
                             var next = spec
                             next.tintHex = nil
                             studio.setVisualBorder(next, for: targetID)
-                        }
-                        .font(.system(size: 10))
-                        .buttonStyle(LuttyButtonStyle(prominent: spec.tintHex == nil))
-
-                        ForEach(["#38BDF8", "#A855F7", "#F43F5E", "#22C55E", "#F59E0B", "#FFFFFF"], id: \.self) { hex in
-                            Button {
-                                var next = spec
-                                next.tintHex = hex
-                                studio.setVisualBorder(next, for: targetID)
-                            } label: {
-                                Circle()
-                                    .fill(RecordStudioAssetCache.color(fromHex: hex))
-                                    .frame(width: 15, height: 15)
-                                    .overlay {
-                                        Circle().strokeBorder(
-                                            spec.tintHex?.caseInsensitiveCompare(hex) == .orderedSame ? LuttyTheme.accent : LuttyTheme.divider,
-                                            lineWidth: spec.tintHex?.caseInsensitiveCompare(hex) == .orderedSame ? 2 : 1
-                                        )
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        },
+                        swatchSize: 16
+                    ) { hex in
+                        var next = spec
+                        next.tintHex = hex
+                        studio.setVisualBorder(next, for: targetID)
                     }
                 }
             }
         }
         .disabled(!studio.isEditable)
-    }
-
-    private func borderCatalogTile(
-        title: String,
-        selected: Bool,
-        image: NSImage?,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(LuttyTheme.canvas)
-                    if let image {
-                        Image(nsImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .padding(4)
-                    } else {
-                        Image(systemName: "nosign")
-                            .font(.system(size: 14))
-                            .foregroundStyle(LuttyTheme.secondary)
-                    }
-                }
-                .frame(height: 36)
-                Text(title)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(5)
-            .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
-        }
-        .buttonStyle(.plain)
     }
 }

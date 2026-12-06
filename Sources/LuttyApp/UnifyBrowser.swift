@@ -55,6 +55,8 @@ struct UnifyBrowser: View {
     private func toolbar(_ visible: [URL]) -> some View {
         let allShownAdded = visible.isEmpty || visible.allSatisfy(unify.contains)
         return PreviewTopStripBar {
+            UnifyAddMediaMenu(workspace: workspace)
+            PreviewTopStripDivider()
             Text(selectionSummary)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
@@ -63,31 +65,30 @@ struct UnifyBrowser: View {
                 .help(selectionSummary)
             otherFolders
         } trailing: {
-            PreviewTopStripButton("Add All Shown (\(visible.count))", systemImage: "checklist") {
-                unify.add(visible)
-            }
-            .fixedSize()
-            .disabled(allShownAdded)
-            .optionTooltip(
-                "Add All Shown (\(visible.count))",
-                detail: visible.isEmpty
-                    ? "No files are shown below to add."
-                    : (allShownAdded
-                        ? "Every file shown below is already in the reel."
-                        : "Add every file shown below that is not already in the reel, in play order."),
-                action: .selectVisible
-            )
-
-            PreviewTopStripButton("Clear Reel", systemImage: "xmark", action: unify.clear)
+            if !unify.selection.isEmpty {
+                PreviewTopStripButton("Add All Shown (\(visible.count))", systemImage: "checklist") {
+                    unify.add(visible)
+                }
                 .fixedSize()
-                .disabled(unify.selection.isEmpty)
+                .disabled(allShownAdded)
                 .optionTooltip(
-                    "Clear Reel",
-                    detail: unify.selection.isEmpty
-                        ? "Nothing in the reel to clear"
-                        : "Remove every photo and video from the reel, including any from other folders.",
-                    action: .clearSelection
+                    "Add All Shown (\(visible.count))",
+                    detail: visible.isEmpty
+                        ? "No files are shown below to add."
+                        : (allShownAdded
+                            ? "Every file shown below is already in the reel."
+                            : "Add every file shown below that is not already in the reel, in play order."),
+                    action: .selectVisible
                 )
+
+                PreviewTopStripButton("Clear Reel", systemImage: "xmark", action: unify.clear)
+                    .fixedSize()
+                    .optionTooltip(
+                        "Clear Reel",
+                        detail: "Remove every photo and video from the reel, including any from other folders.",
+                        action: .clearSelection
+                    )
+            }
         }
     }
 
@@ -234,6 +235,16 @@ struct UnifyBrowser: View {
                         showsTitle: true,
                         action: workspace.openFolder
                     )
+                    if workspace.hasBundledExamples && workspace.examples.isEmpty {
+                        LuttyIconButton(
+                            title: "Load Examples",
+                            systemImage: "sparkles.rectangle.stack",
+                            detail: "Try Lutty with bundled sample photos and videos.",
+                            showsTitle: true
+                        ) {
+                            Task { await workspace.loadExamples() }
+                        }
+                    }
                     LuttyIconButton(
                         title: "Go to Media",
                         systemImage: Page.media.icon,
@@ -250,6 +261,50 @@ struct UnifyBrowser: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.unify.emptyState")
+    }
+}
+
+/// Leading **Add Media** menu on Unify's top strip (`Open Folder…`, `Add Media Files…`, and bundled examples),
+/// matching `StagePreviewTopStrip` when Unify hosts its own top bar (`B-M9`).
+private struct UnifyAddMediaMenu: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+    }
+
+    var body: some View {
+        Menu {
+            Button("Open Folder…", systemImage: "folder", action: workspace.openFolder)
+                .menuShortcut(.openFolder, in: settings.shortcuts)
+            Button("Add Media Files…", systemImage: "plus", action: workspace.importMedia)
+                .menuShortcut(.importMedia, in: settings.shortcuts)
+            if workspace.hasBundledExamples && workspace.examples.isEmpty {
+                Divider()
+                Button("Load Examples", systemImage: "sparkles.rectangle.stack") {
+                    Task { await workspace.loadExamples() }
+                }
+            }
+        } label: {
+            PreviewTopStripMenuLabel(
+                title: "Add Media",
+                systemImage: "folder.badge.plus",
+                isSelected: workspace.media.isEmpty && workspace.examples.isEmpty,
+                showsChevron: true
+            )
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Add Media")
+        .accessibilityIdentifier("lutty.unify.topStrip.addMedia")
+        .optionTooltip(
+            "Add Media",
+            detail: "Open a folder or add photos and videos to your library.",
+            action: .openFolder
+        )
     }
 }
 
@@ -388,37 +443,35 @@ private struct UnifyPreview: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if let hovered = hoveredOtherTemplate {
-                    stagePill("Previewing \(hovered.title) — click to apply", systemImage: hovered.icon, accent: true)
-                        .padding(10)
-                } else if unify.isUpdating, unify.still != nil {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("Updating…")
-                            .font(LuttyTheme.secondaryFont)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.68), in: Capsule())
+                stageAnnouncementPill
                     .padding(10)
-                    .allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if hoveredOtherTemplate == nil,
-                   !unify.showsDraft,
-                   !unify.draftIsCurrent,
-                   !unify.isUpdating,
-                   !unify.isStale,
-                   unify.stillError == nil,
-                   unify.plan != nil,
-                   unify.still != nil {
-                    stagePill("Frame preview — press Play to watch it move", systemImage: "play.circle", accent: false)
-                        .padding(10)
-                }
             }
             .clipped()
+        }
+    }
+
+    @ViewBuilder
+    private var stageAnnouncementPill: some View {
+        if let hovered = hoveredOtherTemplate {
+            stagePill("Previewing \(hovered.title) — click to apply", systemImage: hovered.icon, accent: true)
+        } else if unify.isUpdating, unify.still != nil {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("Updating…")
+                    .font(LuttyTheme.secondaryFont)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.68), in: Capsule())
+            .allowsHitTesting(false)
+        } else if !unify.showsDraft,
+                  !unify.draftIsCurrent,
+                  !unify.isStale,
+                  unify.stillError == nil,
+                  unify.plan != nil,
+                  unify.still != nil {
+            stagePill("Frame preview — press Play to watch it move", systemImage: "play.circle", accent: false)
         }
     }
 
@@ -437,7 +490,7 @@ private struct UnifyPreview: View {
         return VStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
                 .font(.system(size: 22))
-                .foregroundStyle(.yellow)
+                .foregroundStyle(LuttyTheme.warning)
                 .accessibilityHidden(true)
             Text("Couldn't update: \(reason) Showing the previous version.")
                 .font(LuttyTheme.secondaryFont)
@@ -498,7 +551,7 @@ private struct UnifyPreview: View {
 
     private func problem(_ message: String) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 24)).foregroundStyle(.yellow)
+            Image(systemName: "exclamationmark.triangle").font(LuttyTheme.titleFont).foregroundStyle(LuttyTheme.warning)
                 .accessibilityHidden(true)
             Text(message).multilineTextAlignment(.center).foregroundStyle(LuttyTheme.secondary)
                 .textSelection(.enabled)
@@ -571,7 +624,7 @@ struct UnifyTransport: View {
             }
             if case let .failed(message) = unify.draft {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .help(message)
                     .accessibilityLabel("Draft error: \(message)")
             }
@@ -641,7 +694,6 @@ private struct UnifyStoryboard: View {
         let showsEnd = showsEndSlot && !filteringOtherFolders
         VStack(alignment: .leading, spacing: 6) {
             header(outsideCount: outsideSet.count)
-            issueList
             if unify.selection.isEmpty {
                 Text("Or click files below to add them in play order — click again to remove.")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
@@ -770,13 +822,12 @@ private struct UnifyStoryboard: View {
                     HStack(spacing: 6) {
                         Label("Couldn't update: \(reason) Showing the previous version.", systemImage: "exclamationmark.triangle.fill")
                             .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(LuttyTheme.warning)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .help("Couldn't update: \(reason) Showing the previous version.")
                         Button("Retry") { unify.retry() }
-                            .buttonStyle(.link)
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .buttonStyle(LuttyLinkButtonStyle())
                             .help("Retry analysing files and rebuilding the storyboard.")
                     }
                 }
@@ -798,8 +849,7 @@ private struct UnifyStoryboard: View {
                            : "\(outsideCount) from other folders — Show") {
                         filterState.onlyOtherFolders.toggle()
                     }
-                    .buttonStyle(.link)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .buttonStyle(LuttyLinkButtonStyle())
                     .fixedSize()
                     .optionTooltip(
                         showingOnlyOther ? "Show All Shots" : "Filter to Other Folders",
@@ -812,14 +862,14 @@ private struct UnifyStoryboard: View {
             if let mismatch = unify.activeOrientationMismatch {
                 orientationMismatchPill(mismatch)
             }
-            if let warnings = unify.plan?.warnings, !warnings.isEmpty {
-                ForEach(warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.yellow)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
+            if let warnings = unify.plan?.warnings, let first = warnings.first {
+                let summary = warnings.count > 1 ? "\(first) (+\(warnings.count - 1) more)" : first
+                Label(summary, systemImage: "exclamationmark.triangle.fill")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.warning)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(warnings.joined(separator: "\n"))
             }
         }
         .padding(.horizontal, 12)
@@ -872,7 +922,8 @@ private struct UnifyStoryboard: View {
     }
 
     private var storyboardOptionsMenu: some View {
-        Menu {
+        let warnings = unify.plan?.warnings ?? []
+        return Menu {
             Button {
                 unify.showsDraft.toggle()
             } label: {
@@ -883,6 +934,14 @@ private struct UnifyStoryboard: View {
                 }
             }
             .disabled(!unify.draftIsCurrent)
+            if !warnings.isEmpty {
+                Divider()
+                Section("Warnings (\(warnings.count))") {
+                    ForEach(warnings, id: \.self) { warning in
+                        Text(warning)
+                    }
+                }
+            }
             if !unify.issues.isEmpty {
                 Divider()
                 Button("Retry Failed Files") { unify.retry() }
@@ -891,7 +950,7 @@ private struct UnifyStoryboard: View {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 13))
                 .foregroundStyle(LuttyTheme.secondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
@@ -917,8 +976,7 @@ private struct UnifyStoryboard: View {
             Button("Switch to \(mismatch.suggestedLabel)") {
                 unify.acceptOrientationMismatch(mismatch.suggestedCanvas)
             }
-            .buttonStyle(.link)
-            .font(LuttyTheme.secondaryFont.weight(.medium))
+            .buttonStyle(LuttyLinkButtonStyle())
             .fixedSize()
             .help("Switch the reel canvas to \(mismatch.suggestedLabel). Undoable with ⌘Z.")
             Spacer(minLength: 0)
@@ -926,9 +984,9 @@ private struct UnifyStoryboard: View {
                 unify.dismissOrientationMismatch()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -941,35 +999,6 @@ private struct UnifyStoryboard: View {
         .overlay {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(LuttyTheme.accent.opacity(0.28), lineWidth: 1)
-        }
-    }
-
-    /// Files that could not be read or rendered, each with Retry and Remove.
-    @ViewBuilder
-    private var issueList: some View {
-        let failing = unify.selection.filter { unify.issues[$0] != nil }
-        if !failing.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(failing, id: \.self) { url in
-                    let name = workspace.mediaTitle(url)
-                    HStack(spacing: 6) {
-                        Label(unify.issues[url] ?? "", systemImage: "exclamationmark.triangle.fill")
-                            .font(LuttyTheme.secondaryFont).foregroundStyle(.yellow)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .help(url.path)
-                        Spacer(minLength: 0)
-                        LuttyIconButton(title: "Retry \(name)", systemImage: "arrow.clockwise",
-                                        detail: "Read the file again, for example after putting it back.") {
-                            unify.retry(url)
-                        }
-                        LuttyIconButton(title: "Remove \(name) from Reel", systemImage: "minus.circle",
-                                        detail: "Remove this file from the reel. The file on disk is not deleted.") {
-                            unify.remove(url)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
         }
     }
 
@@ -1049,10 +1078,10 @@ private struct UnifyStoryboardTile: View {
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                         .overlay(alignment: .topLeading) { badges }
                         Text(primaryCaption)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(LuttyTheme.captionFont.weight(.medium))
                             .lineLimit(1)
                         Text("\(UnifyFormat.duration(segment.start)) · \(UnifyFormat.seconds(segment.duration))")
-                            .font(.system(size: 10).monospacedDigit())
+                            .font(LuttyTheme.captionFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
                     }
@@ -1077,7 +1106,7 @@ private struct UnifyStoryboardTile: View {
                         unify.remove(url)
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(LuttyTheme.microFont.weight(.bold))
                             .foregroundStyle(.white)
                             .frame(width: 18, height: 18)
                             .background(.black.opacity(hover.isHovered || selected ? 0.78 : 0.5), in: Circle())
@@ -1098,29 +1127,22 @@ private struct UnifyStoryboardTile: View {
 
     @ViewBuilder
     private var badges: some View {
-        HStack(spacing: 3) {
+        Group {
             if let shotNumber {
-                Text("\(shotNumber)").font(.system(size: 10, weight: .bold).monospacedDigit())
+                Text("\(shotNumber)")
+                    .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
             } else if segment.kind == .title {
-                Text("Title").font(.system(size: 9, weight: .semibold))
+                Text("Title")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
             } else if segment.kind == .end {
-                Text("End").font(.system(size: 9, weight: .semibold))
-            }
-            if isOutsideLibrary {
-                Image(systemName: "folder")
-                    .font(.system(size: 8.5))
-            }
-            if segment.comparison != nil {
-                Image(systemName: UnifyStyle.beforeAfter.icon).font(.system(size: 8.5))
-            }
-            if let beats = segment.beats {
-                Text("♪\(beats)").font(.system(size: 9, weight: .semibold))
+                Text("End")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
             }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 5)
         .padding(.vertical, 2)
-        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
         .padding(3)
         .accessibilityHidden(true)
     }
@@ -1201,31 +1223,26 @@ private struct UnifyErrorTile: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.yellow)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.warning)
                     .accessibilityHidden(true)
                 if let shotNumber {
                     Text("\(shotNumber)")
-                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3))
+                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 }
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(LuttyTheme.captionFont.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if isOutsideLibrary {
-                    Image(systemName: "folder")
-                        .font(.system(size: 9))
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
                 Spacer(minLength: 0)
             }
 
             Text("Can’t read this file. It may have moved or be offline")
-                .font(.system(size: 10))
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1236,24 +1253,24 @@ private struct UnifyErrorTile: View {
                 Button("Retry") {
                     unify.retry(url)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .optionTooltip("Retry", detail: "Read \(title) again and rebuild the storyboard.")
 
                 Button("Remove from Reel") {
                     unify.remove(url)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .optionTooltip("Remove from Reel", detail: "Remove \(title) from the reel. The file on disk is not deleted.")
             }
         }
         .padding(8)
         .frame(width: 196, height: 112, alignment: .leading)
-        .background(Color.yellow.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+        .background(LuttyTheme.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(Color.yellow.opacity(0.45), lineWidth: 1)
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .strokeBorder(LuttyTheme.warning.opacity(0.45), lineWidth: 1)
         }
         .help("\(title)\n\(issue)\n\(url.path)")
         .accessibilityElement(children: .contain)
@@ -1301,20 +1318,16 @@ private struct UnifyProvisionalTile: View {
                     .frame(width: 124, height: 70)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .overlay(alignment: .topLeading) {
-                        HStack(spacing: 3) {
-                            Text("\(shotNumber)").font(.system(size: 10, weight: .bold).monospacedDigit())
-                            if isOutsideLibrary {
-                                Image(systemName: "folder").font(.system(size: 8.5))
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
-                        .padding(3)
+                        Text("\(shotNumber)")
+                            .font(LuttyTheme.captionFont.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                            .padding(3)
                     }
-                    Text(workspace.mediaTitle(url)).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                    Text(kind).font(.system(size: 10))
+                    Text(workspace.mediaTitle(url)).font(LuttyTheme.captionFont.weight(.medium)).lineLimit(1)
+                    Text(kind).font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                 }
                 .frame(width: 124, alignment: .leading)
@@ -1328,7 +1341,7 @@ private struct UnifyProvisionalTile: View {
                     unify.remove(url)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(LuttyTheme.microFont.weight(.bold))
                         .foregroundStyle(.white)
                         .frame(width: 18, height: 18)
                         .background(.black.opacity(hover.isHovered ? 0.78 : 0.5), in: Circle())

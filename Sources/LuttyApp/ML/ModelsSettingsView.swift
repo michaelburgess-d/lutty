@@ -38,7 +38,7 @@ struct ModelsSettingsView: View {
         }
         let performanceOverrides = settings.overriddenCount(forKeys: Self.performanceKeys)
         let storageChanged = settings.isOverridden("cache.analysis.maxMB")
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
             // section-inventory: header. The privacy note introduces the whole Models section and stays visible
             // while its sections are collapsed.
             privacyBanner
@@ -129,27 +129,14 @@ struct ModelsSettingsView: View {
     }
 
     private var privacyBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(LuttyTheme.accent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("These on-device models use the network only to download. AI Generation is separate — see Privacy.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let onOpenPrivacy {
-                    Button("Open Privacy", action: onOpenPrivacy)
-                        .buttonStyle(.link)
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                }
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            LuttyRowNote("On-device models use the network only to download.")
+            Spacer(minLength: 4)
+            if let onOpenPrivacy {
+                Button("Privacy →", action: onOpenPrivacy)
+                    .buttonStyle(LuttyLinkButtonStyle())
             }
-            OnDeviceBadge()
         }
-        .padding(10)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1))
         .accessibilityElement(children: .contain)
     }
 
@@ -196,25 +183,21 @@ struct ModelsSettingsView: View {
     private var storage: some View {
         let remaining = controller.downloadAllBytes
         let candidates = controller.downloadAllCandidates.count
-        return VStack(alignment: .leading, spacing: 10) {
+        let emptyCacheDetail: String = if clearingAnalysisCache {
+            "Emptying cached on-device model analysis records…"
+        } else if !controller.analysisCacheAvailable {
+            "Analysis cache is unavailable."
+        } else if controller.analysisCacheBytes == 0 {
+            "Analysis cache is already empty"
+        } else {
+            "Delete cached on-device model analysis records to reclaim disk space. Existing edits stay intact."
+        }
+        return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
             Text(combinedStorageSummary)
                 .font(LuttyTheme.secondaryFont.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(LuttyTheme.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 0) {
-                value("Downloaded models", ModelFormat.bytes(controller.totalInstalledBytes))
-                value("Analysis cache", controller.analysisCacheAvailable
-                      ? "\(ModelFormat.bytes(controller.analysisCacheBytes)) of \(analysisCacheLimitDisplay)"
-                      : "Disabled")
-                if controller.totalPartialBytes > 0 {
-                    value("Partial downloads", ModelFormat.bytes(controller.totalPartialBytes))
-                }
-                if controller.totalStagingBytes > 0 {
-                    value("Temporary files", ModelFormat.bytes(controller.totalStagingBytes))
-                }
-                value("Available on volume", controller.availableVolumeBytes.map(ModelFormat.bytes) ?? "—")
-            }
             LuttySettingPickerRow(
                 key: "cache.analysis.maxMB",
                 selection: Binding(
@@ -225,37 +208,14 @@ struct ModelsSettingsView: View {
                 title: "Analysis cache limit"
             )
             .accessibilityIdentifier("lutty.settings.models.analysisCacheLimit")
-            let emptyCacheDetail: String = if clearingAnalysisCache {
-                "Emptying cached on-device model analysis records…"
-            } else if !controller.analysisCacheAvailable {
-                "Analysis cache is unavailable."
-            } else if controller.analysisCacheBytes == 0 {
-                "Analysis cache is already empty"
-            } else {
-                "Delete cached on-device model analysis records to reclaim disk space. Existing edits stay intact."
-            }
-            HStack(spacing: 8) {
-                LuttyIconButton(
-                    title: clearingAnalysisCache ? "Emptying Cache…" : "Empty Analysis Cache…",
-                    systemImage: "trash",
-                    detail: emptyCacheDetail,
-                    role: .destructive,
-                    showsTitle: true
-                ) {
-                    uiState.confirmingClearCache = true
-                }
-                .disabled(clearingAnalysisCache || !controller.analysisCacheAvailable || controller.analysisCacheBytes == 0)
-                .accessibilityIdentifier("lutty.settings.models.emptyAnalysisCache")
-                if clearingAnalysisCache { ProgressView().controlSize(.small) }
-            }
             if controller.isOffline {
-                Label("Offline — connect to download models. Installed and built-in models work as usual.",
-                      systemImage: "wifi.slash")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                LuttyBanner(
+                    severity: .info,
+                    message: "Offline — connect to download models. Installed and built-in models work as usual.",
+                    systemImage: "wifi.slash"
+                )
             }
-            HStack(spacing: 8) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
                 LuttyIconButton(title: candidates == 0 ? "Download All" : "Download All · \(ModelFormat.bytes(remaining))",
                                 systemImage: "arrow.down.circle",
                                 detail: candidates == 0 ? "Every model this Mac supports is downloaded or downloading."
@@ -274,34 +234,64 @@ struct ModelsSettingsView: View {
                     }
                 }
             }
-            HStack(spacing: 8) {
-                LuttyIconButton(title: controller.verifying ? "Verifying…" : "Verify Installed",
-                                systemImage: "checkmark.shield",
-                                detail: "Checks each installed and bundled Core ML model against its pinned SHA-256 "
-                                    + "digests. A damaged download shows Repair.", showsTitle: true) {
-                    Task { await controller.verifyInstalled() }
+            LuttyDisclosure(
+                "Storage Details",
+                id: "settings.models.storageDetails",
+                detail: controller.availableVolumeBytes.map { "\(ModelFormat.bytes($0)) free" },
+                level: .group
+            ) {
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                    VStack(spacing: 0) {
+                        value("Downloaded models", ModelFormat.bytes(controller.totalInstalledBytes))
+                        value("Analysis cache", controller.analysisCacheAvailable
+                              ? "\(ModelFormat.bytes(controller.analysisCacheBytes)) of \(analysisCacheLimitDisplay)"
+                              : "Disabled")
+                        if controller.totalPartialBytes > 0 {
+                            value("Partial downloads", ModelFormat.bytes(controller.totalPartialBytes))
+                        }
+                        if controller.totalStagingBytes > 0 {
+                            value("Temporary files", ModelFormat.bytes(controller.totalStagingBytes))
+                        }
+                        value("Available on volume", controller.availableVolumeBytes.map(ModelFormat.bytes) ?? "—")
+                    }
+                    HStack(spacing: LuttyTheme.rowSpacing) {
+                        LuttyIconButton(
+                            title: clearingAnalysisCache ? "Emptying Cache…" : "Empty Analysis Cache…",
+                            systemImage: "trash",
+                            detail: emptyCacheDetail,
+                            role: .destructive,
+                            showsTitle: true
+                        ) {
+                            uiState.confirmingClearCache = true
+                        }
+                        .disabled(clearingAnalysisCache || !controller.analysisCacheAvailable || controller.analysisCacheBytes == 0)
+                        .accessibilityIdentifier("lutty.settings.models.emptyAnalysisCache")
+                        if clearingAnalysisCache { ProgressView().controlSize(.small) }
+                    }
+                    HStack(spacing: LuttyTheme.rowSpacing) {
+                        LuttyIconButton(title: controller.verifying ? "Verifying…" : "Verify Installed",
+                                        systemImage: "checkmark.shield",
+                                        detail: "Checks each installed and bundled Core ML model against its pinned SHA-256 "
+                                            + "digests. A damaged download shows Repair.", showsTitle: true) {
+                            Task { await controller.verifyInstalled() }
+                        }
+                        .disabled(controller.verifying || controller.models.allSatisfy {
+                            $0.downloadPackage == nil || (!controller.isInstalled($0.id) && !controller.isBundled($0.id))
+                        })
+                        .accessibilityIdentifier("lutty.settings.models.verify")
+                        if controller.verifying { ProgressView().controlSize(.small) }
+                    }
+                    if let summary = controller.verificationSummary {
+                        LuttyRowNote(summary)
+                    }
+                    LuttyIconButton(title: "Licences & Acknowledgements…", systemImage: "doc.text",
+                                    detail: "Every model’s licence, upstream source and full notice.", showsTitle: true) {
+                        controller.showAcknowledgements()
+                    }
+                    .accessibilityIdentifier("lutty.settings.models.licences")
+                    LuttyRowNote("Models ≤ 100 MB ship bundled in Lutty. Larger models are fetched from pinned HTTPS URLs and verified by SHA-256.", font: LuttyTheme.captionFont)
                 }
-                .disabled(controller.verifying || controller.models.allSatisfy {
-                    $0.downloadPackage == nil || (!controller.isInstalled($0.id) && !controller.isBundled($0.id))
-                })
-                .accessibilityIdentifier("lutty.settings.models.verify")
-                if controller.verifying { ProgressView().controlSize(.small) }
             }
-            if let summary = controller.verificationSummary {
-                Text(summary)
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            LuttyIconButton(title: "Licences & Acknowledgements…", systemImage: "doc.text",
-                            detail: "Every model’s licence, upstream source and full notice.", showsTitle: true) {
-                controller.showAcknowledgements()
-            }
-            .accessibilityIdentifier("lutty.settings.models.licences")
-            Text("Models ≤ 100 MB ship bundled in Lutty. Larger models are fetched from pinned HTTPS URLs and verified by SHA-256.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -333,12 +323,11 @@ struct ModelsSettingsView: View {
             LuttyRowNote("Applies the next time a model loads. Automatic falls back when a model can’t use the Neural Engine.")
             if let envOverride {
                 let displayValue = envOverrideRaw.flatMap { $0.isEmpty ? nil : $0 } ?? envOverride.rawValue
-                Label("Overridden by environment variable LUTTY_ML_COMPUTE_UNITS=\(displayValue).",
-                      systemImage: "exclamationmark.triangle.fill")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("lutty.settings.models.computeUnitsEnvOverride")
+                LuttyBanner(
+                    severity: .warning,
+                    message: "Overridden by environment variable LUTTY_ML_COMPUTE_UNITS=\(displayValue)."
+                )
+                .accessibilityIdentifier("lutty.settings.models.computeUnitsEnvOverride")
             }
             LuttySettingToggleRow(
                 key: "models.pauseOnLowPowerMode",
@@ -400,6 +389,7 @@ private struct ModelSettingsRow: View {
 
     @MainActor private final class RowModel: ObservableObject {
         @Published var confirmingRemove = false
+        @Published var isExpanded = false
     }
 
     private var confirmingRemove: Bool {
@@ -407,22 +397,87 @@ private struct ModelSettingsRow: View {
         nonmutating set { rowState.confirmingRemove = newValue }
     }
 
+    private func compactStatusText(_ state: ModelAvailability) -> (text: String, tint: Color) {
+        let sizeSuffix = model.sizeBytes.map { " · \(ModelFormat.bytes($0))" } ?? ""
+        switch state {
+        case .unknown: return ("Checking…", LuttyTheme.secondary)
+        case .ready:
+            if controller.hasUpdateAvailable(for: model) {
+                return ("Update\(sizeSuffix)", LuttyTheme.accent)
+            }
+            if controller.isBundled(model.id) {
+                return ("Bundled\(sizeSuffix)", LuttyTheme.secondary)
+            }
+            if case .bundled = model.delivery {
+                return ("Bundled\(sizeSuffix)", LuttyTheme.secondary)
+            }
+            if case .system = model.delivery {
+                return ("macOS", LuttyTheme.secondary)
+            }
+            let installedBytes = controller.rows[model.id]?.installedBytes ?? model.sizeBytes
+            return (installedBytes.map { "Installed · \(ModelFormat.bytes($0))" } ?? "Installed", LuttyTheme.success)
+        case .missing(let partial):
+            return (partial > 0 ? "Partly downloaded" : "Not downloaded\(sizeSuffix)", LuttyTheme.secondary)
+        case .needsRepair: return ("Needs repair", LuttyTheme.warning)
+        case .unavailable, .unsupported: return ("Unavailable", LuttyTheme.secondary)
+        case .offline: return ("Offline", LuttyTheme.secondary)
+        case .lowDisk: return ("Low disk space", LuttyTheme.warning)
+        case .failed: return ("Failed", LuttyTheme.warning)
+        case .active(let activity): return (activity.caption, LuttyTheme.accent)
+        }
+    }
+
     var body: some View {
         let state = controller.availability(model.id)
+        let summary = compactStatusText(state)
+        let hasError: Bool = {
+            if case .ready = state, controller.rows[model.id]?.failure != nil { return true }
+            if controller.rows[model.id]?.removeError != nil { return true }
+            switch state {
+            case .needsRepair, .lowDisk, .failed: return true
+            default: return false
+            }
+        }()
+        let showsExpanded = rowState.isExpanded || hasError
+
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(model.displayName)
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                ModelLicenceBadge(spdx: model.license?.spdx ?? "macOS API") {
-                    controller.showAcknowledgements(for: model.id)
+            HStack(alignment: .center, spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        rowState.isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(model.displayName)
+                                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                                .foregroundStyle(LuttyTheme.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Text(summary.text)
+                                .font(LuttyTheme.captionFont.monospacedDigit())
+                                .foregroundStyle(summary.tint)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(LuttyTheme.microFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .rotationEffect(.degrees(showsExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .optionTooltip(model.displayName, detail: meta)
+
+                if case .active = state {
+                    EmptyView()
+                } else {
+                    compactPrimaryAction(state)
                 }
             }
-            Text(meta)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+
             if case .active(let activity) = state {
                 HStack(alignment: .center, spacing: 6) {
                     ModelProgressBar(model: model, activity: activity)
@@ -433,42 +488,65 @@ private struct ModelSettingsRow: View {
                         }
                     }
                 }
-            } else {
-                status(state)
-                if controller.hasUpdateAvailable(for: model) {
-                    updateAvailableBadge
-                }
-                if case .ready = state, let updateFailure = controller.rows[model.id]?.failure {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Label(
-                            ModelStoreController.message(for: updateFailure, model: model),
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Button("Dismiss") {
-                            controller.dismissFailure(model.id)
+            } else if showsExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(meta)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ModelLicenceBadge(spdx: model.license?.spdx ?? "macOS API") {
+                            controller.showAcknowledgements(for: model.id)
                         }
-                        .buttonStyle(.link)
-                        .font(LuttyTheme.captionFont.weight(.medium))
                     }
+                    status(state)
+                    if controller.hasUpdateAvailable(for: model) {
+                        updateAvailableBadge
+                    }
+                    if case .ready = state, let updateFailure = controller.rows[model.id]?.failure {
+                        LuttyBanner(
+                            severity: .warning,
+                            message: ModelStoreController.message(for: updateFailure, model: model),
+                            dismissAction: { controller.dismissFailure(model.id) }
+                        )
+                    }
+                    if let error = controller.rows[model.id]?.removeError {
+                        LuttyBanner(severity: .warning, message: error)
+                    }
+                    actions(state)
                 }
-                if let error = controller.rows[model.id]?.removeError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                actions(state)
+                .padding(.top, 2)
             }
         }
-        .padding(9)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.displayName)
+    }
+
+    @ViewBuilder
+    private func compactPrimaryAction(_ state: ModelAvailability) -> some View {
+        if model.downloadPackage != nil && !controller.isBundled(model.id) {
+            switch state {
+            case .ready:
+                if controller.hasUpdateAvailable(for: model) {
+                    updateButton
+                }
+            case .missing(let partial):
+                downloadButton(partial > 0 ? "Resume" : "Download")
+            case .needsRepair:
+                downloadButton("Repair")
+            case .failed(_, let partial):
+                retryButton(partial > 0 ? "Resume" : "Retry")
+            case .lowDisk, .offline:
+                retryButton("Retry")
+            case .unknown, .unavailable, .unsupported, .active:
+                EmptyView()
+            }
+        }
     }
 
     /// "Smart Masks · v2.1 · 93.9 MB".
@@ -483,19 +561,19 @@ private struct ModelSettingsRow: View {
     private func status(_ state: ModelAvailability) -> some View {
         let (text, symbol, tint): (String, String?, Color) = switch state {
         case .unknown: ("Checking…", nil, LuttyTheme.secondary)
-        case .ready: (readyText, "checkmark.circle.fill", .green)
+        case .ready: (readyText, "checkmark.circle.fill", LuttyTheme.success)
         case .missing(let partial):
             partial > 0 ? ("Partly downloaded · \(ModelFormat.bytes(partial)). Download resumes.", nil, LuttyTheme.secondary)
                 : ("Not downloaded", nil, LuttyTheme.secondary)
-        case .needsRepair(let reason): ("Needs repair · \(reason)", "exclamationmark.triangle.fill", .orange)
+        case .needsRepair(let reason): ("Needs repair · \(reason)", "exclamationmark.triangle.fill", LuttyTheme.warning)
         case .unavailable(let reason): (reason, "info.circle", LuttyTheme.secondary)
         case .unsupported(let reason): (reason, "info.circle", LuttyTheme.secondary)
         case .offline:
             (ModelStoreController.message(for: .offline, model: model), "wifi.slash", LuttyTheme.secondary)
         case .lowDisk(let required, let available):
             (ModelStoreController.message(for: .lowDisk(required: required, available: available), model: model),
-             "exclamationmark.triangle.fill", .orange)
-        case .failed(let message, _): (message, "exclamationmark.triangle.fill", .orange)
+             "exclamationmark.triangle.fill", LuttyTheme.warning)
+        case .failed(let message, _): (message, "exclamationmark.triangle.fill", LuttyTheme.warning)
         case .active(let activity): (activity.caption, nil, LuttyTheme.secondary)
         }
         Label {
@@ -533,19 +611,7 @@ private struct ModelSettingsRow: View {
     private var updateAvailableBadge: some View {
         let versionPart = model.version.map { " · \(ModelFormat.version($0))" } ?? ""
         let sizePart = model.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
-        return HStack(spacing: 5) {
-            Image(systemName: "arrow.up.circle.fill")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.accent)
-                .accessibilityHidden(true)
-            Text("Update available\(versionPart)\(sizePart)")
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.accent)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(LuttyTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-        .accessibilityElement(children: .combine)
+        return LuttyPill("Update available\(versionPart)\(sizePart)", icon: "arrow.up.circle.fill", tint: LuttyTheme.accent)
     }
 
     @ViewBuilder
@@ -667,50 +733,41 @@ struct AcknowledgementsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Model Licences & Acknowledgements")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(14)
-            Divider()
-            TextField("Search notices…", text: $sheet.search)
-                .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        let shown = filtered
-                        if shown.isEmpty {
-                            Text("No notices match.").font(LuttyTheme.secondaryFont)
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
-                        ForEach(shown, id: \.id) { model in
-                            entry(model).id(model.id)
+        LuttySheet(
+            title: "Model Licences & Acknowledgements",
+            primaryTitle: "Done",
+            cancelTitle: "Close",
+            width: 540,
+            onCancel: { dismiss() },
+            onPrimary: { dismiss() }
+        ) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                LuttySearchField("Search notices…", text: $sheet.search)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                            let shown = filtered
+                            if shown.isEmpty {
+                                LuttyRowNote("No notices match.")
+                            }
+                            ForEach(shown, id: \.id) { model in
+                                entry(model).id(model.id)
+                            }
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 14)
-                }
-                // A search opens every match once; each stays collapsible afterwards.
-                .onChange(of: sheet.search) { _, search in
-                    if !search.trimmingCharacters(in: .whitespaces).isEmpty {
-                        sheet.expanded.formUnion(filtered.map(\.id))
+                    .frame(height: 320)
+                    // A search opens every match once; each stays collapsible afterwards.
+                    .onChange(of: sheet.search) { _, search in
+                        if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                            sheet.expanded.formUnion(filtered.map(\.id))
+                        }
                     }
-                }
-                .onChange(of: sheet.loaded) { _, loaded in
-                    if loaded, let focus { proxy.scrollTo(focus, anchor: .top) }
+                    .onChange(of: sheet.loaded) { _, loaded in
+                        if loaded, let focus { proxy.scrollTo(focus, anchor: .top) }
+                    }
                 }
             }
         }
-        .frame(width: 540, height: 480)
-        .background(LuttyTheme.inspector)
-        .foregroundStyle(LuttyTheme.primary)
         .task {
             if let focus { sheet.expanded.insert(focus) }
             let models = controller.models
@@ -733,54 +790,63 @@ struct AcknowledgementsView: View {
     }
 
     private func entry(_ model: ModelDescriptor) -> some View {
-        let isOpen = Binding {
-            sheet.expanded.contains(model.id)
-        } set: { open in
-            if open { sheet.expanded.insert(model.id) } else { sheet.expanded.remove(model.id) }
-        }
-        return DisclosureGroup(isExpanded: isOpen) {
-            VStack(alignment: .leading, spacing: 6) {
-                if let licence = model.license {
-                    if !licence.copyright.isEmpty {
-                        Text("Copyright © \(licence.copyright)").font(LuttyTheme.secondaryFont)
+        let open = sheet.expanded.contains(model.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if open { sheet.expanded.remove(model.id) } else { sheet.expanded.insert(model.id) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("\(model.displayName) (\(statusLabel(model)))")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(model.license?.spdx ?? "macOS API")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(LuttyTheme.microFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let licence = model.license {
+                        if !licence.copyright.isEmpty {
+                            Text("Copyright © \(licence.copyright)").font(LuttyTheme.secondaryFont)
+                        }
+                        if let url = URL(string: licence.upstreamURL) {
+                            Link(licence.upstreamURL, destination: url).font(LuttyTheme.secondaryFont)
+                        }
                     }
-                    if let url = URL(string: licence.upstreamURL) {
-                        Link(licence.upstreamURL, destination: url).font(LuttyTheme.secondaryFont)
+                    if let notice = sheet.notices[model.id] {
+                        Text(notice)
+                            .font(LuttyTheme.captionFont.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(LuttyTheme.rowSpacing)
+                            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                        LuttyIconButton(title: "Copy Notice", systemImage: "doc.on.doc", showsTitle: true) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(notice, forType: .string)
+                        }
+                        .accessibilityLabel("Copy \(model.displayName) notice")
+                    } else if model.license == nil {
+                        LuttyRowNote("Provided by macOS under the macOS licence. Lutty ships no model files for it.")
+                    } else if sheet.loaded {
+                        LuttyRowNote("The notice could not be read.")
                     }
                 }
-                if let notice = sheet.notices[model.id] {
-                    Text(notice)
-                        .font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 6))
-                    Button("Copy Notice") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(notice, forType: .string)
-                    }
-                    .accessibilityLabel("Copy \(model.displayName) notice")
-                } else if model.license == nil {
-                    Text("Provided by macOS under the macOS licence. Lutty ships no model files for it.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                } else if sheet.loaded {
-                    Text("The notice could not be read.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-            }
-            .padding(.top, 4)
-        } label: {
-            HStack {
-                Text("\(model.displayName) (\(statusLabel(model)))")
-                    .font(LuttyTheme.secondaryFont.weight(.semibold))
-                Spacer(minLength: 8)
-                Text(model.license?.spdx ?? "macOS API")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+                .padding(.top, 2)
             }
         }
+        .padding(.vertical, 4)
     }
 
     private func statusLabel(_ model: ModelDescriptor) -> String {

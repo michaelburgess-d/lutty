@@ -173,6 +173,13 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="Default text-overlay hex colour for Record scenes (output content, not app chrome).",
     ),
     AllowlistEntry(
+        path_suffix="Sources/LuttyApp/EditorControls.swift",
+        categories=frozenset({"raw-color-literal"}),
+        bucket="user_swatch_preset",
+        reason="Default hex placeholder and sRGB hex parser in shared LuttyColorSwatchRow (output content, not chrome).",
+        line_regex=r"hexPlaceholder|Color\(\.sRGB, red: r",
+    ),
+    AllowlistEntry(
         path_suffix="Sources/LuttyApp/CarouselSplitOverlay.swift",
         categories=frozenset({"dynamic-corner-radius"}),
         bucket="capsule_geometry",

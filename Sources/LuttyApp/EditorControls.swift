@@ -32,25 +32,45 @@ struct LuttyIconButton: View {
 /// section's main action or the chosen one of a set, has the accent outline and accent content instead.
 struct LuttyButtonStyle: ButtonStyle {
     var prominent = false
+    var compact = false
+    var tint: Color? = nil
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(prominent: Bool = false, compact: Bool = false, tint: Color? = nil) {
+        self.prominent = prominent
+        self.compact = compact
+        self.tint = tint
+    }
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(configuration.role == .destructive ? Color.red :
-                             prominent ? LuttyTheme.accent : LuttyTheme.primary)
-            .padding(.horizontal, 8)
-            .frame(minWidth: LuttyTheme.actionMinSize, minHeight: LuttyTheme.actionMinSize)
+        let radius = compact ? LuttyTheme.fieldCornerRadius : LuttyTheme.controlCornerRadius
+        let minSize: CGFloat = compact ? 24 : LuttyTheme.actionMinSize
+        let resolvedAccent = tint ?? LuttyTheme.accent
+        let emphasise = differentiateWithoutColor || contrast == .increased
+        return configuration.label
+            .foregroundStyle(configuration.role == .destructive ? LuttyTheme.error :
+                             prominent ? resolvedAccent : LuttyTheme.primary)
+            .padding(.horizontal, compact ? 6 : 8)
+            .frame(minWidth: minSize, minHeight: minSize)
             .background {
                 ZStack {
                     if configuration.isPressed {
-                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                        RoundedRectangle(cornerRadius: radius)
                             .fill(LuttyTheme.primary.opacity(0.1))
                     }
-                    LuttyTheme.optionSurface(selected: prominent)
+                    if prominent, let tint {
+                        let shape = RoundedRectangle(cornerRadius: radius)
+                        shape.fill(tint.opacity(0.10))
+                        shape.strokeBorder(emphasise ? LuttyTheme.primary : tint, lineWidth: emphasise ? 2.5 : 1.5)
+                    } else {
+                        LuttyTheme.optionSurface(selected: prominent, cornerRadius: radius)
+                    }
                 }
             }
             .contentShape(Rectangle())
-            .opacity(enabled ? 1 : 0.42)
+            .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
     }
 }
 
@@ -189,12 +209,6 @@ struct LuttySliderHeader: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            if isOverridden {
-                Circle()
-                    .fill(LuttyTheme.accent)
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-            }
             Text(title).lineLimit(1)
             Spacer(minLength: 4)
             Text(value).monospacedDigit().foregroundStyle(LuttyTheme.secondary).lineLimit(1)
@@ -217,6 +231,66 @@ struct LuttySlider: View {
     var isOverridden = false
     var defaultLabel: String? = nil
     var onEditingChanged: (Bool) -> Void = { _ in }
+    private var isAtDefaultOverride: Bool? = nil
+    private var onResetOverride: (() -> Void)? = nil
+
+    init(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double? = nil,
+        readout: String,
+        resetTo: Double? = nil,
+        accessibilityTitle: String? = nil,
+        isOverridden: Bool = false,
+        defaultLabel: String? = nil,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) {
+        self.title = title
+        _value = value
+        self.range = range
+        self.step = step
+        self.readout = readout
+        self.resetTo = resetTo
+        self.accessibilityTitle = accessibilityTitle
+        self.isOverridden = isOverridden
+        self.defaultLabel = defaultLabel
+        self.onEditingChanged = onEditingChanged
+    }
+
+    /// Optional-value convenience for overrides where `nil` means default/automatic (e.g. Unify sliders).
+    /// Displays `fallback` when `nil`, marks `isOverridden` when non-nil, and resets back to `nil`.
+    init(
+        title: String,
+        value: Binding<Double?>,
+        fallback: Double,
+        in range: ClosedRange<Double>,
+        step: Double? = nil,
+        readout: String,
+        accessibilityTitle: String? = nil,
+        defaultLabel: String? = nil,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in }
+    ) {
+        let nonNil = value.wrappedValue != nil
+        self.title = title
+        _value = Binding<Double>(
+            get: { value.wrappedValue ?? fallback },
+            set: { value.wrappedValue = $0 }
+        )
+        self.range = range
+        self.step = step
+        self.readout = readout
+        self.resetTo = fallback
+        self.accessibilityTitle = accessibilityTitle
+        self.isOverridden = nonNil
+        self.defaultLabel = defaultLabel
+        self.onEditingChanged = onEditingChanged
+        self.isAtDefaultOverride = !nonNil
+        self.onResetOverride = {
+            value.wrappedValue = nil
+            onEditingChanged(false)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -226,8 +300,10 @@ struct LuttySlider: View {
                 .accessibilityLabel(accessibilityTitle ?? title)
                 .accessibilityValue(readout)
                 .modifier(OptionalSliderReset(title: accessibilityTitle ?? title, value: $value, resetTo: resetTo,
+                                              isAtDefault: isAtDefaultOverride,
                                               defaultLabel: defaultLabel,
-                                              onReset: { onEditingChanged(false) }))
+                                              onReset: { onEditingChanged(false) },
+                                              onResetOverride: onResetOverride))
         }
     }
 
@@ -244,12 +320,35 @@ private struct OptionalSliderReset: ViewModifier {
     let title: String
     @Binding var value: Double
     let resetTo: Double?
+    var isAtDefault: Bool? = nil
     var defaultLabel: String? = nil
     let onReset: () -> Void
+    var onResetOverride: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
         if let resetTo {
-            content.sliderReset(title, value: $value, to: resetTo, defaultLabel: defaultLabel, onReset: onReset)
+            if let onResetOverride {
+                let resetBinding = Binding<Double>(
+                    get: { value },
+                    set: { _ in onResetOverride() }
+                )
+                content.sliderReset(
+                    title,
+                    value: resetBinding,
+                    to: resetTo,
+                    isAtDefault: isAtDefault,
+                    defaultLabel: defaultLabel
+                )
+            } else {
+                content.sliderReset(
+                    title,
+                    value: $value,
+                    to: resetTo,
+                    isAtDefault: isAtDefault,
+                    defaultLabel: defaultLabel,
+                    onReset: onReset
+                )
+            }
         } else {
             content
         }
@@ -262,19 +361,47 @@ struct LuttyPicker<Value: Hashable>: View {
     let choices: [LuttyChoice<Value>]
     let showsTitle: Bool
     let accessibilityTitle: String?
+    let isActive: Bool
+    let placeholder: String
 
     init(
         _ title: String,
         selection: Binding<Value>,
         choices: [LuttyChoice<Value>],
         showsTitle: Bool = true,
-        accessibilityTitle: String? = nil
+        accessibilityTitle: String? = nil,
+        isActive: Bool = false
     ) {
         self.title = title
         _selection = selection
         self.choices = choices
         self.showsTitle = showsTitle
         self.accessibilityTitle = accessibilityTitle
+        self.isActive = isActive
+        self.placeholder = "Choose"
+    }
+
+    init<Selection: Hashable>(
+        _ title: String,
+        selection: Binding<Selection?>,
+        choices: [LuttyChoice<Selection>],
+        placeholder: String = "Choose",
+        clearTitle: String? = nil,
+        showsTitle: Bool = true,
+        accessibilityTitle: String? = nil,
+        isActive: Bool = false
+    ) where Value == Selection? {
+        self.title = title
+        _selection = selection
+        var mapped = choices.map { LuttyChoice(Optional($0.id), $0.title) }
+        if let clearTitle {
+            mapped.insert(LuttyChoice(nil, clearTitle), at: 0)
+        }
+        self.choices = mapped
+        self.showsTitle = showsTitle
+        self.accessibilityTitle = accessibilityTitle
+        self.isActive = isActive
+        self.placeholder = placeholder
     }
 
     var body: some View {
@@ -285,7 +412,7 @@ struct LuttyPicker<Value: Hashable>: View {
     /// The value and a chevron on a flat outlined field. In a form row it fills the field column, with the value
     /// at its leading edge and the chevron at its trailing edge; alone it takes the value's width.
     private func menu(fills: Bool) -> some View {
-        let current = choices.first { $0.id == selection }?.title ?? "Choose"
+        let current = choices.first { $0.id == selection }?.title ?? placeholder
         // The button menu style with the plain button style draws this label as given. The borderless menu style
         // reduced it to tinted text after its chevron, with no surface.
         return Menu {
@@ -301,13 +428,13 @@ struct LuttyPicker<Value: Hashable>: View {
             HStack(spacing: 7) {
                 Text(current).lineLimit(1).truncationMode(.tail)
                 if fills { Spacer(minLength: 0) }
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(LuttyTheme.secondary)
+                Image(systemName: "chevron.up.chevron.down").font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
             }
-            .foregroundStyle(LuttyTheme.primary)
+            .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 9)
             .frame(maxWidth: fills ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .background { LuttyTheme.optionSurface(selected: isActive, cornerRadius: LuttyTheme.fieldCornerRadius) }
             .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
@@ -897,7 +1024,7 @@ struct LuttyInlineSliderRow: View {
                         .font(LuttyTheme.captionFont)
                         .lineLimit(1)
                 }
-                .foregroundStyle(.orange)
+                .foregroundStyle(LuttyTheme.warning)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .accessibilityLabel(cue)
             }
@@ -1216,62 +1343,40 @@ enum LuttySettingControlMap {
     }
 }
 
-/// Filled accent indicator shown beside overridden setting rows (`UX-122`).
+/// Retained as a quiet no-op compatibility view (Plan 100): the active `↺` reset button is the single signal
+/// that a setting differs from default, eliminating redundant 6 pt dots on every overridden row.
 struct LuttySettingOverriddenDot: View {
     let isOverridden: Bool
 
     var body: some View {
-        if isOverridden {
-            Circle()
-                .fill(LuttyTheme.accent)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-        }
+        EmptyView()
     }
 }
 
-/// Inline per-row `↺` reset button for Settings rows (`O-21`, `UXP-7`, `UX-122`).
-/// Always visible: dimmed with `"Nothing to reset"` at default, one-click reset when overridden.
+/// Inline per-row `↺` reset button for Settings rows (`UXP-7`, `UX-122`, Plan 100).
+/// Renders `LuttyResetButton` only when overridden; reserves a quiet `17 × 19` clear spacer at default so
+/// controls stay horizontally aligned with zero dimmed ghost glyphs.
 struct LuttySettingRowResetButton: View {
     let title: String
     let isOverridden: Bool
     let defaultLabel: String
     let action: () -> Void
 
-    @StateObject private var hover = HoverState()
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
-
-    private var tooltipDetail: String {
-        isOverridden ? "Reset \(title) to \(defaultLabel)." : "Nothing to reset"
-    }
-
     var body: some View {
-        let dimmedOpacity = contrast == .increased ? 0.45 : 0.28
-        Button(action: action) {
-            Image(systemName: "arrow.counterclockwise")
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(isOverridden && hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+        if isOverridden {
+            LuttyResetButton(
+                title: title,
+                target: defaultLabel,
+                undoable: false,
+                width: 17,
+                height: 19,
+                action: action
+            )
+        } else {
+            Color.clear
                 .frame(width: 17, height: 19)
-                .background {
-                    if isOverridden && hover.isHovered {
-                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
-                            .fill(LuttyTheme.primary.opacity(0.08))
-                    }
-                }
-                .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
-        .disabled(!isOverridden)
-        .opacity(isOverridden ? 0.85 : dimmedOpacity)
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel("Reset \(title)")
-        .accessibilityHint(tooltipDetail)
-        .optionTooltip("Reset \(title)", detail: tooltipDetail)
     }
 }
 
@@ -1288,86 +1393,62 @@ final class SettingAppliesToNoteState: ObservableObject {
     }
 }
 
-/// Pre-edit registry flags (`Needs restart`, `Uses network`, `Downloads a model`, `Applies to new edits`)
-/// plus optional one-time post-change confirmation with a `Show Control` jump (`UX-122`, `UX-255`).
+/// Post-change `.appliesToNewEdits` confirmation banner (`UX-255`) and shared tooltip-detail builder (Plan 100).
+/// Pre-edit flags (`Needs restart`, `Uses network`, `Downloads a model`) and scope/applies-to notes live in the
+/// row's `.optionTooltip(...)` detail instead of stacking permanent caption noise under every Settings row.
 struct LuttySettingFlagsCaption: View {
     let descriptor: SettingDescriptor?
     var showingAppliesToConfirmation = false
     var onShowControl: (() -> Void)? = nil
 
-    private var badgeTexts: [(symbol: String, text: String)] {
-        guard let descriptor else { return [] }
-        var items: [(String, String)] = []
-        if descriptor.flags.contains(.needsRestart) {
-            items.append(("arrow.clockwise", "Needs restart"))
+    static func tooltipDetail(base: String?, descriptor: SettingDescriptor?, scope: String? = nil) -> String {
+        var parts: [String] = []
+        let primary = base?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let primary, !primary.isEmpty {
+            parts.append(primary)
+        } else if let summary = descriptor?.summary.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            parts.append(summary)
         }
-        if descriptor.flags.contains(.usesNetwork) {
-            items.append(("network", "Uses network"))
+        var notes: [String] = []
+        if let scope, !scope.isEmpty, scope != "App" {
+            notes.append("Scope: \(scope)")
         }
-        if descriptor.flags.contains(.requiresDownload) {
-            items.append(("arrow.down.circle", "Downloads a model"))
+        if let descriptor {
+            if descriptor.flags.contains(.needsRestart) { notes.append("Needs restart") }
+            if descriptor.flags.contains(.usesNetwork) { notes.append("Uses network") }
+            if descriptor.flags.contains(.requiresDownload) { notes.append("Downloads a model") }
+            if let note = descriptor.effectiveAppliesToNote, !note.isEmpty {
+                notes.append(note)
+            } else if descriptor.flags.contains(.appliesToNewEdits) {
+                notes.append("Applies to new edits — existing edits stay unchanged.")
+            }
         }
-        return items
-    }
-
-    private var appliesToNote: String? {
-        guard let descriptor else { return nil }
-        if let note = descriptor.effectiveAppliesToNote, !note.isEmpty {
-            return note
+        if !notes.isEmpty {
+            parts.append(notes.joined(separator: " · "))
         }
-        if descriptor.flags.contains(.appliesToNewEdits) {
-            return "Applies to new edits — existing edits stay unchanged."
-        }
-        return nil
+        return parts.joined(separator: " ")
     }
 
     var body: some View {
-        let badges = badgeTexts
-        let note = appliesToNote
-        if !badges.isEmpty || note != nil || showingAppliesToConfirmation {
-            VStack(alignment: .leading, spacing: 3) {
-                if !badges.isEmpty {
-                    HStack(spacing: 8) {
-                        ForEach(badges, id: \.text) { badge in
-                            HStack(spacing: 3) {
-                                Image(systemName: badge.symbol)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .accessibilityHidden(true)
-                                Text(badge.text)
-                                    .font(LuttyTheme.captionFont)
-                            }
-                            .foregroundStyle(LuttyTheme.secondary)
-                        }
-                    }
-                }
-                if let note {
-                    Text(note)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if showingAppliesToConfirmation, let descriptor {
-                    let tabName = LuttySettingControlMap.home(for: descriptor.key)?.tabName
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(tabName.map { "Existing edits are unchanged. To update a file, change it in \($0)." }
-                             ?? "Existing edits are unchanged.")
-                            .font(LuttyTheme.captionFont)
-                            .foregroundStyle(LuttyTheme.accent)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let onShowControl {
-                            Button("Show Control", action: onShowControl)
-                                .buttonStyle(.link)
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                        }
-                    }
+        if showingAppliesToConfirmation, let descriptor {
+            let tabName = LuttySettingControlMap.home(for: descriptor.key)?.tabName
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(tabName.map { "Existing edits are unchanged. To update a file, change it in \($0)." }
+                     ?? "Existing edits are unchanged.")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let onShowControl {
+                    Button("Show Control", action: onShowControl)
+                        .buttonStyle(LuttyLinkButtonStyle())
                 }
             }
         }
     }
 }
 
-/// Toggle row backed by `SettingsRegistry` metadata (`title`, `summary`, overridden dot, inline `↺` reset,
-/// pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
+/// Toggle row backed by `SettingsRegistry` metadata (`title`, `summary`, inline `↺` reset when overridden,
+/// tooltipped pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
 struct LuttySettingToggleRow: View {
     let key: String
     @Binding var isOn: Bool
@@ -1385,7 +1466,7 @@ struct LuttySettingToggleRow: View {
     var body: some View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let resolvedTitle = title ?? descriptor?.title ?? key
-        let resolvedDetail = detail ?? descriptor?.summary
+        let resolvedDetail = LuttySettingFlagsCaption.tooltipDetail(base: detail, descriptor: descriptor)
         let overridden = isOverriddenOverride ?? settings.isOverridden(key)
         let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
         let watchedBinding = Binding<Bool>(
@@ -1399,12 +1480,11 @@ struct LuttySettingToggleRow: View {
         )
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                LuttySettingOverriddenDot(isOverridden: overridden)
                 LuttyToggleRow(
                     title: resolvedTitle,
                     isOn: watchedBinding,
                     tooltipTitle: tooltipTitle ?? resolvedTitle,
-                    detail: resolvedDetail,
+                    detail: resolvedDetail.isEmpty ? nil : resolvedDetail,
                     caption: nil
                 )
                 Spacer(minLength: 4)
@@ -1431,8 +1511,8 @@ struct LuttySettingToggleRow: View {
     }
 }
 
-/// Picker row backed by `SettingsRegistry` metadata (`title`, `summary`, overridden dot, inline `↺` reset,
-/// pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
+/// Picker row backed by `SettingsRegistry` metadata (`title`, `summary`, inline `↺` reset when overridden,
+/// tooltipped pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
 struct LuttySettingPickerRow<Value: Hashable>: View {
     let key: String
     @Binding var selection: Value
@@ -1450,7 +1530,7 @@ struct LuttySettingPickerRow<Value: Hashable>: View {
     var body: some View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let resolvedTitle = title ?? descriptor?.title ?? key
-        let resolvedDetail = detail ?? descriptor?.summary
+        let resolvedDetail = LuttySettingFlagsCaption.tooltipDetail(base: detail, descriptor: descriptor)
         let overridden = isOverriddenOverride ?? settings.isOverridden(key)
         let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
         let watchedBinding = Binding<Value>(
@@ -1464,10 +1544,9 @@ struct LuttySettingPickerRow<Value: Hashable>: View {
         )
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                LuttySettingOverriddenDot(isOverridden: overridden)
                 let picker = LuttyPicker(resolvedTitle, selection: watchedBinding, choices: choices, showsTitle: showsTitle)
                 Group {
-                    if let resolvedDetail, !resolvedDetail.isEmpty {
+                    if !resolvedDetail.isEmpty {
                         picker.optionTooltip(resolvedTitle, detail: resolvedDetail)
                     } else {
                         picker
@@ -1493,8 +1572,8 @@ struct LuttySettingPickerRow<Value: Hashable>: View {
     }
 }
 
-/// Slider row backed by `SettingsRegistry` metadata (`doubleSliderSpec`, `title`, `summary`, overridden dot,
-/// inline `↺` reset, pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
+/// Slider row backed by `SettingsRegistry` metadata (`doubleSliderSpec`, `title`, `summary`, inline `↺` reset,
+/// tooltipped pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
 struct LuttySettingSliderRow: View {
     let key: String
     @Binding var value: Double
@@ -1515,7 +1594,7 @@ struct LuttySettingSliderRow: View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let spec = descriptor?.doubleSliderSpec
         let resolvedTitle = title ?? descriptor?.title ?? key
-        let resolvedDetail = detail ?? descriptor?.summary
+        let resolvedDetail = LuttySettingFlagsCaption.tooltipDetail(base: detail, descriptor: descriptor)
         let overridden = isOverriddenOverride ?? settings.isOverridden(key)
         let resolvedReset = spec?.defaultValue ?? fallbackResetTo
         let defaultLabel = resolvedReset.map(readout)
@@ -1541,7 +1620,7 @@ struct LuttySettingSliderRow: View {
                 defaultLabel: defaultLabel
             )
             Group {
-                if let resolvedDetail, !resolvedDetail.isEmpty {
+                if !resolvedDetail.isEmpty {
                     slider.optionTooltip(resolvedTitle, detail: resolvedDetail)
                 } else {
                     slider
@@ -1577,7 +1656,7 @@ struct LuttySettingIntRow: View {
     var body: some View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let resolvedTitle = title ?? descriptor?.title ?? key
-        let resolvedDetail = detail ?? descriptor?.summary
+        let resolvedDetail = LuttySettingFlagsCaption.tooltipDetail(base: detail, descriptor: descriptor)
         let overridden = settings.isOverridden(key)
         let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
         let bounds: (range: ClosedRange<Int>, unit: String?) = {
@@ -1612,10 +1691,9 @@ struct LuttySettingIntRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if let choices, !choices.isEmpty {
                 HStack(spacing: 4) {
-                    LuttySettingOverriddenDot(isOverridden: overridden)
                     let picker = LuttyPicker(resolvedTitle, selection: watchedBinding, choices: choices)
                     Group {
-                        if let resolvedDetail, !resolvedDetail.isEmpty {
+                        if !resolvedDetail.isEmpty {
                             picker.optionTooltip(resolvedTitle, detail: resolvedDetail)
                         } else {
                             picker
@@ -1627,7 +1705,6 @@ struct LuttySettingIntRow: View {
                 }
             } else {
                 HStack(spacing: 6) {
-                    LuttySettingOverriddenDot(isOverridden: overridden)
                     Text(resolvedTitle)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1646,7 +1723,7 @@ struct LuttySettingIntRow: View {
                     }
                 }
                 .frame(minHeight: LuttyTheme.formRowHeight)
-                .optionTooltip(resolvedTitle, detail: resolvedDetail ?? "")
+                .optionTooltip(resolvedTitle, detail: resolvedDetail)
             }
             LuttySettingFlagsCaption(
                 descriptor: descriptor,
@@ -1660,8 +1737,9 @@ struct LuttySettingIntRow: View {
     }
 }
 
-/// Read-only preference home link row (`UX-121`, `UX-125`): shows current value, scope (`App`/`This folder`/`This file`),
-/// optional inline reset when overridden, and a `Show Control` jump to the inline control that owns it.
+/// Read-only preference home link row (`UX-121`, `UX-125`): shows current value, optional inline reset when
+/// overridden, and a `Show Control` jump to the inline control that owns it. Scope and registry flags live in
+/// the row's `.optionTooltip(...)` detail.
 struct LuttySettingLinkRow: View {
     let key: String
     let title: String
@@ -1678,22 +1756,14 @@ struct LuttySettingLinkRow: View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let overridden = settings.isOverridden(key)
         let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
+        let tooltipDetail = LuttySettingFlagsCaption.tooltipDetail(base: caption, descriptor: descriptor, scope: scope)
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                LuttySettingOverriddenDot(isOverridden: overridden)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(title)
-                            .font(LuttyTheme.bodyFont)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(scope)
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 4))
-                    }
+                    Text(title)
+                        .font(LuttyTheme.bodyFont)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(valueText)
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -1702,8 +1772,7 @@ struct LuttySettingLinkRow: View {
                 Spacer(minLength: 4)
                 if let onShowControl {
                     Button(showControlTitle, action: onShowControl)
-                        .buttonStyle(.link)
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .buttonStyle(LuttyLinkButtonStyle())
                 }
                 if allowReset {
                     LuttySettingRowResetButton(title: title, isOverridden: overridden, defaultLabel: defaultText) {
@@ -1716,6 +1785,7 @@ struct LuttySettingLinkRow: View {
             }
             LuttySettingFlagsCaption(descriptor: descriptor)
         }
+        .optionTooltip(title, detail: tooltipDetail)
         .accessibilityElement(children: .contain)
         .paletteSettingTarget(key)
     }
@@ -1880,9 +1950,9 @@ struct LuttyRegistrySettingRow: View {
             let overridden = settings.isOverridden(key)
             let defaultText = LuttySettings.formatSettingValue(descriptor.defaultValue, descriptor: descriptor)
             let currentText = settings.value(forKey: key)?.optionalStringValue ?? ""
+            let tooltipDetail = LuttySettingFlagsCaption.tooltipDetail(base: nil, descriptor: descriptor)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    LuttySettingOverriddenDot(isOverridden: overridden)
                     Text(descriptor.title)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1904,6 +1974,7 @@ struct LuttyRegistrySettingRow: View {
                 }
                 LuttySettingFlagsCaption(descriptor: descriptor)
             }
+            .optionTooltip(descriptor.title, detail: tooltipDetail)
             .onAppear {
                 if !textState.loaded {
                     textState.draft = currentText
@@ -1928,5 +1999,681 @@ struct LuttyRegistrySettingRow: View {
                 onShowControl: onOpenOwningSection
             )
         }
+    }
+}
+
+// MARK: - Shared Component Kit (Plan 100 Batch 6.1)
+
+@MainActor
+private final class LuttyHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+/// Shared 1 pt hairline divider (horizontal by default, or vertical when `vertical: true`).
+struct LuttyDivider: View {
+    var vertical: Bool = false
+    var horizontalPadding: CGFloat = 0
+
+    init(vertical: Bool = false, horizontalPadding: CGFloat = 0) {
+        self.vertical = vertical
+        self.horizontalPadding = horizontalPadding
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(LuttyTheme.divider)
+            .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
+            .padding(.horizontal, horizontalPadding)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Shared subtle middle-dot (`·`) separator for status trays and metadata rows.
+struct LuttyMiddleDot: View {
+    var font: Font = LuttyTheme.captionFont
+
+    init(font: Font = LuttyTheme.captionFont) {
+        self.font = font
+    }
+
+    var body: some View {
+        Text("·")
+            .font(font)
+            .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Shared search field with magnifier glyph, clear `×` button when non-empty, and `optionSurface(field)` chrome.
+struct LuttySearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var accessibilityIdentifier: String? = nil
+    var focusBinding: FocusState<Bool>.Binding? = nil
+    var onSubmit: (() -> Void)? = nil
+
+    init(
+        _ placeholder: String = "Search",
+        text: Binding<String>,
+        accessibilityIdentifier: String? = nil,
+        focusBinding: FocusState<Bool>.Binding? = nil,
+        onSubmit: (() -> Void)? = nil
+    ) {
+        self.placeholder = placeholder
+        _text = text
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.focusBinding = focusBinding
+        self.onSubmit = onSubmit
+    }
+
+    var body: some View {
+        let isFocused = focusBinding?.wrappedValue ?? false
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.secondary)
+                .accessibilityHidden(true)
+
+            configuredField
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+                .optionTooltip("Clear Search", detail: "Clear the search query.")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: LuttyTheme.formControlHeight)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .fill(LuttyTheme.canvas)
+                LuttyTheme.optionSurface(selected: isFocused, cornerRadius: LuttyTheme.fieldCornerRadius)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var configuredField: some View {
+        let base = TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(LuttyTheme.secondaryFont)
+            .foregroundStyle(LuttyTheme.primary)
+            .onSubmit { onSubmit?() }
+
+        if let focusBinding, let accessibilityIdentifier {
+            base
+                .focused(focusBinding)
+                .accessibilityIdentifier(accessibilityIdentifier)
+        } else if let focusBinding {
+            base.focused(focusBinding)
+        } else if let accessibilityIdentifier {
+            base.accessibilityIdentifier(accessibilityIdentifier)
+        } else {
+            base
+        }
+    }
+}
+
+/// Shared tappable chip/filter button (`segmentMinHeight`, `fieldCornerRadius`, theme tint, optional `overImage` HUD backdrop).
+struct LuttyChip: View {
+    let title: String
+    var icon: String? = nil
+    var detail: String? = nil
+    var isSelected: Bool = false
+    var overImage: Bool = false
+    var tint: Color = LuttyTheme.accent
+    let action: () -> Void
+
+    @StateObject private var hover = LuttyHoverState()
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(
+        _ title: String,
+        icon: String? = nil,
+        detail: String? = nil,
+        isSelected: Bool = false,
+        overImage: Bool = false,
+        tint: Color = LuttyTheme.accent,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.icon = icon
+        self.detail = detail
+        self.isSelected = isSelected
+        self.overImage = overImage
+        self.tint = tint
+        self.action = action
+    }
+
+    init(
+        title: String,
+        icon: String? = nil,
+        detail: String? = nil,
+        isSelected: Bool = false,
+        overImage: Bool = false,
+        tint: Color = LuttyTheme.accent,
+        action: @escaping () -> Void
+    ) {
+        self.init(title, icon: icon, detail: detail, isSelected: isSelected, overImage: overImage, tint: tint, action: action)
+    }
+
+    var body: some View {
+        let foreground: Color = isSelected ? tint : (overImage ? Color.white : LuttyTheme.primary)
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon, !icon.isEmpty {
+                    Image(systemName: icon)
+                        .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(LuttyTheme.captionFont.weight(isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 9)
+            .frame(minHeight: LuttyTheme.segmentMinHeight)
+            .background {
+                if overImage {
+                    ZStack {
+                        shape.fill(isSelected ? tint.opacity(0.24) : Color.black.opacity(hover.isHovered ? 0.70 : 0.56))
+                        shape.strokeBorder(isSelected ? tint : Color.white.opacity(0.22), lineWidth: isSelected ? 1.5 : 1)
+                    }
+                } else {
+                    ZStack {
+                        if hover.isHovered && !isSelected && isEnabled {
+                            shape.fill(LuttyTheme.primary.opacity(0.05))
+                        }
+                        if isSelected && tint != LuttyTheme.accent {
+                            shape.fill(tint.opacity(0.10))
+                            shape.strokeBorder(tint, lineWidth: 1.5)
+                        } else {
+                            LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.fieldCornerRadius)
+                        }
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .optionTooltip(title, detail: detail ?? "")
+    }
+}
+
+/// Consistent sub-group heading inside an expanded section.
+struct LuttyGroupLabel: View {
+    let title: String
+    var detail: String? = nil
+
+    init(_ title: String, detail: String? = nil) {
+        self.title = title
+        self.detail = detail
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if let detail, !detail.isEmpty {
+                Spacer(minLength: 4)
+                Text(detail)
+                    .font(LuttyTheme.captionFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct LuttyLinkButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let quiet: Bool
+    @StateObject private var hover = LuttyHoverState()
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .font(LuttyTheme.secondaryFont.weight(quiet ? .regular : .medium))
+            .underline(hover.isHovered && isEnabled)
+            .foregroundStyle(quiet ? (hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary) : LuttyTheme.accent)
+            .frame(minHeight: 24)
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : LuttyTheme.disabledOpacity)
+            .onHover { hover.isHovered = $0 }
+    }
+}
+
+/// Shared inline text-link button style: accent by default, muted secondary when `quiet: true`, underline on hover.
+struct LuttyLinkButtonStyle: ButtonStyle {
+    var quiet: Bool = false
+
+    init(quiet: Bool = false) {
+        self.quiet = quiet
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        LuttyLinkButtonBody(configuration: configuration, quiet: quiet)
+    }
+}
+
+/// `Menu` styled with exact `LuttyPicker` field chrome, replacing bespoke menu labels across panels.
+struct LuttyTitleMenu<Content: View>: View {
+    let title: String
+    var systemImage: String? = nil
+    var isActive: Bool = false
+    var fillsWidth: Bool = false
+    var detail: String = ""
+    var accessibilityLabel: String? = nil
+    @ViewBuilder let content: () -> Content
+
+    init(
+        _ title: String,
+        systemImage: String? = nil,
+        isActive: Bool = false,
+        fillsWidth: Bool = false,
+        detail: String = "",
+        accessibilityLabel: String? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.isActive = isActive
+        self.fillsWidth = fillsWidth
+        self.detail = detail
+        self.accessibilityLabel = accessibilityLabel
+        self.content = content
+    }
+
+    var body: some View {
+        Menu(content: content) {
+            HStack(spacing: 6) {
+                if let systemImage, !systemImage.isEmpty {
+                    Image(systemName: systemImage)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(LuttyTheme.secondaryFont)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if fillsWidth { Spacer(minLength: 0) }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(LuttyTheme.microFont.weight(.semibold))
+                    .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.primary)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
+            .background {
+                LuttyTheme.optionSurface(selected: isActive, cornerRadius: LuttyTheme.fieldCornerRadius)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .optionTooltip(accessibilityLabel ?? title, detail: detail)
+    }
+}
+
+/// Compact `26 × 24` minimum-target rail button replacing `TimelineRailIconButton`, `CompositeRailIconButton`,
+/// and `NLECompactRailCell` across timelines and composite rails.
+struct LuttyRailCell<Label: View>: View {
+    let title: String
+    var detail: String = ""
+    var shortcut: ShortcutAction? = nil
+    var active: Bool = false
+    var isDestructive: Bool = false
+    var tint: Color? = nil
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @StateObject private var hover = LuttyHoverState()
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(
+        title: String,
+        detail: String = "",
+        shortcut: ShortcutAction? = nil,
+        active: Bool = false,
+        isDestructive: Bool = false,
+        tint: Color? = nil,
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping () -> Label
+    ) {
+        self.title = title
+        self.detail = detail
+        self.shortcut = shortcut
+        self.active = active
+        self.isDestructive = isDestructive
+        self.tint = tint
+        self.action = action
+        self.label = label
+    }
+
+    var body: some View {
+        let resolvedTint = tint ?? (isDestructive ? LuttyTheme.error : (active ? LuttyTheme.accent : LuttyTheme.primary))
+        let activeFillTint = tint ?? LuttyTheme.accent
+        Button(role: isDestructive ? .destructive : nil, action: action) {
+            label()
+                .foregroundStyle(resolvedTint)
+                .frame(minWidth: 26, minHeight: 24)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(activeFillTint.opacity(0.18))
+                    } else if hover.isHovered && isEnabled {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : LuttyTheme.disabledOpacity)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .optionTooltip(title, detail: detail, action: shortcut)
+    }
+}
+
+extension LuttyRailCell where Label == Image {
+    init(
+        title: String,
+        systemImage: String,
+        detail: String = "",
+        shortcut: ShortcutAction? = nil,
+        active: Bool = false,
+        isDestructive: Bool = false,
+        tint: Color? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.init(
+            title: title,
+            detail: detail,
+            shortcut: shortcut,
+            active: active,
+            isDestructive: isDestructive,
+            tint: tint,
+            action: action
+        ) {
+            Image(systemName: systemImage)
+        }
+    }
+}
+
+/// Selectable row container with `optionSurface(fieldCornerRadius)` and consistent padding for Composite, Record,
+/// Settings, and Help lists.
+struct LuttyListRow<Content: View>: View {
+    var isSelected: Bool = false
+    var horizontalPadding: CGFloat = 10
+    var verticalPadding: CGFloat = 8
+    var action: (() -> Void)? = nil
+    @ViewBuilder let content: () -> Content
+
+    @StateObject private var hover = LuttyHoverState()
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(
+        isSelected: Bool = false,
+        horizontalPadding: CGFloat = 10,
+        verticalPadding: CGFloat = 8,
+        action: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.isSelected = isSelected
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.action = action
+        self.content = content
+    }
+
+    var body: some View {
+        if let action {
+            Button(action: action) {
+                rowSurface
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        } else {
+            rowSurface
+        }
+    }
+
+    private var rowSurface: some View {
+        content()
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    if action != nil && hover.isHovered && !isSelected && isEnabled {
+                        RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                            .fill(LuttyTheme.primary.opacity(0.045))
+                    }
+                    LuttyTheme.optionSurface(selected: isSelected, cornerRadius: LuttyTheme.fieldCornerRadius)
+                }
+            }
+            .contentShape(Rectangle())
+            .onHover { hover.isHovered = $0 }
+    }
+}
+
+/// Shared preset colour swatch strip with optional `"None"` clear chip and optional inline hex input field
+/// (reusable across Record Styles and Composite Titles).
+struct LuttyColorSwatchRow: View {
+    let presets: [String]
+    let selectedHex: String?
+    var clearTitle: String? = nil
+    var onClear: (() -> Void)? = nil
+    var hexBinding: Binding<String>? = nil
+    var hexPlaceholder: String = "#FFFFFF"
+    var swatchSize: CGFloat = 20
+    let onSelect: (String) -> Void
+
+    init(
+        presets: [String],
+        selectedHex: String?,
+        clearTitle: String? = nil,
+        onClear: (() -> Void)? = nil,
+        hexBinding: Binding<String>? = nil,
+        hexPlaceholder: String = "#FFFFFF",
+        swatchSize: CGFloat = 20,
+        onSelect: @escaping (String) -> Void
+    ) {
+        self.presets = presets
+        self.selectedHex = selectedHex
+        self.clearTitle = clearTitle
+        self.onClear = onClear
+        self.hexBinding = hexBinding
+        self.hexPlaceholder = hexPlaceholder
+        self.swatchSize = swatchSize
+        self.onSelect = onSelect
+    }
+
+    init(
+        hex: Binding<String>,
+        presets: [String],
+        showsHexField: Bool = true,
+        hexPlaceholder: String = "#FFFFFF",
+        swatchSize: CGFloat = 20
+    ) {
+        self.init(
+            presets: presets,
+            selectedHex: hex.wrappedValue,
+            hexBinding: showsHexField ? hex : nil,
+            hexPlaceholder: hexPlaceholder,
+            swatchSize: swatchSize,
+            onSelect: { hex.wrappedValue = $0 }
+        )
+    }
+
+    /// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA` hex strings into sRGB `Color`.
+    static func color(fromHex raw: String, fallback: Color = .white) -> Color {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        guard let value = UInt64(cleaned, radix: 16) else { return fallback }
+        switch cleaned.count {
+        case 3:
+            let r = Double((value >> 8) & 0xF) / 15.0
+            let g = Double((value >> 4) & 0xF) / 15.0
+            let b = Double(value & 0xF) / 15.0
+            return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+        case 6:
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+        case 8:
+            let r = Double((value >> 24) & 0xFF) / 255.0
+            let g = Double((value >> 16) & 0xFF) / 255.0
+            let b = Double((value >> 8) & 0xFF) / 255.0
+            let a = Double(value & 0xFF) / 255.0
+            return Color(.sRGB, red: r, green: g, blue: b, opacity: a)
+        default:
+            return fallback
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let clearTitle, let onClear {
+                LuttyChip(clearTitle, isSelected: selectedHex == nil, action: onClear)
+            }
+            ForEach(presets, id: \.self) { hex in
+                let isSelected = selectedHex?.caseInsensitiveCompare(hex) == .orderedSame
+                Button {
+                    onSelect(hex)
+                } label: {
+                    Circle()
+                        .fill(Self.color(fromHex: hex))
+                        .overlay {
+                            Circle()
+                                .strokeBorder(
+                                    isSelected ? LuttyTheme.accent : LuttyTheme.divider,
+                                    lineWidth: isSelected ? 2 : 1
+                                )
+                        }
+                        .frame(width: swatchSize, height: swatchSize)
+                        .frame(width: max(24, swatchSize), height: max(24, swatchSize))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Colour \(hex)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .optionTooltip("Colour", detail: hex)
+            }
+            if let hexBinding {
+                TextField(hexPlaceholder, text: hexBinding)
+                    .font(LuttyTheme.captionFont.monospaced())
+                    .frame(minWidth: 74, maxWidth: 96)
+                    .accessibilityLabel("Colour hex")
+            }
+        }
+    }
+}
+
+/// Consistent modal sheet shell with header, divider, padded content area, and Cancel / primary action footer.
+struct LuttySheet<Content: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var primaryTitle: String = "Done"
+    var primaryDisabled: Bool = false
+    var cancelTitle: String = "Cancel"
+    var width: CGFloat? = nil
+    let onCancel: () -> Void
+    let onPrimary: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        primaryTitle: String = "Done",
+        primaryDisabled: Bool = false,
+        cancelTitle: String = "Cancel",
+        width: CGFloat? = nil,
+        onCancel: @escaping () -> Void,
+        onPrimary: @escaping () -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.primaryTitle = primaryTitle
+        self.primaryDisabled = primaryDisabled
+        self.cancelTitle = cancelTitle
+        self.width = width
+        self.onCancel = onCancel
+        self.onPrimary = onPrimary
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(LuttyTheme.sectionFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, LuttyTheme.paneInset)
+            .padding(.vertical, 14)
+
+            LuttyDivider()
+
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                content()
+            }
+            .padding(LuttyTheme.paneInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            LuttyDivider()
+
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Spacer(minLength: 0)
+                Button(cancelTitle, action: onCancel)
+                    .buttonStyle(LuttyButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Button(primaryTitle, action: onPrimary)
+                    .buttonStyle(LuttyButtonStyle(prominent: true))
+                    .disabled(primaryDisabled)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, LuttyTheme.paneInset)
+            .padding(.vertical, 12)
+        }
+        .frame(width: width)
+        .luttyFormControls()
+        .background(LuttyTheme.inspector)
     }
 }

@@ -102,7 +102,7 @@ struct MediaSelector: View {
             if size == .grid {
                 resizeHandle
             } else {
-                Rectangle().fill(LuttyTheme.divider).frame(height: 1).allowsHitTesting(false)
+                LuttyDivider().allowsHitTesting(false)
             }
         }
         // The whole tray is the `select` or `reelAdd` step's target. A background marker keeps the tray's identity,
@@ -114,7 +114,10 @@ struct MediaSelector: View {
             interaction.compositeRolePopoverURL = nil
             interaction.attachmentPopoverURL = nil
         }
-        .onChange(of: size) { _, _ in interaction.showsFilters = false }
+        .onChange(of: size) { _, _ in
+            interaction.showsFilters = false
+            interaction.showsGridFilters = false
+        }
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in focusSearch(request) }
     }
 
@@ -332,9 +335,14 @@ struct MediaSelector: View {
         return HStack(spacing: 5) {
             if displayedMedia.isEmpty {
                 // The library has media but the filters match none. The strip keeps its place.
-                Text("No matching media")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LuttyEmptyState("No matching media.", systemImage: "line.3.horizontal.decrease.circle") {
+                    if workspace.activeFiltersIncludeCull {
+                        Button("Clear Filters", action: workspace.clearAllMediaFilters)
+                            .buttonStyle(LuttyLinkButtonStyle())
+                    }
+                }
+                .padding(.horizontal, LuttyTheme.controlSpacing)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if displayedMedia.count > 1 && role == .choose {
                 arrow("Previous File", detail: "Show the previous file in the preview. The selection does not change.",
@@ -496,9 +504,9 @@ struct MediaSelector: View {
             .accessibilityLabel("Media Selector Size")
             .accessibilityValue(Self.title(current))
             .accessibilityIdentifier("lutty.tray.selectorSize")
-            Rectangle().fill(LuttyTheme.divider).frame(width: 12, height: 1)
+            LuttyDivider()
+                .frame(width: 12)
                 .padding(.vertical, 2)
-                .accessibilityHidden(true)
             filterButton(role)
         }
         .padding(.top, topInset)
@@ -592,15 +600,10 @@ struct MediaSelector: View {
                     .frame(width: size.width, height: size.height)
                     .clipped()
                     .overlay(alignment: .bottomLeading) {
-                        HStack(spacing: 3) {
-                            if role == .choose && mark != .unmarked {
-                                cornerGlyph(mark.icon, color: mark == .pick ? .green : .red)
-                            }
-                            if role == .choose, !stackHead, let versionMember {
-                                MediaVersionMemberPill(member: versionMember)
-                            }
+                        if role == .choose && mark != .unmarked {
+                            cornerGlyph(mark.icon, color: mark == .pick ? LuttyTheme.success : LuttyTheme.error)
+                                .padding(3)
                         }
-                        .padding(3)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if video { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
@@ -613,24 +616,12 @@ struct MediaSelector: View {
                         }
                     }
                     .overlay(alignment: .topLeading) {
-                        HStack(spacing: 3) {
-                            if role == .choose {
-                                if current { currentTag(compact: true) }
-                                if workspace.cullActive {
-                                    stripCullBadges(url, stackHead: stackHead)
-                                } else {
-                                    CullQualityBadges(analysis: cull.analyses[url],
-                                                      isBest: !stackHead && cull.isBest(url), compact: true)
-                                }
-                            } else if role == .compositeSources || role == .recordAttachments {
-                                recordRoleBadges(url, role: role, compact: true)
-                            } else {
-                                issueGlyph(url, role: role)
-                            }
+                        if role == .storyboardMembership {
+                            issueGlyph(url, role: role)
+                                .padding(3)
                         }
-                        .padding(3)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
                     HStack(spacing: 3) {
                         Text(title)
@@ -671,7 +662,8 @@ struct MediaSelector: View {
                                         moments: role == .choose ? moments : nil,
                                         committedMoments: role == .choose ? workspace.clipMoments(for: url) : ClipMoments(),
                                         url: url, title: title,
-                                        detail: tooltip(url, origin: origin, role: role, selected: selected),
+                                        detail: tooltip(url, origin: origin, role: role, selected: selected,
+                                                        stackHead: stackHead, versionMember: versionMember),
                                         value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
             badge(url, role: role, selected: selected, large: false, shown: shown)
                 .padding(.top, 3)
@@ -699,7 +691,7 @@ struct MediaSelector: View {
                 edgeColumn(role, topInset: 9)
                 VStack(spacing: 0) {
                     gridHeader(displayedMedia, role: role, compact: geometry.size.width < Self.compactHeaderWidth)
-                    Rectangle().fill(LuttyTheme.divider).frame(height: 1).accessibilityHidden(true)
+                    LuttyDivider()
                     if media.isEmpty {
                         noMatches
                     } else {
@@ -773,20 +765,47 @@ struct MediaSelector: View {
         .accessibilityLabel(accessibilityLabel(role))
     }
 
-    /// The grid's header: the one library filter, what it shows and the selection commands. The size toggle is in
-    /// the edge column.
-    /// A narrow column puts the filters on their own row so the search field stays usable.
+    /// Calm grid header (`A1-15`): `LuttySearchField` + `Filters` popover button + optional `Filtered` chip
+    /// + clickable count summary + compact actions menu (`Select Shown`, `Clear Selection`, `Stacks`, Composite actions).
+    /// Kind, mark, sort, group, and scope live consistently inside `SelectorFilterPopover`.
     private func gridHeader(_ media: [URL], role: TraySelectorRole, compact: Bool) -> some View {
         // One layout holds both groups, so the search field keeps its identity and focus when the column narrows.
         let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: LuttyTheme.rowSpacing))
         let summary = summary(visible: media, role: role)
+        let activeFilters = workspace.activeFiltersIncludeCull
         return layout {
-            HStack(spacing: 8) {
-                SelectorFilterFields(workspace: workspace, searchFocus: $gridSearchFocused,
-                                     expands: compact, showOrderControls: role == .choose)
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                LuttySearchField(
+                    "Search filenames or places",
+                    text: $workspace.mediaSearch,
+                    accessibilityIdentifier: "lutty.tray.search",
+                    focusBinding: $gridSearchFocused
+                )
+                .frame(minWidth: 120, maxWidth: compact ? .infinity : 220)
+                .optionTooltip(
+                    "Search Media",
+                    detail: "Show only files whose names or saved place names contain this text. Every tab uses the same filter.",
+                    action: .focusSearch
+                )
+
+                LuttyChip(
+                    "Filters",
+                    icon: activeFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
+                    detail: "Filter by kind, mark, sort, group, or metadata. Applies on every tab.",
+                    isSelected: activeFilters || interaction.showsGridFilters
+                ) {
+                    interaction.showsGridFilters.toggle()
+                }
+                .popover(isPresented: $interaction.showsGridFilters, arrowEdge: .bottom) {
+                    SelectorFilterPopover(workspace: workspace, includeSearch: false)
+                }
+                .accessibilityIdentifier("lutty.tray.gridFilters")
             }
-            HStack(spacing: 8) {
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                if activeFilters {
+                    filteredChip(shown: media.count, total: unfilteredTotal(for: role, shown: media.count))
+                }
                 let canReveal = currentRevealTarget(in: media, role: role) != nil
                 if canReveal {
                     Button {
@@ -807,85 +826,8 @@ struct MediaSelector: View {
                         .help(summary)
                 }
                 Spacer(minLength: 0)
-                if role == .choose, !workspace.cullActive, !versions.stacks.isEmpty {
-                    Toggle(isOn: $versions.stacksEnabled) {
-                        Label("Stacks", systemImage: "film.stack")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                    .toggleStyle(.button)
-                    .controlSize(.small)
-                    .optionTooltip("Version Stacks",
-                                   detail: "Stack duplicates and trimmed copies under their keeper.",
-                                   action: .toggleGroupStacks)
-                    .accessibilityLabel("Version stacks")
-                }
-                if workspace.activeFiltersIncludeCull {
-                    filteredChip(shown: media.count, total: unfilteredTotal(for: role, shown: media.count))
-                }
-                if role == .compositeSources || role == .recordAttachments {
-                    Picker("Scope", selection: Binding(
-                        get: { workspace.recordTrayState.scope },
-                        set: { workspace.setTrayMediaScope($0) }
-                    )) {
-                        ForEach(TrayMediaScope.allCases) { scope in
-                            Text(scope.rawValue).tag(scope)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .fixedSize()
-                    .accessibilityLabel("Media scope")
-                    .help("Switch between your Library folder and recorded Session Takes.")
-                }
-                if role == .compositeSources {
-                    Toggle(isOn: Binding(
-                        get: { workspace.recordTrayState.filterInCompositeOnly },
-                        set: { workspace.recordTrayState.filterInCompositeOnly = $0 }
-                    )) {
-                        Text("In Composite")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                    .toggleStyle(.button)
-                    .controlSize(.small)
-                    .help("Show only files currently participating in Composite.")
-
-                    let selectedCount = workspace.batchSelection.count
-                    Button {
-                        workspace.composeSelectedInComposite()
-                    } label: {
-                        Label(selectedCount > 0 ? "Compose Selected (\(selectedCount))…" : "Add Selected",
-                              systemImage: "plus.rectangle.on.rectangle")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                    .buttonStyle(LuttyButtonStyle())
-                    .disabled(selectedCount == 0)
-                    .help(selectedCount > 0
-                          ? "Add \(selectedCount) selected library file\(selectedCount == 1 ? "" : "s") to Composite with suggested roles."
-                          : "Select files in Media or Batch first to add them to Composite.")
-
-                    let singleRegionVideoURL = singleVideoForRegions()
-                    Button {
-                        if let videoURL = singleRegionVideoURL {
-                            workspace.openInComposite(videoURL)
-                        }
-                    } label: {
-                        Label("Open Regions…", systemImage: "viewfinder.rectangular")
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                    .buttonStyle(LuttyButtonStyle())
-                    .disabled(singleRegionVideoURL == nil)
-                    .help("Carve Screen & Camera regions from one selected video.")
-                }
-                if role == .choose {
-                    LuttyIconButton(title: "Select Shown", systemImage: "checklist",
-                                    detail: "Add every file shown to the selection.", shortcut: .selectVisible,
-                                    action: workspace.selectShown)
-                        .disabled(media.isEmpty)
-                    LuttyIconButton(title: "Clear Selection", systemImage: "xmark",
-                                    detail: "Deselect every file, including files hidden by filters.",
-                                    shortcut: .clearSelection, action: workspace.clearSelection)
-                        .disabled(workspace.batchSelection.isEmpty)
+                if role == .choose || role == .compositeSources {
+                    gridHeaderActionsMenu(media: media, role: role)
                 }
             }
         }
@@ -896,6 +838,53 @@ struct MediaSelector: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.tray.selectorHeader")
+    }
+
+    @ViewBuilder
+    private func gridHeaderActionsMenu(media: [URL], role: TraySelectorRole) -> some View {
+        let selectedCount = workspace.batchSelection.count
+        let singleRegionVideoURL = role == .compositeSources ? singleVideoForRegions() : nil
+        LuttyIconMenu(
+            title: "Media Actions",
+            systemImage: "ellipsis.circle",
+            detail: role == .compositeSources
+                ? "Add selected files to Composite or carve Screen & Camera regions."
+                : "Select shown files, clear selection, or toggle version stacks."
+        ) {
+            if role == .choose {
+                Button("Select Shown", systemImage: "checklist", action: workspace.selectShown)
+                    .disabled(media.isEmpty)
+                Button("Clear Selection", systemImage: "xmark", action: workspace.clearSelection)
+                    .disabled(selectedCount == 0)
+                if !workspace.cullActive, !versions.stacks.isEmpty {
+                    Divider()
+                    Button {
+                        versions.stacksEnabled.toggle()
+                    } label: {
+                        if versions.stacksEnabled {
+                            Label("Version Stacks", systemImage: "checkmark")
+                        } else {
+                            Text("Version Stacks")
+                        }
+                    }
+                }
+            } else if role == .compositeSources {
+                Button(
+                    selectedCount > 0 ? "Compose Selected (\(selectedCount))…" : "Add Selected to Composite",
+                    systemImage: "plus.rectangle.on.rectangle"
+                ) {
+                    workspace.composeSelectedInComposite()
+                }
+                .disabled(selectedCount == 0)
+
+                Button("Open Regions…", systemImage: "viewfinder.rectangular") {
+                    if let videoURL = singleRegionVideoURL {
+                        workspace.openInComposite(videoURL)
+                    }
+                }
+                .disabled(singleRegionVideoURL == nil)
+            }
+        }
     }
 
     /// Files shown and selected, or on Unify the files in the video. Selected files the filters hide are still
@@ -930,12 +919,21 @@ struct MediaSelector: View {
     }
 
     private var noMatches: some View {
-        VStack(spacing: 10) {
-            Text("No files match the filters.")
-                .font(LuttyTheme.bodyFont.weight(.semibold))
-            LuttyIconButton(title: "Clear Filters", systemImage: "line.3.horizontal.decrease.circle",
-                            detail: "Show every file in the library. The selection does not change.",
-                            showsTitle: true, action: workspace.clearAllMediaFilters)
+        VStack {
+            LuttyEmptyState(
+                "No files match the active filters.",
+                title: "No Matching Media",
+                systemImage: "line.3.horizontal.decrease.circle"
+            ) {
+                LuttyIconButton(
+                    title: "Clear Filters",
+                    systemImage: "line.3.horizontal.decrease.circle",
+                    detail: "Show every file in the library. The selection does not change.",
+                    showsTitle: true,
+                    action: workspace.clearAllMediaFilters
+                )
+            }
+            .fixedSize()
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -947,7 +945,7 @@ struct MediaSelector: View {
     /// half and full allowed height while keeping the preview's 120 pt minimum height (`UX-037`).
     private var resizeHandle: some View {
         ZStack(alignment: .top) {
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
             Color.clear.frame(height: 7).contentShape(Rectangle())
         }
         .frame(maxWidth: .infinity, alignment: .top)
@@ -1096,37 +1094,24 @@ struct MediaSelector: View {
                     Color.black
                         .aspectRatio(3 / 2, contentMode: .fit)
                         .overlay { thumbnail(url, video: video).opacity(dimReject ? 0.55 : 1) }
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                         .overlay(alignment: .topLeading) {
-                            HStack(spacing: 3) {
-                                if role == .choose {
-                                    if current { currentTag(compact: false) }
-                                    CullQualityBadges(analysis: cull.analyses[url], isBest: !stackHead && cull.isBest(url))
-                                } else if role == .compositeSources || role == .recordAttachments {
-                                    recordRoleBadges(url, role: role, compact: false)
-                                } else {
-                                    issueGlyph(url, role: role)
-                                }
+                            if role == .storyboardMembership {
+                                issueGlyph(url, role: role)
+                                    .padding(4)
                             }
-                            .padding(4)
                         }
                         .overlay(alignment: .bottomLeading) {
-                            HStack(spacing: 3) {
-                                if role == .choose && workspace.cullActive {
-                                    gridCullScoreBadge(url)
-                                }
-                                if mark != .unmarked { cornerGlyph(mark.icon, color: mark == .pick ? .green : .red) }
-                                if role == .choose, !stackHead, let versionMember {
-                                    MediaVersionMemberPill(member: versionMember)
-                                }
+                            if mark != .unmarked {
+                                cornerGlyph(mark.icon, color: mark == .pick ? LuttyTheme.success : LuttyTheme.error)
+                                    .padding(4)
                             }
-                            .padding(4)
                         }
                         .overlay(alignment: .bottomTrailing) {
                             if video {
                                 HStack(spacing: 3) {
-                                    MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 9, inset: 0)
-                                    Image(systemName: "film").font(.system(size: 9, weight: .semibold))
+                                    MediaDurationBadge(catalog: workspace.mediaCatalog, url: url, fontSize: 10, inset: 0)
+                                    Image(systemName: "film").font(LuttyTheme.microFont.weight(.semibold))
                                 }
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 5).padding(.vertical, 3)
@@ -1140,7 +1125,7 @@ struct MediaSelector: View {
                                let bins = moments.interest(for: url, committed: workspace.clipMoments(for: url))?.heatBins,
                                !bins.isEmpty {
                                 MomentHeatStripView(bins: bins)
-                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                             }
                         }
                     // Middle truncation keeps the end of similar names, such as "-Demo" or "-2", visible.
@@ -1182,25 +1167,13 @@ struct MediaSelector: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .modifier(MediaFactsTooltip(catalog: workspace.mediaCatalog, placeNames: workspace.placeNames,
                                         url: url, title: title,
-                                        detail: tooltip(url, origin: origin, role: role, selected: selected),
+                                        detail: tooltip(url, origin: origin, role: role, selected: selected,
+                                                        stackHead: stackHead, versionMember: versionMember),
                                         value: accessibilityValue(url, role: role, origin: origin, guided: guided)))
             badge(url, role: role, selected: selected, large: true, shown: shown)
                 .padding(6)
         }
         .task(id: workspace.posters.revision) { await workspace.loadMediaThumbnail(url) }
-    }
-
-    private func currentTag(compact: Bool) -> some View {
-        HStack(spacing: compact ? 2 : 3) {
-            Image(systemName: "eye.fill")
-            Text("Current")
-        }
-        .font(.system(size: compact ? 9 : 10, weight: .semibold))
-        .foregroundStyle(.black)
-        .padding(.horizontal, compact ? 5 : 6)
-        .padding(.vertical, compact ? 1.5 : 2)
-        .background(LuttyTheme.primary, in: Capsule())
-        .accessibilityHidden(true)
     }
 
     private var editedDot: some View {
@@ -1241,92 +1214,18 @@ struct MediaSelector: View {
         }
     }
 
-    /// Compact Cull badges for Strip tiles (`UX-094`): yellow `★` for best in burst, orange issue dot, or `"…"`
-    /// while analysis is running.
-    @ViewBuilder
-    private func stripCullBadges(_ url: URL, stackHead: Bool) -> some View {
-        let analysis = cull.analyses[url]
-        if let analysis {
-            let showBest = !stackHead && cull.isBest(url) && !analysis.analysisFailed
-            let hasIssue = !analysis.analysisFailed && !analysis.issues.isEmpty
-            if showBest || analysis.analysisFailed || hasIssue {
-                HStack(spacing: 3) {
-                    if showBest {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.yellow)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(.black.opacity(0.72), in: Capsule())
-                    }
-                    if analysis.analysisFailed {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(.black.opacity(0.72), in: Capsule())
-                            .help(analysis.failureReason ?? "This file couldn't be analysed.")
-                    } else if hasIssue {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .padding(3)
-                            .background(.black.opacity(0.72), in: Circle())
-                            .help(analysis.issues.map(\.title).joined(separator: ", "))
-                    }
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(CullQualityBadges.description(analysis, isBest: !stackHead && cull.isBest(url)))
-            }
-        } else if cull.progress.running {
-            Text("…")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(LuttyTheme.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
-                .accessibilityLabel("Analysing")
-        }
-    }
-
-    /// Bottom-left Cull score pill on Grid tiles, or `"…"` while analysis is running (`UX-094`).
-    @ViewBuilder
-    private func gridCullScoreBadge(_ url: URL) -> some View {
-        if let analysis = cull.analyses[url], !analysis.analysisFailed {
-            Text(CullBrowsing.displayScore(analysis))
-                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1.5)
-                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
-                .accessibilityHidden(true)
-        } else if cull.analyses[url] == nil && cull.progress.running {
-            Text("…")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(LuttyTheme.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1.5)
-                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
-                .accessibilityLabel("Analysing")
-        }
-    }
-
     /// Shared compact Filtered chip shown in both Strip and Grid whenever filters hide files (`UX-036`).
     private func filteredChip(shown: Int, total: Int) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                .font(.system(size: 10, weight: .semibold))
+                .font(LuttyTheme.microFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.accent)
                 .accessibilityHidden(true)
             Text("Filtered · \(shown) of \(total) shown")
                 .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
-            Text("·")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .accessibilityHidden(true)
+            LuttyMiddleDot(font: LuttyTheme.captionFont)
             Button("Clear Filters", action: workspace.clearAllMediaFilters)
                 .buttonStyle(.plain)
                 .font(LuttyTheme.captionFont.weight(.semibold))
@@ -1504,40 +1403,6 @@ struct MediaSelector: View {
             } else {
                 interaction.attachmentPopoverURL = url
             }
-        }
-    }
-
-    @ViewBuilder
-    private func recordRoleBadges(_ url: URL, role: TraySelectorRole, compact: Bool) -> some View {
-        let primaryLabel: String? = switch role {
-        case .compositeSources: record?.composite.primaryRoleBadge(for: url)
-        case .recordAttachments: record?.attachmentBadge(for: url)
-        default: nil
-        }
-        let isSuggested = role == .compositeSources && (record?.composite.hasSuggestedRole(for: url) ?? false)
-        let isTake = record?.isSessionTakeURL(url) ?? false
-        if primaryLabel != nil || isTake {
-            HStack(spacing: 3) {
-                if let primaryLabel {
-                    Text(isSuggested ? "\(primaryLabel) · Suggested" : primaryLabel)
-                        .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
-                        .foregroundStyle(.black)
-                        .lineLimit(1)
-                        .padding(.horizontal, compact ? 4 : 5)
-                        .padding(.vertical, compact ? 1 : 2)
-                        .background(LuttyTheme.accent, in: Capsule())
-                }
-                if isTake {
-                    Text("Take")
-                        .font(.system(size: compact ? 8 : 9, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, compact ? 4 : 5)
-                        .padding(.vertical, compact ? 1 : 2)
-                        .background(Color.black.opacity(0.72), in: Capsule())
-                }
-            }
-            .allowsHitTesting(false)
         }
     }
 
@@ -2029,29 +1894,53 @@ struct MediaSelector: View {
         }
     }
 
-    private func tooltip(_ url: URL, origin: String, role: TraySelectorRole, selected: Bool) -> String {
+    private func tooltip(_ url: URL, origin: String, role: TraySelectorRole, selected: Bool,
+                         stackHead: Bool = false, versionMember: MediaVersions.Member? = nil) -> String {
         switch role {
         case .choose:
-            return origin + "\nClick to preview. Command-click or the check selects or deselects it; shift-click adds a range."
+            var lines: [String] = [origin]
+            if let analysis = cull.analyses[url] {
+                let quality = CullQualityBadges.description(analysis, isBest: !stackHead && cull.isBest(url))
+                if !quality.isEmpty { lines.append(quality) }
+            }
+            if !stackHead, let versionMember {
+                let versionLabel: String = switch versionMember.relation {
+                case .duplicate: "Duplicate"
+                case .duplicateCandidate: "Possible duplicate"
+                case .trim, .trimCandidate: MediaVersions.memberBadgeText(versionMember)
+                }
+                lines.append("Version: \(versionLabel)")
+            }
+            lines.append("Click to preview. Command-click or the check selects or deselects it; shift-click adds a range.")
+            return lines.joined(separator: "\n")
         case .storyboardMembership:
             let count = unify?.selection.count ?? 0
             let action = unify?.position(of: url).map { "Source \($0) of \(count). Click to remove it from the video." }
                 ?? "Click to add it to the end of the video."
             return [origin, action, unify?.issues[url]].compactMap { $0 }.joined(separator: "\n")
         case .compositeSources:
-            let action = selected
+            var lines: [String] = [origin]
+            if let roleBadge = record?.composite.primaryRoleBadge(for: url) {
+                let suggested = record?.composite.hasSuggestedRole(for: url) == true
+                lines.append(suggested ? "Role: \(roleBadge) (Suggested)" : "Role: \(roleBadge)")
+            }
+            if record?.isSessionTakeURL(url) == true { lines.append("Session Take") }
+            lines.append(selected
                 ? "Click to focus in Composite. ⌘-click removes; ⌥-click changes role; drag onto a canvas slot."
-                : "Click to choose a role and add to Composite, or drag directly onto a canvas slot."
-            return [origin, action].joined(separator: "\n")
+                : "Click to choose a role and add to Composite, or drag directly onto a canvas slot.")
+            return lines.joined(separator: "\n")
         case .recordAttachments:
-            let action = record?.armedAttachmentTarget.map { "Click to assign to \($0.title)." }
-                ?? "Click to assign as Background, Content, or Image Overlay, or drag onto a layout slot."
-            return [origin, action].joined(separator: "\n")
+            var lines: [String] = [origin]
+            if let badge = record?.attachmentBadge(for: url) { lines.append("Assigned: \(badge)") }
+            if record?.isSessionTakeURL(url) == true { lines.append("Session Take") }
+            lines.append(record?.armedAttachmentTarget.map { "Click to assign to \($0.title)." }
+                ?? "Click to assign as Background, Content, or Image Overlay, or drag onto a layout slot.")
+            return lines.joined(separator: "\n")
         }
     }
 }
 
-/// The one library filter's search, kind and mark. The grid's header and the strip's popover show the same fields;
+/// The one library filter's search, kind and mark. The filter popover shares these fields across strip and grid;
 /// Media's inspector edits the same values.
 private struct SelectorFilterFields: View {
     @ObservedObject var workspace: Workspace
@@ -2060,13 +1949,20 @@ private struct SelectorFilterFields: View {
     var expands = false
     /// Show shared Sort and Group pickers (enabled for `.choose` tabs such as Media and Batch, never Unify).
     var showOrderControls = false
+    /// Omit the inline search box when invoked from the grid header, which already shows `LuttySearchField`.
+    var includeSearch = true
 
     var body: some View {
-        TextField("Search filenames or places", text: $workspace.mediaSearch)
-            .focused(searchFocus)
+        if includeSearch {
+            LuttySearchField(
+                "Search filenames or places",
+                text: $workspace.mediaSearch,
+                accessibilityIdentifier: "lutty.tray.search",
+                focusBinding: searchFocus
+            )
             .frame(minWidth: 110, maxWidth: expands ? .infinity : 220)
             .help("Show only files whose names or saved place names contain this text. Every tab uses the same filter.")
-            .accessibilityIdentifier("lutty.tray.search")
+        }
         MediaHighlightedPicker(
             title: "Media kind",
             selection: $workspace.mediaKind,
@@ -2107,38 +2003,39 @@ private final class SelectorFilterPopoverState: ObservableObject {
     }
 }
 
-/// The strip's filter popover (`UX-036`). Its search field takes focus when it opens, so Focus Search can type
-/// straight in, and its collapsed `More filters` disclosure holds `MediaFilterControls` (auto-expanded whenever
+/// The shared filter popover (`UX-036`, `A1-15`) for both Strip and Grid. Its search field takes focus when it
+/// opens from Strip, and its collapsed `More filters` disclosure holds `MediaFilterControls` (auto-expanded whenever
 /// any metadata filter inside it is active).
 private struct SelectorFilterPopover: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var cull: CullController
     @StateObject private var state: SelectorFilterPopoverState
     @FocusState private var searchFocused: Bool
+    let includeSearch: Bool
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, includeSearch: Bool = true) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _cull = ObservedObject(wrappedValue: workspace.cull)
         _state = StateObject(wrappedValue: SelectorFilterPopoverState(moreFiltersExpanded: !workspace.mediaFilter.isEmpty))
+        self.includeSearch = includeSearch
     }
 
     var body: some View {
         let hasMetadataFilters = !workspace.mediaFilter.isEmpty
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
                 Text("Filter Media  ⌘F").font(LuttyTheme.bodyFont.weight(.semibold))
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     if workspace.traySelectorRole == .compositeSources || workspace.traySelectorRole == .recordAttachments {
-                        Picker("Scope", selection: Binding(
-                            get: { workspace.recordTrayState.scope },
-                            set: { workspace.setTrayMediaScope($0) }
-                        )) {
-                            ForEach(TrayMediaScope.allCases) { scope in
-                                Text(scope.rawValue).tag(scope)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .controlSize(.small)
+                        LuttySegments(
+                            title: "Scope",
+                            selection: Binding(
+                                get: { workspace.recordTrayState.scope },
+                                set: { workspace.setTrayMediaScope($0) }
+                            ),
+                            choices: TrayMediaScope.allCases.map { LuttyChoice($0, $0.rawValue) },
+                            showsTitle: true
+                        )
                     }
                     if workspace.traySelectorRole == .compositeSources {
                         Toggle("In Composite only", isOn: Binding(
@@ -2148,7 +2045,8 @@ private struct SelectorFilterPopover: View {
                         .controlSize(.small)
                     }
                     SelectorFilterFields(workspace: workspace, searchFocus: $searchFocused,
-                                         expands: true, showOrderControls: workspace.traySelectorRole == .choose)
+                                         expands: true, showOrderControls: workspace.traySelectorRole == .choose,
+                                         includeSearch: includeSearch)
                     if workspace.cullActive {
                         Text("Marks are filtered by the Cull pills above.")
                             .font(LuttyTheme.captionFont)
@@ -2156,26 +2054,21 @@ private struct SelectorFilterPopover: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
+                LuttyDivider()
+                VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     Button {
                         state.moreFiltersExpanded.toggle()
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: state.moreFiltersExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(LuttyTheme.microFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .frame(width: 10)
                             Text("More filters")
                                 .font(LuttyTheme.secondaryFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.primary)
                             if hasMetadataFilters {
-                                Text("Active")
-                                    .font(LuttyTheme.captionFont.weight(.semibold))
-                                    .foregroundStyle(LuttyTheme.accent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
+                                LuttyStatusPill("Active", tint: LuttyTheme.accent, style: .capsule)
                             }
                             Spacer(minLength: 0)
                         }
@@ -2198,7 +2091,7 @@ private struct SelectorFilterPopover: View {
                     workspace.trayMedia.count
                 }
                 let total = max(shown, workspace.media.count)
-                HStack(spacing: 8) {
+                HStack(spacing: LuttyTheme.rowSpacing) {
                     Text(workspace.activeFiltersIncludeCull ? "\(shown) of \(total) shown" : "\(shown) shown")
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
@@ -2219,7 +2112,9 @@ private struct SelectorFilterPopover: View {
             if !workspace.mediaFilter.isEmpty {
                 state.moreFiltersExpanded = true
             }
-            DispatchQueue.main.async { searchFocused = true }
+            if includeSearch {
+                DispatchQueue.main.async { searchFocused = true }
+            }
         }
         .onChange(of: hasMetadataFilters) { _, active in
             if active {
@@ -2255,6 +2150,7 @@ struct MediaSelectorCommands: View {
 @MainActor
 private final class SelectorInteraction: ObservableObject {
     @Published var showsFilters = false
+    @Published var showsGridFilters = false
     @Published var compositeRolePopoverURL: URL? = nil
     @Published var attachmentPopoverURL: URL? = nil
     @Published var dismissedLargeFolderHint = false

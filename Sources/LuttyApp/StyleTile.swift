@@ -101,9 +101,8 @@ struct StyleTile: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let look, workspace.selection != nil, !workspace.brushEditing,
-               state.pointerInside && (selected || isInUse) {
-                selectedTileActionBar(look: look, hasWholeLayer: layer != nil)
+            if let look, workspace.selection != nil, !workspace.brushEditing, state.pointerInside {
+                tileActionBar(look: look, layer: layer)
             }
         }
         .luttyContextMenu(
@@ -245,21 +244,19 @@ struct StyleTile: View {
         inUsePill: String?,
         isInUse: Bool
     ) -> some View {
-        let showHoverBar = state.pointerInside && workspace.selection != nil && look != nil
-        let showSelectedButtons = showHoverBar && !workspace.brushEditing && isInUse
+        let showActionBar = state.pointerInside && workspace.selection != nil && look != nil && !workspace.brushEditing
         return VStack(spacing: 0) {
             VStack(spacing: 1) {
-                Text(title.uppercased())
+                Text(title)
                     .font(LuttyTheme.captionFont.weight(.semibold))
-                    .tracking(0.25)
                     .lineLimit(effectiveQualifier == nil ? 2 : 1)
-                    .minimumScaleFactor(0.82)
+                    .minimumScaleFactor(0.84)
                 if let effectiveQualifier {
                     Text(effectiveQualifier)
-                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .font(LuttyTheme.microFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.78)
+                        .minimumScaleFactor(0.8)
                         .truncationMode(.tail)
                 }
             }
@@ -283,11 +280,9 @@ struct StyleTile: View {
             }
             .frame(height: 44)
             .overlay(alignment: .bottom) {
-                if showSelectedButtons {
-                    // Space reserved for `selectedTileActionBar` overlay above `StyleTilePointer`.
+                if showActionBar {
+                    // Space reserved for `tileActionBar` overlay above `StyleTilePointer`.
                     EmptyView()
-                } else if showHoverBar {
-                    hoverVerbBar(layer: layer)
                 } else {
                     HStack(spacing: 0) {
                         Image(systemName: symbol)
@@ -297,17 +292,6 @@ struct StyleTile: View {
                         Spacer(minLength: 2)
                         if let inUsePill {
                             unifiedInUseBadge(text: inUsePill, partial: look?.partial == true)
-                        } else if enabled {
-                            Image(systemName: "checkmark")
-                                .font(LuttyTheme.captionFont.weight(.bold))
-                                .padding(.horizontal, 4)
-                                .frame(height: 16)
-                                .background(.black.opacity(0.82), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
-                        } else if look?.partial == true {
-                            Circle().fill(.orange).frame(width: 5, height: 5)
-                                .padding(.horizontal, 4)
-                                .frame(height: 16)
-                                .background(.black.opacity(0.82), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
                         }
                     }
                     .foregroundStyle(.white)
@@ -318,32 +302,18 @@ struct StyleTile: View {
         .clipShape(.rect(cornerRadius: LuttyTheme.badgeCornerRadius))
     }
 
-    /// Compact bottom verb bar shown on pointer hover (`UX-048`): names the gestures visibly.
-    private func hoverVerbBar(layer: StyleLayerDecision?) -> some View {
-        let caption: String = if let layer {
-            "Scroll: strength \(StyleStackEditing.percent(layer.strength))"
-        } else {
-            "Click: use alone · Double-click: add as layer"
-        }
-        return Text(caption)
-            .font(LuttyTheme.captionFont.weight(.medium))
-            .foregroundStyle(.white)
-            .lineLimit(2)
-            .minimumScaleFactor(0.72)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 3)
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity)
-            .background(.black.opacity(0.86), in: .rect(cornerRadius: LuttyTheme.badgeCornerRadius))
-            .padding(2)
-            .accessibilityHidden(true)
-    }
-
-    /// Titled **Add as Layer** and **Brush In** buttons on a hovered selected/in-use tile (`UX-048`),
-    /// layered above `StyleTilePointer` so clicks reach them directly.
-    private func selectedTileActionBar(look: Cube, hasWholeLayer: Bool) -> some View {
+    /// Unified hover action bar layered above `StyleTilePointer` (`Plan 100 A2-09`):
+    /// offers Add as Layer (or live strength when already a whole layer) and Brush In.
+    private func tileActionBar(look: Cube, layer: StyleLayerDecision?) -> some View {
         HStack(spacing: 2) {
-            if !hasWholeLayer {
+            if let layer {
+                Text(StyleStackEditing.percent(layer.strength))
+                    .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .optionTooltip("Layer Strength", detail: "Scroll on the tile to adjust strength.")
+            } else {
                 Button("Add as Layer") {
                     workspace.activateStyleTileFromLibrary(look, mode: .toggle)
                 }
@@ -366,7 +336,7 @@ struct StyleTile: View {
     private func unifiedInUseBadge(text: String, partial: Bool) -> some View {
         HStack(spacing: 2) {
             if partial {
-                Circle().fill(.orange).frame(width: 4, height: 4)
+                Circle().fill(LuttyTheme.warning).frame(width: 4, height: 4)
             }
             Text(text)
                 .font(LuttyTheme.captionFont.weight(.semibold).monospacedDigit())
