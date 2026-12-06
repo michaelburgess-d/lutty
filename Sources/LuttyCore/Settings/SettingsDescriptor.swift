@@ -61,7 +61,7 @@ public enum SettingSection: String, CaseIterable, Codable, Identifiable, Sendabl
         switch self {
         case .general: "Startup, recent folders, and general workspace behaviour."
         case .media: "Browsing, metadata, and optional place-name lookup."
-        case .editing: "Enhance steps, style previews, framing guides, and edit history."
+        case .editing: "Enhance steps, style previews, brush defaults, framing guides, and edit history."
         case .audio: "Audio editing and loudness defaults."
         case .export: "Export presets, folders, and delivery defaults."
         case .record: "Recording devices, formats, and session defaults."

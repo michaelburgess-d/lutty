@@ -175,10 +175,10 @@ extension Workspace {
         promoteLegacyStyle(in: &settings)
         let id = StyleStackEditing.brushIn(key: key, name: title, inverse: inverse, to: &settings.styleLayers)
         edit((inverse ? "Brush Out " : "Brush In ") + title, scope: .styles, grade: settings)
-        styleBrush.erases = false
         selectedStyleLayer = id
         if page != .looks { page = .looks }
-        styleBrush.enabled = true
+        LuttySectionRegistry.open("styles.layers")
+        beginBrushing(fresh: true)
     }
 
     func brushInStyle(_ look: Cube, inverse: Bool = false) {
@@ -199,7 +199,7 @@ extension Workspace {
         }
         if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer })
             ?? legacyStyleLayer.flatMap({ $0.id == selectedStyleLayer ? $0 : nil }) {
-            if styleBrush.enabled, !layer.mask.usesBrush || !layer.enabled || !layer.hasActiveContent {
+            if styleBrush.enabled, !(layer.mask.usesBrush || layer.mask == .smart) || !layer.enabled || !layer.hasActiveContent {
                 styleBrush.enabled = false
             }
         } else {

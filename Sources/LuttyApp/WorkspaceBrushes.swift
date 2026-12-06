@@ -13,6 +13,12 @@ enum CustomStyleApplyMode {
 /// Custom adjustment brushes, Move Adjustments to Brush, and saved Custom Styles (Plan 33).
 @MainActor
 extension Workspace {
+    /// The selected style layer, including a legacy `grade.look` row represented by `originalStyleID`.
+    var selectedStyleLayerDecision: StyleLayerDecision? {
+        guard let selectedStyleLayer else { return nil }
+        return displayedStyleLayers.wrappedValue.first { $0.id == selectedStyleLayer }
+    }
+
     /// The selected style layer when it is an adjustment layer; nil when Whole Image or a LUT layer is selected.
     var selectedAdjustmentLayer: StyleLayerDecision? {
         guard let selectedStyleLayer else { return nil }
@@ -23,11 +29,19 @@ extension Workspace {
         selectedAdjustmentLayer != nil
     }
 
+    /// True while the Styles inspector is actively targeting a layer with brush painting enabled,
+    /// matching `StyleMaskSection` and `StyleBrushToolBlock` even while `sourceSize == .zero`.
+    var isStyleBrushTargetActive: Bool {
+        page == .looks && styleBrush.enabled && selectedStyleLayerDecision != nil
+    }
+
     /// Concise title for the pinned target bar at the top of the Styles inspector.
     var editingTargetTitle: String {
+        if isStyleBrushTargetActive, let layer = selectedStyleLayerDecision {
+            return layer.name
+        }
         if let layer = selectedAdjustmentLayer {
-            let kind = layer.mask.usesBrush ? "Brush Layer" : "Adjustment Layer"
-            return "\(layer.name) · \(kind)"
+            return layer.name
         }
         if isEditingShotPicture {
             if let shot = activeShotPictureShot {
@@ -36,6 +50,38 @@ extension Workspace {
             return "Shot Offsets"
         }
         return "Whole Image"
+    }
+
+    /// Leading SF Symbol representing the current editing target in the Styles target bar.
+    var editingTargetSymbol: String {
+        if isStyleBrushTargetActive {
+            return "paintbrush.pointed.fill"
+        }
+        if isEditingAdjustmentLayer {
+            return "slider.horizontal.3"
+        }
+        if isEditingShotPicture {
+            return "film"
+        }
+        return "circle.lefthalf.filled"
+    }
+
+    /// Steps the active style brush radius by `steps * 0.005`, clamped to `StyleBrushDefaults.sizeRange`.
+    func stepStyleBrushSize(by steps: Int) {
+        let range = StyleBrushDefaults.sizeRange
+        let next = StyleBrushDefaults.snap(
+            min(range.upperBound, max(range.lowerBound, styleBrush.radius + Double(steps) * 0.005))
+        )
+        guard next != styleBrush.radius else { return }
+        styleBrush.radius = next
+        viewerRedraw.send()
+    }
+
+    /// Navigates to Settings › Editing › Brushes and opens the Brushes disclosure.
+    func openBrushDefaultSettings() {
+        requestedSettingsSection = .editing
+        LuttySectionRegistry.open("settings.editing.brushes")
+        if page != .settings { page = .settings }
     }
 
     /// Reads and writes the selected adjustment layer's values without vignette, routing through `grade`
@@ -75,6 +121,17 @@ extension Workspace {
         }
     }
 
+    /// Resets Whole Image adjustments while preserving Depth Effects, as a single discrete undoable edit.
+    func resetWholeImageAdjustments() {
+        sliderEditing(false)
+        guard grade.picture.withoutDepth != PictureAdjustments() else { return }
+        var next = grade
+        let preservedDepth = next.picture.depth
+        next.picture = PictureAdjustments()
+        next.picture.depth = preservedDepth
+        edit("Reset Adjustments", scope: .styles, grade: next)
+    }
+
     /// Resets one tonal RGB channel, one tonal range, or all tonal RGB ranges on Whole Image or an adjustment layer
     /// as a single discrete undoable edit, without coalescing into arrow-key edits or double-recording in Automation.
     func resetTonalRGB(range: TonalRGBRange?, channel: TonalRGBChannel?, forLayer layerID: UUID?) {
@@ -109,6 +166,16 @@ extension Workspace {
         }
     }
 
+    /// Enters brush painting mode. Fresh brush layers start from the configured Settings defaults;
+    /// resuming an existing layer keeps the live session brush.
+    func beginBrushing(fresh: Bool, erases: Bool = false) {
+        if fresh {
+            styleBrush.apply(LuttySettings.shared.brushDefaults)
+        }
+        styleBrush.erases = erases
+        styleBrush.enabled = true
+    }
+
     /// Creates a new neutral adjustment brush layer, selects it, enters paint mode, and opens the
     /// Styles sections needed to tune and paint it.
     func newAdjustmentBrush() {
@@ -120,8 +187,7 @@ extension Workspace {
         let id = StyleStackEditing.newAdjustmentBrush(name: name, mask: .brush, to: &settings.styleLayers)
         edit("New Adjustment Brush", scope: .styles, grade: settings)
         selectedStyleLayer = id
-        styleBrush.erases = false
-        styleBrush.enabled = true
+        beginBrushing(fresh: true)
         if page != .looks { page = .looks }
         LuttySectionRegistry.open("styles.layers")
         LuttySectionRegistry.open("styles.controls")
@@ -156,8 +222,7 @@ extension Workspace {
             )
             edit("Move Adjustments to Brush", scope: .styles, grade: moved.grade)
             selectedStyleLayer = moved.layerID
-            styleBrush.erases = false
-            styleBrush.enabled = true
+            beginBrushing(fresh: true)
             if page != .looks { page = .looks }
             LuttySectionRegistry.open("styles.layers")
             LuttySectionRegistry.open("styles.controls")
@@ -185,9 +250,11 @@ extension Workspace {
         startBrushing(target)
     }
 
-    /// Clears a brush layer's mask back to empty in one undoable edit.
+    /// Clears a brush layer's mask back to empty, or clears brush refinement strokes on a smart mask, in one undoable edit.
     func clearStyleLayerMask(_ id: UUID) {
-        updateStyleLayer(id, "Clear Mask") { layer in
+        let isSmart = (grade.styleLayers.first(where: { $0.id == id })
+            ?? (id == originalStyleID ? legacyStyleLayer : nil))?.mask == .smart
+        updateStyleLayer(id, isSmart ? "Clear Brush Strokes" : "Clear Mask") { layer in
             if layer.mask.usesBrush { layer.mask = .brush }
             layer.strokes.removeAll()
         }
@@ -276,8 +343,7 @@ extension Workspace {
         if page != .looks { page = .looks }
         LuttySectionRegistry.open("styles.controls")
         if mode == .brush || mode == .brushOut {
-            styleBrush.erases = false
-            styleBrush.enabled = true
+            beginBrushing(fresh: true)
             LuttySectionRegistry.open("styles.layers")
         } else {
             styleBrush.enabled = false

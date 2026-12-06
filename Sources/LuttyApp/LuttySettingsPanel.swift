@@ -39,7 +39,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: "Record, import and export keyboard shortcuts."
         case .interface: "Theme, tooltips, layout and developer options."
-        case .editing: "Enhance, style previews, My Auto, place names and media tools."
+        case .editing: "Enhance, style previews, brush defaults, My Auto, place names and media tools."
         case .models: "On-device models: downloads, disk use and licences."
         case .ai: "The models AI Generation offers."
         }
@@ -806,6 +806,9 @@ struct LuttySettingsPanel: View {
                     Self.seconds($0)
                 }
             }
+            LuttyDisclosure("Brushes", id: "settings.editing.brushes", systemImage: "paintbrush.pointed") {
+                brushDefaultsSettings
+            }
             LuttyDisclosure("My Auto", id: "settings.editing.myAuto", systemImage: "wand.and.stars") {
                 PersonalAutoSettings(showsTitle: false)
             }
@@ -820,6 +823,44 @@ struct LuttySettingsPanel: View {
                     FFmpegControls(settings: settings)
                 }
             }
+        }
+    }
+
+    private var brushDefaultsSettings: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingSliderRow(key: StyleBrushDefaults.sizeKey,
+                                  value: $settings.defaultBrushSize,
+                                  fallbackRange: StyleBrushDefaults.sizeRange,
+                                  fallbackStep: 0.005,
+                                  fallbackResetTo: StyleBrushDefaults.factory.size,
+                                  title: "Size",
+                                  accessibilityTitle: "Default brush size") {
+                $0.formatted(.percent.precision(.fractionLength(0...1)))
+            }
+            LuttySettingSliderRow(key: StyleBrushDefaults.hardnessKey,
+                                  value: $settings.defaultBrushHardness,
+                                  fallbackRange: StyleBrushDefaults.hardnessRange,
+                                  fallbackStep: 0.05,
+                                  fallbackResetTo: StyleBrushDefaults.factory.hardness,
+                                  title: "Hardness",
+                                  accessibilityTitle: "Default brush hardness") {
+                $0.formatted(.percent.precision(.fractionLength(0)))
+            }
+            LuttySettingSliderRow(key: StyleBrushDefaults.featherKey,
+                                  value: $settings.defaultBrushFeather,
+                                  fallbackRange: StyleBrushDefaults.featherRange,
+                                  fallbackStep: 0.05,
+                                  fallbackResetTo: StyleBrushDefaults.factory.feather,
+                                  title: "Feather",
+                                  accessibilityTitle: "Default brush feather") {
+                $0.formatted(.percent.precision(.fractionLength(0)))
+            }
+            LuttyRowNote("New brush layers start with these, and the reset arrows beside the brush sliders "
+                         + "return to them. Size is relative to the picture's shorter side. Retouch tools keep their own size.")
+            LuttyIconButton(title: "Restore Brush Defaults", systemImage: "arrow.counterclockwise", showsTitle: true) {
+                settings.resetBrushDefaults()
+            }
+            .disabled(StyleBrushDefaults.allKeys.allSatisfy { !settings.isOverridden($0) })
         }
     }
 

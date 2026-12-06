@@ -1,6 +1,6 @@
 # Brush, Layers, Masks & Adjustments UI Overhaul and Default Brush Settings
 
-> **Status (`-NEXT`):** Seeded from the Claude Fable 5.2 (`effort: "high"`) UI/UX review at `main` = `819000b` (with Plan 11 Depth Mask landed and ahead of Plan 14 Retouch Brushes); queued per owner request on 5 December 2026.
+> **Status (`-NEXT`):** Slices 1–3 (`StyleBrushDefaults` `5%` size / `75%` hardness / `20%` feather in `Settings › Editing › Brushes`, chrome deduplication, single-row Target bar, compact Layer list, promoted `Layer` and `Mask` sections, fixed `Invert` + `Overlay` row, single-column `Size` / `Hardness` / `Feather` `StyleBrushToolBlock`, retitled `Adjustments` (`styles.controls`) + `⋯` actions) and Slice 4 style-brush `[` / `]` + Escape/Delete shortcut routing are implemented, `xhigh`-reviewed (all findings resolved), and verified headlessly on `ws3/d-brush-layers-ui`. Slice 4 Retouch row-geometry alignment & optional `editing.retouch.*` defaults remain deferred (outside `ws3/d-brush-layers-ui` file ownership), and live GUI checks remain open in [Open issues](../OPEN_ISSUES.md#workstream-3d-brush-layers-masks--adjustments-ui-overhaul--default-brush-settings-plan-34).
 
 **Headline findings**
 - The Styles inspector edits one selected layer in two sibling sections and names it five times; several actions exist in two or three places.

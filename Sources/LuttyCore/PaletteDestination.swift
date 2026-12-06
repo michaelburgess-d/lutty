@@ -143,7 +143,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
 
     package var synonyms: [String] {
         switch self {
-        case .exposure: ["brightness", "stops", "iso"]
+        case .exposure: ["brightness", "stops", "iso", "adjustments"]
         case .brilliance: ["midtones", "dynamic range", "lift"]
         case .contrast: ["punch", "tone separation", "dynamic contrast"]
         case .highlights: ["bright areas", "specular", "whites"]
@@ -158,7 +158,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .sharpness: ["sharpen", "edge detail", "crispness"]
         case .vignette: ["edge darken", "corner falloff", "lens shading"]
         case .styleLayers: ["layer stack", "mask", "brush layer"]
-        case .tonalRGB: ["color balance", "shadows midtones highlights", "rgb channels"]
+        case .tonalRGB: ["color balance", "shadows midtones highlights", "rgb channels", "adjustments"]
         case .shotMatch: ["match color", "reference frame", "color match"]
         case .sourceAuto: ["auto normalize", "input auto", "auto white balance"]
         case .personalAuto: ["personal auto", "make this my auto", "auto bias"]
@@ -197,7 +197,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .workflowSteps: ["workflows", "steps", "draft"]
         case .workflowLastRun: ["workflows", "last run", "results", "report"]
         case .keyboardSettings: ["shortcuts", "keys", "keybindings"]
-        case .toolSettings: ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance", "place names", "locations"]
+        case .toolSettings: ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance", "place names", "locations", "brush", "brush defaults"]
         case .appearanceSettings: ["appearance", "theme", "tooltips", "layout", "developer mode"]
         case .modelsSettings: ["models", "on-device models", "downloads", "core ml", "licences"]
         case .generationSettings: ["ai generation", "openrouter", "api key"]

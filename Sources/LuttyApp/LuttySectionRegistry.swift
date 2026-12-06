@@ -100,10 +100,11 @@ enum LuttySectionRegistry {
 
     private static let styles: [LuttySectionEntry] = [
         .section("styles.layers", .page(.looks)),
+        .section("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
+        .section("styles.mask", .page(.looks)),
         .section("styles.controls", .page(.looks)),
         .section("styles.library", .page(.looks)),
         .section("styles.source", .page(.looks)),
-        .group("styleLayers.settings", .page(.looks), .defaults(StyleLayerMenu.settingsExpandedKey)),
         .group("styles.layer.texture", .page(.looks)),
         .group("styles.layer.maskRefine", .page(.looks)),
         .group("styles.controls.light", .page(.looks)),
@@ -244,6 +245,7 @@ enum LuttySectionRegistry {
             .section("settings.ui.developer", .settings(.interface)),
             .section("settings.editing.enhance", .settings(.editing)),
             .section("settings.editing.styles", .settings(.editing)),
+            .section("settings.editing.brushes", .settings(.editing)),
             .section("settings.editing.myAuto", .settings(.editing)),
             .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.export", .settings(.editing)),
@@ -284,12 +286,23 @@ enum LuttySectionRegistry {
     /// Collapse All or Expand All for one scope: every registered section in it, mounted or not. Mounted disclosures
     /// bound to other state apply the command; `Workspace.setAllSections` writes the drafts.
     @MainActor
-    static func setAll(_ expanded: Bool, in scope: LuttySectionScope, settings: LuttySettings? = nil) {
+    static func setAll(
+        _ expanded: Bool,
+        in scope: LuttySectionScope,
+        settings: LuttySettings? = nil,
+        defaults: UserDefaults? = nil
+    ) {
         let settings = settings ?? .shared
+        let scopeSections = sections(in: scope)
         settings.setSections(
-            sections(in: scope).filter { !$0.isPrefix && $0.storage == .settings }.map(\.id),
+            scopeSections.filter { !$0.isPrefix && $0.storage == .settings }.map(\.id),
             expanded: expanded
         )
+        for entry in scopeSections {
+            if case .defaults(let key) = entry.storage {
+                (defaults ?? .standard).set(expanded, forKey: key)
+            }
+        }
         settings.sendSectionCommand(expanded ? .expandAll : .collapseAll, scope: scope)
     }
 

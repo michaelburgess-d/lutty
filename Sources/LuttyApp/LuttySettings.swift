@@ -132,6 +132,7 @@ final class LuttySettings: ObservableObject {
             save()
         }
     }
+    @Published private(set) var brushDefaults: StyleBrushDefaults
     @Published private(set) var ffmpegPath: String?
     @Published private(set) var ffprobePath: String?
     /// Shows each major component's Swift type name at its corner (`DeveloperLabels.swift`). Off by default.
@@ -283,6 +284,33 @@ final class LuttySettings: ObservableObject {
 
     // MARK: Stage 2 typed defaults backed directly by SettingsStore
 
+    var defaultBrushSize: Double {
+        get { brushDefaults.size }
+        set {
+            let clamped = newValue.isFinite
+                ? min(StyleBrushDefaults.sizeRange.upperBound, max(StyleBrushDefaults.sizeRange.lowerBound, newValue))
+                : StyleBrushDefaults.factory.size
+            _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: StyleBrushDefaults.sizeKey)
+        }
+    }
+    var defaultBrushHardness: Double {
+        get { brushDefaults.hardness }
+        set {
+            let clamped = newValue.isFinite
+                ? min(StyleBrushDefaults.hardnessRange.upperBound, max(StyleBrushDefaults.hardnessRange.lowerBound, newValue))
+                : StyleBrushDefaults.factory.hardness
+            _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: StyleBrushDefaults.hardnessKey)
+        }
+    }
+    var defaultBrushFeather: Double {
+        get { brushDefaults.feather }
+        set {
+            let clamped = newValue.isFinite
+                ? min(StyleBrushDefaults.featherRange.upperBound, max(StyleBrushDefaults.featherRange.lowerBound, newValue))
+                : StyleBrushDefaults.factory.feather
+            _ = try? set(.double(StyleBrushDefaults.snap(clamped)), for: StyleBrushDefaults.featherKey)
+        }
+    }
     var freezeFrameDefaultSeconds: Double {
         get { store.double(for: "timeline.freezeFrame.defaultSeconds") }
         set { _ = try? set(.double(newValue), for: "timeline.freezeFrame.defaultSeconds") }
@@ -353,6 +381,7 @@ final class LuttySettings: ObservableObject {
 
         tooltips = Self.readTooltips(from: store)
         stylePreviewDelay = store.double(for: "editing.stylePreviewDelay")
+        brushDefaults = StyleBrushDefaults(store: store)
         appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
         showArt = store.bool(for: "appearance.showArt")
         ffmpegPath = store.optionalString(for: "tools.ffmpegPath")
@@ -497,6 +526,10 @@ final class LuttySettings: ObservableObject {
         _ = try? reset(keys: ["editing.enhance.stillSteps", "editing.enhance.videoSteps"])
     }
 
+    func resetBrushDefaults() {
+        _ = try? reset(keys: StyleBrushDefaults.allKeys)
+    }
+
     private func writeTooltipSettings(_ value: TooltipPreferences) {
         _ = try? store.setValues([
             "appearance.tooltips.visibility": .string(value.visibility.rawValue),
@@ -547,6 +580,8 @@ final class LuttySettings: ObservableObject {
         if showArt != nextShowArt { showArt = nextShowArt }
         let nextStyleDelay = store.double(for: "editing.stylePreviewDelay")
         if stylePreviewDelay != nextStyleDelay { stylePreviewDelay = nextStyleDelay }
+        let nextBrushDefaults = StyleBrushDefaults(store: store)
+        if brushDefaults != nextBrushDefaults { brushDefaults = nextBrushDefaults }
         let nextFfmpeg = store.optionalString(for: "tools.ffmpegPath")
         let nextFfprobe = store.optionalString(for: "tools.ffprobePath")
         if ffmpegPath != nextFfmpeg || ffprobePath != nextFfprobe {

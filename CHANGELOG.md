@@ -4,6 +4,7 @@ Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet u
 
 ## Unreleased
 
+- **Default Brush Settings & Streamlined Styles Inspector** — Configure default mask brush size, hardness, and feather in Settings › Editing › Brushes, and edit layers, masks, and adjustments from a unified single-context Styles inspector.
 - **Single-Recording Composite & Regions** — Carve screen, camera, and ignored regions from one meeting or screen recording across stretches with shared playback, clean-up presets, resolution warnings, and Hide Others masking.
 - **Live Screen Share Preview & ⌘Tab Continuity** — Stream displays, windows, and apps live into Record › Capture slots while keeping previews alive across app switches.
 - **Interactive Layout Studio, Visual Borders & Part Styles** — Click, drag, and resize slots or custom image/text overlays directly on the canvas with magnetic guides, alpha-cutout visual frames, reusable part styles, and saved custom layouts.

@@ -10,14 +10,21 @@ struct StyleLayerMaskRow: View {
     let layer: StyleLayerDecision
     let context: SmartMaskRowContext
     var onEditingChanged: (Bool) -> Void = { _ in }
+    var brushRefinementContent: (() -> AnyView)? = nil
     @ObservedObject private var session: SmartMaskSession
     @ObservedObject private var depthSession: DepthSession
     @ObservedObject private var models: ModelStoreController
 
-    init(layer: StyleLayerDecision, context: SmartMaskRowContext, onEditingChanged: @escaping (Bool) -> Void = { _ in }) {
+    init(
+        layer: StyleLayerDecision,
+        context: SmartMaskRowContext,
+        onEditingChanged: @escaping (Bool) -> Void = { _ in },
+        brushRefinementContent: (() -> AnyView)? = nil
+    ) {
         self.layer = layer
         self.context = context
         self.onEditingChanged = onEditingChanged
+        self.brushRefinementContent = brushRefinementContent
         _session = ObservedObject(wrappedValue: context.session)
         _depthSession = ObservedObject(wrappedValue: context.depthSession)
         _models = ObservedObject(wrappedValue: context.models)
@@ -82,6 +89,10 @@ struct StyleLayerMaskRow: View {
             LuttyFormRow("Mask", field: true) { maskMenu }
                 .optionTooltip("Mask", detail: "Choose what this style layer affects. Smart masks run on this Mac.")
 
+            actionRow
+                .disabled(layer.mask == .whole)
+                .opacity(layer.mask == .whole ? 0.42 : 1)
+
             if showsClickDownloadPrompt {
                 clickDownloadCard
             }
@@ -113,10 +124,6 @@ struct StyleLayerMaskRow: View {
 
             if let banner = context.cutBanner(layer.id), session.trackingProgress[layer.id] == nil {
                 cutBoundaryBanner(banner)
-            }
-
-            if layer.mask != .whole {
-                actionRow
             }
 
             if shouldShowVideoTrackingActions {
@@ -888,17 +895,18 @@ struct StyleLayerMaskRow: View {
         )
         let brushBinding = context.brushRefinement(layer.id)
 
-        return LuttyDisclosure("Refine Mask", id: "styles.layer.maskRefine", level: .group, defaultExpanded: false) {
+        return LuttyDisclosure("Refine Mask", id: "styles.layer.maskRefine", level: .group,
+                               defaultExpanded: false, revealed: brushBinding.wrappedValue) {
             LuttySlider(
-                title: "Feather",
+                title: "Edge Feather",
                 value: feather,
                 range: SmartMaskRefinement.featherRange,
                 readout: featherReadout,
                 resetTo: 0,
-                accessibilityTitle: "Mask feather",
+                accessibilityTitle: "Mask edge feather",
                 onEditingChanged: onEditingChanged
             )
-            .optionTooltip("Feather", detail: "Soften the transition at the mask edge.")
+            .optionTooltip("Edge Feather", detail: "Soften the transition at the mask edge.")
 
             LuttySlider(
                 title: "Expand",
@@ -919,6 +927,10 @@ struct StyleLayerMaskRow: View {
                 .disabled(!layer.enabled || !layer.hasActiveContent)
                 .optionTooltip("Refine with Brush", detail: "Paint to add or erase areas on top of the smart mask.")
                 .accessibilityLabel("Refine smart mask with brush")
+
+            if brushBinding.wrappedValue || !layer.strokes.isEmpty, let brushRefinementContent {
+                brushRefinementContent()
+            }
         }
     }
 }

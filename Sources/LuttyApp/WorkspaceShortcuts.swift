@@ -84,6 +84,9 @@ extension Workspace {
             if modifiers.isEmpty, [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
             if (modifiers == .option || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
         }
+        if styleLayerRowFocused, event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           [36, 49, 51, 76, 117].contains(event.keyCode) { return false }
         if matchWipeHandleFocused, event.type == .keyDown {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if (modifiers.isEmpty || modifiers == .shift), [123, 124].contains(event.keyCode) { return false }
@@ -120,15 +123,45 @@ extension Workspace {
                     endPickingDepthMask()
                     return true
                 }
-                if page == .looks, styleBrush.enabled,
-                   let id = selectedStyleLayer,
-                   grade.styleLayers.first(where: { $0.id == id })?.mask == .smart {
+                if page == .looks, styleBrush.enabled {
                     styleBrush.enabled = false
                     viewerRedraw.send()
                     return true
                 }
                 if clickMaskOverlayActive, smartMaskSession.hoverPreviewMatte != nil {
                     clearClickHoverPreview()
+                    return true
+                }
+            }
+        }
+        // Style brush `[` and `]` size stepping works on both stills and videos while painting,
+        // without adding new ShortcutActions or letting video playback speed hijack the keys.
+        if event.type == .keyDown, brushEditing,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            let logical = ShortcutRouter.chord(event, physical: false)
+            let controlOwnsKey = window.firstResponder is NSControl
+                && logical.map {
+                    ($0.modifiers.isEmpty || $0.modifiers == .shift)
+                        && ["space", "return", "left", "right", "up", "down"].contains($0.key)
+                } == true
+            if !editingText, logical?.isReserved != true, !controlOwnsKey {
+                let chords = [
+                    ShortcutRouter.chord(event, physical: true),
+                    logical,
+                ].compactMap { $0 }
+                let smaller = LuttySettings.shared.shortcuts.bindings(for: .smallerRetouchBrush)
+                if chords.contains(where: { smaller.contains($0) }) {
+                    stepStyleBrushSize(by: -1)
+                    return true
+                }
+                let larger = LuttySettings.shared.shortcuts.bindings(for: .largerRetouchBrush)
+                if chords.contains(where: { larger.contains($0) }) {
+                    stepStyleBrushSize(by: 1)
                     return true
                 }
             }
@@ -228,8 +261,8 @@ extension Workspace {
         case .retouch: retouchEditing || canRetouch
         case .nextRetouchSource:
             selectedRetouchSpotValue != nil || selectedRetouchOperation != nil || retouchSession.activeDonorSource != nil
-        case .smallerRetouchBrush, .largerRetouchBrush,
-             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: canRetouch
+        case .smallerRetouchBrush, .largerRetouchBrush: brushEditing || canRetouch
+        case .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool: canRetouch
         case .startRecording: record.canToggleRecording
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
@@ -333,8 +366,10 @@ extension Workspace {
         case .crop: if cropEditing { finishCrop() } else { beginCrop() }
         case .retouch: if retouchEditing { endRetouch(resumeCrop: true) } else { beginRetouch() }
         case .nextRetouchSource: cycleOrResetRetouchSource()
-        case .smallerRetouchBrush: stepRetouchSize(by: -1)
-        case .largerRetouchBrush: stepRetouchSize(by: 1)
+        case .smallerRetouchBrush:
+            if brushEditing { stepStyleBrushSize(by: -1) } else { stepRetouchSize(by: -1) }
+        case .largerRetouchBrush:
+            if brushEditing { stepStyleBrushSize(by: 1) } else { stepRetouchSize(by: 1) }
         case .retouchSofterBrush: stepRetouchHardness(by: -1)
         case .retouchHarderBrush: stepRetouchHardness(by: 1)
         case .toggleRetouchAligned: toggleRetouchAligned()
@@ -452,6 +487,9 @@ extension Workspace {
                 : "Hold \(keys.joined(separator: " or ")) to compare; it ends when you let go."
         }
         if action == .commandPalette { return "Open now" }
+        if brushEditing, action == .smallerRetouchBrush || action == .largerRetouchBrush {
+            return nil
+        }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
             if page == .unify, action.scope == .video { return "Needs a planned reel" }
@@ -508,8 +546,9 @@ extension Workspace {
         case .enhance: enhanceUnavailableReason ?? "Not available here"
         case .retouch: retouchUnavailableReason ?? "Open Picture"
         case .nextRetouchSource: "Select a retouch edit or pick a donor source"
-        case .smallerRetouchBrush, .largerRetouchBrush,
-             .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
+        case .smallerRetouchBrush, .largerRetouchBrush:
+            brushEditing ? nil : (retouchUnavailableReason ?? "Open Picture › Retouch or paint with a style brush")
+        case .retouchSofterBrush, .retouchHarderBrush, .toggleRetouchAligned, .retouchFindDust, .nextRetouchTool:
             retouchUnavailableReason ?? "Open Picture › Retouch"
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,

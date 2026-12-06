@@ -169,6 +169,8 @@ final class Workspace: ObservableObject {
         _ = layoutStore.change(change)
     }
     private var cropGuideObserver: AnyCancellable?
+    private var brushDefaultsObserver: AnyCancellable?
+    private var lastObservedBrushDefaults = LuttySettings.shared.brushDefaults
     var recordSectionObserver: AnyCancellable?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     var multiPreviewPage: Int {
@@ -595,7 +597,7 @@ final class Workspace: ObservableObject {
     @Published var selectedTextOverlay: UUID? {
         didSet { if selectedTextOverlay != nil { selectedMomentID = nil } }
     }
-    @Published var styleBrush = StyleBrushSettings()
+    @Published var styleBrush = StyleBrushSettings(defaults: LuttySettings.shared.brushDefaults)
     /// True while Auto Style Controls measures the picture.
     @Published var styleAutoRunning = false
     /// The last Auto Style Controls result, kept so the panel can explain each value.
@@ -1040,6 +1042,7 @@ final class Workspace: ObservableObject {
     var shotTask: Task<Void, Never>?
     var shotRequest = 0
     var shotMarkerFocused = false
+    var styleLayerRowFocused = false
 
     // MARK: Shot Picture grading (WorkspaceShotGrading.swift)
     struct DisplayedFrameStamp: Equatable {
@@ -1080,6 +1083,7 @@ final class Workspace: ObservableObject {
     var profileLastSeek: UInt64 = 0
     var profileScrub: UInt64?
 
+    @Published var requestedSettingsSection: SettingsSection?
     @Published var page = Page.media {
         didSet {
             guard oldValue != page else { return }
@@ -1395,6 +1399,16 @@ final class Workspace: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self, self.cropGuide != next else { return }
                     self.cropGuide = next
+                }
+            }
+        brushDefaultsObserver = LuttySettings.shared.$brushDefaults.dropFirst().removeDuplicates()
+            .sink { [weak self] next in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let previous = self.lastObservedBrushDefaults
+                    guard previous != next else { return }
+                    self.styleBrush.rebase(from: previous, to: next)
+                    self.lastObservedBrushDefaults = next
                 }
             }
         let launchedForCapture = layoutStore.captureLayout != nil
