@@ -273,15 +273,31 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
 
     public var actionableCount: Int {
         if let graph {
-            return max(graph.nodes.count(where: { !$0.isInput }), allSteps.count)
-                + unify.count + audioMatch.count + composite.count
+            let nonInputCount = graph.nodes.count(where: { !$0.isInput })
+            guard nonInputCount > 0 else { return 0 }
+            let hasAudioMatchNode = graph.nodes.contains {
+                if case .audioMatch = $0.kind { return true }
+                return false
+            }
+            let hasUnifyNode = graph.nodes.contains {
+                if case .unify = $0.kind { return true }
+                return false
+            }
+            let hasCompositeNode = graph.nodes.contains {
+                if case .composite = $0.kind { return true }
+                return false
+            }
+            let extraAudioMatch = hasAudioMatchNode ? max(0, audioMatch.count - 1) : 0
+            let extraUnify = hasUnifyNode ? max(0, unify.count - 1) : 0
+            let extraComposite = hasCompositeNode ? max(0, composite.count - 1) : 0
+            return nonInputCount + extraAudioMatch + extraUnify + extraComposite
         }
         return stepCount
     }
 
     public var runsOnFiles: Bool {
         if let graph {
-            let hasFileNode = graph.nodes.contains { node in
+            return graph.nodes.contains { node in
                 switch node.kind {
                 case .step, .ifElse, .switchRoute, .filter, .merge, .exportPreset, .audioMatch:
                     true
@@ -289,7 +305,6 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                     false
                 }
             }
-            return hasFileNode || !audioMatch.isEmpty
         }
         return !steps.isEmpty || !audioMatch.isEmpty
     }
@@ -308,8 +323,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     }
 
     public var requiresVideo: Bool {
-        if graph != nil {
-            return !hasBranchingGraph && (allSteps.contains(where: \.requiresVideo) || !audioMatch.isEmpty)
+        if let graph {
+            let hasAudioMatchNode = graph.nodes.contains {
+                if case .audioMatch = $0.kind { return true }
+                return false
+            }
+            return !hasBranchingGraph && (allSteps.contains(where: \.requiresVideo) || (hasAudioMatchNode && !audioMatch.isEmpty))
         }
         return steps.contains(where: \.requiresVideo) || !audioMatch.isEmpty
     }
@@ -603,7 +622,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             sourceDuration: Double? = nil,
             exactSourceDuration: CMTime? = nil,
             enhanceDeclined: Set<EnhanceStep> = [],
-            referenceGrade: (@Sendable (URL) -> Grade?)? = nil
+            referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+            stopAfterNodeID: UUID? = nil
         ) async throws -> WorkflowGraphEvaluator.ExecutionResult {
             try await applyGraph(
                 to: context,
@@ -611,7 +631,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 exactSourceDuration: exactSourceDuration,
                 enhanceDeclined: enhanceDeclined,
                 referenceGrade: referenceGrade,
-                shotMatchCache: AnalysisCache.shared
+                shotMatchCache: AnalysisCache.shared,
+                stopAfterNodeID: stopAfterNodeID
             )
         }
 
@@ -621,7 +642,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             exactSourceDuration: CMTime? = nil,
             enhanceDeclined: Set<EnhanceStep> = [],
             referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
-            shotMatchCache: AnalysisCache?
+            shotMatchCache: AnalysisCache?,
+            stopAfterNodeID: UUID? = nil
         ) async throws -> WorkflowGraphEvaluator.ExecutionResult {
             try await WorkflowGraphEvaluator.execute(
                 graph: effectiveGraph,
@@ -631,7 +653,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 exactSourceDuration: exactSourceDuration,
                 enhanceDeclined: enhanceDeclined,
                 referenceGrade: referenceGrade,
-                shotMatchCache: shotMatchCache
+                shotMatchCache: shotMatchCache,
+                stopAfterNodeID: stopAfterNodeID
             )
         }
 

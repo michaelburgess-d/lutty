@@ -31,14 +31,24 @@ struct AutomationPanel: View {
                 draftHeader
                 recordingStatus
                 if automation.viewMode == .list {
-                    if automation.draft.hasGraph {
+                    if automation.draft.hasBranchingGraph {
                         graphListTree
+                        let graphNodes = automation.draft.effectiveGraph.nodes
+                        if !graphNodes.contains(where: { if case .audioMatch = $0.kind { return true }; return false }) {
+                            audioMatchSteps
+                        }
+                        if !graphNodes.contains(where: { if case .unify = $0.kind { return true }; return false }) {
+                            unifySteps
+                        }
+                        if !graphNodes.contains(where: { if case .composite = $0.kind { return true }; return false }) {
+                            compositeSteps
+                        }
                     } else {
                         steps
+                        audioMatchSteps
+                        unifySteps
+                        compositeSteps
                     }
-                    audioMatchSteps
-                    unifySteps
-                    compositeSteps
                 } else {
                     graphModeSummary
                 }
@@ -200,11 +210,7 @@ struct AutomationPanel: View {
 
     @ViewBuilder private var graphListTree: some View {
         let items = automation.draft.effectiveGraph.listTreeProjection()
-        let styleTitles = Dictionary(
-            uniqueKeysWithValues: (workspace.stockStyles + workspace.looks).compactMap { cube in
-                workspace.styleToken(cube).map { ($0, cube.title) }
-            }
-        )
+        let styleTitles = workspace.workflowStyleTitles
         if items.isEmpty {
             emptyDraft
         } else {
@@ -499,7 +505,10 @@ struct AutomationPanel: View {
                                 }
                                 if !item.scheduledExports.isEmpty {
                                     HStack(spacing: 4) {
-                                        ForEach(item.scheduledExports, id: \.self) { presetID in
+                                        Text("Routed exports:")
+                                            .font(LuttyTheme.captionFont)
+                                            .foregroundStyle(LuttyTheme.secondary)
+                                        ForEach(Array(item.scheduledExports.enumerated()), id: \.offset) { _, presetID in
                                             Text(presetID)
                                                 .font(.system(size: 10, weight: .semibold))
                                                 .foregroundStyle(LuttyTheme.accent)

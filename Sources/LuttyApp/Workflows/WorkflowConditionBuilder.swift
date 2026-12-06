@@ -2,12 +2,91 @@ import Foundation
 import LuttyCore
 import SwiftUI
 
+/// Local-draft text field that preserves raw in-progress user typing (such as trailing commas,
+/// leading dots, or temporary empty values) while focused and commits normalized values on submit
+/// or focus loss. Uses `@StateObject` rather than `@State` for CLT compatibility (no `SwiftUIMacros`).
+struct CommitTextField: View {
+    @MainActor private final class DraftState: ObservableObject {
+        @Published var text: String
+        init(text: String) { self.text = text }
+    }
+
+    let placeholder: String
+    let value: String
+    var disabled: Bool = false
+    var font: Font = LuttyTheme.secondaryFont
+    var externalFocus: FocusState<Bool>.Binding? = nil
+    let onCommit: (String) -> Void
+
+    @StateObject private var draft: DraftState
+    @FocusState private var localFocused: Bool
+
+    init(
+        _ placeholder: String,
+        value: String,
+        disabled: Bool = false,
+        font: Font = LuttyTheme.secondaryFont,
+        externalFocus: FocusState<Bool>.Binding? = nil,
+        onCommit: @escaping (String) -> Void
+    ) {
+        self.placeholder = placeholder
+        self.value = value
+        self.disabled = disabled
+        self.font = font
+        self.externalFocus = externalFocus
+        self.onCommit = onCommit
+        _draft = StateObject(wrappedValue: DraftState(text: value))
+    }
+
+    private var isFocused: Bool {
+        externalFocus?.wrappedValue ?? localFocused
+    }
+
+    var body: some View {
+        Group {
+            if let externalFocus {
+                TextField(placeholder, text: $draft.text)
+                    .focused(externalFocus)
+            } else {
+                TextField(placeholder, text: $draft.text)
+                    .focused($localFocused)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .font(font)
+        .disabled(disabled)
+        .onSubmit {
+            commit()
+        }
+        .onChange(of: isFocused) { wasFocused, nowFocused in
+            if wasFocused && !nowFocused {
+                commit()
+            }
+        }
+        .onChange(of: value) { _, newValue in
+            if !isFocused && draft.text != newValue {
+                draft.text = newValue
+            }
+        }
+    }
+
+    private func commit() {
+        onCommit(draft.text)
+        Task { @MainActor in
+            if !isFocused && draft.text != value {
+                draft.text = value
+            }
+        }
+    }
+}
+
 /// Visual recursive editor for `WorkflowCondition` sized for the 378 pt right inspector.
 /// Covers all 5 Plan 63 predicate categories (36 predicates) and displays live evaluation
 /// against the currently focused media item when available.
 struct WorkflowConditionBuilder: View {
     @Binding var condition: WorkflowCondition
     let sampleContext: WorkflowMediaContext?
+    var currentLibraryFilter: LibraryFilter? = nil
     var editable: Bool = true
 
     var body: some View {
@@ -16,6 +95,7 @@ struct WorkflowConditionBuilder: View {
                 condition: $condition,
                 depth: 1,
                 totalPredicates: condition.leafPredicateCount,
+                currentLibraryFilter: currentLibraryFilter,
                 editable: editable,
                 onDelete: nil
             )
@@ -88,6 +168,7 @@ private struct WorkflowConditionNodeEditor: View {
     @Binding var condition: WorkflowCondition
     let depth: Int
     let totalPredicates: Int
+    let currentLibraryFilter: LibraryFilter?
     let editable: Bool
     let onDelete: (() -> Void)?
 
@@ -97,6 +178,24 @@ private struct WorkflowConditionNodeEditor: View {
 
     private var canAddGroup: Bool {
         editable && depth + 1 < WorkflowCondition.maxDepth && totalPredicates < WorkflowCondition.maxPredicates
+    }
+
+    private var canSwitchToNot: Bool {
+        switch condition {
+        case .all(let list), .any(let list):
+            return list.count <= 1 || condition.canWrapInNot(atDepth: depth)
+        case .not:
+            return true
+        case .predicate:
+            return condition.canWrapInNot(atDepth: depth)
+        }
+    }
+
+    private var liveGroupChildren: [WorkflowCondition] {
+        switch condition {
+        case .all(let list), .any(let list): return list
+        default: return []
+        }
     }
 
     var body: some View {
@@ -120,6 +219,7 @@ private struct WorkflowConditionNodeEditor: View {
                         .disabled(!canAddPredicate)
 
                         Button {
+                            guard condition.canWrapInNot(atDepth: depth) else { return }
                             condition = .not(condition)
                         } label: {
                             Text("Invert")
@@ -127,7 +227,7 @@ private struct WorkflowConditionNodeEditor: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(LuttyTheme.secondary)
-                        .disabled(depth >= WorkflowCondition.maxDepth)
+                        .disabled(!condition.canWrapInNot(atDepth: depth))
                     }
                 }
                 WorkflowPredicateRow(
@@ -138,6 +238,7 @@ private struct WorkflowConditionNodeEditor: View {
                         },
                         set: { condition = .predicate($0) }
                     ),
+                    currentLibraryFilter: currentLibraryFilter,
                     editable: editable,
                     onDelete: onDelete
                 )
@@ -184,6 +285,7 @@ private struct WorkflowConditionNodeEditor: View {
                     ),
                     depth: depth + 1,
                     totalPredicates: totalPredicates,
+                    currentLibraryFilter: currentLibraryFilter,
                     editable: editable,
                     onDelete: nil
                 )
@@ -201,7 +303,7 @@ private struct WorkflowConditionNodeEditor: View {
                 Spacer(minLength: 0)
                 if editable {
                     Button {
-                        var updated = children
+                        var updated = liveGroupChildren
                         updated.append(.predicate(.mediaKind(.equals, .video)))
                         condition = combinator == .all ? .all(updated) : .any(updated)
                     } label: {
@@ -213,7 +315,7 @@ private struct WorkflowConditionNodeEditor: View {
                     .disabled(!canAddPredicate)
 
                     Button {
-                        var updated = children
+                        var updated = liveGroupChildren
                         updated.append(.any([.predicate(.orientation(.equals, .portrait))]))
                         condition = combinator == .all ? .all(updated) : .any(updated)
                     } label: {
@@ -240,15 +342,11 @@ private struct WorkflowConditionNodeEditor: View {
                 WorkflowConditionNodeEditor(
                     condition: Binding(
                         get: {
-                            switch condition {
-                            case .all(let list), .any(let list):
-                                return list.indices.contains(idx) ? list[idx] : .predicate(.mediaKind(.equals, .video))
-                            default:
-                                return .predicate(.mediaKind(.equals, .video))
-                            }
+                            let list = liveGroupChildren
+                            return list.indices.contains(idx) ? list[idx] : .predicate(.mediaKind(.equals, .video))
                         },
                         set: { newValue in
-                            var list = children
+                            var list = liveGroupChildren
                             guard list.indices.contains(idx) else { return }
                             list[idx] = newValue
                             condition = combinator == .all ? .all(list) : .any(list)
@@ -256,9 +354,10 @@ private struct WorkflowConditionNodeEditor: View {
                     ),
                     depth: depth + 1,
                     totalPredicates: totalPredicates,
+                    currentLibraryFilter: currentLibraryFilter,
                     editable: editable,
                     onDelete: children.count > 1 ? {
-                        var list = children
+                        var list = liveGroupChildren
                         guard list.indices.contains(idx), list.count > 1 else { return }
                         list.remove(at: idx)
                         if list.count == 1 && depth > 1 {
@@ -286,6 +385,7 @@ private struct WorkflowConditionNodeEditor: View {
                         Text(target.title)
                     }
                 }
+                .disabled(target == .not && !canSwitchToNot)
             }
         } label: {
             HStack(spacing: 4) {
@@ -313,9 +413,17 @@ private struct WorkflowConditionNodeEditor: View {
         case (.any(let list), .all):
             condition = .all(list)
         case (.all(let list), .not):
-            condition = .not(list.count == 1 ? list[0] : .all(list))
+            if list.count == 1 {
+                condition = .not(list[0])
+            } else if condition.canWrapInNot(atDepth: depth) {
+                condition = .not(.all(list))
+            }
         case (.any(let list), .not):
-            condition = .not(list.count == 1 ? list[0] : .any(list))
+            if list.count == 1 {
+                condition = .not(list[0])
+            } else if condition.canWrapInNot(atDepth: depth) {
+                condition = .not(.any(list))
+            }
         case (.not(let inner), .all):
             if case .all = inner { condition = inner } else { condition = .all([inner]) }
         case (.not(let inner), .any):
@@ -499,6 +607,7 @@ private enum PredicateField: String, CaseIterable, Identifiable {
 
 private struct WorkflowPredicateRow: View {
     @Binding var predicate: WorkflowPredicate
+    let currentLibraryFilter: LibraryFilter?
     let editable: Bool
     let onDelete: (() -> Void)?
 
@@ -627,6 +736,7 @@ private struct WorkflowPredicateRow: View {
                 op: op,
                 values: values,
                 placeholder: "arw, dng, mov",
+                normalizeExtensions: true,
                 onOpChange: { predicate = .fileExtension($0, values) },
                 onValuesChange: { predicate = .fileExtension(op, $0) }
             )
@@ -636,6 +746,7 @@ private struct WorkflowPredicateRow: View {
                 op: op,
                 values: values,
                 placeholder: "hevc, h264, prores",
+                normalizeExtensions: false,
                 onOpChange: { predicate = .videoCodec($0, values) },
                 onValuesChange: { predicate = .videoCodec(op, $0) }
             )
@@ -686,23 +797,27 @@ private struct WorkflowPredicateRow: View {
             NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .momentsCount($0) }
 
         case .filename(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "IMG_* or keyword") { predicate = .filename($0) }
+            StringComparisonEditor(comparison: cmp, placeholder: "IMG_* or keyword", editable: editable) { predicate = .filename($0) }
         case .folderName(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "Folder name") { predicate = .folderName($0) }
+            StringComparisonEditor(comparison: cmp, placeholder: "Folder name", editable: editable) { predicate = .folderName($0) }
         case .cameraMake(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "Sony, Apple, Canon") { predicate = .cameraMake($0) }
+            StringComparisonEditor(comparison: cmp, placeholder: "Sony, Apple, Canon", editable: editable) { predicate = .cameraMake($0) }
         case .cameraModel(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "ILCE-7M4, iPhone") { predicate = .cameraModel($0) }
+            StringComparisonEditor(comparison: cmp, placeholder: "ILCE-7M4, iPhone", editable: editable) { predicate = .cameraModel($0) }
         case .lens(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "FE 35mm F1.4 GM") { predicate = .lens($0) }
+            StringComparisonEditor(comparison: cmp, placeholder: "FE 35mm F1.4 GM", editable: editable) { predicate = .lens($0) }
         case .placeName(let cmp):
-            StringComparisonEditor(comparison: cmp, placeholder: "Saved place name") { predicate = .placeName($0) }
+            StringComparisonEditor(comparison: cmp, placeholder: "Saved place name", editable: editable) { predicate = .placeName($0) }
 
         case .captureDate(let cmp):
             DateComparisonEditor(comparison: cmp) { predicate = .captureDate($0) }
 
         case .libraryFilter(let spec):
-            LibraryFilterSpecEditor(spec: spec) { predicate = .libraryFilter($0) }
+            LibraryFilterSpecEditor(
+                spec: spec,
+                currentLibraryFilter: currentLibraryFilter,
+                editable: editable
+            ) { predicate = .libraryFilter($0) }
         }
     }
 
@@ -749,28 +864,22 @@ private struct WorkflowPredicateRow: View {
         op: WorkflowSetOperator,
         values: [String],
         placeholder: String,
+        normalizeExtensions: Bool,
         onOpChange: @MainActor @escaping (WorkflowSetOperator) -> Void,
         onValuesChange: @MainActor @escaping ([String]) -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             setOperatorPicker(op, onChange: onOpChange)
-            TextField(
+            CommitTextField(
                 placeholder,
-                text: Binding(
-                    get: { values.joined(separator: ", ") },
-                    set: { text in
-                        let parsed = text
-                            .split(separator: ",")
-                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                            .filter { !$0.isEmpty }
-                        if !parsed.isEmpty {
-                            onValuesChange(parsed)
-                        }
-                    }
-                )
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(LuttyTheme.secondaryFont)
+                value: values.joined(separator: ", "),
+                disabled: !editable
+            ) { text in
+                let parsed = WorkflowPredicate.parseTokenList(text, normalizeExtensions: normalizeExtensions)
+                if !parsed.isEmpty {
+                    onValuesChange(parsed)
+                }
+            }
         }
     }
 
@@ -878,10 +987,20 @@ private struct NumericComparisonEditor: View {
                     numberField(value: minV) { onChange(.between(min: min($0, maxV), max: max($0, maxV))) }
                     Text("to").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
                     numberField(value: maxV) { onChange(.between(min: min(minV, $0), max: max(minV, $0))) }
+                    if let unit {
+                        Text(unit)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
                 case .within(let target, let tolerance):
                     numberField(value: target) { onChange(.within(target: $0, tolerance: max(0, tolerance))) }
                     Text("±").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
                     numberField(value: tolerance) { onChange(.within(target: target, tolerance: max(0, $0))) }
+                    if let unit {
+                        Text(unit)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
                 }
             }
         }
@@ -923,6 +1042,7 @@ private struct NumericComparisonEditor: View {
 private struct StringComparisonEditor: View {
     let comparison: StringComparison
     let placeholder: String
+    let editable: Bool
     let onChange: (StringComparison) -> Void
 
     var body: some View {
@@ -949,15 +1069,15 @@ private struct StringComparisonEditor: View {
                 .font(LuttyTheme.captionFont)
                 .help("Case-sensitive match")
             }
-            TextField(
+            CommitTextField(
                 placeholder,
-                text: Binding(
-                    get: { comparison.value },
-                    set: { onChange(StringComparison(op: comparison.op, value: $0, caseSensitive: comparison.caseSensitive)) }
-                )
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(LuttyTheme.secondaryFont)
+                value: comparison.value,
+                disabled: !editable
+            ) { newValue in
+                if newValue != comparison.value {
+                    onChange(StringComparison(op: comparison.op, value: newValue, caseSensitive: comparison.caseSensitive))
+                }
+            }
         }
     }
 }
@@ -1067,15 +1187,35 @@ private struct DateComparisonEditor: View {
 
 private struct LibraryFilterSpecEditor: View {
     let spec: WorkflowLibraryFilterSpec
+    let currentLibraryFilter: LibraryFilter?
+    let editable: Bool
     let onChange: (WorkflowLibraryFilterSpec) -> Void
 
+    private static let inlineSentinel = ""
+
     private static let presetChoices: [LuttyChoice<String>] = {
-        let ordered = WorkflowLibraryFilterSpec.builtInPresets.sorted() + ["Current Filter"]
-        return ordered.map { .init($0, $0.replacingOccurrences(of: "-", with: " ").capitalized) }
+        let builtIns = WorkflowLibraryFilterSpec.builtInPresets.sorted().map {
+            LuttyChoice($0, $0.replacingOccurrences(of: "-", with: " ").capitalized)
+        }
+        return [LuttyChoice(inlineSentinel, "Custom / Inline")] + builtIns
     }()
 
+    private static func hasInlineFields(_ spec: WorkflowLibraryFilterSpec) -> Bool {
+        !(spec.search?.isEmpty ?? true)
+            || spec.kind != nil
+            || spec.mark != nil
+            || spec.orientation != nil
+            || spec.minSeconds != nil
+            || spec.maxSeconds != nil
+            || spec.hasAudio != nil
+            || spec.hdr != nil
+            || spec.hasLocation != nil
+            || spec.flag != nil
+            || spec.moments != nil
+    }
+
     var body: some View {
-        let selectedPreset = spec.preset ?? "picks"
+        let selectedPreset = spec.preset ?? Self.inlineSentinel
         VStack(alignment: .leading, spacing: 5) {
             LuttyPicker(
                 "Filter Preset",
@@ -1083,29 +1223,103 @@ private struct LibraryFilterSpecEditor: View {
                     get: { selectedPreset },
                     set: { next in
                         var updated = spec
-                        updated.preset = next
+                        if next == Self.inlineSentinel {
+                            updated.preset = nil
+                            if !Self.hasInlineFields(updated) {
+                                updated.kind = .all
+                            }
+                        } else {
+                            updated.preset = next
+                        }
                         onChange(updated)
                     }
                 ),
                 choices: Self.presetChoices,
                 showsTitle: false
             )
-            TextField(
+
+            CommitTextField(
                 "Optional search filter",
-                text: Binding(
-                    get: { spec.search ?? "" },
-                    set: { next in
-                        var updated = spec
-                        updated.search = next.isEmpty ? nil : next
-                        if updated.preset == nil && updated.search == nil {
-                            updated.preset = "picks"
+                value: spec.search ?? "",
+                disabled: !editable
+            ) { next in
+                var updated = spec
+                updated.search = next.isEmpty ? nil : next
+                if updated.preset == nil && !Self.hasInlineFields(updated) {
+                    updated.preset = "picks"
+                }
+                if updated != spec {
+                    onChange(updated)
+                }
+            }
+
+            HStack(spacing: 6) {
+                LuttyPicker(
+                    "Kind",
+                    selection: Binding<String>(
+                        get: { spec.kind?.rawValue ?? "" },
+                        set: { raw in
+                            var updated = spec
+                            updated.kind = raw.isEmpty ? nil : LibraryFilter.Kind(rawValue: raw)
+                            if updated.preset == nil && !Self.hasInlineFields(updated) {
+                                updated.preset = "picks"
+                            }
+                            onChange(updated)
                         }
-                        onChange(updated)
-                    }
+                    ),
+                    choices: [
+                        .init("", "Any Kind"),
+                        .init(LibraryFilter.Kind.still.rawValue, "Photos"),
+                        .init(LibraryFilter.Kind.video.rawValue, "Videos"),
+                    ],
+                    showsTitle: false
                 )
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(LuttyTheme.secondaryFont)
+
+                LuttyPicker(
+                    "Mark",
+                    selection: Binding<String>(
+                        get: { spec.mark?.rawValue ?? "" },
+                        set: { raw in
+                            var updated = spec
+                            updated.mark = raw.isEmpty ? nil : MediaMark(rawValue: raw)
+                            if updated.preset == nil && !Self.hasInlineFields(updated) {
+                                updated.preset = "picks"
+                            }
+                            onChange(updated)
+                        }
+                    ),
+                    choices: [
+                        .init("", "Any Mark"),
+                        .init(MediaMark.pick.rawValue, "Pick"),
+                        .init(MediaMark.reject.rawValue, "Reject"),
+                        .init(MediaMark.unmarked.rawValue, "Unmarked"),
+                    ],
+                    showsTitle: false
+                )
+            }
+
+            if let filter = currentLibraryFilter {
+                Button {
+                    let trimmedSearch = filter.search.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var snapshot = WorkflowLibraryFilterSpec(
+                        preset: nil,
+                        search: trimmedSearch.isEmpty ? nil : trimmedSearch,
+                        kind: filter.kind == .all ? nil : filter.kind,
+                        mark: filter.mark
+                    )
+                    if !Self.hasInlineFields(snapshot) {
+                        snapshot.kind = .all
+                    }
+                    onChange(snapshot)
+                } label: {
+                    Label("Snapshot Current Media Filter", systemImage: "line.3.horizontal.decrease.circle")
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(!editable)
+                .help("Copy the active Media filter's search, kind, and mark into a portable inline condition.")
+            }
         }
     }
 }

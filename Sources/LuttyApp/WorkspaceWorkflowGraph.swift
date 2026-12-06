@@ -106,6 +106,24 @@ extension Workspace {
         }
     }
 
+    var workflowStyleTitles: [String: String] {
+        var pairs: [(String, String)] = []
+        let allStyles = stockStyles + looks
+        pairs.reserveCapacity(allStyles.count * 3)
+        for cube in allStyles {
+            if let token = styleToken(cube), !token.isEmpty {
+                pairs.append((token, cube.title))
+            }
+            if let raw = cube.stockLook?.rawValue, !raw.isEmpty {
+                pairs.append((raw, cube.title))
+            }
+            if !cube.title.isEmpty {
+                pairs.append((cube.title, cube.title))
+            }
+        }
+        return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+    }
+
     var workflowDryRunTargets: [URL] {
         if !batchSelection.isEmpty {
             return LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
@@ -140,16 +158,18 @@ extension Workspace {
             (url: $0, grade: resolvedGrade(for: $0), moments: clipMoments(for: $0), mark: self.workflow.mark(for: $0))
         }
         let savedPlaceNames = placeNames.savedNames
-        let namedFilters: [String: LibraryFilter] = ["Current Filter": libraryFilter]
         let styles = importedLayerStyles
         let workflowID = workflow.id
+        let usesBurstGrouping = workflow.effectiveGraph.usesBurstGrouping
 
         automation.beginDryRun(workflowID: workflowID, targetCount: items.count)
 
         workflowDryRunTask = Task.detached(priority: .userInitiated) { [weak self] in
             let chunkSize = 64
-            var accumulated: [WorkflowMediaContext] = []
-            accumulated.reserveCapacity(items.count)
+            let globalBurst: [URL: Bool]? = usesBurstGrouping
+                ? WorkflowMediaContext.cachedBestInBurst(for: items)
+                : nil
+            var accumulatedReport = WorkflowDryRunReport.empty
 
             for start in stride(from: 0, to: items.count, by: chunkSize) {
                 if Task.isCancelled { return }
@@ -158,46 +178,65 @@ extension Workspace {
                 let inspected = await WorkflowMediaContext.inspectBatch(
                     slice,
                     savedPlaceNames: savedPlaceNames,
-                    namedLibraryFilters: namedFilters
+                    namedLibraryFilters: [:],
+                    includeBurstGrouping: false,
+                    bestInBurstOverride: globalBurst
                 )
                 if Task.isCancelled { return }
+
+                var chunkContexts: [WorkflowMediaContext] = []
+                chunkContexts.reserveCapacity(slice.count)
                 for entry in slice {
                     let context = inspected[entry.url] ?? WorkflowMediaContext(
                         url: entry.url,
                         grade: entry.grade,
                         moments: entry.moments,
                         mark: entry.mark,
-                        namedLibraryFilters: namedFilters
+                        isBestInBurst: globalBurst?[entry.url],
+                        namedLibraryFilters: [:]
                     )
-                    accumulated.append(context)
+                    chunkContexts.append(context)
                 }
 
-                let isFinal = end >= items.count
-                let report = Self.evaluateDryRunSnapshot(
-                    workflow: workflow,
-                    contexts: accumulated,
-                    availableStyles: styles
-                )
-                if !isFinal, let report {
+                let chunkReport: WorkflowDryRunReport
+                do {
+                    chunkReport = try Self.evaluateDryRunChunk(
+                        workflow: workflow,
+                        contexts: chunkContexts,
+                        availableStyles: styles
+                    )
+                } catch {
+                    if Task.isCancelled { return }
+                    let message = error.localizedDescription
                     await MainActor.run { [weak self] in
                         guard let self, self.workflowDryRunToken == token else { return }
-                        self.automation.updateDryRunProgress(workflowID: workflowID, report: report)
+                        self.automation.setDryRunError(message)
+                        self.status = message
                     }
-                } else if isFinal {
-                    await MainActor.run { [weak self] in
-                        guard let self, self.workflowDryRunToken == token else { return }
-                        self.automation.finishDryRun(workflowID: workflowID, report: report)
+                    return
+                }
+
+                accumulatedReport = accumulatedReport.merging(chunkReport)
+                let snapshot = accumulatedReport
+                let isFinal = end >= items.count
+
+                await MainActor.run { [weak self] in
+                    guard let self, self.workflowDryRunToken == token else { return }
+                    if isFinal {
+                        self.automation.finishDryRun(workflowID: workflowID, report: snapshot)
+                    } else {
+                        self.automation.updateDryRunProgress(workflowID: workflowID, report: snapshot)
                     }
                 }
             }
         }
     }
 
-    private nonisolated static func evaluateDryRunSnapshot(
+    private nonisolated static func evaluateDryRunChunk(
         workflow: AutomationWorkflow,
         contexts: [WorkflowMediaContext],
         availableStyles: [String: Cube]
-    ) -> WorkflowDryRunReport? {
+    ) throws -> WorkflowDryRunReport {
         let graph = workflow.effectiveGraph
         if !graph.nodes.contains(where: { !$0.isInput }) {
             let inputID = graph.inputNode?.id
@@ -221,7 +260,7 @@ extension Workspace {
                 itemTraces: traces
             )
         }
-        return try? WorkflowGraphEvaluator.dryRun(
+        return try WorkflowGraphEvaluator.dryRun(
             workflow: workflow,
             items: contexts,
             availableStyles: availableStyles
@@ -243,32 +282,56 @@ extension Workspace {
     }
 
     func openBatchWorkflowInGraphEditor(selectingNodeID: UUID? = nil) {
+        guard let batchID = automation.batchWorkflowID else { return }
+        if automation.draft.id == batchID {
+            automation.viewMode = .graph
+            automation.selectedNodeID = selectingNodeID
+            automation.selectedEdgeID = nil
+            page = .automation
+            return
+        }
+        if automation.running {
+            status = "Wait for the running workflow to finish before editing another workflow."
+            return
+        }
+        if !automation.canEdit {
+            status = "Pause workflow recording or wait for saving to finish before editing another workflow."
+            return
+        }
         if automation.unsaved {
             status = "Save or revert your open workflow draft before editing another workflow."
             return
         }
-        guard let batchID = automation.batchWorkflowID else { return }
         automation.select(batchID)
         automation.viewMode = .graph
         automation.selectedNodeID = selectingNodeID
+        automation.selectedEdgeID = nil
         page = .automation
     }
 
     func inspectWorkflowNodePreview(nodeID: UUID) {
         workflowNodePreviewTask?.cancel()
         workflowNodePreviewTask = nil
+        workflowNodePreviewToken += 1
+        let token = workflowNodePreviewToken
 
         guard let source = selection, let workflow = activeGraphWorkflow else {
             automation.inspectedNodePreview = nil
             return
         }
 
+        let workflowID = workflow.id
+        let targetNode = workflow.effectiveGraph.node(id: nodeID)
+        let nodeTitle = targetNode?.displayTitle ?? "Node"
+        let isInputNode = targetNode?.isInput ?? false
         let poster = posters.images[source]
         automation.inspectedNodePreview = WorkflowNodeMiniPreview(
+            workflowID: workflowID,
             nodeID: nodeID,
+            nodeTitle: nodeTitle,
             source: source,
             image: poster,
-            statusLabel: "Evaluating…",
+            statusLabel: isInputNode ? "Input" : "Evaluating…",
             detail: source.lastPathComponent
         )
 
@@ -277,18 +340,35 @@ extension Workspace {
         let mark = self.workflow.mark(for: source)
         let declines = enhanceDeclined(for: source)
         let savedPlaceNames = placeNames.savedNames
-        let namedFilters: [String: LibraryFilter] = ["Current Filter": libraryFilter]
         let styles = importedLayerStyles
         let isVideo = GradeEngine.isVideo(source)
 
         workflowNodePreviewTask = Task.detached(priority: .userInitiated) { [weak self] in
+            if isInputNode {
+                let preview = WorkflowNodeMiniPreview(
+                    workflowID: workflowID,
+                    nodeID: nodeID,
+                    nodeTitle: nodeTitle,
+                    source: source,
+                    image: poster,
+                    statusLabel: "Input",
+                    detail: source.lastPathComponent
+                )
+                if Task.isCancelled { return }
+                await MainActor.run { [weak self] in
+                    guard let self, self.workflowNodePreviewToken == token, self.selection == source else { return }
+                    self.automation.inspectedNodePreview = preview
+                }
+                return
+            }
+
             let context = await WorkflowMediaContext.inspect(
                 source,
                 grade: baseGrade,
                 moments: baseMoments,
                 mark: mark,
                 savedPlaceNames: savedPlaceNames,
-                namedLibraryFilters: namedFilters
+                namedLibraryFilters: [:]
             )
             if Task.isCancelled { return }
 
@@ -300,25 +380,31 @@ extension Workspace {
                     sourceDuration: context.metadata?.duration,
                     exactSourceDuration: nil,
                     enhanceDeclined: declines,
-                    referenceGrade: nil
+                    referenceGrade: nil,
+                    stopAfterNodeID: nodeID
                 )
                 if Task.isCancelled { return }
 
+                let reached = result.trace.visitedNodeIDs.contains(nodeID)
                 let (statusLabel, detail) = Self.describeNodeTrace(
                     nodeID: nodeID,
                     in: result.trace,
                     filteredOut: result.filteredOut
                 )
+                let effectiveGrade = (!reached || result.filteredOut) ? baseGrade : result.grade
+                let changed = reached && !result.filteredOut && result.trace.nodeTraces.contains(where: \.appliedGradeChange)
                 let renderedThumb = Self.renderMiniPreviewImage(
                     source: source,
                     isVideo: isVideo,
                     fallbackPoster: poster,
                     originalGrade: baseGrade,
-                    resultGrade: result.filteredOut ? baseGrade : result.grade,
-                    changed: result.trace.nodeTraces.contains(where: \.appliedGradeChange)
+                    resultGrade: effectiveGrade,
+                    changed: changed
                 )
                 preview = WorkflowNodeMiniPreview(
+                    workflowID: workflowID,
                     nodeID: nodeID,
+                    nodeTitle: nodeTitle,
                     source: source,
                     image: renderedThumb ?? poster,
                     statusLabel: statusLabel,
@@ -326,7 +412,7 @@ extension Workspace {
                 )
             } catch {
                 // Fall back to lightweight dry-run trace when live prepare/apply cannot run (e.g. incomplete draft).
-                let report = Self.evaluateDryRunSnapshot(
+                let report = try? Self.evaluateDryRunChunk(
                     workflow: workflow,
                     contexts: [context],
                     availableStyles: styles
@@ -338,7 +424,9 @@ extension Workspace {
                         filteredOut: trace.droppedByFilterNodeID != nil
                     )
                     preview = WorkflowNodeMiniPreview(
+                        workflowID: workflowID,
                         nodeID: nodeID,
+                        nodeTitle: nodeTitle,
                         source: source,
                         image: poster,
                         statusLabel: statusLabel,
@@ -346,7 +434,9 @@ extension Workspace {
                     )
                 } else {
                     preview = WorkflowNodeMiniPreview(
+                        workflowID: workflowID,
                         nodeID: nodeID,
+                        nodeTitle: nodeTitle,
                         source: source,
                         image: poster,
                         statusLabel: "Unavailable",
@@ -357,7 +447,7 @@ extension Workspace {
 
             if Task.isCancelled { return }
             await MainActor.run { [weak self] in
-                guard let self, self.selection == source else { return }
+                guard let self, self.workflowNodePreviewToken == token, self.selection == source else { return }
                 self.automation.inspectedNodePreview = preview
             }
         }
@@ -444,7 +534,6 @@ extension Workspace {
         let baseMoments = clipMoments(for: url)
         let mark = workflow.mark(for: url)
         let savedPlaceNames = placeNames.savedNames
-        let namedFilters: [String: LibraryFilter] = ["Current Filter": libraryFilter]
         return await Task.detached(priority: .userInitiated) {
             await WorkflowMediaContext.inspect(
                 url,
@@ -452,7 +541,7 @@ extension Workspace {
                 moments: baseMoments,
                 mark: mark,
                 savedPlaceNames: savedPlaceNames,
-                namedLibraryFilters: namedFilters
+                namedLibraryFilters: [:]
             )
         }.value
     }

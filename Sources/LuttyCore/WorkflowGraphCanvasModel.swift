@@ -105,7 +105,7 @@ public enum WorkflowCanvasGeometry: Sendable {
         threshold: Double = wireInsertThreshold
     ) -> (edge: WorkflowEdge, distance: Double)? {
         guard point.isFinite, threshold.isFinite, threshold >= 0 else { return nil }
-        let nodesByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let nodesByID = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var best: (edge: WorkflowEdge, distance: Double)?
         for edge in graph.edges {
@@ -327,11 +327,30 @@ public enum WorkflowCanvasViewport: Sendable {
 
 // MARK: - Bounded Value-Type Undo / Redo Stack
 
+public struct WorkflowDraftSnapshot: Equatable, Sendable {
+    public var graph: WorkflowGraph
+    public var unify: [AutomationUnifyStep]
+    public var audioMatch: [AutomationAudioMatchStep]
+    public var composite: [AutomationCompositeStep]
+
+    public init(
+        graph: WorkflowGraph,
+        unify: [AutomationUnifyStep] = [],
+        audioMatch: [AutomationAudioMatchStep] = [],
+        composite: [AutomationCompositeStep] = []
+    ) {
+        self.graph = graph
+        self.unify = unify
+        self.audioMatch = audioMatch
+        self.composite = composite
+    }
+}
+
 public struct WorkflowGraphUndoStack: Equatable, Sendable {
     public static let defaultMaxEntries = 100
 
     private struct Entry: Equatable, Sendable {
-        var graph: WorkflowGraph
+        var snapshot: WorkflowDraftSnapshot
         var label: String
         var coalesceKey: String?
     }
@@ -352,7 +371,7 @@ public struct WorkflowGraphUndoStack: Equatable, Sendable {
     public var redoLabel: String? { redoEntries.last?.label }
 
     public mutating func record(
-        before: WorkflowGraph,
+        before: WorkflowDraftSnapshot,
         label: String,
         coalesceKey: String? = nil
     ) {
@@ -364,28 +383,44 @@ public struct WorkflowGraphUndoStack: Equatable, Sendable {
             undoEntries[lastIndex].label = label
             return
         }
-        undoEntries.append(Entry(graph: before, label: label, coalesceKey: coalesceKey))
+        undoEntries.append(Entry(snapshot: before, label: label, coalesceKey: coalesceKey))
         if undoEntries.count > maxEntries {
             undoEntries.removeFirst(undoEntries.count - maxEntries)
         }
     }
 
-    public mutating func undo(current: WorkflowGraph) -> WorkflowGraph? {
+    public mutating func undo(current: WorkflowDraftSnapshot) -> WorkflowDraftSnapshot? {
         guard let entry = undoEntries.popLast() else { return nil }
-        redoEntries.append(Entry(graph: current, label: entry.label, coalesceKey: nil))
+        redoEntries.append(Entry(snapshot: current, label: entry.label, coalesceKey: nil))
         if redoEntries.count > maxEntries {
             redoEntries.removeFirst(redoEntries.count - maxEntries)
         }
-        return entry.graph
+        return entry.snapshot
     }
 
-    public mutating func redo(current: WorkflowGraph) -> WorkflowGraph? {
+    public mutating func redo(current: WorkflowDraftSnapshot) -> WorkflowDraftSnapshot? {
         guard let entry = redoEntries.popLast() else { return nil }
-        undoEntries.append(Entry(graph: current, label: entry.label, coalesceKey: nil))
+        undoEntries.append(Entry(snapshot: current, label: entry.label, coalesceKey: nil))
         if undoEntries.count > maxEntries {
             undoEntries.removeFirst(undoEntries.count - maxEntries)
         }
-        return entry.graph
+        return entry.snapshot
+    }
+
+    public mutating func record(
+        before: WorkflowGraph,
+        label: String,
+        coalesceKey: String? = nil
+    ) {
+        record(before: WorkflowDraftSnapshot(graph: before), label: label, coalesceKey: coalesceKey)
+    }
+
+    public mutating func undo(current: WorkflowGraph) -> WorkflowGraph? {
+        undo(current: WorkflowDraftSnapshot(graph: current))?.graph
+    }
+
+    public mutating func redo(current: WorkflowGraph) -> WorkflowGraph? {
+        redo(current: WorkflowDraftSnapshot(graph: current))?.graph
     }
 
     public mutating func clear() {
@@ -430,7 +465,7 @@ public extension WorkflowGraph {
     /// emits compact `isMergeReference: true` rows when a `.merge` node is reached from subsequent branches,
     /// and appends any disconnected non-input nodes at depth 0 under `"Unconnected"`.
     func listTreeProjection() -> [WorkflowListTreeItem] {
-        let nodesByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        let nodesByID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var outgoingByNode: [UUID: [WorkflowEdge]] = [:]
         for edge in edges {
             outgoingByNode[edge.fromNode, default: []].append(edge)

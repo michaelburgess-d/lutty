@@ -141,15 +141,25 @@ public struct WorkflowMediaContext: Sendable {
         _ items: [(url: URL, grade: Grade, moments: ClipMoments, mark: MediaMark)],
         savedPlaceNames: MediaPlaces.SavedNames = .init(),
         namedLibraryFilters: [String: LibraryFilter] = [:],
-        referenceDate: Date = Date()
+        referenceDate: Date = Date(),
+        includeBurstGrouping: Bool = true,
+        bestInBurstOverride: [URL: Bool]? = nil
     ) async -> [URL: WorkflowMediaContext] {
         await inspectBatch(
             items,
             savedPlaceNames: savedPlaceNames,
             namedLibraryFilters: namedLibraryFilters,
             referenceDate: referenceDate,
-            cache: .shared
+            cache: .shared,
+            includeBurstGrouping: includeBurstGrouping,
+            bestInBurstOverride: bestInBurstOverride
         )
+    }
+
+    public static func cachedBestInBurst(
+        for items: [(url: URL, grade: Grade, moments: ClipMoments, mark: MediaMark)]
+    ) -> [URL: Bool] {
+        readCachedCull(for: items, cache: .shared, includeBurstGrouping: true).bestInBurst
     }
 
     package static func inspectBatch(
@@ -157,7 +167,9 @@ public struct WorkflowMediaContext: Sendable {
         savedPlaceNames: MediaPlaces.SavedNames = .init(),
         namedLibraryFilters: [String: LibraryFilter] = [:],
         referenceDate: Date = Date(),
-        cache: AnalysisCache?
+        cache: AnalysisCache?,
+        includeBurstGrouping: Bool = true,
+        bestInBurstOverride: [URL: Bool]? = nil
     ) async -> [URL: WorkflowMediaContext] {
         guard !items.isEmpty else { return [:] }
         let urls = items.map(\.url)
@@ -200,7 +212,8 @@ public struct WorkflowMediaContext: Sendable {
         }
 
         // 3. Batch-read cached CullAnalysis (no Vision execution).
-        let cullLookup = Self.readCachedCull(for: items, cache: cache)
+        let shouldComputeBurst = includeBurstGrouping && bestInBurstOverride == nil
+        let cullLookup = Self.readCachedCull(for: items, cache: cache, includeBurstGrouping: shouldComputeBurst)
 
         // 4. Batch-read cached AudioMatchProfile integrated loudness (no PCM decode).
         let audioLUFSByURL = Self.readCachedAudioLoudness(for: items, metadataByURL: metadataByURL, cache: cache)
@@ -235,7 +248,7 @@ public struct WorkflowMediaContext: Sendable {
             }
 
             let cullScore = cullLookup.analyses[item.url].map { Double($0.compositeScore) }
-            let isBestInBurst = cullLookup.bestInBurst[item.url]
+            let isBestInBurst = bestInBurstOverride?[item.url] ?? cullLookup.bestInBurst[item.url]
 
             contexts[item.url] = WorkflowMediaContext(
                 url: item.url,
@@ -386,7 +399,8 @@ public struct WorkflowMediaContext: Sendable {
 
     private static func readCachedCull(
         for items: [(url: URL, grade: Grade, moments: ClipMoments, mark: MediaMark)],
-        cache: AnalysisCache?
+        cache: AnalysisCache?,
+        includeBurstGrouping: Bool = true
     ) -> (analyses: [URL: CullAnalysis], bestInBurst: [URL: Bool]) {
         guard let cache else { return ([:], [:]) }
 
@@ -457,7 +471,7 @@ public struct WorkflowMediaContext: Sendable {
         }
 
         var bestInBurst: [URL: Bool] = [:]
-        if items.count >= 2, analyses.count >= 2 {
+        if includeBurstGrouping, items.count >= 2, analyses.count >= 2 {
             let analyzedURLs = items.map(\.url).filter { analyses[$0] != nil }
             let groups = CullGrouper.group(urls: analyzedURLs, analyses: analyses, includeSingletons: false)
             for url in analyzedURLs {
@@ -660,6 +674,18 @@ public struct WorkflowDryRunReport: Codable, Equatable, Sendable {
     public let portItems: [UUID: [String: [String]]]
     public let itemTraces: [WorkflowItemTrace]
 
+    public static let empty = WorkflowDryRunReport(
+        totalItems: 0,
+        completedItems: 0,
+        filteredOutItems: 0,
+        failedItems: 0,
+        nodeCounts: [:],
+        edgeCounts: [:],
+        portCounts: [:],
+        portItems: [:],
+        itemTraces: []
+    )
+
     public init(
         totalItems: Int,
         completedItems: Int,
@@ -680,6 +706,78 @@ public struct WorkflowDryRunReport: Codable, Equatable, Sendable {
         self.portCounts = portCounts
         self.portItems = portItems
         self.itemTraces = itemTraces
+    }
+
+    public func merging(_ other: WorkflowDryRunReport) -> WorkflowDryRunReport {
+        var mergedNodeCounts = nodeCounts
+        for (nodeID, count) in other.nodeCounts {
+            mergedNodeCounts[nodeID, default: 0] += count
+        }
+        var mergedEdgeCounts = edgeCounts
+        for (edgeID, count) in other.edgeCounts {
+            mergedEdgeCounts[edgeID, default: 0] += count
+        }
+        var mergedPortCounts = portCounts
+        for (nodeID, byPort) in other.portCounts {
+            var existing = mergedPortCounts[nodeID] ?? [:]
+            for (port, count) in byPort {
+                existing[port, default: 0] += count
+            }
+            mergedPortCounts[nodeID] = existing
+        }
+        var mergedPortItems = portItems
+        for (nodeID, byPort) in other.portItems {
+            var existing = mergedPortItems[nodeID] ?? [:]
+            for (port, paths) in byPort {
+                existing[port, default: []].append(contentsOf: paths)
+            }
+            mergedPortItems[nodeID] = existing
+        }
+        var mergedTraces = itemTraces
+        mergedTraces.reserveCapacity(itemTraces.count + other.itemTraces.count)
+        mergedTraces.append(contentsOf: other.itemTraces)
+
+        return WorkflowDryRunReport(
+            totalItems: totalItems + other.totalItems,
+            completedItems: completedItems + other.completedItems,
+            filteredOutItems: filteredOutItems + other.filteredOutItems,
+            failedItems: failedItems + other.failedItems,
+            nodeCounts: mergedNodeCounts,
+            edgeCounts: mergedEdgeCounts,
+            portCounts: mergedPortCounts,
+            portItems: mergedPortItems,
+            itemTraces: mergedTraces
+        )
+    }
+}
+
+public extension WorkflowCondition {
+    var usesBurstGrouping: Bool {
+        switch self {
+        case .predicate(.isBestInBurst):
+            return true
+        case .predicate:
+            return false
+        case .not(let inner):
+            return inner.usesBurstGrouping
+        case .all(let children), .any(let children):
+            return children.contains(where: \.usesBurstGrouping)
+        }
+    }
+}
+
+public extension WorkflowGraph {
+    var usesBurstGrouping: Bool {
+        nodes.contains { node in
+            switch node.kind {
+            case .ifElse(let condition), .filter(let condition):
+                return condition.usesBurstGrouping
+            case .switchRoute(let cases):
+                return cases.contains { $0.condition.usesBurstGrouping }
+            default:
+                return false
+            }
+        }
     }
 }
 
@@ -863,7 +961,8 @@ public enum WorkflowGraphEvaluator {
         sourceDuration: Double? = nil,
         exactSourceDuration: CMTime? = nil,
         enhanceDeclined: Set<EnhanceStep> = [],
-        referenceGrade: (@Sendable (URL) -> Grade?)? = nil
+        referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
+        stopAfterNodeID: UUID? = nil
     ) async throws -> ExecutionResult {
         try await execute(
             graph: graph,
@@ -873,7 +972,8 @@ public enum WorkflowGraphEvaluator {
             exactSourceDuration: exactSourceDuration,
             enhanceDeclined: enhanceDeclined,
             referenceGrade: referenceGrade,
-            shotMatchCache: .shared
+            shotMatchCache: .shared,
+            stopAfterNodeID: stopAfterNodeID
         )
     }
 
@@ -885,7 +985,8 @@ public enum WorkflowGraphEvaluator {
         exactSourceDuration: CMTime? = nil,
         enhanceDeclined: Set<EnhanceStep> = [],
         referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
-        shotMatchCache: AnalysisCache?
+        shotMatchCache: AnalysisCache?,
+        stopAfterNodeID: UUID? = nil
     ) async throws -> ExecutionResult {
         let index = try GraphIndex(graph: graph)
         let effectiveDuration = sourceDuration ?? exactSourceDuration?.seconds ?? context.metadata?.duration
@@ -926,6 +1027,9 @@ public enum WorkflowGraphEvaluator {
                     bypassed: true,
                     chosenPort: port
                 ))
+                if stopAfterNodeID == node.id {
+                    break
+                }
                 if let port, let edge = index.edge(from: node.id, port: port) {
                     traversedEdgeIDs.append(edge.id)
                     currentNode = index.nodesByID[edge.toNode]
@@ -1027,7 +1131,7 @@ public enum WorkflowGraphEvaluator {
                 exportTarget: matchedExportTarget
             ))
 
-            if filteredOut {
+            if filteredOut || stopAfterNodeID == node.id {
                 break
             }
 

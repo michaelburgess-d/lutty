@@ -8,9 +8,11 @@ struct WorkflowNodeInspectorView: View {
     @ObservedObject var automation: AutomationWorkspace
 
     @StateObject private var sampleState = SampleContextState()
+    @FocusState private var customPresetFocused: Bool
 
     @MainActor private final class SampleContextState: ObservableObject {
         @Published var context: WorkflowMediaContext?
+        @Published var editingCustomPreset = false
     }
 
     private var sampleContext: WorkflowMediaContext? { sampleState.context }
@@ -41,6 +43,9 @@ struct WorkflowNodeInspectorView: View {
                 return
             }
             sampleState.context = await workspace.activeMediaContextSnapshot(for: url)
+        }
+        .onChange(of: automation.selectedNodeID) { _, _ in
+            sampleState.editingCustomPreset = false
         }
     }
 
@@ -76,16 +81,13 @@ struct WorkflowNodeInspectorView: View {
                         .font(LuttyTheme.bodyFont.weight(.semibold))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    TextField(
-                        "Node Title",
-                        text: Binding(
-                            get: { node.title ?? node.displayTitle },
-                            set: { automation.updateGraphNodeTitle(node.id, title: $0) }
-                        )
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(LuttyTheme.bodyFont.weight(.medium))
-                    .disabled(!editable)
+                    CommitTextField(
+                        node.displayTitle,
+                        value: node.title ?? "",
+                        disabled: !editable,
+                        font: LuttyTheme.bodyFont.weight(.medium)
+                    ) { automation.updateGraphNodeTitle(node.id, title: $0) }
+                    .id("nodeTitle-\(node.id)")
                 }
                 Label(preflight.displayTitle, systemImage: preflight.symbolName)
                     .labelStyle(.iconOnly)
@@ -249,24 +251,15 @@ struct WorkflowNodeInspectorView: View {
     }
 
     private func stepConfigView(node: WorkflowNode, step: AutomationStep) -> some View {
-        let styleTitles = Dictionary(
-            uniqueKeysWithValues: (workspace.stockStyles + workspace.looks).compactMap { cube in
-                workspace.styleToken(cube).map { ($0, cube.title) }
-            }
-        )
-        let summary = node.parameterSummary(availableStyleTitles: styleTitles)
+        let summary = node.parameterSummary(availableStyleTitles: workspace.workflowStyleTitles)
         return VStack(alignment: .leading, spacing: 8) {
             LuttyFormRow("Step Name", field: true) {
-                TextField(
+                CommitTextField(
                     "Step Name",
-                    text: Binding(
-                        get: { step.title },
-                        set: { automation.updateGraphNodeStepTitle(node.id, title: $0) }
-                    )
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(LuttyTheme.secondaryFont)
-                .disabled(!editable)
+                    value: step.title,
+                    disabled: !editable
+                ) { automation.updateGraphNodeStepTitle(node.id, title: $0) }
+                .id("stepTitle-\(node.id)")
             }
             Text(summary)
                 .font(LuttyTheme.secondaryFont)
@@ -313,6 +306,7 @@ struct WorkflowNodeInspectorView: View {
                     set: { automation.updateGraphNodeCondition(node.id, condition: $0) }
                 ),
                 sampleContext: sampleContext,
+                currentLibraryFilter: workspace.libraryFilter,
                 editable: editable
             )
             Divider()
@@ -339,67 +333,55 @@ struct WorkflowNodeInspectorView: View {
                         Text("\(idx + 1).")
                             .font(LuttyTheme.captionFont.monospacedDigit().weight(.semibold))
                             .foregroundStyle(matchedIndex == idx ? LuttyTheme.accent : LuttyTheme.secondary)
-                        TextField(
+                        CommitTextField(
                             "Case Label",
-                            text: Binding(
-                                get: { routeCase.label },
-                                set: { label in
-                                    var updated = cases
-                                    guard updated.indices.contains(idx) else { return }
-                                    updated[idx].label = label
-                                    automation.updateGraphNodeSwitchCases(node.id, cases: updated)
-                                }
-                            )
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .font(LuttyTheme.secondaryFont)
-                        .disabled(!editable)
+                            value: routeCase.label,
+                            disabled: !editable
+                        ) { label in
+                            automation.updateSwitchCaseLabel(node.id, caseID: routeCase.id, label: label)
+                        }
+                        .id("caseLabel-\(routeCase.id)")
 
                         Button {
-                            guard idx > 0 else { return }
-                            var updated = cases
-                            updated.swapAt(idx, idx - 1)
-                            automation.updateGraphNodeSwitchCases(node.id, cases: updated)
+                            automation.moveSwitchCase(node.id, caseID: routeCase.id, by: -1)
                         } label: {
                             Image(systemName: "arrow.up").font(.system(size: 10))
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || idx == 0)
+                        .accessibilityLabel("Move Case Up")
+                        .help("Move case up")
 
                         Button {
-                            guard idx + 1 < cases.count else { return }
-                            var updated = cases
-                            updated.swapAt(idx, idx + 1)
-                            automation.updateGraphNodeSwitchCases(node.id, cases: updated)
+                            automation.moveSwitchCase(node.id, caseID: routeCase.id, by: 1)
                         } label: {
                             Image(systemName: "arrow.down").font(.system(size: 10))
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || idx + 1 >= cases.count)
+                        .accessibilityLabel("Move Case Down")
+                        .help("Move case down")
 
                         Button {
-                            guard cases.count > 1 else { return }
-                            var updated = cases
-                            updated.remove(at: idx)
-                            automation.updateGraphNodeSwitchCases(node.id, cases: updated)
+                            automation.deleteSwitchCase(node.id, caseID: routeCase.id)
                         } label: {
                             Image(systemName: "trash").font(.system(size: 10))
                         }
                         .buttonStyle(.plain)
                         .disabled(!editable || cases.count <= 1)
+                        .accessibilityLabel("Delete Case")
+                        .help("Delete case")
                     }
 
                     WorkflowConditionBuilder(
                         condition: Binding(
                             get: { routeCase.condition },
                             set: { newCondition in
-                                var updated = cases
-                                guard updated.indices.contains(idx) else { return }
-                                updated[idx].condition = newCondition
-                                automation.updateGraphNodeSwitchCases(node.id, cases: updated)
+                                automation.updateSwitchCaseCondition(node.id, caseID: routeCase.id, condition: newCondition)
                             }
                         ),
                         sampleContext: sampleContext,
+                        currentLibraryFilter: workspace.libraryFilter,
                         editable: editable
                     )
                 }
@@ -414,12 +396,7 @@ struct WorkflowNodeInspectorView: View {
                     detail: "Add another switch route case.",
                     showsTitle: true
                 ) {
-                    var updated = cases
-                    updated.append(WorkflowRouteCase(
-                        label: "Case \(updated.count + 1)",
-                        condition: .predicate(.mediaKind(.equals, .photo))
-                    ))
-                    automation.updateGraphNodeSwitchCases(node.id, cases: updated)
+                    automation.addSwitchCase(node.id)
                 }
                 .disabled(!editable || cases.count >= WorkflowGraph.maxSwitchCases)
                 Spacer(minLength: 0)
@@ -442,6 +419,7 @@ struct WorkflowNodeInspectorView: View {
                     set: { automation.updateGraphNodeCondition(node.id, condition: $0) }
                 ),
                 sampleContext: sampleContext,
+                currentLibraryFilter: workspace.libraryFilter,
                 editable: editable
             )
         }
@@ -467,7 +445,7 @@ struct WorkflowNodeInspectorView: View {
     }
 
     private func exportConfigView(node: WorkflowNode, target: WorkflowExportTarget) -> some View {
-        let knownTargets = ExportTarget.allCases.filter { $0 != .custom }
+        let knownTargets = ExportTarget.allCases.filter { !$0.isCustomPreset }
         let isKnownPreset = knownTargets.contains { $0.rawValue == target.presetID }
         let presetChoices: [LuttyChoice<String>] = knownTargets.map { .init($0.rawValue, $0.title) }
             + [.init("__custom__", "Custom Preset ID…")]
@@ -476,10 +454,14 @@ struct WorkflowNodeInspectorView: View {
             LuttyPicker(
                 "Preset",
                 selection: Binding(
-                    get: { isKnownPreset ? target.presetID : "__custom__" },
+                    get: { (!sampleState.editingCustomPreset && isKnownPreset) ? target.presetID : "__custom__" },
                     set: { choice in
-                        var updated = target
-                        if choice != "__custom__" {
+                        if choice == "__custom__" {
+                            sampleState.editingCustomPreset = true
+                            customPresetFocused = true
+                        } else {
+                            sampleState.editingCustomPreset = false
+                            var updated = target
                             updated.presetID = choice
                             automation.updateGraphNodeExportTarget(node.id, target: updated)
                         }
@@ -490,22 +472,23 @@ struct WorkflowNodeInspectorView: View {
             .disabled(!editable)
 
             LuttyFormRow("Preset ID", field: true) {
-                TextField(
+                CommitTextField(
                     "instagram-reel",
-                    text: Binding(
-                        get: { target.presetID },
-                        set: { next in
-                            let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !trimmed.isEmpty else { return }
-                            var updated = target
-                            updated.presetID = trimmed
-                            automation.updateGraphNodeExportTarget(node.id, target: updated)
-                        }
+                    value: target.presetID,
+                    disabled: !editable,
+                    externalFocus: $customPresetFocused
+                ) { next in
+                    let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, trimmed != target.presetID else { return }
+                    var updated = target
+                    updated.presetID = trimmed
+                    automation.updateGraphNodeExportTarget(
+                        node.id,
+                        target: updated,
+                        coalesceKey: "exportPreset:\(node.id.uuidString)"
                     )
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(LuttyTheme.secondaryFont)
-                .disabled(!editable)
+                }
+                .id("exportPreset-\(node.id)")
             }
 
             LuttyPicker(

@@ -1405,6 +1405,29 @@ public enum WorkflowPredicate: Codable, Equatable, Sendable {
         return .leaf(matched: true, summary: summary, field: fieldName, observedValue: "true")
     }
 
+    public static func parseTokenList(
+        _ raw: String,
+        normalizeExtensions: Bool,
+        maxCount: Int = 64
+    ) -> [String] {
+        let limit = max(0, maxCount)
+        guard limit > 0 else { return [] }
+        let separators = CharacterSet(charactersIn: ",;\r\n")
+        var result: [String] = []
+        var seen: Set<String> = []
+        for part in raw.components(separatedBy: separators) {
+            let token = normalizeExtensions
+                ? Self.normalizeExtension(part)
+                : part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            let dedupeKey = normalizeExtensions ? token : token.lowercased()
+            guard seen.insert(dedupeKey).inserted else { continue }
+            result.append(token)
+            if result.count >= limit { break }
+        }
+        return result
+    }
+
     package static func normalizeExtension(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return String(trimmed.drop(while: { $0 == "." }))
@@ -1643,6 +1666,21 @@ public indirect enum WorkflowCondition: Codable, Equatable, Sendable {
             try container.encode(Kind.predicate, forKey: .kind)
             try container.encode(predicate, forKey: .predicate)
         }
+    }
+
+    public var maxSubtreeDepth: Int {
+        switch self {
+        case .predicate:
+            return 1
+        case .not(let inner):
+            return 1 + inner.maxSubtreeDepth
+        case .all(let children), .any(let children):
+            return 1 + (children.map(\.maxSubtreeDepth).max() ?? 0)
+        }
+    }
+
+    public func canWrapInNot(atDepth depth: Int) -> Bool {
+        depth >= 1 && depth + maxSubtreeDepth <= Self.maxDepth
     }
 
     public func validate() throws {

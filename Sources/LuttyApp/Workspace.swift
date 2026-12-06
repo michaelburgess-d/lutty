@@ -1033,6 +1033,7 @@ final class Workspace: ObservableObject {
     var workflowDryRunTask: Task<Void, Never>?
     var workflowDryRunToken = 0
     var workflowNodePreviewTask: Task<Void, Never>?
+    var workflowNodePreviewToken = 0
     @Published var batchTarget = ExportTarget.custom
     @Published var batchConformHighFPS = HighFPSConform.BatchOption.off
     @Published var batchCustomExport = CustomExportSettings()
@@ -1606,6 +1607,15 @@ final class Workspace: ObservableObject {
         )
         .sink { [weak self] _ in
             MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
+        automation.onInvalidateDryRun = { [weak self] in
+            guard let self else { return }
+            self.workflowDryRunTask?.cancel()
+            self.workflowDryRunTask = nil
+            self.workflowDryRunToken += 1
+            self.workflowNodePreviewTask?.cancel()
+            self.workflowNodePreviewTask = nil
+            self.workflowNodePreviewToken += 1
         }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest

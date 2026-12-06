@@ -392,7 +392,7 @@ struct BatchPanel: View {
                                 .font(LuttyTheme.captionFont)
                                 .foregroundStyle(LuttyTheme.secondary)
                         }
-                        Text(node.parameterSummary())
+                        Text(node.parameterSummary(availableStyleTitles: workspace.workflowStyleTitles))
                             .font(LuttyTheme.captionFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -427,7 +427,7 @@ struct BatchPanel: View {
                                 name = "Else"
                             }
                             let paths = report.portItems[node.id]?[port.rawToken] ?? []
-                            return ("\(node.id.uuidString):\(port.rawToken)", "\(name) (\(c))", c, paths)
+                            return ("\(node.id.uuidString):\(port.rawToken)", "\(node.displayTitle) · \(name) (\(c))", c, paths)
                         }
                     default:
                         return []

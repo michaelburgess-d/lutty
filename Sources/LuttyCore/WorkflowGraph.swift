@@ -801,6 +801,42 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
         self = copy
     }
 
+    public mutating func updateSwitchCases(nodeID: UUID, cases: [WorkflowRouteCase]) throws {
+        guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else {
+            throw LuttyError.message("The switch node to update does not exist.")
+        }
+        guard case .switchRoute(let oldCases) = nodes[index].kind else {
+            throw LuttyError.message("The node to update is not a Switch node.")
+        }
+
+        var newIndexByID: [UUID: Int] = [:]
+        newIndexByID.reserveCapacity(cases.count)
+        for (newIdx, routeCase) in cases.enumerated() {
+            guard newIndexByID[routeCase.id] == nil else {
+                throw LuttyError.message("Switch cases must have distinct identifiers.")
+            }
+            newIndexByID[routeCase.id] = newIdx
+        }
+
+        var copy = self
+        var remappedEdges: [WorkflowEdge] = []
+        remappedEdges.reserveCapacity(copy.edges.count)
+        for var edge in copy.edges {
+            if edge.fromNode == nodeID, case .route(let oldIdx) = edge.fromPort {
+                if oldCases.indices.contains(oldIdx), let newIdx = newIndexByID[oldCases[oldIdx].id] {
+                    edge.fromPort = .route(newIdx)
+                    remappedEdges.append(edge)
+                }
+            } else {
+                remappedEdges.append(edge)
+            }
+        }
+        copy.edges = remappedEdges
+        copy.nodes[index].kind = .switchRoute(cases)
+        try copy.validate()
+        self = copy
+    }
+
     public mutating func moveNode(_ nodeID: UUID, to position: WorkflowPoint) throws {
         guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else {
             throw LuttyError.message("The node to move does not exist.")

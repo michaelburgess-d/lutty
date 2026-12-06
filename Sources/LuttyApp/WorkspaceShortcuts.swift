@@ -190,7 +190,8 @@ extension Workspace {
                 }
             }
         }
-        // Workflow graph canvas shortcuts: Bypass (B), Duplicate (⌘D), and Delete / Forward Delete with connection healing.
+        // Workflow graph canvas shortcuts: Bypass (B), Duplicate (⌘D), and Delete / Forward Delete
+        // (disconnects selected wire, or deletes selected non-input node with connection healing).
         if event.type == .keyDown, !event.isARepeat, isWorkflowGraphCanvasEditable,
            !LuttySettings.shared.isRecordingShortcut,
            let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
@@ -198,19 +199,31 @@ extension Workspace {
             let textual = window.firstResponder as? NSTextView
             let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
                 || textual?.hasMarkedText() == true
-            if !editingText, !(window.firstResponder is NSControl), let selectedNodeID = automation.selectedNodeID {
-                let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                if event.keyCode == 11, mods.isEmpty {
-                    automation.toggleGraphNodeEnabled(selectedNodeID)
-                    return true
+            if !editingText, !(window.firstResponder is NSControl),
+               let logical = ShortcutRouter.chord(event, physical: false) {
+                if (logical.key == "delete" || logical.key == "forward-delete"), logical.modifiers.isEmpty {
+                    if let selectedEdgeID = automation.selectedEdgeID {
+                        automation.disconnectGraphEdge(selectedEdgeID)
+                        return true
+                    }
+                    if let selectedNodeID = automation.selectedNodeID,
+                       let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
+                       !node.isInput {
+                        automation.deleteGraphNode(selectedNodeID, healConnections: true)
+                        return true
+                    }
                 }
-                if event.keyCode == 2, mods == .command {
-                    automation.duplicateGraphNode(selectedNodeID)
-                    return true
-                }
-                if (event.keyCode == 51 || event.keyCode == 117), mods.isEmpty {
-                    automation.deleteGraphNode(selectedNodeID, healConnections: true)
-                    return true
+                if let selectedNodeID = automation.selectedNodeID,
+                   let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
+                   !node.isInput {
+                    if logical.key == "b", logical.modifiers.isEmpty {
+                        automation.toggleGraphNodeEnabled(selectedNodeID)
+                        return true
+                    }
+                    if logical.key == "d", logical.modifiers == .command {
+                        automation.duplicateGraphNode(selectedNodeID)
+                        return true
+                    }
                 }
             }
         }
