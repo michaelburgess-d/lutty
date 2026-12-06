@@ -190,6 +190,43 @@ extension Workspace {
                 }
             }
         }
+        // Workflow graph canvas shortcuts: Bypass (B), Duplicate (⌘D), and Delete / Forward Delete
+        // (disconnects selected wire, or deletes selected non-input node with connection healing).
+        if event.type == .keyDown, !event.isARepeat, isWorkflowGraphCanvasEditable,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText, !(window.firstResponder is NSControl),
+               let logical = ShortcutRouter.chord(event, physical: false) {
+                if (logical.key == "delete" || logical.key == "forward-delete"), logical.modifiers.isEmpty {
+                    if let selectedEdgeID = automation.selectedEdgeID {
+                        automation.disconnectGraphEdge(selectedEdgeID)
+                        return true
+                    }
+                    if let selectedNodeID = automation.selectedNodeID,
+                       let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
+                       !node.isInput {
+                        automation.deleteGraphNode(selectedNodeID, healConnections: true)
+                        return true
+                    }
+                }
+                if let selectedNodeID = automation.selectedNodeID,
+                   let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
+                   !node.isInput {
+                    if logical.key == "b", logical.modifiers.isEmpty {
+                        automation.toggleGraphNodeEnabled(selectedNodeID)
+                        return true
+                    }
+                    if logical.key == "d", logical.modifiers == .command {
+                        automation.duplicateGraphNode(selectedNodeID)
+                        return true
+                    }
+                }
+            }
+        }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
             if match.phase == .suppressedRepeat { return true }
             if match.phase == .released {
@@ -241,6 +278,7 @@ extension Workspace {
             case .reel: unify.canUndo
             case .composite: record.composite.canUndo
             case .recordCapture: record.canUndoLayout
+            case .workflowGraph: automation.canUndoGraph
             case .edits: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
             }
         case .redo:
@@ -248,6 +286,7 @@ extension Workspace {
             case .reel: unify.canRedo
             case .composite: record.composite.canRedo
             case .recordCapture: record.canRedoLayout
+            case .workflowGraph: automation.canRedoGraph
             case .edits: editHistory.availability(.redo).canApply
             }
         case .revealOutput: exportJobs.contains { $0.status == .done }

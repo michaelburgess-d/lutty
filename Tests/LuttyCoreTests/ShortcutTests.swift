@@ -378,6 +378,10 @@ import Testing
     let encodedCaptureDoc = try JSONEncoder().encode(HistoryDocument.recordCapture)
     let decodedCaptureDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedCaptureDoc)
     #expect(decodedCaptureDoc == .recordCapture)
+
+    let encodedGraphDoc = try JSONEncoder().encode(HistoryDocument.workflowGraph)
+    let decodedGraphDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedGraphDoc)
+    #expect(decodedGraphDoc == .workflowGraph)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func autoMomentsShortcutsHaveNoConflictsAndRespectMigrationGuard() throws {

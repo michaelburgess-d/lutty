@@ -78,6 +78,7 @@ struct WorkspaceView: View {
                            historyReel: workspace.historyDocument == .reel ? workspace.unify : nil,
                            historyComposite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
                            historyRecordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
+                           historyWorkflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
                            hasPendingAutoFrameUndo: workspace.cropEditing && workspace.autoFrameUndo != nil,
                            showHistory: $workspace.showEditHistory,
                            applyHistory: { direction, scope, target in
@@ -174,15 +175,16 @@ struct WorkspaceView: View {
 
     private func tabContent(layout: LuttyCore.PreviewLayout, inspectorWidth: CGFloat) -> some View {
         LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
-            WorkspaceColumnHost(workspace: workspace, layout: layout)
+            WorkspaceColumnHost(workspace: workspace, automation: workspace.automation, layout: layout)
         } inspector: {
             editorControls
         }
         .background {
             // Settings, Help, Record, Batch, AI Generation and Workflows may have no live Viewer or MultiPreview to
-            // signal capture readiness (Record's own stage, empty selection, or a generation job preview); mount the
-            // probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
+            // signal capture readiness (Record's own stage, empty selection, a generation job preview, or Graph view);
+            // mount the probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
             let needsCaptureProbe = workspace.page == .record
+                || workspace.isWorkflowGraphCanvasActive
                 || (!workspace.multiPreviewEffective
                     && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
                     && (workspace.selection == nil || workspace.showingGenerationJobPreview))
@@ -246,13 +248,15 @@ struct WorkspaceView: View {
 @MainActor
 struct WorkspaceColumnHost: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject var automation: AutomationWorkspace
     let layout: LuttyCore.PreviewLayout
 
-    private enum PrimarySlot { case stage, storyboard, record }
+    private enum PrimarySlot { case stage, storyboard, record, workflowGraph }
 
     private var slot: PrimarySlot {
         if layout.surface == .storyboard { return .storyboard }
         if workspace.page == .record { return .record }
+        if workspace.isWorkflowGraphCanvasActive { return .workflowGraph }
         return .stage
     }
 
@@ -264,6 +268,9 @@ struct WorkspaceColumnHost: View {
         case .record:
             RecordStage(workspace: workspace, record: workspace.record)
                 .devLabel("RecordStage")
+        case .workflowGraph:
+            WorkflowNodeCanvas(workspace: workspace, automation: automation)
+                .devLabel("WorkflowNodeCanvas")
         case .stage:
             // Editing tabs, Batch, AI Generation, Workflows, Settings and Help share one structural branch, so
             // switching between them keeps WorkspaceStage and Viewer identity alive.
@@ -479,6 +486,7 @@ struct StatusLine: View {
     var historyReel: UnifyWorkspace?
     var historyComposite: CompositeWorkspace?
     var historyRecordCapture: RecordWorkspace?
+    var historyWorkflowGraph: AutomationWorkspace? = nil
     var hasPendingAutoFrameUndo = false
     var showHistory: Binding<Bool> = .constant(false)
     var applyHistory: ((EditDirection, EditScope?, UUID?) -> Void)?
@@ -550,10 +558,12 @@ struct StatusLine: View {
                 if let history, let applyHistory {
                     HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
                                       composite: historyComposite, recordCapture: historyRecordCapture,
+                                      workflowGraph: historyWorkflowGraph,
                                       showHistory: showHistory, apply: applyHistory)
                         .devLabel("HistoryStatusItem")
                     HistoryUndoRedoStatusItems(history: history, reel: historyReel,
                                                composite: historyComposite, recordCapture: historyRecordCapture,
+                                               workflowGraph: historyWorkflowGraph,
                                                hasPendingAutoFrameUndo: hasPendingAutoFrameUndo,
                                                showsTitles: showsUndoRedoTitles) { direction in
                         applyHistory(direction, nil, nil)

@@ -1162,6 +1162,74 @@ struct WorkflowGraphTests {
         let strCmp = StringComparison(op: .matches, value: "IMG_*.ARW", caseSensitive: true)
         #expect(try decoder.decode(StringComparison.self, from: try encoder.encode(strCmp)) == strCmp)
     }
+
+    @Test func executeStopAfterNodeIDReturnsIntermediateGradeAndDryRunMergingMatchesSinglePass() async throws {
+        let step1 = try Self.exposureStep(title: "Exposure", value: 0.4)
+        let step2 = try Self.saturationStep(title: "Saturation", value: 0.35)
+        var contrastAfter = Grade()
+        contrastAfter.picture.contrast = 0.5
+        let step3 = try #require(try AutomationStep.capture(before: Grade(), after: contrastAfter, title: "Contrast"))
+
+        let input = WorkflowNode(kind: .input)
+        let branch = WorkflowNode(kind: .ifElse(.predicate(.isRAW(true))), title: "RAW?")
+        let n1 = WorkflowNode(kind: .step(step1))
+        let n2 = WorkflowNode(kind: .step(step2))
+        let nFalse = WorkflowNode(kind: .step(step3))
+
+        let graph = WorkflowGraph(
+            nodes: [input, branch, n1, n2, nFalse],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: branch.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .trueBranch, toNode: n1.id),
+                WorkflowEdge(fromNode: n1.id, fromPort: .out, toNode: n2.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .falseBranch, toNode: nFalse.id),
+            ]
+        )
+        let workflow = AutomationWorkflow(name: "StopAfter & Merge", graph: graph)
+        let prepared = try workflow.prepared(availableStyles: [:])
+
+        let rawCtx = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/shot.arw"))
+        let jpgCtx = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/shot.jpg"))
+
+        // Stopping at `.input` returns unmodified baseGrade.
+        let atInput = try await prepared.applyGraph(to: rawCtx, stopAfterNodeID: input.id)
+        #expect(atInput.trace.visitedNodeIDs == [input.id])
+        #expect(atInput.grade.picture.exposure == 0 && atInput.grade.picture.saturation == 0)
+
+        // Stopping at upstream step `n1` applies `step1` ONLY (not downstream `step2`).
+        let atN1 = try await prepared.applyGraph(to: rawCtx, stopAfterNodeID: n1.id)
+        #expect(atN1.trace.visitedNodeIDs == [input.id, branch.id, n1.id])
+        #expect(atN1.grade.picture.exposure == 0.4)
+        #expect(atN1.grade.picture.saturation == 0)
+
+        // Stopping at unreached branch node `nFalse` for a RAW item does not contain `nFalse` in visitedNodeIDs.
+        let atUnreached = try await prepared.applyGraph(to: rawCtx, stopAfterNodeID: nFalse.id)
+        #expect(!atUnreached.trace.visitedNodeIDs.contains(nFalse.id))
+        #expect(atUnreached.grade.picture.contrast == 0)
+
+        // WorkflowDryRunReport.empty + merging chunk reports equals single-pass dryRun exactly.
+        let allItems = [
+            rawCtx,
+            jpgCtx,
+            WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/shot2.dng")),
+            WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/shot2.png")),
+        ]
+        let singlePass = try WorkflowGraphEvaluator.dryRun(workflow: workflow, items: allItems)
+        let chunk1 = try WorkflowGraphEvaluator.dryRun(workflow: workflow, items: Array(allItems[0..<2]))
+        let chunk2 = try WorkflowGraphEvaluator.dryRun(workflow: workflow, items: Array(allItems[2..<4]))
+        let merged = WorkflowDryRunReport.empty.merging(chunk1).merging(chunk2)
+        #expect(merged == singlePass)
+
+        // usesBurstGrouping detects .isBestInBurst across nested conditions and returns false otherwise.
+        #expect(!graph.usesBurstGrouping)
+        let burstGraph = WorkflowGraph(
+            nodes: [
+                WorkflowNode(kind: .input),
+                WorkflowNode(kind: .filter(.not(.predicate(.isBestInBurst(false))))),
+            ]
+        )
+        #expect(burstGraph.usesBurstGrouping)
+    }
 }
 
 // MARK: - Media Inspection & End-to-End Branched Execution Test

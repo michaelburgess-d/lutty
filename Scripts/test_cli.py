@@ -1181,6 +1181,7 @@ def command_palette(cli, root):
     for query, expected_id in (
         ("ai generation jobs", "control:generationJobs"),
         ("workflow steps", "control:workflowSteps"),
+        ("workflow graph", "control:workflowGraph"),
         ("workflow last run", "control:workflowLastRun"),
     ):
         found = cli.call("palette", "search", query, "--limit", "1", without_workspace=True)
@@ -9833,6 +9834,120 @@ def automation_workflow_graph(cli, root):
     saved_run_dry = cli.call("automation", "run", "Orientation Branch", root / "saved-run-out",
                              "--saved", "--library", saved_library, "--scope", "all", "--dry-run")
     assert saved_run_dry["graphSummary"]["visitedItems"] == 3 and len(saved_run_dry["jobs"]) == 2, saved_run_dry
+
+    # 14. Linear v18 workflow (`hasGraph == true, hasBranchingGraph == false`) with `.audioMatch` node present vs removed.
+    am_clip = media_dir / "d-audio-clip.mov"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:duration=1.0",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(am_clip),
+        ],
+        check=True,
+    )
+    cli.call("media", "add", str(am_clip))
+
+    def make_audio_edits(gain_db):
+        return {
+            "muted": False,
+            "removed": False,
+            "leftMuted": False,
+            "rightMuted": False,
+            "normalizeLoudness": False,
+            "gainDB": gain_db,
+            "bassDB": 0.0,
+            "midDB": 0.0,
+            "trebleDB": 0.0,
+            "noiseReduction": 0.0,
+            "voiceMode": "off",
+        }
+
+    am_step_payload = [{
+        "id": uid(),
+        "title": "Match Audio",
+        "mode": "levels",
+        "missingTargetPolicy": "fail",
+        "entries": [{
+            "target": {
+                "sourcePath": str(am_clip.resolve()),
+                "relativePath": am_clip.name,
+                "fileName": am_clip.name,
+            },
+            "clipClass": "ambience",
+            "disposition": "matched",
+            "isReference": False,
+            "before": make_audio_edits(0.0),
+            "after": make_audio_edits(3.5),
+        }],
+    }]
+
+    lin_in, lin_step_node, lin_am_node = uid(), uid(), uid()
+    lin_step_obj = {
+        "id": uid(),
+        "title": "Lift Exposure",
+        "dependencyNames": {},
+        "picture": {"exposure": 0.25},
+    }
+
+    # Case A: linear v18 WITH `.audioMatch` node present -> dry-run visits `.audioMatch` and apply runs audioMatch.
+    lin_with_am = root / "linear-v18-with-am.json"
+    lin_with_am.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Linear V18 With AudioMatch",
+        "steps": [lin_step_obj],
+        "audioMatch": am_step_payload,
+        "graph": {
+            "nodes": [
+                {"id": lin_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": lin_step_node, "kind": {"kind": "step", "step": lin_step_obj}, "enabled": True, "position": {"x": 260, "y": 0}},
+                {"id": lin_am_node, "kind": {"kind": "audioMatch"}, "enabled": True, "position": {"x": 520, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": lin_in, "fromPort": "out", "toNode": lin_step_node, "toPort": "in"},
+                {"id": uid(), "fromNode": lin_step_node, "fromPort": "out", "toNode": lin_am_node, "toPort": "in"},
+            ],
+        },
+    }))
+    insp_with_am = cli.call("automation", "graph", "inspect", lin_with_am, without_workspace=True)
+    assert insp_with_am["hasExplicitGraph"] is True and insp_with_am["hasBranchingGraph"] is False, insp_with_am
+    dry_with_am = cli.call("automation", "dry-run", lin_with_am, "--file", am_clip)
+    assert dry_with_am["nodeCounts"].get(lin_am_node) == 1, dry_with_am
+    applied_with_am = cli.call("automation", "apply", lin_with_am, "--file", am_clip)
+    assert applied_with_am.get("audioMatch") is not None, applied_with_am
+    assert str(am_clip.resolve()) in applied_with_am["audioMatch"]["changedTargets"], applied_with_am
+    assert cli.call("audio", "show", "--file", am_clip)["gainDB"] == 3.5
+    cli.call("history", "undo")
+    assert cli.call("audio", "show", "--file", am_clip).get("gainDB", 0.0) == 0.0
+
+    # Case B: linear v18 WITH `.audioMatch` node REMOVED -> dry-run has no `.audioMatch` node and apply skips audioMatch.
+    lin_no_am = root / "linear-v18-without-am.json"
+    lin_no_am.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Linear V18 Without AudioMatch",
+        "steps": [lin_step_obj],
+        "audioMatch": am_step_payload,
+        "graph": {
+            "nodes": [
+                {"id": lin_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": lin_step_node, "kind": {"kind": "step", "step": lin_step_obj}, "enabled": True, "position": {"x": 260, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": lin_in, "fromPort": "out", "toNode": lin_step_node, "toPort": "in"},
+            ],
+        },
+    }))
+    insp_no_am = cli.call("automation", "graph", "inspect", lin_no_am, without_workspace=True)
+    assert insp_no_am["hasExplicitGraph"] is True and insp_no_am["hasBranchingGraph"] is False, insp_no_am
+    assert insp_no_am["workflow"]["requiresVideo"] is False, insp_no_am
+    dry_no_am = cli.call("automation", "dry-run", lin_no_am, "--file", am_clip)
+    assert lin_am_node not in dry_no_am["nodeCounts"], dry_no_am
+    applied_no_am = cli.call("automation", "apply", lin_no_am, "--file", am_clip)
+    assert applied_no_am.get("audioMatch") is None, applied_no_am
+    assert cli.call("audio", "show", "--file", am_clip).get("gainDB", 0.0) == 0.0
+    cli.call("history", "undo")
 
 
 def nle_timeline(cli, root):

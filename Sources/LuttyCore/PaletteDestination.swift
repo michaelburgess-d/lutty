@@ -20,7 +20,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     // Batch
     case batchApply, batchExport
     // AI Generation & Workflows
-    case generationJobs, workflowSteps, workflowLastRun
+    case generationJobs, workflowSteps, workflowGraph, workflowLastRun
     // Settings
     case keyboardSettings, toolSettings, appearanceSettings, modelsSettings, generationSettings
 
@@ -46,7 +46,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
             "batch"
         case .generationJobs:
             "generation"
-        case .workflowSteps, .workflowLastRun:
+        case .workflowSteps, .workflowGraph, .workflowLastRun:
             "automation"
         case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
             "settings"
@@ -111,6 +111,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .batchExport: "Batch Export"
         case .generationJobs: "AI Generation Jobs"
         case .workflowSteps: "Workflow Steps"
+        case .workflowGraph: "Workflow Graph"
         case .workflowLastRun: "Workflow Last Run"
         case .keyboardSettings: "Keyboard Shortcuts"
         case .toolSettings: "Editing Settings"
@@ -128,7 +129,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
              .exportPresets, .exportSets, .exportSettings, .exportQueue,
              .compositeRegions, .recordStream,
              .batchApply, .batchExport,
-             .generationJobs, .workflowSteps, .workflowLastRun,
+             .generationJobs, .workflowSteps, .workflowGraph, .workflowLastRun,
              .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
             nil
         case .stabilisation, .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
@@ -197,6 +198,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .batchExport: ["export selection", "carousel export", "batch preset"]
         case .generationJobs: ["ai", "jobs", "outputs", "generated"]
         case .workflowSteps: ["workflows", "steps", "draft"]
+        case .workflowGraph: ["node editor", "workflow canvas", "branching", "if else", "flowchart"]
         case .workflowLastRun: ["workflows", "last run", "results", "report"]
         case .keyboardSettings: ["shortcuts", "keys", "keybindings"]
         case .toolSettings: ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance", "place names", "locations", "brush", "brush defaults"]
