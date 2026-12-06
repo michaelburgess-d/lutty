@@ -167,6 +167,9 @@ struct LuttyCLI {
         if command.command.id.hasPrefix("composite ") {
             return try await CompositeCommands.run(command, workspace: workspace)
         }
+        if command.command.id.hasPrefix("stream ") {
+            return try StreamCommands.run(command, workspace: workspace)
+        }
         if command.command.id.hasPrefix("export sets ") {
             return try ExportSetCommands.run(command)
         }

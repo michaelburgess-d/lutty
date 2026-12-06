@@ -51,6 +51,10 @@ public struct RecordMonitorInput: Equatable, Hashable, Sendable {
     public var hasScreen: Bool
     /// True when Screen Recording TCC is authorized OR a per-session `SCContentSharingPicker` filter is active.
     public var screenAuthorizedOrPicker: Bool
+    /// True when the Stream stage preview is actively requesting live camera/screen video feeds.
+    public var streamPreviewActive: Bool
+    /// True while Lutty Stream is On Air, keeping camera and screen feeds alive even when Lutty is occluded or on another tab.
+    public var streamOnAir: Bool
 
     public init(
         stageVisible: Bool,
@@ -64,7 +68,9 @@ public struct RecordMonitorInput: Equatable, Hashable, Sendable {
         hasMicrophone: Bool = false,
         microphoneAuthorized: Bool = false,
         hasScreen: Bool = false,
-        screenAuthorizedOrPicker: Bool = false
+        screenAuthorizedOrPicker: Bool = false,
+        streamPreviewActive: Bool = false,
+        streamOnAir: Bool = false
     ) {
         self.stageVisible = stageVisible
         self.section = section
@@ -78,6 +84,8 @@ public struct RecordMonitorInput: Equatable, Hashable, Sendable {
         self.microphoneAuthorized = microphoneAuthorized
         self.hasScreen = hasScreen
         self.screenAuthorizedOrPicker = screenAuthorizedOrPicker
+        self.streamPreviewActive = streamPreviewActive
+        self.streamOnAir = streamOnAir
     }
 }
 
@@ -136,16 +144,32 @@ public enum RecordMonitorPolicy {
     public static func evaluate(_ input: RecordMonitorInput) -> RecordMonitorDecision {
         // Deliberately excludes `input.appActive` so Cmd-Tab keeps live camera, mic, and screen previews running
         // whenever Lutty's window remains visible on screen or a secondary display.
-        let monitorsAllowed = input.stageVisible
+        let captureMonitorsAllowed = input.stageVisible
             && input.section.usesLivePreview
             && input.phase == .idle
             && input.windowVisible
             && !input.previewPaused
 
+        // Stream On Air deliberately ignores `windowVisible` and `section` (while `phase == .idle` or `.review`)
+        // so Cmd-Tabbing to Zoom/Teams, switching tabs, or stopping a simultaneous recording keeps camera and
+        // screen feeds running into LiveCompositor.
+        let streamPhaseAllowed = input.phase == .idle || input.phase == .review
+        let streamVideoAllowed = streamPhaseAllowed && (
+            input.streamOnAir
+                || (input.section == .stream
+                    && input.streamPreviewActive
+                    && input.stageVisible
+                    && input.windowVisible
+                    && !input.previewPaused)
+        )
+
+        let videoMonitorsAllowed = captureMonitorsAllowed || streamVideoAllowed
+        let decisionMonitorsAllowed = captureMonitorsAllowed || streamVideoAllowed
+
         let releasing = input.phase.isReleasingForRecording
 
         let cameraAction: RecordMonitorAction
-        if monitorsAllowed, input.hasCamera, input.cameraAuthorized {
+        if videoMonitorsAllowed, input.hasCamera, input.cameraAuthorized {
             cameraAction = .run
         } else if releasing {
             cameraAction = .holdForRelease
@@ -154,7 +178,7 @@ public enum RecordMonitorPolicy {
         }
 
         let microphoneAction: RecordMonitorAction
-        if monitorsAllowed, input.hasMicrophone, input.microphoneAuthorized {
+        if captureMonitorsAllowed, input.hasMicrophone, input.microphoneAuthorized {
             microphoneAction = .run
         } else if releasing {
             microphoneAction = .holdForRelease
@@ -165,7 +189,7 @@ public enum RecordMonitorPolicy {
         }
 
         let screenAction: RecordMonitorAction
-        if monitorsAllowed, input.hasScreen, input.screenAuthorizedOrPicker {
+        if videoMonitorsAllowed, input.hasScreen, input.screenAuthorizedOrPicker {
             screenAction = .run
         } else if releasing {
             screenAction = .holdForRelease
@@ -173,12 +197,18 @@ public enum RecordMonitorPolicy {
             screenAction = .stop
         }
 
+        let livePreviewSectionActive = input.section.usesLivePreview
+            || (input.section == .stream && input.streamPreviewActive)
+        let phaseAllowsPreview = (input.section == .stream && input.streamPreviewActive)
+            ? streamPhaseAllowed
+            : input.phase == .idle
+
         let suspensionReason: RecordPreviewSuspensionReason?
-        if monitorsAllowed {
+        if decisionMonitorsAllowed {
             suspensionReason = nil
         } else if releasing || input.phase == .countdown || input.phase == .recording || input.phase == .finalising {
             suspensionReason = .recordingTransition
-        } else if !input.stageVisible || !input.section.usesLivePreview || input.phase != .idle {
+        } else if !input.stageVisible || !livePreviewSectionActive || !phaseAllowsPreview {
             suspensionReason = .inactiveStage
         } else if input.previewPaused {
             suspensionReason = .pausedByUser
@@ -189,7 +219,7 @@ public enum RecordMonitorPolicy {
         }
 
         return RecordMonitorDecision(
-            monitorsAllowed: monitorsAllowed,
+            monitorsAllowed: decisionMonitorsAllowed,
             camera: cameraAction,
             microphone: microphoneAction,
             screen: screenAction,

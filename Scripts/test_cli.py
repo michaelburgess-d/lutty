@@ -9133,12 +9133,195 @@ def retouch_brushes(cli, root):
     assert len(after_legacy_redo["spots"]) == 1 and after_legacy_redo["spots"][0]["id"] == legacy_spot["id"]
 
 
+def stream_cli(cli, root):
+    # 1. stream sizes (works without workspace)
+    sizes = cli.call("stream", "sizes", without_workspace=True)
+    assert sizes["defaultPreset"] == "full-hd", sizes
+    assert sizes["defaultSize"] == "1920×1080", sizes
+    preset_ids = [p["id"] for p in sizes["presets"]]
+    assert preset_ids == ["full-hd", "hd", "qhd", "4k", "vertical", "square", "custom"], preset_ids
+    assert sizes["frameRates"] == [30, 60], sizes
+    assert sizes["defaultFrameRate"] == 30, sizes
+    assert sizes["customBounds"]["evenOnly"] is True, sizes
+    for preset in sizes["presets"]:
+        assert {"id", "title", "aspect", "isDefault", "summary"} <= set(preset.keys()), preset
+        if preset["id"] == "custom":
+            assert "width" not in preset and "height" not in preset, preset
+        else:
+            assert preset["width"] % 2 == 0 and preset["height"] % 2 == 0, preset
+
+    # 2. stream status (works without workspace and with initialized workspace)
+    status = cli.call("stream", "status", without_workspace=True)
+    assert isinstance(status["virtualDisplayRuntimeAvailable"], bool), status
+    assert isinstance(status["displays"], list), status
+    assert isinstance(status["activeVirtualDisplayIDs"], list), status
+    assert status["fallbackOrder"] == ["virtual-display", "real-display", "output-window"], status
+    assert status["onAir"] is False, status
+    assert status["configuration"]["preset"] == "full-hd", status
+    assert status["configuration"]["width"] == 1920 and status["configuration"]["height"] == 1080, status
+    for disp in status["displays"]:
+        assert {
+            "displayID", "name", "widthPixels", "heightPixels",
+            "pointPixelScale", "refreshRateHz", "isMain", "isVirtual",
+        } <= set(disp.keys()), disp
+
+    # 3. stream help for all supported apps + invalid app error
+    for app in ("zoom", "teams", "meet", "slack", "other"):
+        guide = cli.call("stream", "help", app, without_workspace=True)
+        assert guide["app"] == app, guide
+        assert guide["shareTargetName"] == "Lutty Stream", guide
+        assert isinstance(guide["steps"], list) and len(guide["steps"]) >= 2, guide
+        assert any("Lutty Stream" in step for step in guide["steps"]), guide
+        assert isinstance(guide["audioNote"], str) and guide["audioNote"].strip(), guide
+        assert isinstance(guide["cameraTip"], str) and guide["cameraTip"].strip(), guide
+        assert isinstance(guide["notes"], list) and guide["notes"], guide
+        if app == "zoom":
+            assert any("Optimize for video clip" in step for step in guide["steps"]), guide
+        if app == "teams":
+            assert any("Include sound" in step for step in guide["steps"]), guide
+
+    cli.call("stream", "help", "bogus", expected=("E_USAGE", 2), without_workspace=True)
+
+    # 4. ui action Stream controls (with initialized workspace)
+    cli.call("workspace", "init")
+    ws_status = cli.call("stream", "status")
+    assert ws_status["onAir"] is False and ws_status["configuration"]["preset"] == "full-hd", ws_status
+
+    size_hd = cli.call("ui", "action", "stream.set-size", "--value", "1280x720")["state"]
+    assert size_hd["page"] == "record" and size_hd["recordSection"] == "stream", size_hd
+    assert size_hd["stream"]["width"] == 1280 and size_hd["stream"]["height"] == 720, size_hd["stream"]
+    assert size_hd["stream"]["preset"] == "hd" and size_hd["stream"]["formatted"] == "1280×720", size_hd["stream"]
+
+    size_4k = cli.call("ui", "action", "stream.set-size", "--value", "4k")["state"]
+    assert size_4k["stream"]["width"] == 3840 and size_4k["stream"]["height"] == 2160, size_4k["stream"]
+    assert size_4k["stream"]["preset"] == "4k" and size_4k["stream"]["formatted"] == "3840×2160", size_4k["stream"]
+
+    size_obj = cli.call("ui", "action", "stream.set-size", "--value", json.dumps({"width": 1600, "height": 900}))["state"]
+    assert size_obj["stream"]["width"] == 1600 and size_obj["stream"]["height"] == 900, size_obj["stream"]
+    assert size_obj["stream"]["preset"] == "custom" and size_obj["stream"]["formatted"] == "1600×900", size_obj["stream"]
+
+    # Odd dimension, unsupported fps, invalid output mode, and unknown connect app must fail cleanly with E_USAGE
+    cli.call("ui", "action", "stream.set-size", "--value", "1921x1080", expected=("E_USAGE", 2))
+    cli.call("ui", "action", "stream.set-fps", "--value", "24", expected=("E_USAGE", 2))
+    cli.call("ui", "action", "stream.set-output-mode", "--value", "invalid-mode", expected=("E_USAGE", 2))
+    cli.call("ui", "action", "stream.set-connect-app", "--value", "discord", expected=("E_USAGE", 2))
+
+    fps60 = cli.call("ui", "action", "stream.set-fps", "--value", "60")["state"]
+    assert fps60["stream"]["fps"] == 60, fps60["stream"]
+
+    for mode in ("automatic", "virtual-display", "real-display", "output-window"):
+        mode_state = cli.call("ui", "action", "stream.set-output-mode", "--value", mode)["state"]
+        assert mode_state["stream"]["outputMode"] == mode, mode_state["stream"]
+
+    on_air = cli.call("ui", "action", "stream.on-air")["state"]
+    assert on_air["stream"]["onAir"] is True, on_air["stream"]
+    assert on_air["recordStudio"].get("suspensionReason") is None, on_air["recordStudio"]
+
+    off_air = cli.call("ui", "action", "stream.off-air")["state"]
+    assert off_air["stream"]["onAir"] is False, off_air["stream"]
+
+    toggled_on = cli.call("ui", "action", "stream.toggle-on-air")["state"]
+    assert toggled_on["stream"]["onAir"] is True, toggled_on["stream"]
+    toggled_cycle = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "stream.toggle-on-air", "value": None},
+            {"action": "stream.toggle-on-air", "value": None},
+        ])
+    )["state"]
+    assert toggled_cycle["stream"]["onAir"] is False, toggled_cycle["stream"]
+
+    safe_on = cli.call("ui", "action", "stream.toggle-safe-area")["state"]
+    assert safe_on["stream"]["showSafeArea"] is True, safe_on["stream"]
+    safe_off = cli.call("ui", "action", "stream.toggle-safe-area", "--value", "off")["state"]
+    assert safe_off["stream"]["showSafeArea"] is False, safe_off["stream"]
+
+    guard_off = cli.call("ui", "action", "stream.toggle-pointer-guard")["state"]
+    assert guard_off["stream"]["pointerGuard"] is False, guard_off["stream"]
+    guard_on = cli.call("ui", "action", "stream.toggle-pointer-guard", "--value", "on")["state"]
+    assert guard_on["stream"]["pointerGuard"] is True, guard_on["stream"]
+
+    rec_on = cli.call("ui", "action", "stream.toggle-record-too")["state"]
+    assert rec_on["stream"]["recordToo"] is True, rec_on["stream"]
+    rec_off = cli.call("ui", "action", "stream.toggle-record-too", "--value", "off")["state"]
+    assert rec_off["stream"]["recordToo"] is False, rec_off["stream"]
+
+    teams_app = cli.call("ui", "action", "stream.set-connect-app", "--value", "teams")["state"]
+    assert teams_app["stream"]["connectApp"] == "teams", teams_app["stream"]
+
+    seq_stream = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "record.pause-preview", "value": "on"},
+            {"action": "stream.set-size", "value": "1280x720"},
+            {"action": "stream.set-fps", "value": 60},
+            {"action": "stream.set-output-mode", "value": "output-window"},
+            {"action": "stream.on-air", "value": None},
+            {"action": "stream.toggle-safe-area", "value": "on"},
+            {"action": "stream.toggle-pointer-guard", "value": "off"},
+            {"action": "stream.toggle-record-too", "value": "on"},
+            {"action": "stream.set-connect-app", "value": "teams"},
+        ])
+    )["state"]
+    assert seq_stream["stream"]["onAir"] is True, seq_stream["stream"]
+    assert seq_stream["stream"]["preset"] == "hd" and seq_stream["stream"]["fps"] == 60, seq_stream["stream"]
+    assert seq_stream["stream"]["outputMode"] == "output-window", seq_stream["stream"]
+    assert seq_stream["stream"]["showSafeArea"] is True, seq_stream["stream"]
+    assert seq_stream["stream"]["pointerGuard"] is False, seq_stream["stream"]
+    assert seq_stream["stream"]["recordToo"] is True, seq_stream["stream"]
+    assert seq_stream["stream"]["connectApp"] == "teams", seq_stream["stream"]
+    # Going On Air overrides preview pause in RecordMonitorPolicy
+    assert seq_stream["recordStudio"].get("suspensionReason") is None, seq_stream["recordStudio"]
+
+    paused_off_air = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "record.pause-preview", "value": "on"},
+            {"action": "stream.off-air", "value": None},
+        ])
+    )["state"]
+    assert paused_off_air["stream"]["onAir"] is False, paused_off_air["stream"]
+    assert paused_off_air["recordStudio"].get("suspensionReason") == "pausedByUser", paused_off_air["recordStudio"]
+
+    # Verify `stream status --workspace FILE` reflects persisted workspace StreamState cleanly
+    ws_data = json.loads(cli.workspace.read_text(encoding="utf-8"))
+    ws_data["state"]["stream"] = {
+        "onAir": True,
+        "width": 2560,
+        "height": 1440,
+        "preset": "qhd",
+        "fps": 60,
+        "showSafeArea": True,
+        "pointerGuard": False,
+        "recordToo": True,
+        "connectApp": "meet",
+        "outputMode": "real-display",
+    }
+    cli.workspace.write_text(json.dumps(ws_data), encoding="utf-8")
+    roundtrip_status = cli.call("stream", "status")
+    assert roundtrip_status["onAir"] is True, roundtrip_status
+    cfg = roundtrip_status["configuration"]
+    assert cfg["width"] == 2560 and cfg["height"] == 1440 and cfg["preset"] == "qhd", cfg
+    assert cfg["fps"] == 60 and cfg["outputMode"] == "real-display" and cfg["connectApp"] == "meet", cfg
+    assert cfg["showSafeArea"] is True and cfg["pointerGuard"] is False and cfg["recordToo"] is True, cfg
+
+    # 5. Command Palette integration for Stream
+    palette_hits = cli.call("palette", "search", "virtual display", without_workspace=True)
+    hit_ids = [hit["id"] for hit in palette_hits]
+    assert "control:recordStream" in hit_ids, palette_hits
+    stream_idx = hit_ids.index("control:recordStream")
+    jumped = cli.call(
+        "ui", "action", "palette",
+        "--value", json.dumps({"query": "virtual display", "run": stream_idx}),
+    )["state"]
+    assert jumped["page"] == "record" and jumped["recordSection"] == "stream", jumped
+    assert jumped["paletteDestination"] == "control:recordStream", jumped
+    assert jumped["stream"] is not None, jumped
+
+
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,
              generation_contract, audio_editing, audio_match, shot_match, preview_and_tutorial, media_preview_layout, custom_layout, cleanup_quotes,
              hardening,
              command_palette, analyse_on_open, manual_moments, automation_moments, auto_moments, speed_ramps_conform, one_press_enhance, personal_auto_preferences,
              personal_auto_camera_tags, automation_enhance, crop_geometry_history, history_compound, media_places, media_versions, cli_parity, export_quick, export_sets,
-             cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
+             cull, record_cli, composite_cli, composite_regions_cli, record_layout_studio_cli, stream_cli, models_store, text_tokens, smart_masks, depth_effects, settings, instagram_workflow,
              instagram_carousel, instagram_grid_cover_notes, adjustment_brushes, updates_cli, media_missing, stabilization, retouch_brushes]
 
 
@@ -9174,8 +9357,8 @@ def main():
         cases = [(name, case) for name, case in cases if pattern.search(name)]
         if not cases:
             parser.error("No test scenarios matched.")
-    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes"}
-    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "depth_effects", "retouch_brushes"}
+    no_samples = {"contract", "cull", "media_versions", "settings", "cli_parity", "instagram_workflow", "instagram_carousel", "instagram_grid_cover_notes", "updates_cli", "export_sets", "auto_moments", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "speed_ramps_conform", "depth_effects", "composite_regions_cli", "retouch_brushes"}
+    no_ffmpeg_tools = {"contract", "cull", "settings", "cli_parity", "updates_cli", "media_missing", "analyse_on_open", "record_layout_studio_cli", "stream_cli", "depth_effects", "retouch_brushes"}
     if not PHOTO.is_file() and any(name not in no_samples for name, _ in cases):
         parser.error("Run Scripts/fetch-samples.sh to download and verify the CC0 RAW fixture.")
     needs_ffprobe = any(name not in no_ffmpeg_tools for name, _ in cases)

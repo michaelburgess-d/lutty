@@ -226,7 +226,16 @@ final class CompositeWorkspace: ObservableObject {
     var onAutomationStep: ((AutomationCompositeStep) -> Void)?
     /// Persists camera `ClipMoments` extracted from Capture marks onto the camera file in `Workspace`.
     var onCameraMomentsExtracted: ((URL, ClipMoments) -> Void)?
+    /// Synchronizes Composite canvas size / frame rate changes into Stream while Stream is idle.
+    var onOutputChanged: ((CompositeOutputSettings) -> Void)?
 
+    private struct NotifiedOutputDimensions: Equatable {
+        let width: Int
+        let height: Int
+        let frameRate: FrameRate
+    }
+
+    private var lastNotifiedDimensionsAndRate: NotifiedOutputDimensions?
     private var isReplayingAutomation = false
 
     init(jobs: BackgroundJobs, initialLayoutID: String = "presenter") {
@@ -1208,11 +1217,16 @@ final class CompositeWorkspace: ObservableObject {
 
     func setCanvasPreset(_ preset: CompositeCanvasPreset) {
         let size = preset.size
-        guard project.output.width != size.width || project.output.height != size.height else { return }
+        setCustomCanvasSize(width: size.width, height: size.height)
+    }
+
+    func setCustomCanvasSize(width: Int, height: Int) {
+        guard width >= 2, height >= 2, width.isMultiple(of: 2), height.isMultiple(of: 2) else { return }
+        guard project.output.width != width || project.output.height != height else { return }
         let before = project.output
         commit("Change Canvas Size") { proj in
-            proj.output.width = size.width
-            proj.output.height = size.height
+            proj.output.width = width
+            proj.output.height = height
         }
         if project.output != before { emitAutomationStep("Change Canvas Size", change: .output(project.output)) }
     }
@@ -1224,6 +1238,23 @@ final class CompositeWorkspace: ObservableObject {
             proj.output.frameRate = rate
         }
         if project.output != before { emitAutomationStep("Change Frame Rate", change: .output(project.output)) }
+    }
+
+    /// Quietly synchronizes canvas dimensions and frame rate from `StreamWorkspace` without
+    /// pushing undo history or emitting Automation steps.
+    func syncOutputFromStream(width: Int, height: Int, frameRate: FrameRate) {
+        guard width >= 2, height >= 2, width.isMultiple(of: 2), height.isMultiple(of: 2) else { return }
+        let target = NotifiedOutputDimensions(width: width, height: height, frameRate: frameRate)
+        lastNotifiedDimensionsAndRate = target
+        guard project.output.width != width
+            || project.output.height != height
+            || project.output.frameRate != frameRate else {
+            return
+        }
+        project.output.width = width
+        project.output.height = height
+        project.output.frameRate = frameRate
+        replan(notifyPersistence: false)
     }
 
     func setFormatPreset(_ preset: CompositeFormatPreset) {
@@ -1476,6 +1507,15 @@ final class CompositeWorkspace: ObservableObject {
             plan = nil
             planError = error.localizedDescription
             playback.update(plan: nil)
+        }
+        let currentDimensionsAndRate = NotifiedOutputDimensions(
+            width: project.output.width,
+            height: project.output.height,
+            frameRate: project.output.frameRate
+        )
+        if lastNotifiedDimensionsAndRate != currentDimensionsAndRate {
+            lastNotifiedDimensionsAndRate = currentDimensionsAndRate
+            onOutputChanged?(project.output)
         }
         if notifyPersistence {
             onProjectChanged?(project)

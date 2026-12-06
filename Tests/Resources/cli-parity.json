@@ -5411,13 +5411,18 @@
     {
       "kind": "project",
       "id": "stream",
-      "where": "Plans/83-stream-NEXT.md:1",
-      "cli": [],
-      "status": "none",
+      "where": "Sources/LuttyApp/Record/StreamWorkspace.swift",
+      "cli": [
+        "stream sizes",
+        "stream status",
+        "stream help",
+        "ui action"
+      ],
+      "status": "covered",
       "history": "n/a",
-      "missing": "Stream virtual-display output (Plan 83) has not landed in Sources/ yet.",
-      "decision": "exempt",
-      "reason": "Proposal: going on air is a live GUI/virtual-display action reached via ui action per Plan 95 Exemptions expected."
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     },
     {
       "kind": "project",
@@ -5969,6 +5974,222 @@
       ],
       "status": "covered",
       "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.on-air",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.off-air",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.toggle-on-air",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.set-size",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream sizes",
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.set-fps",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream sizes",
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.set-output-mode",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.toggle-safe-area",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.toggle-pointer-guard",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.toggle-record-too",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "stream.set-connect-app",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "stream help",
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "StreamWorkspace.goOnAir",
+      "where": "Sources/LuttyApp/Record/StreamWorkspace.swift:294",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "StreamWorkspace.goOffAir",
+      "where": "Sources/LuttyApp/Record/StreamWorkspace.swift:354",
+      "cli": [
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "StreamWorkspace.requestDisplaySize",
+      "where": "Sources/LuttyApp/Record/StreamWorkspace.swift:452",
+      "cli": [
+        "stream sizes",
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "StreamWorkspace.requestFrameRate",
+      "where": "Sources/LuttyApp/Record/StreamWorkspace.swift:475",
+      "cli": [
+        "stream sizes",
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "StreamWorkspace.selectedConnectApp",
+      "where": "Sources/LuttyApp/Record/StreamWorkspace.swift:91",
+      "cli": [
+        "stream help",
+        "stream status",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "n/a",
       "missing": "",
       "decision": "none",
       "reason": ""
@@ -7214,6 +7435,21 @@
       "id": "composite run",
       "inCapabilities": true,
       "inCLIdoc": true
+    },
+    {
+      "id": "stream sizes",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "stream status",
+      "inCapabilities": true,
+      "inCLIdoc": false
+    },
+    {
+      "id": "stream help",
+      "inCapabilities": true,
+      "inCLIdoc": false
     },
     {
       "id": "settings list",

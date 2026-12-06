@@ -48,6 +48,16 @@ struct RecordPreferences: Codable, Equatable {
     var sessionsFolder: String?
     var name: String?
     var globalCues: RecordGlobalCueProfile?
+    // Stream preferences (Plan 83)
+    var streamPreset: String?
+    var streamWidth: Int?
+    var streamHeight: Int?
+    var streamFrameRate: Int?
+    var streamOutputMode: String?
+    var streamShowSafeArea: Bool?
+    var streamPointerGuard: Bool?
+    var streamRecordToo: Bool?
+    var streamConnectApp: String?
 }
 
 enum LuttyAppearance: String, CaseIterable, Codable, Identifiable {

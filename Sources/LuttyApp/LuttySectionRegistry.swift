@@ -176,6 +176,9 @@ enum LuttySectionRegistry {
         .section("record.composite.audio", .page(.record)),
         .section("record.composite.output", .page(.record)),
         .section("record.stream", .page(.record)),
+        .section("record.stream.display", .page(.record)),
+        .section("record.stream.sound", .page(.record)),
+        .section("record.stream.connect", .page(.record)),
     ]
 
     private static let unify: [LuttySectionEntry] = [

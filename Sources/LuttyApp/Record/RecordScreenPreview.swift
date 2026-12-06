@@ -43,6 +43,7 @@ final class RecordScreenPreview: ObservableObject {
         let showsCursor: Bool
         let maxWidth: Int
         let maxHeight: Int
+        let frameRate: Double
     }
 
     /// Main-thread layer registry pushing incoming `IOSurface` frames directly into `CALayer.contents`
@@ -112,9 +113,18 @@ final class RecordScreenPreview: ObservableObject {
             var bridge: ScreenPreviewStreamBridge?
             var isStarted = false
             var startTask: Task<Void, Never>?
+            var frameTap: (@Sendable (CVPixelBuffer) -> Void)?
         }
 
         private let state = OSAllocatedUnfairLock(initialState: Storage())
+
+        func setFrameTap(_ tap: (@Sendable (CVPixelBuffer) -> Void)?) {
+            state.withLock { $0.frameTap = tap }
+        }
+
+        func currentFrameTap() -> (@Sendable (CVPixelBuffer) -> Void)? {
+            state.withLock { $0.frameTap }
+        }
 
         func advanceGeneration() -> UInt64 {
             state.withLock { storage in
@@ -230,6 +240,11 @@ final class RecordScreenPreview: ObservableObject {
         streamBox.tearDownFromDeinit()
     }
 
+    /// Installs or clears a synchronous capture-queue `CVPixelBuffer` tap (used by Stream's `LiveCompositor`).
+    func setFrameTap(_ tap: (@Sendable (CVPixelBuffer) -> Void)?) {
+        streamBox.setFrameTap(tap)
+    }
+
     /// Starts (or switches) the live screen preview stream for `selection` or `prebuiltFilter`.
     func start(
         selection: RecordScreenSelection,
@@ -238,16 +253,21 @@ final class RecordScreenPreview: ObservableObject {
         maxSize: CGSize = CGSize(
             width: RecordScreenPreviewSupport.maxPreviewWidth,
             height: RecordScreenPreviewSupport.maxPreviewHeight
-        )
+        ),
+        frameRate: Double = RecordScreenPreviewSupport.defaultPreviewFrameRate
     ) {
-        let capW = max(2, min(RecordScreenPreviewSupport.maxPreviewWidth, Int(maxSize.width.rounded())))
-        let capH = max(2, min(RecordScreenPreviewSupport.maxPreviewHeight, Int(maxSize.height.rounded())))
+        let capW = max(2, min(3840, Int(maxSize.width.rounded())))
+        let capH = max(2, min(2160, Int(maxSize.height.rounded())))
+        let effectiveFPS = (frameRate.isFinite && frameRate > 0)
+            ? min(60.0, frameRate)
+            : RecordScreenPreviewSupport.defaultPreviewFrameRate
         let key = TargetKey(
             selection: selection,
             prebuiltFilterID: prebuiltFilter.map { ObjectIdentifier($0) },
             showsCursor: showsCursor,
             maxWidth: capW,
-            maxHeight: capH
+            maxHeight: capH,
+            frameRate: effectiveFPS
         )
 
         if activeTargetKey == key, state.isActive {
@@ -293,10 +313,16 @@ final class RecordScreenPreview: ObservableObject {
                 let config = RecordScreenPreviewSupport.makePreviewStreamConfiguration(
                     pixelSize: pixelSize,
                     showsCursor: showsCursor,
-                    frameRate: RecordScreenPreviewSupport.defaultPreviewFrameRate
+                    frameRate: effectiveFPS,
+                    maxWidth: capW,
+                    maxHeight: capH
                 )
 
+                let streamBoxRef = self.streamBox
                 let bridge = ScreenPreviewStreamBridge(
+                    onPixelBuffer: { pixelBuffer in
+                        streamBoxRef.currentFrameTap()?(pixelBuffer)
+                    },
                     onSurface: { [weak self] surfaceBox, pixelWidth, pixelHeight in
                         DispatchQueue.main.async { [weak self] in
                             MainActor.assumeIsolated {
@@ -479,6 +505,7 @@ final class RecordScreenPreview: ObservableObject {
 private final class ScreenPreviewStreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private struct Callbacks {
         var active = true
+        var onPixelBuffer: (@Sendable (CVPixelBuffer) -> Void)?
         var onSurface: (@Sendable (PreviewUncheckedBox<IOSurfaceRef>, Int, Int) -> Void)?
         var onStopWithError: (@Sendable (Error) -> Void)?
     }
@@ -486,11 +513,13 @@ private final class ScreenPreviewStreamBridge: NSObject, SCStreamOutput, SCStrea
     private let state: OSAllocatedUnfairLock<Callbacks>
 
     init(
+        onPixelBuffer: (@Sendable (CVPixelBuffer) -> Void)? = nil,
         onSurface: @escaping @Sendable (PreviewUncheckedBox<IOSurfaceRef>, Int, Int) -> Void,
         onStopWithError: @escaping @Sendable (Error) -> Void
     ) {
         self.state = OSAllocatedUnfairLock(initialState: Callbacks(
             active: true,
+            onPixelBuffer: onPixelBuffer,
             onSurface: onSurface,
             onStopWithError: onStopWithError
         ))
@@ -499,6 +528,7 @@ private final class ScreenPreviewStreamBridge: NSObject, SCStreamOutput, SCStrea
     func deactivate() {
         state.withLock { callbacks in
             callbacks.active = false
+            callbacks.onPixelBuffer = nil
             callbacks.onSurface = nil
             callbacks.onStopWithError = nil
         }
@@ -510,11 +540,19 @@ private final class ScreenPreviewStreamBridge: NSObject, SCStreamOutput, SCStrea
         of type: SCStreamOutputType
     ) {
         guard type == .screen else { return }
-        let handler = state.withLock { $0.active ? $0.onSurface : nil }
-        guard let handler else { return }
+        let (pixelBufferHandler, handler) = state.withLock { callbacks -> ((@Sendable (CVPixelBuffer) -> Void)?, (@Sendable (PreviewUncheckedBox<IOSurfaceRef>, Int, Int) -> Void)?) in
+            guard callbacks.active else { return (nil, nil) }
+            return (callbacks.onPixelBuffer, callbacks.onSurface)
+        }
+        guard handler != nil || pixelBufferHandler != nil else { return }
 
         guard Self.isRenderableFrame(sampleBuffer),
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            return
+        }
+        pixelBufferHandler?(pixelBuffer)
+
+        guard let handler,
               let rawSurface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() else {
             return
         }

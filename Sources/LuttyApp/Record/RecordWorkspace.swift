@@ -34,7 +34,7 @@ enum RecordSection: String, CaseIterable, Identifiable {
         switch self {
         case .capture: "Choose a camera, microphone and screen, then record them as separate, synced files."
         case .composite: "Arrange your recordings with layouts, switch between them, add title cards and export one video."
-        case .stream: "Show your composition live in a video call. Coming soon."
+        case .stream: "Show your composition live on a virtual display or monitor you can share into any video call."
         }
     }
 }
@@ -306,16 +306,29 @@ final class RecordWorkspace: ObservableObject {
 
     /// Shared Composite project and Route A playback/export engine (plan 80).
     let composite: CompositeWorkspace
+    /// Live Stream virtual display / compositor controller (plan 83).
+    let stream: StreamWorkspace
+    private var streamCancellables: Set<AnyCancellable> = []
 
     @Published var section = RecordSection.capture {
         didSet {
             if oldValue == .composite && section != .composite {
                 composite.pause()
             }
+            if !loadingSetup {
+                stream.syncFromRecordState()
+            }
             refreshMonitors()
         }
     }
-    @Published private(set) var phase = RecordPhase.idle { didSet { refreshMonitors() } }
+    @Published private(set) var phase = RecordPhase.idle {
+        didSet {
+            if !loadingSetup {
+                stream.syncFromRecordState()
+            }
+            refreshMonitors()
+        }
+    }
 
     // MARK: Setup
 
@@ -425,7 +438,13 @@ final class RecordWorkspace: ObservableObject {
         let selectedPartID: String?
     }
 
-    @Published private(set) var activeLayout: CompositeLayout
+    @Published private(set) var activeLayout: CompositeLayout {
+        didSet {
+            if !loadingSetup {
+                stream.syncFromRecordState()
+            }
+        }
+    }
     @Published var selectedStudioPartID: String?
     @Published var studioSnapEnabled = true
     @Published var studioShowSafeMargins = false
@@ -607,6 +626,7 @@ final class RecordWorkspace: ObservableObject {
         let saved = LuttySettings.shared.record
         let initialLayout = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
         self.composite = CompositeWorkspace(jobs: jobs, initialLayoutID: initialLayout)
+        self.stream = StreamWorkspace(record: nil)
         self.userStyles = (try? RecordLayoutAssetStore.loadUserStyles()) ?? []
         let loadedUserLayouts = (try? RecordLayoutAssetStore.loadUserLayouts()) ?? []
         self.userLayouts = loadedUserLayouts
@@ -631,6 +651,14 @@ final class RecordWorkspace: ObservableObject {
         copyAttachments = saved.copyAttachments ?? false
         screen = RecordScreenSelection(saved: saved.screen)
         Self.loaded = self
+        stream.record = self
+        stream.$isOnAir.removeDuplicates().dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &streamCancellables)
+        composite.onOutputChanged = { [weak self] output in
+            self?.stream.syncFromCompositeOutput(output)
+        }
+        stream.syncInitialOutputWithComposite()
         if hasCustomizedActiveLayout {
             composite.syncStudioLayoutFromCapture(activeLayout)
         }
@@ -643,6 +671,7 @@ final class RecordWorkspace: ObservableObject {
         refreshPermissions()
         refreshDevices(saved: saved)
         loadingSetup = false
+        stream.syncFromRecordState()
         refreshPlan()
         observeSystem()
     }
@@ -1462,28 +1491,29 @@ final class RecordWorkspace: ObservableObject {
     // MARK: Setup changes
 
     private func persistSettings() {
-        LuttySettings.shared.record = RecordPreferences(
-            camera: cameraID ?? RecordPreferences.none,
-            microphone: microphoneID ?? RecordPreferences.none,
-            screen: screen.saved,
-            systemAudio: systemAudio,
-            separateVoiceFile: separateVoiceFile,
-            cameraCodec: cameraCodec.rawValue,
-            screenCodec: screenCodec.rawValue,
-            screenFrameRate: screenFrameRate,
-            screenFullRetina: screenFullRetina,
-            showsCursor: showsCursor,
-            recordPointerLog: recordPointerLog,
-            copyAttachments: copyAttachments,
-            layoutID: layoutID,
-            sessionsFolder: sessionsFolder.path,
-            name: name,
-            globalCues: LuttySettings.shared.record.globalCues)
+        var prefs = LuttySettings.shared.record
+        prefs.camera = cameraID ?? RecordPreferences.none
+        prefs.microphone = microphoneID ?? RecordPreferences.none
+        prefs.screen = screen.saved
+        prefs.systemAudio = systemAudio
+        prefs.separateVoiceFile = separateVoiceFile
+        prefs.cameraCodec = cameraCodec.rawValue
+        prefs.screenCodec = screenCodec.rawValue
+        prefs.screenFrameRate = screenFrameRate
+        prefs.screenFullRetina = screenFullRetina
+        prefs.showsCursor = showsCursor
+        prefs.recordPointerLog = recordPointerLog
+        prefs.copyAttachments = copyAttachments
+        prefs.layoutID = layoutID
+        prefs.sessionsFolder = sessionsFolder.path
+        prefs.name = name
+        LuttySettings.shared.record = prefs
     }
 
     private func setupChanged(_ changed: Bool) {
         guard changed, !loadingSetup else { return }
         persistSettings()
+        stream.syncFromRecordState()
         // The plan describes setup; a take in progress keeps the plan it started with.
         if phase == .idle { refreshPlan() }
         refreshMonitors()
@@ -1499,6 +1529,7 @@ final class RecordWorkspace: ObservableObject {
             self.nameDebounceTask = nil
             self.cleanupStorage.setTask(nil, forKey: "nameDebounce")
             self.persistSettings()
+            self.stream.syncFromRecordState()
             if self.phase == .idle { self.refreshPlan() }
         }
         nameDebounceTask = task
@@ -1686,7 +1717,7 @@ final class RecordWorkspace: ObservableObject {
     /// Temporarily hides one Lutty window from screen capture while a picker-selected capture is active,
     /// leaving `RecordControlPanel` (already `.none`) untouched and deduplicating already-saved windows.
     private func excludeLuttyWindowIfNeeded(_ window: NSWindow) {
-        if window is RecordControlPanel { return }
+        if window is RecordControlPanel || window is StreamOutputWindow { return }
         let original = window.sharingType
         guard original != .none else { return }
         if cleanupStorage.appendExcludedWindowIfNeeded(window, originalSharingType: original) {
@@ -2191,7 +2222,7 @@ final class RecordWorkspace: ObservableObject {
     /// Evaluates `RecordMonitorPolicy` to drive live camera preview, microphone meter, and screen preview.
     /// Keeps all monitors running across `⌘Tab` whenever Lutty's window stays visible; pauses on occlusion,
     /// miniaturization, explicit Pause Preview, leaving Capture, or recording transitions.
-    private func refreshMonitors() {
+    func refreshMonitors() {
         let screenAuthorizedOrPicker: Bool = switch screen {
         case .none: false
         case .picker: pickerScreenFilter != nil
@@ -2210,7 +2241,9 @@ final class RecordWorkspace: ObservableObject {
             hasMicrophone: microphoneID != nil,
             microphoneAuthorized: permission(.microphone) == .authorized,
             hasScreen: hasSelectedScreen,
-            screenAuthorizedOrPicker: screenAuthorizedOrPicker
+            screenAuthorizedOrPicker: screenAuthorizedOrPicker,
+            streamPreviewActive: section == .stream,
+            streamOnAir: stream.isOnAir
         )
         let decision = RecordMonitorPolicy.evaluate(input)
         if previewSuspensionReason != decision.suspensionReason {
@@ -2258,10 +2291,20 @@ final class RecordWorkspace: ObservableObject {
             screenStopTask = nil
             pickerExclusionForPreview = (screen == .picker)
             updatePickerWindowExclusion()
+            let useStreamTarget = stream.isOnAir || section == .stream
             screenPreview.start(
                 selection: screen,
                 prebuiltFilter: screen == .picker ? pickerScreenFilter : nil,
-                showsCursor: showsCursor
+                showsCursor: showsCursor,
+                maxSize: useStreamTarget
+                    ? stream.activeOutputDisplaySize.cgSize
+                    : CGSize(
+                        width: RecordScreenPreviewSupport.maxPreviewWidth,
+                        height: RecordScreenPreviewSupport.maxPreviewHeight
+                    ),
+                frameRate: useStreamTarget
+                    ? Double(stream.frameRate.rawValue)
+                    : RecordScreenPreviewSupport.defaultPreviewFrameRate
             )
         case .stop:
             screenMonitorEpoch &+= 1
@@ -2288,6 +2331,10 @@ final class RecordWorkspace: ObservableObject {
             }
         case .holdForRelease, .holdForRecording:
             break
+        }
+
+        if (decision.camera == .run || decision.screen == .run) && (stream.isOnAir || section == .stream) {
+            stream.attachPreviewTaps()
         }
     }
 
@@ -2377,6 +2424,15 @@ final class RecordWorkspace: ObservableObject {
 
     /// Asks for any missing permission, counts down from 3 and starts every chosen stream together.
     func startRecording() {
+        startRecordingFlow(skipCountdown: false)
+    }
+
+    /// Starts simultaneous recording immediately for Stream's `"Record too"` without a 3-second countdown.
+    func startRecordingForStream() {
+        startRecordingFlow(skipCountdown: true)
+    }
+
+    private func startRecordingFlow(skipCountdown: Bool) {
         flushPendingNameEdit()
         guard canRecord else { return }
         startError = nil
@@ -2411,17 +2467,37 @@ final class RecordWorkspace: ObservableObject {
                 refreshMonitors()
                 return
             }
-            for count in [3, 2, 1] {
-                guard !Task.isCancelled else { return }
-                phase = .countdown(count)
-                AccessibilityNotification.Announcement("\(count)").post()
-                try? await Task.sleep(for: .seconds(1))
+            if !skipCountdown {
+                for count in [3, 2, 1] {
+                    guard !Task.isCancelled else { return }
+                    phase = .countdown(count)
+                    AccessibilityNotification.Announcement("\(count)").post()
+                    try? await Task.sleep(for: .seconds(1))
+                }
             }
             guard !Task.isCancelled else { return }
             await beginCapture()
         }
         flowTask = task
         cleanupStorage.setTask(task, forKey: "flow")
+    }
+
+    /// Stops or cancels a simultaneous Stream `"Record too"` recording cleanly across `.preparing`,
+    /// `.countdown`, `.starting`, and `.recording` phases.
+    func stopOrCancelRecordingForStream() async {
+        switch phase {
+        case .preparing, .countdown:
+            cancelCountdown()
+        case .starting:
+            await flowTask?.value
+            if phase == .recording {
+                await stopRecording()
+            }
+        case .recording:
+            await stopRecording()
+        default:
+            break
+        }
     }
 
     func cancelCountdown() {
@@ -2549,6 +2625,7 @@ final class RecordWorkspace: ObservableObject {
             )
             self.coordinator = coordinator
             let meterThrottle = RecordAudioMeterThrottle()
+            let streamRef = self.stream
             try await coordinator.start(
                 configuration: configuration,
                 onAudioLevel: { [weak self] source, reading in
@@ -2558,6 +2635,9 @@ final class RecordWorkspace: ObservableObject {
                 },
                 onStreamFault: { [weak self] stream, interruption in
                     Task { @MainActor [weak self] in self?.receiveFault(stream, interruption) }
+                },
+                onVideoFrame: { kind, box in
+                    streamRef.ingestRecordedVideoFrame(kind: kind, box: box)
                 })
             let session = await coordinator.currentSession()
             takeDirectory = await coordinator.activeTakeDirectory()
@@ -2709,6 +2789,7 @@ final class RecordWorkspace: ObservableObject {
         } else if let activeStop = stopTask {
             await activeStop.value
         }
+        stream.goOffAirSynchronously()
         reviewPlayer?.pause()
         composite.pause()
         globalHotKeys.stop()
@@ -2758,14 +2839,45 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
+    /// Records a cue initiated from `StreamWorkspace` while simultaneous recording is active.
+    func recordCueFromStream(_ cueKind: RecordCueKind, label: String) {
+        guard phase == .recording, let coordinator else { return }
+        Task { [weak self] in
+            do {
+                _ = try await coordinator.addCue(cueKind)
+                guard let self, self.coordinator === coordinator else { return }
+                self.cueCount += 1
+                self.lastCueFeedback = label
+                self.controls.refresh()
+            } catch {
+                guard let self, self.coordinator === coordinator, self.phase == .recording else { return }
+                self.faults.append(RecordFault(stream: nil,
+                                               message: "Lutty couldn’t save the cue: \(Self.describe(error))",
+                                               elapsed: self.currentElapsedSeconds()))
+                self.controls.refresh()
+            }
+        }
+    }
+
     /// Handles a Stage 4 global recording cue triggered via Carbon `RegisterEventHotKey` while recording.
     func handleGlobalCue(_ action: RecordCueAction) {
-        guard phase == .recording else { return }
+        guard phase == .recording else {
+            if stream.isOnAir {
+                stream.applyCue(action)
+            }
+            return
+        }
         if action == .stop {
+            if stream.isOnAir {
+                stream.goOffAir()
+            }
             Task { @MainActor [weak self] in
                 await self?.stopRecording()
             }
             return
+        }
+        if stream.isOnAir {
+            stream.applyVisualCueFromRecording(action)
         }
         guard let cueKind = action.cueKind else { return }
         if case .mark = cueKind {

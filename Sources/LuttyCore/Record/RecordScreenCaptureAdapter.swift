@@ -649,7 +649,7 @@ public struct SystemRecordScreenTargetDiscovery: RecordScreenTargetDiscovering {
             )
             return RecordScreenCaptureHelpers.buildShareableTargets(
                 from: content.value,
-                excludedDisplayIDs: excludedDisplayIDs
+                excludedDisplayIDs: excludedDisplayIDs.union(StreamVirtualDisplayExclusion.activeDisplayIDs)
             )
         }
     }
@@ -1608,10 +1608,14 @@ internal enum RecordScreenCaptureHelpers {
 
     internal static func filterDisplays(
         _ displays: [RecordScreenDisplayDescriptor],
-        excluding excludedDisplayIDs: Set<CGDirectDisplayID>
+        excluding excludedDisplayIDs: Set<CGDirectDisplayID> = [],
+        includeVirtualDisplayExclusions: Bool = true
     ) -> [RecordScreenDisplayDescriptor] {
-        guard !excludedDisplayIDs.isEmpty else { return displays }
-        return displays.filter { !excludedDisplayIDs.contains($0.displayID) }
+        let effectiveExcluded = includeVirtualDisplayExclusions
+            ? excludedDisplayIDs.union(StreamVirtualDisplayExclusion.activeDisplayIDs)
+            : excludedDisplayIDs
+        guard !effectiveExcluded.isEmpty else { return displays }
+        return displays.filter { !effectiveExcluded.contains($0.displayID) }
     }
 
     internal static func buildShareableTargets(
@@ -1630,7 +1634,8 @@ internal enum RecordScreenCaptureHelpers {
                 frame: display.frame
             )
         }
-        let displays = filterDisplays(rawDisplays, excluding: excludedDisplayIDs)
+        let effectiveExcluded = excludedDisplayIDs.union(StreamVirtualDisplayExclusion.activeDisplayIDs)
+        let displays = filterDisplays(rawDisplays, excluding: effectiveExcluded)
         let windows = content.windows.map { window -> RecordScreenWindowDescriptor in
             RecordScreenWindowDescriptor(
                 windowID: window.windowID,
@@ -1663,6 +1668,11 @@ internal enum RecordScreenCaptureHelpers {
     ) throws -> (SCContentFilter, RecordDeviceMetadata) {
         switch target {
         case let .display(displayID, excludeCurrentProcess):
+            guard !StreamVirtualDisplayExclusion.isExcluded(displayID) else {
+                throw RecordCaptureAdapterError.invalidConfiguration(
+                    "Lutty's virtual Stream display cannot be captured as a screen source."
+                )
+            }
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw RecordCaptureAdapterError.deviceNotFound(
                     stream: .screen,
@@ -1727,8 +1737,14 @@ internal enum RecordScreenCaptureHelpers {
             }
             let targetDisplay: SCDisplay?
             if let displayID {
+                guard !StreamVirtualDisplayExclusion.isExcluded(displayID) else {
+                    throw RecordCaptureAdapterError.invalidConfiguration(
+                        "Lutty's virtual Stream display cannot be captured as a screen source."
+                    )
+                }
                 targetDisplay = content.displays.first { $0.displayID == displayID }
             } else {
+                let eligibleDisplays = content.displays.filter { !StreamVirtualDisplayExclusion.isExcluded($0.displayID) }
                 let matchingPIDs = Set(matchingApps.map(\.processID))
                 let appWindows = content.windows.compactMap { window -> RecordScreenWindowDescriptor? in
                     guard let ownerPID = window.owningApplication?.processID,
@@ -1747,7 +1763,7 @@ internal enum RecordScreenCaptureHelpers {
                     )
                 }
                 let mainID = CGMainDisplayID()
-                let displayDescriptors = content.displays.map { display in
+                let displayDescriptors = eligibleDisplays.map { display in
                     RecordScreenDisplayDescriptor(
                         displayID: display.displayID,
                         widthPoints: display.width,
@@ -1758,16 +1774,16 @@ internal enum RecordScreenCaptureHelpers {
                     )
                 }
                 let displayFrames = Dictionary(
-                    uniqueKeysWithValues: content.displays.map { ($0.displayID, $0.frame) }
+                    uniqueKeysWithValues: eligibleDisplays.map { ($0.displayID, $0.frame) }
                 )
                 if let bestDisplayID = RecordScreenCaptureSizing.bestDisplayIDForApplication(
                     windows: appWindows,
                     displays: displayDescriptors,
                     displayFrames: displayFrames
                 ) {
-                    targetDisplay = content.displays.first { $0.displayID == bestDisplayID }
+                    targetDisplay = eligibleDisplays.first { $0.displayID == bestDisplayID }
                 } else {
-                    targetDisplay = content.displays.first { $0.displayID == mainID } ?? content.displays.first
+                    targetDisplay = eligibleDisplays.first { $0.displayID == mainID } ?? eligibleDisplays.first
                 }
             }
             guard let display = targetDisplay else {

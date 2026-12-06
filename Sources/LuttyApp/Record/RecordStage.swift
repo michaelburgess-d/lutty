@@ -26,12 +26,7 @@ struct RecordStage: View {
                 case .composite:
                     CompositeStage(workspace: workspace, record: record, composite: record.composite)
                 case .stream:
-                    RecordComingSoon(
-                        symbol: "dot.radiowaves.left.and.right",
-                        title: "Stream",
-                        message: "Show your composition live on a virtual display you can share into Zoom, Teams, "
-                            + "Meet and other calls. Coming soon.",
-                        take: nil)
+                    StreamStage(workspace: workspace, record: record, stream: record.stream)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,7 +39,7 @@ struct RecordStage: View {
     }
 }
 
-/// Capture · Composite · Stream. A red dot on Capture shows a recording running, wherever you are in the tab.
+/// Capture · Composite · Stream. A red dot on Capture shows a recording running; a red dot on Stream shows On Air.
 struct RecordSubtabBar: View {
     @ObservedObject var record: RecordWorkspace
 
@@ -52,7 +47,9 @@ struct RecordSubtabBar: View {
         HStack(spacing: 4) {
             ForEach(RecordSection.allCases) { section in
                 let selected = record.section == section
-                let active = section == .capture && record.isRecording
+                let active = (section == .capture && record.isRecording)
+                    || (section == .stream && record.stream.isOnAir)
+                let activeLabel = section == .stream ? ", on air" : ", recording"
                 Button {
                     record.section = section
                 } label: {
@@ -70,7 +67,7 @@ struct RecordSubtabBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(section.title + (active ? ", recording" : ""))
+                .accessibilityLabel(section.title + (active ? activeLabel : ""))
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("lutty.record.subtab.\(section.rawValue)")
                 .optionTooltip(section.title, detail: section.detail, action: section.shortcut)

@@ -1,7 +1,9 @@
 import AppKit
 import AVFoundation
 import CoreMedia
+import CoreVideo
 import LuttyCore
+import os
 import SwiftUI
 
 /// The setup preview's live camera (plan 82). A plain `AVCaptureSession` shown through
@@ -9,9 +11,72 @@ import SwiftUI
 /// a recording opens the camera. It records nothing.
 @MainActor
 final class RecordCameraPreview: ObservableObject {
+    /// Thread-safe holder for an optional live frame tap (used by Stream's `LiveCompositor`).
+    final class FrameTapBox: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock<(@Sendable (CVPixelBuffer) -> Void)?>(initialState: nil)
+
+        var isActive: Bool {
+            lock.withLock { $0 != nil }
+        }
+
+        func set(_ tap: (@Sendable (CVPixelBuffer) -> Void)?) {
+            lock.withLock { $0 = tap }
+        }
+
+        func deliver(_ pixelBuffer: CVPixelBuffer) {
+            let tap = lock.withLock { $0 }
+            tap?(pixelBuffer)
+        }
+    }
+
+    /// Lightweight `AVCaptureVideoDataOutputSampleBufferDelegate` forwarding frames directly
+    /// on the tap queue with zero `@MainActor` hop.
+    fileprivate final class VideoTapDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+        let tapBox: FrameTapBox
+
+        init(tapBox: FrameTapBox) {
+            self.tapBox = tapBox
+        }
+
+        func captureOutput(
+            _ output: AVCaptureOutput,
+            didOutput sampleBuffer: CMSampleBuffer,
+            from connection: AVCaptureConnection
+        ) {
+            guard tapBox.isActive, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            tapBox.deliver(pixelBuffer)
+        }
+    }
+
     /// The capture session, configured off the main thread on `queue`.
     final class Box: @unchecked Sendable {
         let session = AVCaptureSession()
+        let tapBox = FrameTapBox()
+        let tapQueue = DispatchQueue(label: "lutty.record.camera-preview.tap", qos: .userInteractive)
+        fileprivate lazy var tapDelegate = VideoTapDelegate(tapBox: tapBox)
+        var videoOutput: AVCaptureVideoDataOutput?
+
+        func syncVideoOutputOnSessionQueue() {
+            let wantsOutput = tapBox.isActive && !session.inputs.isEmpty
+            if wantsOutput {
+                if videoOutput == nil {
+                    let output = AVCaptureVideoDataOutput()
+                    output.videoSettings = [
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    ]
+                    output.alwaysDiscardsLateVideoFrames = true
+                    output.setSampleBufferDelegate(tapDelegate, queue: tapQueue)
+                    if session.canAddOutput(output) {
+                        session.addOutput(output)
+                        videoOutput = output
+                    }
+                }
+            } else if let existing = videoOutput {
+                existing.setSampleBufferDelegate(nil, queue: nil)
+                session.removeOutput(existing)
+                videoOutput = nil
+            }
+        }
     }
 
     let box = Box()
@@ -21,6 +86,19 @@ final class RecordCameraPreview: ObservableObject {
     private let queue = DispatchQueue(label: "lutty.record.camera-preview")
 
     var session: AVCaptureSession { box.session }
+
+    /// Installs or removes a zero-MainActor-hop live `CVPixelBuffer` frame tap for Stream.
+    /// When `nil`, any `AVCaptureVideoDataOutput` is removed so Capture preview has zero extra overhead.
+    func setFrameTap(_ tap: (@Sendable (CVPixelBuffer) -> Void)?) {
+        box.tapBox.set(tap)
+        let box = box
+        queue.async {
+            let session = box.session
+            session.beginConfiguration()
+            box.syncVideoOutputOnSessionQueue()
+            session.commitConfiguration()
+        }
+    }
 
     func start(deviceID: String) {
         guard self.deviceID != deviceID else { return }
@@ -50,6 +128,7 @@ final class RecordCameraPreview: ObservableObject {
             } else {
                 problem = "The camera isn’t connected."
             }
+            box.syncVideoOutputOnSessionQueue()
             session.commitConfiguration()
             if problem == nil, !session.isRunning { session.startRunning() }
             if problem == nil, !session.isRunning { problem = "The camera preview couldn’t start." }
@@ -76,6 +155,11 @@ final class RecordCameraPreview: ObservableObject {
                     if session.isRunning { session.stopRunning() }
                     session.beginConfiguration()
                     for input in session.inputs { session.removeInput(input) }
+                    if let existing = box.videoOutput {
+                        existing.setSampleBufferDelegate(nil, queue: nil)
+                        session.removeOutput(existing)
+                        box.videoOutput = nil
+                    }
                     session.commitConfiguration()
                 }
                 // Otherwise this only waits for the queue, so earlier starts and stops have finished.

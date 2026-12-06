@@ -142,6 +142,20 @@ enum WorkspaceInteraction {
         case applyStyle(StylePayload)
     }
 
+    /// Stream virtual-display and On Air controls (`StreamWorkspace.swift`, Plan 83).
+    enum StreamAction {
+        case onAir
+        case offAir
+        case toggleOnAir
+        case setSize(StreamDisplaySize)
+        case setFPS(StreamFrameRate)
+        case setOutputMode(StreamOutputModePreference)
+        case toggleSafeArea(String?)
+        case togglePointerGuard(String?)
+        case toggleRecordToo(String?)
+        case setConnectApp(StreamConnectApp)
+    }
+
     case drop([String])
     case key(Key)
     case palette(PaletteRequest)
@@ -191,6 +205,7 @@ enum WorkspaceInteraction {
     case history(History)
     case unify(UnifyEdit)
     case recordStudio(RecordStudioAction)
+    case stream(StreamAction)
     case sequence([WorkspaceInteraction])
 
     var needsVideo: Bool {
@@ -245,6 +260,20 @@ struct WorkspaceInteractionSnapshot: Encodable {
         let suspensionReason: String?
         let layerOrder: [String]
         let layout: CompositeLayout
+    }
+
+    struct StreamSnapshot: Encodable {
+        let onAir: Bool
+        let preset: String
+        let width: Int
+        let height: Int
+        let formatted: String
+        let fps: Int
+        let showSafeArea: Bool
+        let pointerGuard: Bool
+        let recordToo: Bool
+        let connectApp: String
+        let outputMode: String
     }
 
     let folder: String?
@@ -310,6 +339,8 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let jobsTray: JobsTraySnapshot
     /// Record Layout Studio & preview state (plan 89), shown on the Record tab or after a record.* action.
     let recordStudio: RecordStudioSnapshot?
+    /// Stream virtual-display and On Air state (plan 83), shown on Record › Stream or after a stream.* action.
+    let stream: StreamSnapshot?
 }
 
 struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
@@ -336,6 +367,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var recordSelectedPartID: String?
     private var recordPreviewPaused = false
     private var recordStudioActive = false
+    /// Tracks whether a `stream.*` action has run in this headless session.
+    private var streamTouched = false
     /// Cull mode session state (plan 51), matching `CullController` defaults.
     private var cullStacks = true
     private var cullAutoAdvance = true
@@ -430,13 +463,15 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                         autoAdvance: cullAutoAdvance, groupCount: cullGroups.count),
             historyTray: historyTray,
             jobsTray: jobsTray,
-            recordStudio: recordStudioSnapshot
+            recordStudio: recordStudioSnapshot,
+            stream: streamSnapshot
         )
     }
 
     private var recordStudioSnapshot: WorkspaceInteractionSnapshot.RecordStudioSnapshot? {
         guard state.view.page == "record" || recordStudioActive else { return nil }
         let section = RecordMonitorSection(rawValue: state.view.recordSection ?? "capture") ?? .capture
+        let streamOnAir = state.stream?.onAir ?? false
         let decision = RecordMonitorPolicy.evaluate(RecordMonitorInput(
             stageVisible: true,
             section: section,
@@ -447,7 +482,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             hasCamera: true,
             cameraAuthorized: true,
             hasScreen: true,
-            screenAuthorizedOrPicker: true
+            screenAuthorizedOrPicker: true,
+            streamPreviewActive: section == .stream,
+            streamOnAir: streamOnAir
         ))
         return .init(
             layoutID: recordLayout.id,
@@ -456,6 +493,25 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             suspensionReason: decision.suspensionReason?.rawValue,
             layerOrder: recordLayout.unifiedLayerOrder(),
             layout: recordLayout
+        )
+    }
+
+    private var streamSnapshot: WorkspaceInteractionSnapshot.StreamSnapshot? {
+        let onStreamSection = state.view.page == "record" && state.view.recordSection == "stream"
+        guard onStreamSection || state.stream != nil || streamTouched else { return nil }
+        let s = state.stream ?? WorkspaceState.StreamState()
+        return .init(
+            onAir: s.onAir,
+            preset: s.preset,
+            width: s.width,
+            height: s.height,
+            formatted: s.formatted,
+            fps: s.fps,
+            showSafeArea: s.showSafeArea,
+            pointerGuard: s.pointerGuard,
+            recordToo: s.recordToo,
+            connectApp: s.connectApp,
+            outputMode: s.outputMode
         )
     }
 
@@ -700,6 +756,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try reel.perform(edit)
         case .recordStudio(let action):
             try performRecordStudio(action)
+        case .stream(let action):
+            try performStream(action)
         case .sequence(let steps):
             for step in steps { try await perform(step) }
         }
@@ -805,6 +863,55 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             recordLayout = recordLayout.applyingStyle(style, to: payload.partID)
             recordSelectedPartID = payload.partID
         }
+    }
+
+    private mutating func performStream(_ action: WorkspaceInteraction.StreamAction) throws {
+        streamTouched = true
+        state.view.navigate(to: "record")
+        state.view.recordSection = "stream"
+        state.transport.playing = false
+
+        var s = state.stream ?? WorkspaceState.StreamState()
+
+        func applyToggle(_ current: Bool, mode: String?) throws -> Bool {
+            switch (mode ?? "toggle").lowercased() {
+            case "on", "true", "1":
+                return true
+            case "off", "false", "0":
+                return false
+            case "toggle":
+                return !current
+            default:
+                throw CLIError.usage("Expected \"on\", \"off\", or \"toggle\".")
+            }
+        }
+
+        switch action {
+        case .onAir:
+            s.onAir = true
+        case .offAir:
+            s.onAir = false
+        case .toggleOnAir:
+            s.onAir.toggle()
+        case .setSize(let size):
+            s.width = size.width
+            s.height = size.height
+            s.preset = size.matchedPreset.rawValue
+        case .setFPS(let rate):
+            s.fps = rate.rawValue
+        case .setOutputMode(let mode):
+            s.outputMode = mode.rawValue
+        case .toggleSafeArea(let mode):
+            s.showSafeArea = try applyToggle(s.showSafeArea, mode: mode)
+        case .togglePointerGuard(let mode):
+            s.pointerGuard = try applyToggle(s.pointerGuard, mode: mode)
+        case .toggleRecordToo(let mode):
+            s.recordToo = try applyToggle(s.recordToo, mode: mode)
+        case .setConnectApp(let app):
+            s.connectApp = app.cliID
+        }
+
+        state.stream = s
     }
 
     private mutating func handleKey(_ event: WorkspaceInteraction.Key) async throws {
@@ -1240,6 +1347,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if destination == .compositeRegions {
                 state.view.recordSection = "composite"
             }
+            if destination == .recordStream {
+                state.view.recordSection = "stream"
+            }
         case .style:
             nav.previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)
@@ -1358,6 +1468,12 @@ extension AdditionalCommands {
         if action == "record.send-backward", command["value"] == nil { return .recordStudio(.reorder(.backward, nil)) }
         if action == "record.send-to-back", command["value"] == nil { return .recordStudio(.reorder(.back, nil)) }
         if action == "record.pause-preview", command["value"] == nil { return .recordStudio(.pausePreview("toggle")) }
+        if action == "stream.on-air", command["value"] == nil { return .stream(.onAir) }
+        if action == "stream.off-air", command["value"] == nil { return .stream(.offAir) }
+        if action == "stream.toggle-on-air", command["value"] == nil { return .stream(.toggleOnAir) }
+        if action == "stream.toggle-safe-area", command["value"] == nil { return .stream(.toggleSafeArea("toggle")) }
+        if action == "stream.toggle-pointer-guard", command["value"] == nil { return .stream(.togglePointerGuard("toggle")) }
+        if action == "stream.toggle-record-too", command["value"] == nil { return .stream(.toggleRecordToo("toggle")) }
         if action == "timeline-freeze", command["value"] == nil {
             return .timelineFreeze(.init(time: nil, duration: nil, retimeOverlays: true))
         }
@@ -1727,6 +1843,45 @@ extension AdditionalCommands {
                 throw CLIError.usage("record.apply-style needs {\"partID\":\"...\",\"styleID\":\"...\"}.")
             }
             return .recordStudio(.applyStyle(payload))
+        case "stream.on-air":
+            let mode = try parseStreamToggle(data, action: action, emptyDefault: "on")
+            switch mode {
+            case "on": return .stream(.onAir)
+            case "off": return .stream(.offAir)
+            default: return .stream(.toggleOnAir)
+            }
+        case "stream.off-air":
+            let mode = try parseStreamToggle(data, action: action, emptyDefault: "off")
+            switch mode {
+            case "on": return .stream(.onAir)
+            case "off": return .stream(.offAir)
+            default: return .stream(.toggleOnAir)
+            }
+        case "stream.toggle-on-air":
+            let mode = try parseStreamToggle(data, action: action, emptyDefault: "toggle")
+            switch mode {
+            case "on": return .stream(.onAir)
+            case "off": return .stream(.offAir)
+            default: return .stream(.toggleOnAir)
+            }
+        case "stream.toggle-safe-area":
+            return .stream(.toggleSafeArea(try parseStreamToggle(data, action: action, emptyDefault: "toggle")))
+        case "stream.toggle-pointer-guard":
+            return .stream(.togglePointerGuard(try parseStreamToggle(data, action: action, emptyDefault: "toggle")))
+        case "stream.toggle-record-too":
+            return .stream(.toggleRecordToo(try parseStreamToggle(data, action: action, emptyDefault: "toggle")))
+        case "stream.set-size":
+            let size = try parseStreamDisplaySize(data)
+            return .stream(.setSize(size))
+        case "stream.set-fps":
+            let rate = try parseStreamFrameRate(data)
+            return .stream(.setFPS(rate))
+        case "stream.set-output-mode":
+            let mode = try parseStreamOutputMode(data)
+            return .stream(.setOutputMode(mode))
+        case "stream.set-connect-app":
+            let app = try parseStreamConnectApp(data)
+            return .stream(.setConnectApp(app))
         case "sequence":
             guard let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], (1...64).contains(steps.count) else {
                 throw CLIError.usage("Provide an array of one to 64 UI actions.")
@@ -1740,6 +1895,130 @@ extension AdditionalCommands {
             })
         default:
             throw CLIError.usage("Unsupported UI action.")
+        }
+    }
+
+    private static func parseStreamToggle(_ data: Data, action: String, emptyDefault: String) throws -> String {
+        if isRawNullOrEmpty(data) { return emptyDefault }
+        if let flag = try? JSONDecoder().decode(Bool.self, from: data) {
+            return flag ? "on" : "off"
+        }
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if object.isEmpty { return emptyDefault }
+            if let enabled = object["enabled"] as? Bool { return enabled ? "on" : "off" }
+            if let mode = object["mode"] as? String {
+                return try normalizeStreamToggle(mode, action: action)
+            }
+            throw CLIError.usage("\(action) expects \"on\", \"off\", or \"toggle\".")
+        }
+        if let raw = jsonString(data) {
+            return try normalizeStreamToggle(raw, action: action)
+        }
+        throw CLIError.usage("\(action) expects \"on\", \"off\", or \"toggle\".")
+    }
+
+    private static func normalizeStreamToggle(_ raw: String, action: String) throws -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "on", "true", "1":
+            return "on"
+        case "off", "false", "0":
+            return "off"
+        case "toggle":
+            return "toggle"
+        default:
+            throw CLIError.usage("\(action) expects \"on\", \"off\", or \"toggle\".")
+        }
+    }
+
+    private static func parseStreamDisplaySize(_ data: Data) throws -> StreamDisplaySize {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let wNum = object["width"] as? NSNumber, CFGetTypeID(wNum) != CFBooleanGetTypeID(),
+               let hNum = object["height"] as? NSNumber, CFGetTypeID(hNum) != CFBooleanGetTypeID(),
+               let width = Int(exactly: wNum.doubleValue),
+               let height = Int(exactly: hNum.doubleValue) {
+                do {
+                    return try StreamDisplaySize.validated(width: width, height: height)
+                } catch {
+                    throw CLIError.usage(error.localizedDescription)
+                }
+            }
+            if let raw = (object["size"] as? String) ?? (object["preset"] as? String) {
+                do {
+                    return try StreamDisplaySize.parse(raw)
+                } catch {
+                    throw CLIError.usage(error.localizedDescription)
+                }
+            }
+            throw CLIError.usage("stream.set-size needs a preset (full-hd, hd, qhd, 4k, vertical, square), WxH string, or {\"width\":W,\"height\":H}.")
+        }
+        guard let raw = jsonString(data), !raw.isEmpty else {
+            throw CLIError.usage("stream.set-size needs a preset or WxH dimensions.")
+        }
+        do {
+            return try StreamDisplaySize.parse(raw)
+        } catch {
+            throw CLIError.usage(error.localizedDescription)
+        }
+    }
+
+    private static func parseStreamFrameRate(_ data: Data) throws -> StreamFrameRate {
+        let value: Int?
+        if let number = try? JSONDecoder().decode(Int.self, from: data) {
+            value = number
+        } else if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let num = object["fps"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+                value = Int(exactly: num.doubleValue)
+            } else if let str = object["fps"] as? String {
+                value = Int(str.replacingOccurrences(of: "fps", with: "", options: .caseInsensitive)
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+            } else {
+                value = nil
+            }
+        } else if let raw = jsonString(data) {
+            let cleaned = raw
+                .replacingOccurrences(of: "fps", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            value = Int(cleaned)
+        } else {
+            value = nil
+        }
+        guard let value else {
+            throw CLIError.usage("stream.set-fps expects 30 or 60.")
+        }
+        do {
+            return try StreamFrameRate.validated(value)
+        } catch {
+            throw CLIError.usage(error.localizedDescription)
+        }
+    }
+
+    private static func parseStreamOutputMode(_ data: Data) throws -> StreamOutputModePreference {
+        let raw: String?
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            raw = (object["mode"] as? String) ?? (object["outputMode"] as? String)
+        } else {
+            raw = jsonString(data)
+        }
+        guard let raw, let parsed = StreamOutputModePreference.parse(raw) else {
+            throw CLIError.usage("stream.set-output-mode expects one of: automatic, virtual-display, real-display, output-window.")
+        }
+        return parsed
+    }
+
+    private static func parseStreamConnectApp(_ data: Data) throws -> StreamConnectApp {
+        let raw: String?
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            raw = object["app"] as? String
+        } else {
+            raw = jsonString(data)
+        }
+        guard let raw, !raw.isEmpty else {
+            throw CLIError.usage("stream.set-connect-app expects one of: zoom, teams, meet, slack, other.")
+        }
+        do {
+            return try StreamConnectApp.validated(raw)
+        } catch {
+            throw CLIError.usage(error.localizedDescription)
         }
     }
 

@@ -63,6 +63,7 @@ extension PaletteDestination {
         case .exportSettings: "export.settings"
         case .exportQueue: "export.queue"
         case .compositeRegions: "record.composite.regions"
+        case .recordStream: "record.stream"
         case .batchApply: "batch.apply"
         case .batchExport: "batch.export"
         case .generationJobs: "generation.jobs"

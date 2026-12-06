@@ -12,6 +12,18 @@ public enum RecordAudioMeterSource: String, Codable, CaseIterable, Hashable, Sen
     case systemAudio = "system-audio"
 }
 
+/// Sendable box carrying an accepted live video frame from `RecordLiveCaptureCoordinator`
+/// to external frame taps (such as Stream's `LiveCompositor` during simultaneous "Record too").
+public struct RecordVideoFrameTapBox: @unchecked Sendable {
+    public let pixelBuffer: CVPixelBuffer
+    public let hostNanoseconds: Int64
+
+    public init(pixelBuffer: CVPixelBuffer, hostNanoseconds: Int64) {
+        self.pixelBuffer = pixelBuffer
+        self.hostNanoseconds = hostNanoseconds
+    }
+}
+
 /// Snapshot of cumulative source-vs-host clock drift tracked for one live stream.
 public struct RecordStreamDriftSnapshot: Equatable, Sendable {
     public let stream: RecordStreamKind
@@ -382,7 +394,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
     public func start(
         configuration: RecordLiveCaptureConfiguration,
         onAudioLevel: (@Sendable (RecordAudioMeterSource, RecordAudioMeterReading) -> Void)? = nil,
-        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)? = nil
+        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)? = nil,
+        onVideoFrame: (@Sendable (RecordStreamKind, RecordVideoFrameTapBox) -> Void)? = nil
     ) async throws {
         try await gate.withLockCancellable {
             guard self.lifecycle == .idle else {
@@ -679,7 +692,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         maxObservedSampleNS: maxObservedSampleNS,
                         trimTracker: cameraTrimTracker,
                         driftTracker: driftStore.camera,
-                        onStreamFault: onStreamFault
+                        onStreamFault: onStreamFault,
+                        onVideoFrame: onVideoFrame
                     )
                     pipelines.append(StreamPipeline(
                         kind: .camera,
@@ -818,7 +832,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         maxObservedSampleNS: maxObservedSampleNS,
                         trimTracker: screenTrimTracker,
                         videoDriftTracker: driftStore.screenVideo,
-                        onStreamFault: onStreamFault
+                        onStreamFault: onStreamFault,
+                        onVideoFrame: onVideoFrame
                     )
                     var screenConsumers: [Task<Void, Never>] = [videoConsumer]
                     if let audioConsumer {
@@ -1115,7 +1130,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         maxObservedSampleNS: RecordAtomicMaxInt64,
         trimTracker: CoordinatorCameraAudioTrimTracker?,
         driftTracker: LockedDriftTracker?,
-        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?
+        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?,
+        onVideoFrame: (@Sendable (RecordStreamKind, RecordVideoFrameTapBox) -> Void)? = nil
     ) -> Task<Void, Never> {
         Task<Void, Never> {
             var recordedFirstVideo = false
@@ -1144,6 +1160,10 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                 }
 
                 driftTracker?.record(sourceTime: presentationTime, hostTime: hostTime)
+                onVideoFrame?(
+                    .camera,
+                    RecordVideoFrameTapBox(pixelBuffer: pixelBuffer, hostNanoseconds: hostNS)
+                )
 
                 let validDuration: CMTime?
                 if let duration, TimelineTimeMath.isTimelineTime(duration), duration > .zero {
@@ -1682,7 +1702,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         maxObservedSampleNS: RecordAtomicMaxInt64,
         trimTracker: CoordinatorCameraAudioTrimTracker?,
         videoDriftTracker: LockedDriftTracker?,
-        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?
+        onStreamFault: (@Sendable (RecordStreamKind, RecordInterruption) -> Void)?,
+        onVideoFrame: (@Sendable (RecordStreamKind, RecordVideoFrameTapBox) -> Void)? = nil
     ) -> Task<Void, Never> {
         Task<Void, Never> {
             defer {
@@ -1753,6 +1774,10 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         appended = try await appendFrame()
                     }
                     guard appended else { continue }
+                    onVideoFrame?(
+                        .screen,
+                        RecordVideoFrameTapBox(pixelBuffer: pixelBuffer, hostNanoseconds: hostNS)
+                    )
 
                     if !recordedFirstVideo {
                         recordedFirstVideo = true
