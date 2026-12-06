@@ -6,7 +6,7 @@ import SwiftUI
 /// inspector masthead). For Capture that is the chosen layout with the live camera in its slot while setting up,
 /// the countdown, the recording's status while recording, and the take's player afterwards. Every control is in the inspector.
 struct RecordStage: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
 
     var body: some View {
@@ -38,7 +38,7 @@ struct RecordStage: View {
 /// Setting up: edge-to-edge preview top strip (template picker, Studio toggle / full Studio tools, Pause Preview),
 /// then the clean borderless layout canvas and bottom guidance note.
 private struct RecordSetupStage: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @StateObject private var studioPrompt = StudioSaveLayoutPromptState()
 
@@ -268,7 +268,7 @@ private struct RecordSetupStage: View {
 /// The chosen layout's slots and custom overlay parts on a 16:9 canvas with live camera + live `SCStream`
 /// screen previews, alpha-cutout visual borders, and the interactive `RecordLayoutEditorCanvas` overlay.
 struct RecordLayoutPreview: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject private var cameraPreview: RecordCameraPreview
     @ObservedObject private var screenPreview: RecordScreenPreview
@@ -851,26 +851,18 @@ private struct RecordingStatusStage: View {
                     Text("Recording").font(LuttyTheme.sectionFont)
                 }
             }
-            Text(record.elapsedText)
-                .font(.system(size: 54, weight: .semibold).monospacedDigit())
-                .accessibilityLabel("Elapsed")
-                .accessibilityValue(record.elapsedText)
+            RecordElapsedReadout(meters: record.meters)
             if record.microphoneID != nil {
-                RecordLevelMeter(
-                    reading: record.micLevel,
-                    ballistics: record.micMeterBallistics,
+                RecordMicLevelMeterLeaf(
+                    meters: record.meters,
                     stereo: record.microphoneUsesStereoMeter,
-                    label: "Microphone",
                     onClearClip: record.clearMicClipLatch
                 )
                 .frame(maxWidth: 260)
             }
             if record.systemAudio && record.screen != .none {
-                RecordLevelMeter(
-                    reading: record.systemAudioLevel,
-                    ballistics: record.systemAudioMeterBallistics,
-                    stereo: true,
-                    label: "Mac audio",
+                RecordSystemAudioLevelMeterLeaf(
+                    meters: record.meters,
                     onClearClip: record.clearSystemAudioClipLatch
                 )
                 .frame(maxWidth: 260)
@@ -878,9 +870,7 @@ private struct RecordingStatusStage: View {
             Text(sourcesText)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
-            if let minutes = record.minutesLeftText {
-                Text(minutes).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            }
+            RecordMinutesLeftReadout(record: record, meters: record.meters)
             if let warning = record.diskWarning {
                 Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                     .foregroundStyle(LuttyTheme.warning)
@@ -914,6 +904,65 @@ private struct RecordingStatusStage: View {
         if let microphone = record.selectedMicrophone { parts.append("Microphone: \(microphone.name)") }
         if record.screen != .none { parts.append(record.systemAudio ? "Screen with system audio" : "Screen") }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Isolated 1 Hz elapsed readout observing only `RecordMeterStore.elapsed`.
+private struct RecordElapsedReadout: View {
+    let meters: RecordMeterStore
+
+    var body: some View {
+        let text = RecordWorkspace.timeText(meters.elapsed)
+        Text(text)
+            .font(.system(size: 54, weight: .semibold).monospacedDigit())
+            .accessibilityLabel("Elapsed")
+            .accessibilityValue(text)
+    }
+}
+
+/// Isolated 20 Hz microphone meter observing only `RecordMeterStore` mic properties.
+private struct RecordMicLevelMeterLeaf: View {
+    let meters: RecordMeterStore
+    let stereo: Bool
+    let onClearClip: () -> Void
+
+    var body: some View {
+        RecordLevelMeter(
+            reading: meters.micLevel,
+            ballistics: meters.micMeterBallistics,
+            stereo: stereo,
+            label: "Microphone",
+            onClearClip: onClearClip
+        )
+    }
+}
+
+/// Isolated 20 Hz system audio meter observing only `RecordMeterStore` system audio properties.
+private struct RecordSystemAudioLevelMeterLeaf: View {
+    let meters: RecordMeterStore
+    let onClearClip: () -> Void
+
+    var body: some View {
+        RecordLevelMeter(
+            reading: meters.systemAudioLevel,
+            ballistics: meters.systemAudioMeterBallistics,
+            stereo: true,
+            label: "Mac audio",
+            onClearClip: onClearClip
+        )
+    }
+}
+
+/// Isolated disk-headroom text observing `RecordMeterStore` free-space and write-rate updates.
+private struct RecordMinutesLeftReadout: View {
+    let record: RecordWorkspace
+    let meters: RecordMeterStore
+
+    var body: some View {
+        let _ = (meters.freeBytes, meters.observedBytesPerMinute)
+        if let minutes = record.minutesLeftText {
+            Text(minutes).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+        }
     }
 }
 

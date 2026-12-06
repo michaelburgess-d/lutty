@@ -81,8 +81,7 @@ struct TransportView: View {
     }
 
     private func timecode(_ seconds: Double) -> String {
-        let tenths = Int((max(0, seconds.isFinite ? seconds : 0) * 10).rounded(.down))
-        return "\(tenths / 600):" + String(format: "%02d.%d", tenths / 10 % 60, tenths % 10)
+        LuttyTimeFormat.tenths(seconds, rounding: .down)
     }
 }
 

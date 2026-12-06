@@ -8,12 +8,6 @@ enum LargeIconButtonSize: Sendable {
     case compact
 }
 
-/// File-scope hover state so generic `LargeIconButton` never nests an `ObservableObject` or uses `@State`.
-@MainActor
-private final class LargeIconButtonHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// Default SF Symbol icon rendered at the top of a `LargeIconButton`.
 struct LargeIconButtonSystemIcon: View {
     let systemImage: String
@@ -40,7 +34,7 @@ struct LargeIconButton<Icon: View>: View {
     let action: () -> Void
     @ViewBuilder let icon: () -> Icon
 
-    @StateObject private var hover = LargeIconButtonHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
 
     init(

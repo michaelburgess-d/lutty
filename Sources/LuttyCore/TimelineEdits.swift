@@ -394,6 +394,33 @@ public struct TimelineEdits: Codable, Equatable, Sendable {
         try fields.encodeIfPresent(conformedFrameRate, forKey: .conformedFrameRate)
     }
 
+    package struct CanonicalCacheSection: Codable, Equatable, Sendable {
+        package let start: Double
+        package let startValue: Int64?
+        package let startTimeScale: Int32?
+        package let disposition: String
+        package let rateNumerator: Int32?
+        package let rateDenominator: Int32?
+        package let holdDurationValue: Int64?
+        package let holdDurationTimeScale: Int32?
+    }
+
+    /// Direct UUID-independent canonical projection of playback-relevant timeline sections for cache keys.
+    package var canonicalCacheProjection: [CanonicalCacheSection] {
+        sections.map { section in
+            CanonicalCacheSection(
+                start: section.start,
+                startValue: section.startValue,
+                startTimeScale: section.startTimeScale,
+                disposition: section.disposition.rawValue,
+                rateNumerator: section.rate?.numerator,
+                rateDenominator: section.rate?.denominator,
+                holdDurationValue: section.hold?.duration.value,
+                holdDurationTimeScale: section.hold?.duration.timescale
+            )
+        }
+    }
+
     package var hasRetimeEdits: Bool {
         sections.contains(where: \.isRetimed) || conformedFrameRate != nil
     }

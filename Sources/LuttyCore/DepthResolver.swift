@@ -53,8 +53,6 @@ public actor DepthResolver {
     private static let schemaVersion = 1
     private static let payloadVersion = 1
 
-    private static let analysisContext = CIContext(options: GradeEngine.contextOptions)
-
     private let engine: DepthEngine
     private let imageIOProvider: ImageIODepthProvider
     private let cache: AnalysisCache?
@@ -640,7 +638,7 @@ public actor DepthResolver {
         lensCorrection: Bool,
         frameTime: Double?
     ) async throws -> (image: CGImage, frameTime: Double?) {
-        let engine = GradeEngine(context: analysisContext)
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let rawImage: CIImage
         let actualTime: Double?
         if isVideo {
@@ -687,7 +685,7 @@ public actor DepthResolver {
             sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
         }
 
-        guard let cgImage = analysisContext.createCGImage(
+        guard let cgImage = SharedCIContexts.working.createCGImage(
             sized,
             from: CGRect(x: 0, y: 0, width: width, height: height),
             format: .RGBA8,

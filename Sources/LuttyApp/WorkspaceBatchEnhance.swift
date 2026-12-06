@@ -70,11 +70,13 @@ extension Workspace {
         }
         batchEnhance = BatchEnhanceState(running: true, done: 0, total: selected.count)
         status = "Enhancing \(selected.count) selected files…"
-        Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self, self.batchEnhanceRequest == request, self.batchEnhance.running else { return }
-            self.batchEnhance.showsProgress = true
-        }
+        teardownBag.replace(
+            "batchEnhanceProgressDelay",
+            task: BackgroundJobs.scheduleDelayed(after: .milliseconds(500)) { [weak self] in
+                guard let self, self.batchEnhanceRequest == request, self.batchEnhance.running else { return }
+                self.batchEnhance.showsProgress = true
+            }
+        )
 
         // Capture revisions before the camera tag read so later replacements cannot inherit a result.
         let revisions = Dictionary(uniqueKeysWithValues: selected.compactMap { url, _ in
@@ -132,6 +134,7 @@ extension Workspace {
 
     private func stopBatchEnhance(announce: Bool) {
         let wasRunning = batchEnhance.running
+        teardownBag.cancel("batchEnhanceProgressDelay")
         batchEnhanceTask?.cancel()
         batchEnhanceTask = nil
         batchEnhanceRequest += 1
@@ -146,6 +149,7 @@ extension Workspace {
     }
 
     private func finishBatchEnhance(_ summary: String) {
+        teardownBag.cancel("batchEnhanceProgressDelay")
         batchEnhanceTask = nil
         batchEnhance.running = false
         batchEnhance.showsProgress = false

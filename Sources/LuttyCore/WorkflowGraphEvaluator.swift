@@ -486,39 +486,6 @@ public struct WorkflowMediaContext: Sendable {
         return (analyses, bestInBurst)
     }
 
-    private struct AudioMatchCacheParameters: Encodable {
-        struct CanonicalSection: Codable {
-            let start: Double
-            let startValue: Int64?
-            let startTimeScale: Int32?
-            let disposition: String
-            let rateNumerator: Int32?
-            let rateDenominator: Int32?
-            let holdDurationValue: Int64?
-            let holdDurationTimeScale: Int32?
-        }
-
-        private struct DecodedTimeline: Decodable {
-            let sections: [CanonicalSection]
-        }
-
-        let trackID: CMPersistentTrackID
-        let canonicalSections: [CanonicalSection]?
-        let fallbackTimeline: TimelineEdits?
-
-        init(trackID: CMPersistentTrackID, timeline: TimelineEdits) {
-            self.trackID = trackID
-            if let encoded = try? JSONEncoder().encode(timeline),
-               let decoded = try? JSONDecoder().decode(DecodedTimeline.self, from: encoded) {
-                self.canonicalSections = decoded.sections
-                self.fallbackTimeline = nil
-            } else {
-                self.canonicalSections = nil
-                self.fallbackTimeline = timeline
-            }
-        }
-    }
-
     private static func readCachedAudioLoudness(
         for items: [(url: URL, grade: Grade, moments: ClipMoments, mark: MediaMark)],
         metadataByURL: [URL: MediaMetadata],
@@ -538,7 +505,7 @@ public struct WorkflowMediaContext: Sendable {
 
             var urlKeys: [AnalysisCacheKey] = []
             for track in tracks {
-                let params = AudioMatchCacheParameters(trackID: track.id, timeline: normalizedTimeline)
+                let params = AudioMatchProfiler.CacheParameters(trackID: track.id, timeline: normalizedTimeline)
                 if let key = try? AnalysisCacheKey(
                     source: fp,
                     featureID: AudioMatchProfiler.featureID,

@@ -383,9 +383,8 @@ public enum RecordDiskSpace {
             return nil
         }
 
-        if let values = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
-           let available = values.volumeAvailableCapacity {
-            return Int64(available)
+        if let available = VolumeSpace.availableBytes(for: probe) {
+            return available
         }
 
         var vfs = statvfs()

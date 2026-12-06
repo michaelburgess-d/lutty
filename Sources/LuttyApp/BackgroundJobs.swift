@@ -260,6 +260,7 @@ final class BackgroundJobs: ObservableObject {
     private var pauseHandlers: [UUID: () -> Void] = [:]
     private var resumeHandlers: [UUID: () -> Void] = [:]
     private var runNowHandlers: [UUID: () -> Void] = [:]
+    private var slottedDelayedJobs: [String: DelayedBackgroundJob] = [:]
     private let recentLimit = 24
 
     struct RemainingFile {
@@ -348,6 +349,94 @@ final class BackgroundJobs: ObservableObject {
         longJobNotifier.recordStarted([candidate.id])
         dockProgress.sync(entries: entries)
         return candidate.id
+    }
+
+    /// Schedules a cancellable `@MainActor` action after `delay`, returning the sleep task so callers
+    /// can track or cancel it when work finishes early.
+    static func scheduleDelayed(
+        after delay: Duration = .milliseconds(500),
+        action: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        Task { @MainActor in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            action()
+        }
+    }
+
+    /// Registers a `BackgroundJob` only if work is still running after `delay`.
+    /// Calling `finish`/`cancel` or dropping the returned handle before `delay` elapses suppresses
+    /// registration; progress and pause updates called beforehand are buffered and applied upon registration.
+    func startDelayed(
+        after delay: Duration = .milliseconds(500),
+        _ title: String,
+        kind: BackgroundJob.Kind,
+        detail: String? = nil,
+        outputURL: URL? = nil,
+        scope: String? = nil,
+        resumable: Bool = false,
+        sourceDestination: BackgroundJob.SourceDestination? = nil,
+        deduplicationKey: String? = nil,
+        pauseControls: BackgroundJob.PauseControls? = nil,
+        slot: String? = nil,
+        isStillValid: (() -> Bool)? = nil,
+        onRegistered: ((UUID) -> Void)? = nil,
+        onCleared: (() -> Void)? = nil,
+        cancellation: (() -> Void)? = nil
+    ) -> DelayedBackgroundJob {
+        if let slot, let previous = slottedDelayedJobs.removeValue(forKey: slot) {
+            previous.cancel()
+        }
+        let handle = DelayedBackgroundJob(
+            jobs: self,
+            delay: delay,
+            title: title,
+            kind: kind,
+            detail: detail,
+            outputURL: outputURL,
+            scope: scope,
+            resumable: resumable,
+            sourceDestination: sourceDestination,
+            deduplicationKey: deduplicationKey,
+            pauseControls: pauseControls,
+            slot: slot,
+            isStillValid: isStillValid,
+            onRegistered: onRegistered,
+            onCleared: onCleared,
+            cancellation: cancellation
+        )
+        if let slot {
+            slottedDelayedJobs[slot] = handle
+        }
+        return handle
+    }
+
+    /// Looks up an active slotted delayed job handle owned by this `BackgroundJobs` instance.
+    func delayedJob(forSlot slot: String) -> DelayedBackgroundJob? {
+        slottedDelayedJobs[slot]
+    }
+
+    /// Finishes and clears an active slotted delayed job handle, if present.
+    func finishDelayed(
+        slot: String,
+        state: BackgroundJob.State = .completed,
+        detail: String? = nil,
+        remaining: URL? = nil,
+        outputURL: URL? = nil
+    ) {
+        if let handle = slottedDelayedJobs.removeValue(forKey: slot) {
+            handle.finish(state: state, detail: detail, remaining: remaining, outputURL: outputURL)
+        }
+    }
+
+    fileprivate func clearDelayedSlot(_ slot: String, ifMatching handle: DelayedBackgroundJob) {
+        if slottedDelayedJobs[slot] === handle {
+            slottedDelayedJobs.removeValue(forKey: slot)
+        }
     }
 
     func queue(_ jobs: [BackgroundJob], cancel: @escaping (UUID) -> Void) {
@@ -692,5 +781,179 @@ final class BackgroundJobs: ObservableObject {
             recent += 1
             return recent <= recentLimit
         }
+    }
+}
+
+/// Handle returned by `BackgroundJobs.startDelayed(...)`.
+/// Buffers progress and pause state before the delay threshold elapses, suppresses registration if finished or
+/// cancelled early, and forwards all updates/completion to the live `BackgroundJob` once registered.
+@MainActor
+final class DelayedBackgroundJob {
+    private weak var jobs: BackgroundJobs?
+    private let delayBag = KeyedTaskBag()
+    private let title: String
+    private let kind: BackgroundJob.Kind
+    private let initialDetail: String?
+    private let outputURL: URL?
+    private let scope: String?
+    private let resumable: Bool
+    private let sourceDestination: BackgroundJob.SourceDestination?
+    private let deduplicationKey: String?
+    private let pauseControls: BackgroundJob.PauseControls?
+    private let slot: String?
+    private let isStillValid: (() -> Bool)?
+    private let onRegistered: ((UUID) -> Void)?
+    private let onCleared: (() -> Void)?
+    private let cancellation: (() -> Void)?
+
+    private var pendingDetail: String?
+    private var pendingFraction: Double?
+    private var pendingAllowDecrease = false
+    private var pendingPauseReason: AnalysisScheduler.PauseReason?
+    private var pendingPauseDetail: String?
+
+    private(set) var jobID: UUID?
+    private(set) var isFinished = false
+
+    fileprivate init(
+        jobs: BackgroundJobs,
+        delay: Duration,
+        title: String,
+        kind: BackgroundJob.Kind,
+        detail: String?,
+        outputURL: URL?,
+        scope: String?,
+        resumable: Bool,
+        sourceDestination: BackgroundJob.SourceDestination?,
+        deduplicationKey: String?,
+        pauseControls: BackgroundJob.PauseControls?,
+        slot: String?,
+        isStillValid: (() -> Bool)?,
+        onRegistered: ((UUID) -> Void)?,
+        onCleared: (() -> Void)?,
+        cancellation: (() -> Void)?
+    ) {
+        self.jobs = jobs
+        self.title = title
+        self.kind = kind
+        self.initialDetail = detail
+        self.outputURL = outputURL
+        self.scope = scope
+        self.resumable = resumable
+        self.sourceDestination = sourceDestination
+        self.deduplicationKey = deduplicationKey
+        self.pauseControls = pauseControls
+        self.slot = slot
+        self.isStillValid = isStillValid
+        self.onRegistered = onRegistered
+        self.onCleared = onCleared
+        self.cancellation = cancellation
+
+        let task = BackgroundJobs.scheduleDelayed(after: delay) { [weak self] in
+            self?.registerIfNeeded()
+        }
+        delayBag.replace("delay", task: task)
+    }
+
+    deinit {
+        delayBag.cancelAll()
+    }
+
+    func update(detail: String? = nil, completed: Int? = nil, total: Int? = nil) {
+        let fraction = completed.flatMap { count in total.flatMap { $0 > 0 ? Double(count) / Double($0) : nil } }
+        updateFraction(fraction, detail: detail)
+    }
+
+    func updateFraction(_ fraction: Double?, detail: String? = nil, allowDecrease: Bool = false) {
+        guard !isFinished else { return }
+        if let detail { pendingDetail = detail }
+        if let fraction, fraction.isFinite {
+            let clamped = min(1, max(0, fraction))
+            pendingFraction = allowDecrease ? clamped : min(1, max(pendingFraction ?? 0, clamped))
+            pendingAllowDecrease = allowDecrease
+        }
+        if let jobID {
+            jobs?.updateFraction(jobID, fraction: fraction, detail: detail, allowDecrease: allowDecrease)
+        }
+    }
+
+    func markPaused(reason: AnalysisScheduler.PauseReason, detail: String? = nil) {
+        guard !isFinished else { return }
+        pendingPauseReason = reason
+        if let detail {
+            pendingPauseDetail = detail
+            pendingDetail = detail
+        }
+        if let jobID {
+            jobs?.markPaused(jobID, reason: reason, detail: detail)
+        }
+    }
+
+    func markResumed(detail: String? = nil) {
+        guard !isFinished else { return }
+        pendingPauseReason = nil
+        pendingPauseDetail = nil
+        if let detail { pendingDetail = detail }
+        if let jobID {
+            jobs?.markResumed(jobID, detail: detail)
+        }
+    }
+
+    func finish(
+        state: BackgroundJob.State = .completed,
+        detail: String? = nil,
+        remaining: URL? = nil,
+        outputURL: URL? = nil
+    ) {
+        guard !isFinished else { return }
+        isFinished = true
+        delayBag.cancelAll()
+        let registeredID = jobID
+        jobID = nil
+        if let slot, let jobs {
+            jobs.clearDelayedSlot(slot, ifMatching: self)
+        }
+        if let registeredID {
+            jobs?.finish(registeredID, state: state, detail: detail, remaining: remaining, outputURL: outputURL)
+        }
+        onCleared?()
+    }
+
+    func cancel(detail: String? = nil) {
+        finish(state: .cancelled, detail: detail)
+    }
+
+    private func registerIfNeeded() {
+        delayBag.track("delay", task: nil)
+        guard !isFinished, jobID == nil, let jobs else { return }
+        if let isStillValid, !isStillValid() {
+            isFinished = true
+            if let slot {
+                jobs.clearDelayedSlot(slot, ifMatching: self)
+            }
+            onCleared?()
+            return
+        }
+        let resolvedDetail = pendingDetail ?? initialDetail
+        let id = jobs.start(
+            title,
+            kind: kind,
+            detail: resolvedDetail,
+            outputURL: outputURL,
+            scope: scope,
+            resumable: resumable,
+            sourceDestination: sourceDestination,
+            deduplicationKey: deduplicationKey,
+            pauseControls: pauseControls,
+            cancellation: cancellation
+        )
+        jobID = id
+        if let fraction = pendingFraction {
+            jobs.updateFraction(id, fraction: fraction, detail: pendingDetail, allowDecrease: pendingAllowDecrease)
+        }
+        if let reason = pendingPauseReason {
+            jobs.markPaused(id, reason: reason, detail: pendingPauseDetail)
+        }
+        onRegistered?(id)
     }
 }

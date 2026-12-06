@@ -235,36 +235,13 @@ public enum AudioMatchProfiler {
     }
 
     /// Canonical, UUID-independent cache key parameters capturing track ID and playback-relevant timeline structure.
-    private struct CacheParameters: Encodable {
-        struct CanonicalSection: Codable {
-            let start: Double
-            let startValue: Int64?
-            let startTimeScale: Int32?
-            let disposition: String
-            let rateNumerator: Int32?
-            let rateDenominator: Int32?
-            let holdDurationValue: Int64?
-            let holdDurationTimeScale: Int32?
-        }
-
-        private struct DecodedTimeline: Decodable {
-            let sections: [CanonicalSection]
-        }
-
+    internal struct CacheParameters: Encodable, Sendable {
         let trackID: CMPersistentTrackID
-        let canonicalSections: [CanonicalSection]?
-        let fallbackTimeline: TimelineEdits?
+        let canonicalSections: [TimelineEdits.CanonicalCacheSection]
 
         init(trackID: CMPersistentTrackID, timeline: TimelineEdits) {
             self.trackID = trackID
-            if let encoded = try? JSONEncoder().encode(timeline),
-               let decoded = try? JSONDecoder().decode(DecodedTimeline.self, from: encoded) {
-                self.canonicalSections = decoded.sections
-                self.fallbackTimeline = nil
-            } else {
-                self.canonicalSections = nil
-                self.fallbackTimeline = timeline
-            }
+            self.canonicalSections = timeline.canonicalCacheProjection
         }
     }
 }

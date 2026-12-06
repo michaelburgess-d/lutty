@@ -200,7 +200,7 @@ final class RecordReviewPlaybackController: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, self.player === newPlayer else { return }
                 let secs = time.seconds
-                if secs.isFinite, secs >= 0 {
+                if secs.isFinite, secs >= 0, abs(self.currentTime - secs) > 0.0005 {
                     self.currentTime = secs
                 }
                 if let itemDur = newPlayer.currentItem?.duration,
@@ -789,6 +789,8 @@ final class RecordWorkspace: ObservableObject {
     let stream: StreamWorkspace
     /// Isolated playback controller for `Record › Capture › Review` (plan 64).
     let reviewPlayback = RecordReviewPlaybackController()
+    /// High-frequency audio meters, elapsed timer, and disk telemetry isolated from `RecordWorkspace.objectWillChange`.
+    let meters: RecordMeterStore
     /// Called whenever Capture transitions into preparing, countdown, starting, or recording so the workspace
     /// can silence any background library clip playback immediately.
     var onCaptureStarting: (() -> Void)?
@@ -952,11 +954,25 @@ final class RecordWorkspace: ObservableObject {
     /// What the current setup would record, or nil when nothing is chosen or the setup is invalid.
     @Published private(set) var plan: RecordPlan?
     @Published private(set) var planError: String?
-    @Published private(set) var freeBytes: Int64?
+    private(set) var freeBytes: Int64? {
+        get { meters.freeBytes }
+        set {
+            if meters.freeBytes != newValue {
+                meters.freeBytes = newValue
+            }
+        }
+    }
     /// The Save To folder is on a volume that is not mounted, such as an unplugged drive.
     @Published private(set) var saveVolumeMissing = false
     /// Rolling observed write rate in bytes/min during active recording, guarding against bitrates exceeding plan.
-    @Published private(set) var observedBytesPerMinute: Double?
+    private(set) var observedBytesPerMinute: Double? {
+        get { meters.observedBytesPerMinute }
+        set {
+            if meters.observedBytesPerMinute != newValue {
+                meters.observedBytesPerMinute = newValue
+            }
+        }
+    }
 
     // MARK: Recovery
 
@@ -966,10 +982,38 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Live meter and preview
 
-    @Published private(set) var micLevel: RecordAudioMeterReading?
-    @Published private(set) var micMeterBallistics = RecordAudioMeterBallistics()
-    @Published private(set) var systemAudioLevel: RecordAudioMeterReading?
-    @Published private(set) var systemAudioMeterBallistics = RecordAudioMeterBallistics()
+    private(set) var micLevel: RecordAudioMeterReading? {
+        get { meters.micLevel }
+        set {
+            if meters.micLevel != newValue {
+                meters.micLevel = newValue
+            }
+        }
+    }
+    private(set) var micMeterBallistics: RecordAudioMeterBallistics {
+        get { meters.micMeterBallistics }
+        set {
+            if meters.micMeterBallistics != newValue {
+                meters.micMeterBallistics = newValue
+            }
+        }
+    }
+    private(set) var systemAudioLevel: RecordAudioMeterReading? {
+        get { meters.systemAudioLevel }
+        set {
+            if meters.systemAudioLevel != newValue {
+                meters.systemAudioLevel = newValue
+            }
+        }
+    }
+    private(set) var systemAudioMeterBallistics: RecordAudioMeterBallistics {
+        get { meters.systemAudioMeterBallistics }
+        set {
+            if meters.systemAudioMeterBallistics != newValue {
+                meters.systemAudioMeterBallistics = newValue
+            }
+        }
+    }
     @Published private(set) var frozenCameraFrame: NSImage?
     @Published private(set) var frozenScreenFrame: NSImage?
     @Published private(set) var monitorError: String?
@@ -1048,7 +1092,7 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Recording
 
-    @Published private(set) var elapsed: TimeInterval = 0
+    @RecordMeterElapsedForwarding private(set) var elapsed: TimeInterval
     @Published private(set) var faults: [RecordFault] = []
     @Published private(set) var marks: [RecordMark] = []
     @Published private(set) var cueCount = 0
@@ -1214,6 +1258,9 @@ final class RecordWorkspace: ObservableObject {
 
     init(jobs: BackgroundJobs) {
         self.jobs = jobs
+        let meters = RecordMeterStore()
+        self.meters = meters
+        self._elapsed = RecordMeterElapsedForwarding(store: meters)
         let saved = LuttySettings.shared.record
         let initialLayout = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
         self.composite = CompositeWorkspace(jobs: jobs, initialLayoutID: initialLayout)
@@ -3642,13 +3689,11 @@ final class RecordWorkspace: ObservableObject {
     }
 
     private func receiveLevel(_ reading: RecordAudioMeterReading) {
-        micLevel = reading
-        micMeterBallistics.ingest(reading, elapsedSeconds: phase == .recording ? currentElapsedSeconds() : nil)
+        meters.ingestMicLevel(reading, elapsedSeconds: phase == .recording ? currentElapsedSeconds() : nil)
     }
 
     private func receiveSystemAudioLevel(_ reading: RecordAudioMeterReading) {
-        systemAudioLevel = reading
-        systemAudioMeterBallistics.ingest(reading, elapsedSeconds: phase == .recording ? currentElapsedSeconds() : nil)
+        meters.ingestSystemAudioLevel(reading, elapsedSeconds: phase == .recording ? currentElapsedSeconds() : nil)
     }
 
     // MARK: Recording

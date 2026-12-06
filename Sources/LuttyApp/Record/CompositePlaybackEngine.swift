@@ -8,8 +8,19 @@ import Foundation
 import ImageIO
 import LuttyCore
 import MetalKit
+import Observation
 import os
 import SwiftUI
+
+/// Isolated 60 Hz playback clock for `CompositePlaybackEngine` (mirroring `Workspace`'s `PlaybackPosition`).
+///
+/// SwiftUI views reading `playback.currentTime` automatically observe `clock.currentTime` via Swift
+/// Observation, while `CompositeCanvasView` and other `CompositePlaybackEngine` observers stop
+/// re-evaluating at 60–120 Hz during playback.
+@MainActor @Observable
+final class CompositePlaybackClock {
+    var currentTime: Double = 0
+}
 
 /// Route A live multi-source preview engine for Record › Composite (Plan 80 Stage 1 & Plan 81).
 ///
@@ -21,7 +32,15 @@ import SwiftUI
 /// `CompositeRenderer.compose(...)` and `CompositeRenderer.crossfade(...)` used by offline `CompositeRender.export(...)`.
 @MainActor
 final class CompositePlaybackEngine: ObservableObject {
-    @Published private(set) var currentTime: Double = 0
+    let clock = CompositePlaybackClock()
+    private(set) var currentTime: Double {
+        get { clock.currentTime }
+        set {
+            if clock.currentTime != newValue {
+                clock.currentTime = newValue
+            }
+        }
+    }
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false {
         didSet {
@@ -234,11 +253,11 @@ final class CompositePlaybackEngine: ObservableObject {
         guard let plan else {
             pause()
             tearDownAllChannels()
-            duration = 0
+            if duration != 0 { duration = 0 }
             currentTime = 0
-            halfScaleActive = false
-            activeSceneID = nil
-            loadError = nil
+            if halfScaleActive { halfScaleActive = false }
+            if activeSceneID != nil { activeSceneID = nil }
+            if loadError != nil { loadError = nil }
             requestRedraw()
             return
         }
@@ -246,12 +265,17 @@ final class CompositePlaybackEngine: ObservableObject {
         let newDuration = plan.duration.isNumeric && plan.duration.seconds.isFinite
             ? max(0, plan.duration.seconds)
             : 0
-        duration = newDuration
+        if duration != newDuration {
+            duration = newDuration
+        }
         if currentTime > newDuration {
             currentTime = newDuration
         }
         updateActiveSceneID(for: currentTime, in: plan)
-        halfScaleActive = plan.project.output.halfScalePreview && isPlaying
+        let nextHalfScale = plan.project.output.halfScalePreview && isPlaying
+        if halfScaleActive != nextHalfScale {
+            halfScaleActive = nextHalfScale
+        }
 
         let effectiveBase = baseDirectory ?? plan.project.sourceSessionDirectory.map {
             URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
@@ -392,7 +416,7 @@ final class CompositePlaybackEngine: ObservableObject {
         let generation = loadGeneration
         loadTask?.cancel()
         loadTask = nil
-        isLoading = false
+        if isLoading { isLoading = false }
 
         if channelsNeedingLoad.isEmpty && stillsNeedingLoad.isEmpty && cardImagesNeedingLoad.isEmpty && !layoutAssetsNeedLoad {
             if !isPlaying {
@@ -403,8 +427,8 @@ final class CompositePlaybackEngine: ObservableObject {
             return
         }
 
-        isLoading = true
-        loadError = nil
+        if !isLoading { isLoading = true }
+        if loadError != nil { loadError = nil }
 
         let engineRef = engine
         let voicesSnapshot = voicesByID
@@ -526,8 +550,8 @@ final class CompositePlaybackEngine: ObservableObject {
                 self.loadedLayoutAssetPaths = desiredLayoutAssetPaths
             }
 
-            self.isLoading = false
-            self.loadError = firstError
+            if self.isLoading { self.isLoading = false }
+            if self.loadError != firstError { self.loadError = firstError }
             if self.isPlaying {
                 self.syncPlayersDuringPlayback(at: self.currentTime)
             } else {
@@ -560,8 +584,11 @@ final class CompositePlaybackEngine: ObservableObject {
         } else if playbackRate < 0 && currentTime <= 1e-3 {
             currentTime = duration
         }
-        isPlaying = true
-        halfScaleActive = plan.project.output.halfScalePreview
+        if !isPlaying { isPlaying = true }
+        let nextHalfScale = plan.project.output.halfScalePreview
+        if halfScaleActive != nextHalfScale {
+            halfScaleActive = nextHalfScale
+        }
         playAnchorHostTime = CACurrentMediaTime()
         playAnchorMasterTime = currentTime
         if playbackRate > 0 {
@@ -575,8 +602,8 @@ final class CompositePlaybackEngine: ObservableObject {
 
     func pause() {
         guard isPlaying || playbackTimer != nil else { return }
-        isPlaying = false
-        halfScaleActive = false
+        if isPlaying { isPlaying = false }
+        if halfScaleActive { halfScaleActive = false }
         playbackTimer?.invalidate()
         playbackTimer = nil
         for channel in channels.values {
@@ -602,7 +629,9 @@ final class CompositePlaybackEngine: ObservableObject {
         let nextIndex = min(Self.speedSteps.count - 1, max(0, closestIndex + steps))
         let sign = playbackRate < 0 ? -1.0 : 1.0
         let nextRate = sign * Self.speedSteps[nextIndex]
-        playbackRate = nextRate
+        if playbackRate != nextRate {
+            playbackRate = nextRate
+        }
         if isPlaying {
             playAnchorHostTime = CACurrentMediaTime()
             playAnchorMasterTime = currentTime
@@ -620,7 +649,9 @@ final class CompositePlaybackEngine: ObservableObject {
         let current = isPlaying ? (playbackRate * direction) : 0
         let nextMagnitude = rates.first { $0 > current + 0.01 } ?? rates[0]
         let nextRate = direction * nextMagnitude
-        playbackRate = nextRate
+        if playbackRate != nextRate {
+            playbackRate = nextRate
+        }
         if isPlaying {
             playAnchorHostTime = CACurrentMediaTime()
             playAnchorMasterTime = currentTime
@@ -1162,7 +1193,10 @@ final class CompositePlaybackEngine: ObservableObject {
         }
         currentTime = min(max(0, duration), max(0, nextTime))
         updateActiveSceneID(for: currentTime, in: plan)
-        halfScaleActive = plan.project.output.halfScalePreview
+        let nextHalfScale = plan.project.output.halfScalePreview
+        if halfScaleActive != nextHalfScale {
+            halfScaleActive = nextHalfScale
+        }
         if rate > 0 {
             syncPlayersDuringPlayback(at: currentTime)
         } else {

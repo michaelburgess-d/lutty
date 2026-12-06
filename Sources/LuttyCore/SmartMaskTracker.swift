@@ -467,7 +467,6 @@ package enum MaskOpticalFlow {
 /// and persisted as chunked LZ4 `.lmask` packs via `MaskTrackStore` (`AnalysisArtifactStore`).
 public enum SmartMaskTracker {
     private static let trackSchemaVersion = 2
-    private static let analysisContext = CIContext(options: GradeEngine.contextOptions)
     private static let samKeyframeInterval = 3
     private static let samIoURepromptThreshold = 0.88
     private static let minPointSurvivalFraction = 0.20
@@ -744,7 +743,7 @@ public enum SmartMaskTracker {
             }
             defer { reader.cancelReading() }
 
-            let engine = GradeEngine(context: SmartMaskTracker.analysisContext)
+            let engine = GradeEngine(context: SharedCIContexts.working)
             var reduced = Grade()
             reduced.input = input
             reduced.rendering = .neutral
@@ -841,7 +840,7 @@ public enum SmartMaskTracker {
             } else {
                 sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
             }
-            return SmartMaskTracker.analysisContext.createCGImage(
+            return SharedCIContexts.working.createCGImage(
                 sized,
                 from: CGRect(x: 0, y: 0, width: w, height: h),
                 format: .RGBA8,

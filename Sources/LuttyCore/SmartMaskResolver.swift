@@ -17,9 +17,6 @@ public actor SmartMaskResolver {
     private static let schemaVersion = 1
     private static let payloadVersion = 1
 
-    /// Single fixed CIContext for canonical analysis input, minimizing cross-context matte drift.
-    private static let analysisContext = CIContext(options: GradeEngine.contextOptions)
-
     private let provider: any SmartMatteProvider
     private let samProvider: SAM2MatteProvider
     private let imageIOProvider: ImageIOMatteProvider
@@ -580,7 +577,7 @@ public actor SmartMaskResolver {
         lensCorrection: Bool,
         frameTime: Double?
     ) async throws -> (image: CGImage, frameTime: Double?) {
-        let engine = GradeEngine(context: analysisContext)
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let rawImage: CIImage
         let actualTime: Double?
         if isVideo {
@@ -632,7 +629,7 @@ public actor SmartMaskResolver {
             sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
         }
 
-        guard let cgImage = analysisContext.createCGImage(
+        guard let cgImage = SharedCIContexts.working.createCGImage(
             sized,
             from: CGRect(x: 0, y: 0, width: width, height: height),
             format: .RGBA8,

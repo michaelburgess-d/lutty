@@ -215,20 +215,16 @@ struct ExportGroupQueueCard: View {
     let summary: ExportGroupSummary
     let jobs: [AppExportJob]
     @ObservedObject var workspace: Workspace
-    @StateObject private var disclosure = DisclosureState()
-
-    @MainActor private final class DisclosureState: ObservableObject {
-        @Published var expanded = true
-    }
+    @StateObject private var disclosure = BoolBox(true)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Button {
-                    disclosure.expanded.toggle()
+                    disclosure.value.toggle()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: disclosure.expanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: disclosure.value ? "chevron.down" : "chevron.right")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                         Text(summary.name)
@@ -239,8 +235,8 @@ struct ExportGroupQueueCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(summary.name) outputs")
-                .accessibilityValue(disclosure.expanded ? "Expanded" : "Collapsed")
-                .help(disclosure.expanded ? "Hide individual outputs in this group." : "Show individual outputs in this group.")
+                .accessibilityValue(disclosure.value ? "Expanded" : "Collapsed")
+                .help(disclosure.value ? "Hide individual outputs in this group." : "Show individual outputs in this group.")
                 Spacer(minLength: 4)
                 Text(summary.statusText)
                     .font(LuttyTheme.secondaryFont)
@@ -254,18 +250,28 @@ struct ExportGroupQueueCard: View {
             if !summary.isFinished || hasRetryable {
                 HStack(spacing: 8) {
                     if !summary.isFinished {
-                        LuttyIconButton(title: "Cancel Group", systemImage: "xmark", showsTitle: true) {
+                        LuttyIconButton(
+                            title: "Cancel Group",
+                            systemImage: "xmark",
+                            detail: "Cancel all remaining exports in this group.",
+                            showsTitle: true
+                        ) {
                             workspace.cancelExportGroup(summary.id)
                         }
                     }
                     if hasRetryable {
-                        LuttyIconButton(title: "Retry Failed", systemImage: "arrow.clockwise", showsTitle: true) {
+                        LuttyIconButton(
+                            title: "Retry Failed",
+                            systemImage: "arrow.clockwise",
+                            detail: "Re-queue failed and cancelled exports in this group.",
+                            showsTitle: true
+                        ) {
                             workspace.retryFailedInExportGroup(summary.id)
                         }
                     }
                 }
             }
-            if disclosure.expanded {
+            if disclosure.value {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(jobs) { job in
                         ExportJobRowView(job: job, workspace: workspace)
@@ -314,17 +320,32 @@ struct ExportJobRowView: View {
             }
             switch job.status {
             case .waiting, .rendering:
-                LuttyIconButton(title: "Cancel Export", systemImage: "xmark", showsTitle: true) {
+                LuttyIconButton(
+                    title: "Cancel Export",
+                    systemImage: "xmark",
+                    detail: "Stop this export job.",
+                    showsTitle: true
+                ) {
                     workspace.cancelExport(job.id)
                 }
             case .failed, .cancelled:
-                LuttyIconButton(title: "Retry Export", systemImage: "arrow.clockwise", showsTitle: true) {
+                LuttyIconButton(
+                    title: "Retry Export",
+                    systemImage: "arrow.clockwise",
+                    detail: "Run this export job again with its saved settings.",
+                    showsTitle: true
+                ) {
                     workspace.retryExport(job.id)
                 }
                 .disabled(job.grade == nil)
             case .done:
                 PhotosExportActions(photos: workspace.photos, url: job.destination, exportID: job.id, jobs: workspace.jobs) {
-                    LuttyIconButton(title: "Show in Finder", systemImage: "folder", showsTitle: true) {
+                    LuttyIconButton(
+                        title: "Show in Finder",
+                        systemImage: "folder",
+                        detail: "Reveal the exported file in Finder.",
+                        showsTitle: true
+                    ) {
                         NSWorkspace.shared.activateFileViewerSelecting([job.destination])
                     }
                     .disabled(!hasOutput)

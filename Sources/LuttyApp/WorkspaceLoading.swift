@@ -80,15 +80,62 @@ extension Workspace {
         loadExamplesTask = nil
     }
 
+    /// Scans the bundled `Media` and `Extra` sample folders recursively off or on the main actor.
+    nonisolated static func scanBundledSamplesDirectory(_ samplesDirectory: URL) -> [URL] {
+        let exampleFolders = [
+            samplesDirectory.appending(path: "Media"),
+            samplesDirectory.appending(path: "Extra"),
+        ]
+        return exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+    }
+
+    /// Ensures bundled sample media are discovered in `examples` and bundled looks are loaded.
+    func ensureBundledExampleSamplesLoaded() {
+        guard examples.isEmpty,
+              let samplesDir = bundledSamplesDirectory,
+              FileManager.default.fileExists(atPath: samplesDir.path) else {
+            return
+        }
+        examples = Self.scanBundledSamplesDirectory(samplesDir)
+        let looksDir = samplesDir.appending(path: "Looks")
+        if FileManager.default.fileExists(atPath: looksDir.path) {
+            add([looksDir], styleOnly: true)
+        }
+    }
+
+    /// Prepares bundled samples, layout regions, and batch export mode required by `guide`.
+    func prepareTutorialLayoutAndSamples(
+        for guide: TutorialGuide,
+        clearSelectionOnSelectStep: Bool
+    ) -> [URL] {
+        ensureBundledExampleSamplesLoaded()
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        if clearSelectionOnSelectStep, kinds.contains(.select) { clearSelection() }
+        // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
+        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead is
+        // in the video lane, so collapsed lanes expand. One layout change.
+        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
+        changeLayout { layout in
+            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
+            if inspectorSteps { layout.setShown(true, .inspector) }
+            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
+        }
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+            batchExportMode = .files
+        }
+        return samples
+    }
+
     private func loadBundledExamplesIfNeeded() async {
         guard let samples = bundledSamplesDirectory,
               FileManager.default.fileExists(atPath: samples.path) else { return }
         let looksDirectory = samples.appending(path: "Looks")
         let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
         if examples.isEmpty {
-            let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
             examples = await Task.detached(priority: .utility) {
-                exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+                Self.scanBundledSamplesDirectory(samples)
             }.value
         }
         let missingExamples = examples.filter { !media.contains($0) }
@@ -131,9 +178,8 @@ extension Workspace {
             let looksDirectory = samples.appending(path: "Looks")
             let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
             if loadBundledExampleMedia {
-                let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
                 examples = await Task.detached(priority: .utility) {
-                    exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+                    Self.scanBundledSamplesDirectory(samples)
                 }.value
                 await addAndWait((hasLooks ? [looksDirectory] : []) + examples)
             } else if hasLooks {
@@ -307,34 +353,10 @@ extension Workspace {
     /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
     /// Media, so a sample named only by an `example` step is not added.
     func beginTutorial(_ guide: TutorialGuide) {
-        if examples.isEmpty, let samplesDir = bundledSamplesDirectory,
-           FileManager.default.fileExists(atPath: samplesDir.path) {
-            let exampleFolders = [samplesDir.appending(path: "Media"), samplesDir.appending(path: "Extra")]
-            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
-            let looksDir = samplesDir.appending(path: "Looks")
-            if FileManager.default.fileExists(atPath: looksDir.path) {
-                add([looksDir], styleOnly: true)
-            }
-        }
-        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
-        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
-        let kinds = Set(guide.steps.map(\.action.kind))
         // The steps say "Apply to 2" and "Export 2": an earlier selection must not be edited or exported with the
         // samples.
-        if kinds.contains(.select) { clearSelection() }
-        // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
-        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead is
-        // in the video lane, so collapsed lanes expand. One layout change.
-        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
-        changeLayout { layout in
-            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
-            if inspectorSteps { layout.setShown(true, .inspector) }
-            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
-        }
-        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
-            batchExportMode = .files
-        }
-        if kinds.contains(.record) {
+        let samples = prepareTutorialLayoutAndSamples(for: guide, clearSelectionOnSelectStep: true)
+        if guide.steps.contains(where: { $0.action.kind == .record }) {
             // Pause any active recording before `onRunBegan` → `beginTutorialWorkflowDraft()` stashes the user's open workflow intact.
             pauseWorkflowRecording()
         }
@@ -367,10 +389,7 @@ extension Workspace {
     }
 
     func openFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        if panel.runModal() == .OK, let url = panel.url { openFolder(url) }
+        if let url = FileDialogService.chooseFolder() { openFolder(url) }
     }
 
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
@@ -672,19 +691,19 @@ extension Workspace {
     }
 
     func importLooks() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = Cube.supportedExtensions.map { UTType(filenameExtension: $0) ?? .data }
-        if panel.runModal() == .OK { add(panel.urls, styleOnly: true) }
+        let types = Cube.supportedExtensions.map { UTType(filenameExtension: $0) ?? .data }
+        if let urls = FileDialogService.chooseFiles(allowedContentTypes: types, allowsMultipleSelection: true) {
+            add(urls, styleOnly: true)
+        }
     }
 
     func importMedia() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
+        let types = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
             .compactMap { UTType(filenameExtension: $0) }
-        guard panel.runModal() == .OK else { return }
-        let files = panel.urls.filter(MediaFiles.isMedia)
+        guard let urls = FileDialogService.chooseFiles(allowedContentTypes: types, allowsMultipleSelection: true) else {
+            return
+        }
+        let files = urls.filter(MediaFiles.isMedia)
         guard !files.isEmpty else { return }
         page = .media
         let firstFile = files[0].standardizedFileURL

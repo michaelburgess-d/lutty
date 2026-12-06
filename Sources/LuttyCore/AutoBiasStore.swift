@@ -234,29 +234,31 @@ public struct AutoBiasStore: Sendable {
     private func change(_ update: (inout [Entry]) throws -> Void) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        let lock = directory.appending(path: ".lock")
-        let descriptor = lock.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return Int32(-1) }
-            return open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        }
-        guard descriptor >= 0 else { throw LuttyError.message("Could not open the Personal Auto preferences lock.") }
-        defer { close(descriptor) }
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(1))
-        while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            let code = errno
-            if code == EINTR { continue }
-            guard code == EWOULDBLOCK, clock.now < deadline else {
-                throw LuttyError.message("Could not lock the Personal Auto preferences.")
+        let lockURL = directory.appending(path: ".lock")
+        var bodyError: Error?
+        do {
+            try POSIXFileLock.withExclusiveLock(
+                at: lockURL,
+                createParentDirectory: false,
+                timeout: .seconds(1),
+                checkCancellation: true
+            ) {
+                do {
+                    try Task.checkCancellation()
+                    var latest = try entries()
+                    try update(&latest)
+                    try Task.checkCancellation()
+                    try Self.data(for: latest).write(to: settings, options: .atomic)
+                } catch {
+                    bodyError = error
+                }
             }
-            try Task.checkCancellation()
-            usleep(10_000)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch is POSIXError {
+            throw LuttyError.message("Could not lock the Personal Auto preferences.")
         }
-        try Task.checkCancellation()
-        var latest = try entries()
-        try update(&latest)
-        try Task.checkCancellation()
-        try Self.data(for: latest).write(to: settings, options: .atomic)
+        if let bodyError { throw bodyError }
     }
 
     private static func data(for entries: [Entry]) throws -> Data {

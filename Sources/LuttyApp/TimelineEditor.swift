@@ -141,12 +141,6 @@ struct TimelineEditor: View {
     }
 }
 
-/// File-scope hover state for the LHS timeline `Edit ▾` menu button (avoids `@State` under CLT).
-@MainActor
-private final class TimelineEditMenuHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// Calm leading LHS timeline rail control (`A1-13`, `A1-19`): replaces the cramped 2×2 25×18 icon wall with
 /// a single clear **`Edit ▾`** menu button (`54 × 24`) holding Split, Delete Shot / Close Gap, Shot Speed,
 /// Freeze Frame, optional Moments / Text actions, Fit Timeline, Ripple Delete, and Magnetic Snapping while
@@ -154,7 +148,7 @@ private final class TimelineEditMenuHoverState: ObservableObject {
 struct TimelineEditorLeadingControls: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var settings = LuttySettings.shared
-    @StateObject private var hover = TimelineEditMenuHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     var compact: Bool = false
     var showsMoments: Bool = false
     var hasOverlays: Bool = false

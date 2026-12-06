@@ -158,7 +158,6 @@ enum CompositeFormatPreset: String, CaseIterable, Identifiable {
 @MainActor
 final class CompositeWorkspace: ObservableObject {
     private struct HistorySnapshot {
-        let label: String
         let project: CompositeProject
         let selectedSceneID: String?
         let selectedSourceID: String?
@@ -232,10 +231,8 @@ final class CompositeWorkspace: ObservableObject {
         didSet { teardownBag.track("audioSync", task: audioSyncTask) }
     }
 
-    private var undoStack: [HistorySnapshot] = []
-    private var redoStack: [HistorySnapshot] = []
+    private var history = BoundedSnapshotHistory<HistorySnapshot>(maxDepth: 100)
     private var studioDragBaselineProject: CompositeProject?
-    private let maxUndoDepth = 100
 
     private var playbackCancellables: Set<AnyCancellable> = []
     private var loadedProjectDirectory: URL?
@@ -419,36 +416,32 @@ final class CompositeWorkspace: ObservableObject {
 
     // MARK: - Undo / Redo
 
-    func undo() {
-        guard let snapshot = undoStack.popLast() else { return }
-        redoStack.append(HistorySnapshot(
-            label: snapshot.label,
+    private var currentHistorySnapshot: HistorySnapshot {
+        HistorySnapshot(
             project: project,
             selectedSceneID: selectedSceneID,
             selectedSourceID: selectedSourceID
-        ))
-        project = snapshot.project
-        selectedSceneID = snapshot.selectedSceneID
-        selectedSourceID = snapshot.selectedSourceID
+        )
+    }
+
+    func undo() {
+        guard let entry = history.undo(current: currentHistorySnapshot) else { return }
+        project = entry.snapshot.project
+        selectedSceneID = entry.snapshot.selectedSceneID
+        selectedSourceID = entry.snapshot.selectedSourceID
         syncHistoryFlags()
         replan(notifyPersistence: true)
-        notice = "Undid \(snapshot.label)."
+        notice = "Undid \(entry.title)."
     }
 
     func redo() {
-        guard let snapshot = redoStack.popLast() else { return }
-        undoStack.append(HistorySnapshot(
-            label: snapshot.label,
-            project: project,
-            selectedSceneID: selectedSceneID,
-            selectedSourceID: selectedSourceID
-        ))
-        project = snapshot.project
-        selectedSceneID = snapshot.selectedSceneID
-        selectedSourceID = snapshot.selectedSourceID
+        guard let entry = history.redo(current: currentHistorySnapshot) else { return }
+        project = entry.snapshot.project
+        selectedSceneID = entry.snapshot.selectedSceneID
+        selectedSourceID = entry.snapshot.selectedSourceID
         syncHistoryFlags()
         replan(notifyPersistence: true)
-        notice = "Redid \(snapshot.label)."
+        notice = "Redid \(entry.title)."
     }
 
     private func commit(_ label: String, _ mutate: (inout CompositeProject) -> Void) {
@@ -456,17 +449,7 @@ final class CompositeWorkspace: ObservableObject {
         mutate(&next)
         guard next != project else { return }
 
-        undoStack.append(HistorySnapshot(
-            label: label,
-            project: project,
-            selectedSceneID: selectedSceneID,
-            selectedSourceID: selectedSourceID
-        ))
-        if undoStack.count > maxUndoDepth {
-            undoStack.removeFirst(undoStack.count - maxUndoDepth)
-        }
-        redoStack.removeAll()
-
+        history.record(currentHistorySnapshot, title: label)
         project = next
         repairSelection()
         syncHistoryFlags()
@@ -474,10 +457,10 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     private func syncHistoryFlags() {
-        canUndo = !undoStack.isEmpty
-        canRedo = !redoStack.isEmpty
-        undoTitle = undoStack.last.map { "Undo \($0.label)" }
-        redoTitle = redoStack.last.map { "Redo \($0.label)" }
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+        undoTitle = history.undoMenuTitle
+        redoTitle = history.redoMenuTitle
     }
 
     private func repairSelection() {
@@ -578,16 +561,14 @@ final class CompositeWorkspace: ObservableObject {
         }
         guard next != baseline else { return }
 
-        undoStack.append(HistorySnapshot(
-            label: label,
-            project: baseline,
-            selectedSceneID: selectedSceneID,
-            selectedSourceID: selectedSourceID
-        ))
-        if undoStack.count > maxUndoDepth {
-            undoStack.removeFirst(undoStack.count - maxUndoDepth)
-        }
-        redoStack.removeAll()
+        history.record(
+            HistorySnapshot(
+                project: baseline,
+                selectedSceneID: selectedSceneID,
+                selectedSourceID: selectedSourceID
+            ),
+            title: label
+        )
         project = next
         repairSelection()
         syncHistoryFlags()
@@ -912,8 +893,7 @@ final class CompositeWorkspace: ObservableObject {
         cancelRegionEditing()
         pause()
         loadedProjectDirectory = nil
-        undoStack.removeAll()
-        redoStack.removeAll()
+        history.clear()
         syncHistoryFlags()
         project = saved
         repairSelection()
@@ -1115,13 +1095,12 @@ final class CompositeWorkspace: ObservableObject {
     // MARK: - Sources Management
 
     func presentAddSourcesPanel() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose video, image, or audio files to add to Composite"
-        panel.allowedContentTypes = [.movie, .image, .audio]
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        addSourceFiles(panel.urls)
+        guard let urls = FileDialogService.chooseFiles(
+            allowedContentTypes: [.movie, .image, .audio],
+            allowsMultipleSelection: true,
+            message: "Choose video, image, or audio files to add to Composite"
+        ), !urls.isEmpty else { return }
+        addSourceFiles(urls)
     }
 
     func addSourceFiles(_ urls: [URL], preferredRole: CompositeSourceRole? = nil) {
@@ -2195,11 +2174,11 @@ final class CompositeWorkspace: ObservableObject {
     // MARK: - Project JSON Import / Export
 
     func presentSaveProjectJSON() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = Self.sanitizedFileName(project.name) + ".composite.json"
-        panel.message = "Save this Composite project as JSON (compatible with lutty-cli composite)."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = FileDialogService.chooseSaveURL(
+            message: "Save this Composite project as JSON (compatible with lutty-cli composite).",
+            defaultFileName: Self.sanitizedFileName(project.name) + ".composite.json",
+            allowedContentTypes: [.json]
+        ) else { return }
         do {
             try project.save(to: url)
             notice = "Saved project to \(url.lastPathComponent)."
@@ -2209,12 +2188,10 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     func presentLoadProjectJSON() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "Open a saved Composite project JSON file."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = FileDialogService.chooseFile(
+            allowedContentTypes: [.json],
+            message: "Open a saved Composite project JSON file."
+        ) else { return }
         do {
             let loaded = try CompositeProject.load(from: url)
             cancelRegionEditing()
@@ -2235,12 +2212,12 @@ final class CompositeWorkspace: ObservableObject {
 
     func presentExportVideoPanel() {
         guard !isExporting, let plan, plan.duration > .zero else { return }
-        let panel = NSSavePanel()
         let ext = project.output.container == .mov ? "mov" : "mp4"
-        panel.allowedContentTypes = project.output.container == .mov ? [.quickTimeMovie] : [.mpeg4Movie]
-        panel.nameFieldStringValue = Self.sanitizedFileName(project.name) + "." + ext
-        panel.message = "Export composed video using Lutty’s exact Composite renderer."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = FileDialogService.chooseSaveURL(
+            message: "Export composed video using Lutty’s exact Composite renderer.",
+            defaultFileName: Self.sanitizedFileName(project.name) + "." + ext,
+            allowedContentTypes: project.output.container == .mov ? [.quickTimeMovie] : [.mpeg4Movie]
+        ) else { return }
         exportVideo(to: url)
     }
 
@@ -2555,12 +2532,10 @@ final class CompositeWorkspace: ObservableObject {
     }
 
     func presentNewFromSingleRecordingPanel() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose a pre-composited recording (e.g. Zoom, Teams, Meet, or screen+webcam video)"
-        panel.allowedContentTypes = [.movie]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = FileDialogService.chooseFile(
+            allowedContentTypes: [.movie],
+            message: "Choose a pre-composited recording (e.g. Zoom, Teams, Meet, or screen+webcam video)"
+        ) else { return }
         newFromSingleRecording(url: url)
     }
 

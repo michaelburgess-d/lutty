@@ -8,11 +8,6 @@ import ImageIO
 /// Mattes are oriented with the primary picture and scaled to `targetSize` in oriented, uncropped source space.
 package struct ImageIOMatteProvider: Sendable {
     package static let modelIDPrefix = "apple.imageio.auxiliary"
-    private static let renderContext = CIContext(options: [
-        .workingColorSpace: NSNull(),
-        .outputColorSpace: NSNull(),
-        .cacheIntermediates: false,
-    ])
 
     package init() {}
 
@@ -182,7 +177,7 @@ package struct ImageIOMatteProvider: Sendable {
         }
         var pixels = [UInt8](repeating: 0, count: targetWidth * targetHeight)
         pixels.withUnsafeMutableBytes { dst in
-            renderContext.render(
+            SharedCIContexts.unmanagedNoCache.render(
                 scaled,
                 toBitmap: dst.baseAddress!,
                 rowBytes: targetWidth,

@@ -8,12 +8,7 @@ struct ExportPresetsGridView: View {
     @ObservedObject var tutorials: GuidedTutorials
     @ObservedObject private var recentStore = ExportRecentPresetsStore.shared
     var onJumpToSavePreset: (() -> Void)? = nil
-    @StateObject private var presentation = Presentation()
-
-    @MainActor
-    private final class Presentation: ObservableObject {
-        @Published var renamingPreset: UserExportPreset?
-    }
+    @StateObject private var renamingPreset = ValueBox<UserExportPreset?>(nil)
 
     var body: some View {
         let mode = workspace.displayedExportMediaMode(tutorials: tutorials)
@@ -102,7 +97,7 @@ struct ExportPresetsGridView: View {
                 }
             }
         }
-        .sheet(item: $presentation.renamingPreset) { preset in
+        .sheet(item: $renamingPreset.value) { preset in
             RenameExportPresetSheet(workspace: workspace, preset: preset)
         }
     }
@@ -191,7 +186,7 @@ struct ExportPresetsGridView: View {
             // Visible `⋯` overflow menu mirroring right-click Rename/Delete (`UX-106`, `UXP-10`).
             Menu {
                 Button("Rename…") {
-                    presentation.renamingPreset = preset
+                    renamingPreset.value = preset
                 }
                 Button("Delete", role: .destructive) {
                     do {
@@ -217,7 +212,7 @@ struct ExportPresetsGridView: View {
         .luttyContextMenu {
             let menu = LuttyNativeMenu.menu(title: preset.name)
             LuttyNativeMenu.addItem(to: menu, title: "Rename…", symbol: "pencil") {
-                presentation.renamingPreset = preset
+                renamingPreset.value = preset
             }
             LuttyNativeMenu.addItem(to: menu, title: "Delete", symbol: "trash") {
                 do {
@@ -409,40 +404,22 @@ struct VideoOutputSettingsView: View {
 struct SaveExportPresetSheet: View {
     @ObservedObject var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var model = SheetModel()
-
-    @MainActor
-    private final class SheetModel: ObservableObject {
-        @Published var name = ""
-        @Published var errorMessage: String?
-    }
 
     var body: some View {
         let mode = workspace.exportMediaMode
         let baseTitle = workspace.activeExportBaseTarget.title
-        LuttySheet(
+        LuttyNamePromptSheet(
             title: "Save Export Preset",
             subtitle: "Saves your current \(mode.title.lowercased()) settings (based on \(baseTitle)) for reuse in Export, Batch, and CLI.",
+            placeholder: "Preset name",
             primaryTitle: "Save",
-            primaryDisabled: model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             width: 380,
             onCancel: { dismiss() },
-            onPrimary: {
-                do {
-                    _ = try workspace.saveCurrentExportPreset(name: model.name)
-                    dismiss()
-                } catch {
-                    model.errorMessage = error.localizedDescription
-                }
+            onSubmit: { name in
+                _ = try workspace.saveCurrentExportPreset(name: name)
+                dismiss()
             }
-        ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                TextField("Preset name", text: $model.name)
-                if let errorMessage = model.errorMessage {
-                    LuttyBanner(severity: .warning, message: errorMessage)
-                }
-            }
-        }
+        )
     }
 }
 
@@ -451,47 +428,25 @@ struct RenameExportPresetSheet: View {
     @ObservedObject var workspace: Workspace
     let preset: UserExportPreset
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var model: SheetModel
-
-    @MainActor
-    private final class SheetModel: ObservableObject {
-        @Published var name: String
-        @Published var errorMessage: String?
-
-        init(name: String) {
-            self.name = name
-        }
-    }
 
     init(workspace: Workspace, preset: UserExportPreset) {
         self.workspace = workspace
         self.preset = preset
-        _model = StateObject(wrappedValue: SheetModel(name: preset.name))
     }
 
     var body: some View {
-        LuttySheet(
+        LuttyNamePromptSheet(
             title: "Rename Export Preset",
+            placeholder: "Preset name",
+            initialText: preset.name,
             primaryTitle: "Rename",
-            primaryDisabled: model.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             width: 360,
             onCancel: { dismiss() },
-            onPrimary: {
-                do {
-                    _ = try workspace.renameUserExportPreset(id: preset.id, to: model.name)
-                    dismiss()
-                } catch {
-                    model.errorMessage = error.localizedDescription
-                }
+            onSubmit: { name in
+                _ = try workspace.renameUserExportPreset(id: preset.id, to: name)
+                dismiss()
             }
-        ) {
-            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
-                TextField("Preset name", text: $model.name)
-                if let errorMessage = model.errorMessage {
-                    LuttyBanner(severity: .warning, message: errorMessage)
-                }
-            }
-        }
+        )
     }
 }
 
@@ -686,18 +641,13 @@ struct BatchFilesExportControls: View {
 struct BatchPreflightStripView: View {
     @ObservedObject var workspace: Workspace
     let summary: InstagramPreflight.BatchSummary
-    @StateObject private var state = ExpandState()
-
-    @MainActor
-    private final class ExpandState: ObservableObject {
-        @Published var expanded = false
-    }
+    @StateObject private var expanded = BoolBox(false)
 
     var body: some View {
         if let line = summary.summaryLine {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    state.expanded.toggle()
+                    expanded.value.toggle()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: summary.warningCount > 0 ? "exclamationmark.triangle" : "info.circle")
@@ -708,7 +658,7 @@ struct BatchPreflightStripView: View {
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        Image(systemName: state.expanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: expanded.value ? "chevron.down" : "chevron.right")
                             .font(LuttyTheme.microFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                     }
@@ -718,7 +668,7 @@ struct BatchPreflightStripView: View {
                 .accessibilityIdentifier("lutty.batch.preflightStrip")
                 .optionTooltip("Batch Preflight", detail: "Expand to inspect per-file preflight findings and one-click fixes.")
 
-                if state.expanded {
+                if expanded.value {
                     if summary.hasOversizedStills && !BatchApplySessionStore.shared.batchStillAutoFit8MB {
                         HStack(spacing: 6) {
                             LuttyIconButton(

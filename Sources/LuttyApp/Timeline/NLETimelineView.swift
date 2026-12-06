@@ -497,27 +497,11 @@ struct NLETimelineView: View {
     }
 
     static func formatTimecode(_ seconds: Double) -> String {
-        let safe = seconds.isFinite ? max(0, seconds) : 0
-        let totalCentiseconds = Int((safe * 100.0).rounded())
-        let centiseconds = totalCentiseconds % 100
-        let totalSeconds = totalCentiseconds / 100
-        let minutes = totalSeconds / 60
-        let secs = totalSeconds % 60
-        return String(format: "%02d:%02d.%02d", locale: Locale(identifier: "en_US_POSIX"), minutes, secs, centiseconds)
+        LuttyTimeFormat.centiseconds(seconds)
     }
 
     static func formatDurationShort(_ seconds: Double) -> String {
-        let safe = seconds.isFinite ? max(0, seconds) : 0
-        let posix = Locale(identifier: "en_US_POSIX")
-        if safe >= 60 {
-            let mins = Int(safe) / 60
-            let secs = Int(safe) % 60
-            return String(format: "%d:%02d", locale: posix, mins, secs)
-        }
-        if safe >= 10 {
-            return String(format: "%.1fs", locale: posix, safe)
-        }
-        return String(format: "%.2fs", locale: posix, safe)
+        LuttyTimeFormat.compactDuration(seconds)
     }
 }
 
@@ -1814,19 +1798,14 @@ private struct NLEFileWideEffectHeadStrip: View {
     let canToggleBypass: Bool
     let onSelectBadge: (NLEEffectBadge, Bool) -> Void
 
-    @StateObject private var popoverState = PopoverState()
-
-    @MainActor
-    private final class PopoverState: ObservableObject {
-        @Published var isPresented = false
-    }
+    @StateObject private var popoverPresented = BoolBox(false)
 
     var body: some View {
         let styleBadges = badges.filter { $0.category == .style }
         let useCollapsedSummary = compact || availableWidth < 180
         if useCollapsedSummary {
             Button {
-                popoverState.isPresented.toggle()
+                popoverPresented.value.toggle()
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: "sparkles")
@@ -1847,14 +1826,14 @@ private struct NLEFileWideEffectHeadStrip: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Show all \(badges.count) effects")
             .help("File-wide effects applied across the whole clip. Click to inspect or bypass.")
-            .popover(isPresented: $popoverState.isPresented, arrowEdge: .bottom) {
+            .popover(isPresented: $popoverPresented.value, arrowEdge: .bottom) {
                 NLEEffectOverflowPopover(
                     title: "File Effects (\(badges.count))",
                     badges: badges,
                     styleIndices: styleIndexMap(styleBadges),
                     canToggleBypass: canToggleBypass
                 ) { badge, optionHeld in
-                    popoverState.isPresented = false
+                    popoverPresented.value = false
                     onSelectBadge(badge, optionHeld)
                 }
             }
@@ -2253,12 +2232,7 @@ struct NLEEffectBadgeStrip: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
-    @StateObject private var popoverState = PopoverState()
-
-    @MainActor
-    private final class PopoverState: ObservableObject {
-        @Published var showingOverflowPopover = false
-    }
+    @StateObject private var showingOverflowPopover = BoolBox(false)
 
     var body: some View {
         let layout = visibleLayout()
@@ -2267,7 +2241,7 @@ struct NLEEffectBadgeStrip: View {
         HStack(spacing: compact ? 2 : 3) {
             if layout.useCategorySummary {
                 Button {
-                    popoverState.showingOverflowPopover.toggle()
+                    showingOverflowPopover.value.toggle()
                 } label: {
                     Text(Self.categorySummaryText(for: badges))
                         .font(LuttyTheme.captionFont.weight(.semibold))
@@ -2284,14 +2258,14 @@ struct NLEEffectBadgeStrip: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Show all \(badges.count) effects")
                 .help("Show all \(badges.count) applied effects.")
-                .popover(isPresented: $popoverState.showingOverflowPopover, arrowEdge: .bottom) {
+                .popover(isPresented: $showingOverflowPopover.value, arrowEdge: .bottom) {
                     NLEEffectOverflowPopover(
                         title: "Applied Effects (\(badges.count))",
                         badges: badges,
                         styleIndices: styleIndices,
                         canToggleBypass: canToggleBypass
                     ) { badge, optionHeld in
-                        popoverState.showingOverflowPopover = false
+                        showingOverflowPopover.value = false
                         onSelectBadge(badge, optionHeld)
                     }
                 }
@@ -2308,7 +2282,7 @@ struct NLEEffectBadgeStrip: View {
                 }
                 if layout.overflowCount > 0 {
                     Button {
-                        popoverState.showingOverflowPopover.toggle()
+                        showingOverflowPopover.value.toggle()
                     } label: {
                         Text("+\(layout.overflowCount)")
                             .font(LuttyTheme.captionFont.weight(.bold).monospaced())
@@ -2324,14 +2298,14 @@ struct NLEEffectBadgeStrip: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Show all \(badges.count) effects")
                     .help("Show all \(badges.count) applied effects.")
-                    .popover(isPresented: $popoverState.showingOverflowPopover, arrowEdge: .bottom) {
+                    .popover(isPresented: $showingOverflowPopover.value, arrowEdge: .bottom) {
                         NLEEffectOverflowPopover(
                             title: "Applied Effects (\(badges.count))",
                             badges: badges,
                             styleIndices: styleIndices,
                             canToggleBypass: canToggleBypass
                         ) { badge, optionHeld in
-                            popoverState.showingOverflowPopover = false
+                            showingOverflowPopover.value = false
                             onSelectBadge(badge, optionHeld)
                         }
                     }
@@ -2471,12 +2445,7 @@ private struct NLEEffectBadgePill: View {
     let canToggleBypass: Bool
     let onSelectBadge: (NLEEffectBadge, Bool) -> Void
 
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let color = NLEEffectBadgeStrip.color(for: badge.category)

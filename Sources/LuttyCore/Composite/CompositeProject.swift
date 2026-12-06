@@ -2248,30 +2248,6 @@ public struct CompositeProject: Codable, Equatable, Hashable, Identifiable, Send
             return parsed
         }
         // FNV-1a 128-bit deterministic UUID from markID so repeated cameraClipMoments() calls are identical.
-        var h1: UInt64 = 0xcbf29ce484222325
-        var h2: UInt64 = 0x84222325cbf29ce4
-        for byte in markID.utf8 {
-            h1 ^= UInt64(byte)
-            h1 = h1 &* 0x100000001b3
-            h2 ^= UInt64(byte) &+ 0x9e
-            h2 = h2 &* 0x100000001b3
-        }
-        let b0 = UInt8(truncatingIfNeeded: h1 >> 56)
-        let b1 = UInt8(truncatingIfNeeded: h1 >> 48)
-        let b2 = UInt8(truncatingIfNeeded: h1 >> 40)
-        let b3 = UInt8(truncatingIfNeeded: h1 >> 32)
-        let b4 = UInt8(truncatingIfNeeded: h1 >> 24)
-        let b5 = UInt8(truncatingIfNeeded: h1 >> 16)
-        let b6 = (UInt8(truncatingIfNeeded: h1 >> 8) & 0x0F) | 0x50
-        let b7 = UInt8(truncatingIfNeeded: h1)
-        let b8 = (UInt8(truncatingIfNeeded: h2 >> 56) & 0x3F) | 0x80
-        let b9 = UInt8(truncatingIfNeeded: h2 >> 48)
-        let b10 = UInt8(truncatingIfNeeded: h2 >> 40)
-        let b11 = UInt8(truncatingIfNeeded: h2 >> 32)
-        let b12 = UInt8(truncatingIfNeeded: h2 >> 24)
-        let b13 = UInt8(truncatingIfNeeded: h2 >> 16)
-        let b14 = UInt8(truncatingIfNeeded: h2 >> 8)
-        let b15 = UInt8(truncatingIfNeeded: h2)
-        return UUID(uuid: (b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15))
+        return DeterministicFNV1a.uuid(for: markID, seed2: 0x84222325cbf29ce4, salt2: 0x9e)
     }
 }

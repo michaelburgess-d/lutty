@@ -105,3 +105,54 @@ final class StylePreviewStore {
 
     @ObservationIgnored var onHoverChanged: (() -> Void)?
 }
+
+/// High-frequency viewer zoom, pan, scrubbing, and geometry-drag flags isolated from `Workspace.objectWillChange`.
+///
+/// Pinch/scroll zoom and interactive timeline/geometry dragging mutate at up to 60 fps. Keeping them on an
+/// `@Observable` store prevents window-wide `Workspace.objectWillChange` blasts into menus, media tiles, and
+/// unrelated inspector panels while still notifying the Metal viewer via `onRedrawNeeded`.
+@MainActor @Observable
+final class ViewportZoomStore {
+    var zoom: Double = 1.0 {
+        didSet {
+            if zoom != oldValue {
+                onRedrawNeeded?()
+            }
+        }
+    }
+    var pan: CGSize = .zero
+    var geometryDragging: Bool = false
+    var scrubbing: Bool = false {
+        didSet {
+            if scrubbing != oldValue {
+                onRedrawNeeded?()
+            }
+        }
+    }
+
+    @ObservationIgnored var onRedrawNeeded: (() -> Void)?
+}
+
+/// Per-job export progress fractions isolated from `Workspace.objectWillChange` so high-frequency export
+/// callbacks only invalidate Export progress views instead of all 200+ `Workspace` observers.
+@MainActor @Observable
+final class ExportProgressStore {
+    var jobProgress: [UUID: Double] = [:]
+}
+
+/// Interactive search queries and background metadata revision isolated from `Workspace.objectWillChange`
+/// so typing in Media, Styles, or Help search and background metadata updates only redraw views reading them.
+@MainActor @Observable
+final class SearchFilterStore {
+    var mediaSearch: String = ""
+    var styleSearch: String = ""
+    var helpSearchQuery: String = ""
+    var mediaInfoRevision: Int = 0
+}
+
+/// One-time startup readiness flag isolated from `Workspace.objectWillChange` so `LuttyWindowRoot`
+/// does not subscribe to `Workspace.objectWillChange` for the rest of the session.
+@MainActor @Observable
+final class WorkspaceStartupStore {
+    var loadedExamples: Bool = false
+}

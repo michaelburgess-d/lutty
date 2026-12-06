@@ -195,7 +195,7 @@ enum ShotMatchReferenceDiagnostics {
 final class ShotMatchRuntime {
     var task: Task<Void, Never>?
     var spinnerTask: Task<Void, Never>?
-    var jobTask: Task<Void, Never>?
+    var delayedJob: DelayedBackgroundJob?
     var previewTask: Task<Void, Never>?
     var skinAwareTask: Task<Void, Never>?
     var requestID: UInt64 = 0
@@ -416,27 +416,26 @@ extension Workspace {
         status = "Matching to \(referenceName)…"
 
         // Delayed inline spinner (> 150 ms) and BackgroundJobs row (> 500 ms).
-        shotMatchRuntime.spinnerTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        shotMatchRuntime.spinnerTask = BackgroundJobs.scheduleDelayed(after: .milliseconds(150)) { [weak self] in
             guard let self, self.shotMatchRuntime.requestID == requestID,
                   self.shotMatchState.phase == .matchingSingle else { return }
             self.shotMatchState.showSpinner = true
         }
-        shotMatchRuntime.jobTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self, self.shotMatchRuntime.requestID == requestID,
-                  self.shotMatchState.phase == .matchingSingle,
-                  self.shotMatchRuntime.jobID == nil else { return }
-            self.shotMatchRuntime.jobID = self.jobs.start(
-                "Shot Match",
-                kind: .media,
-                detail: "Matching to \(referenceName)",
-                scope: targetURL.lastPathComponent,
-                sourceDestination: .picture(file: targetURL, section: "styles.layers"),
-                deduplicationKey: "shot-match:\(targetURL.standardizedFileURL.path)",
-                cancellation: { [weak self] in self?.cancelShotMatch() }
-            )
-        }
+        shotMatchRuntime.delayedJob = jobs.startDelayed(
+            after: .milliseconds(500),
+            "Shot Match",
+            kind: .media,
+            detail: "Matching to \(referenceName)",
+            scope: targetURL.lastPathComponent,
+            sourceDestination: .picture(file: targetURL, section: "styles.layers"),
+            deduplicationKey: "shot-match:\(targetURL.standardizedFileURL.path)",
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return self.shotMatchRuntime.requestID == requestID
+                    && self.shotMatchState.phase == .matchingSingle
+            },
+            cancellation: { [weak self] in self?.cancelShotMatch() }
+        )
 
         shotMatchRuntime.task = Task { [weak self] in
             guard let self else { return }
@@ -1267,10 +1266,11 @@ extension Workspace {
         shotMatchRuntime.task = nil
         shotMatchRuntime.spinnerTask?.cancel()
         shotMatchRuntime.spinnerTask = nil
-        shotMatchRuntime.jobTask?.cancel()
-        shotMatchRuntime.jobTask = nil
+        let delayedJob = shotMatchRuntime.delayedJob
+        shotMatchRuntime.delayedJob = nil
         shotMatchState.phase = .idle
         shotMatchState.showSpinner = false
+        delayedJob?.finish(state: .cancelled, detail: finishDetail)
         if let jobID = shotMatchRuntime.jobID {
             jobs.finish(jobID, state: .cancelled, detail: finishDetail)
             shotMatchRuntime.jobID = nil
@@ -1288,25 +1288,23 @@ extension Workspace {
         shotMatchRuntime.task = nil
         shotMatchRuntime.spinnerTask?.cancel()
         shotMatchRuntime.spinnerTask = nil
-        shotMatchRuntime.jobTask?.cancel()
-        shotMatchRuntime.jobTask = nil
+        let delayedJob = shotMatchRuntime.delayedJob
+        shotMatchRuntime.delayedJob = nil
         shotMatchState.phase = .idle
         shotMatchState.showSpinner = false
-        let jobID = shotMatchRuntime.jobID
-        shotMatchRuntime.jobID = nil
 
         let result: ShotMatchResult
         switch outcome {
         case .failure(let error):
             if error is CancellationError {
-                if let jobID { jobs.finish(jobID, state: .cancelled) }
+                delayedJob?.finish(state: .cancelled)
                 syncMatchReferenceSession()
                 return
             }
             let message = "Could not match frame: \(error.localizedDescription)"
             shotMatchState.singleErrorMessage = message
             status = message
-            if let jobID { jobs.finish(jobID, state: .failed, detail: error.localizedDescription) }
+            delayedJob?.finish(state: .failed, detail: error.localizedDescription)
             syncMatchReferenceSession()
             return
         case .success(let value):
@@ -1314,7 +1312,7 @@ extension Workspace {
         }
 
         guard selection == targetURL else {
-            if let jobID { jobs.finish(jobID, state: .cancelled) }
+            delayedJob?.finish(state: .cancelled)
             return
         }
 
@@ -1328,7 +1326,7 @@ extension Workspace {
                 let message = "The target shot is no longer on the timeline."
                 shotMatchState.singleErrorMessage = message
                 status = message
-                if let jobID { jobs.finish(jobID, state: .failed, detail: message) }
+                delayedJob?.finish(state: .failed, detail: message)
                 syncMatchReferenceSession()
                 return
             }
@@ -1347,7 +1345,7 @@ extension Workspace {
         let summary = "Matched to \(reference.displayName)."
         shotMatchState.singleLastSummary = summary
         status = summary
-        if let jobID { jobs.finish(jobID, detail: summary) }
+        delayedJob?.finish(detail: summary)
 
         if openComparison || isComparingMatchReference {
             let mode = matchReferenceSession?.compareMode ?? .sideBySide

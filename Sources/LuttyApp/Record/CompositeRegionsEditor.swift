@@ -194,7 +194,7 @@ struct CompositeRegionsCanvasOverlay: View {
                     ForEach(Array(stretches.enumerated()), id: \.element.id) { idx, stretch in
                         let selected = idx == composite.selectedStretchIndex
                         PreviewTopStripButton(
-                            "Stretch \(idx + 1) (\(CompositeWorkspace.shortTime(stretch.startSeconds))–\(CompositeWorkspace.shortTime(stretch.endSeconds)))",
+                            "Stretch \(idx + 1) (\(LuttyTimeFormat.clock(stretch.startSeconds, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(stretch.endSeconds, rounding: .toNearestOrAwayFromZero)))",
                             isSelected: selected
                         ) {
                             composite.selectRegionStretch(index: idx)
@@ -210,10 +210,10 @@ struct CompositeRegionsCanvasOverlay: View {
     private func stretchSwitcherMenu(stretches: [CompositeRegionStretch]) -> some View {
         let activeIndex = min(max(0, composite.selectedStretchIndex), stretches.count - 1)
         let active = stretches[activeIndex]
-        let activeTitle = "Stretch \(activeIndex + 1) (\(CompositeWorkspace.shortTime(active.startSeconds))–\(CompositeWorkspace.shortTime(active.endSeconds)))"
+        let activeTitle = "Stretch \(activeIndex + 1) (\(LuttyTimeFormat.clock(active.startSeconds, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(active.endSeconds, rounding: .toNearestOrAwayFromZero)))"
         return Menu {
             ForEach(Array(stretches.enumerated()), id: \.element.id) { idx, stretch in
-                let label = "Stretch \(idx + 1) (\(CompositeWorkspace.shortTime(stretch.startSeconds))–\(CompositeWorkspace.shortTime(stretch.endSeconds)))"
+                let label = "Stretch \(idx + 1) (\(LuttyTimeFormat.clock(stretch.startSeconds, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(stretch.endSeconds, rounding: .toNearestOrAwayFromZero)))"
                 Button {
                     composite.selectRegionStretch(index: idx)
                 } label: {
@@ -968,7 +968,7 @@ struct CompositeRegionsSectionContent: View {
                 let choices: [LuttyChoice<Int>] = composite.regionDraftStretches.enumerated().map { idx, stretch in
                     LuttyChoice(
                         idx,
-                        "Stretch \(idx + 1) (\(CompositeWorkspace.shortTime(stretch.startSeconds))–\(CompositeWorkspace.shortTime(stretch.endSeconds)))"
+                        "Stretch \(idx + 1) (\(LuttyTimeFormat.clock(stretch.startSeconds, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(stretch.endSeconds, rounding: .toNearestOrAwayFromZero)))"
                     )
                 }
                 LuttyPicker("Stretch", selection: Binding(
@@ -995,7 +995,7 @@ struct CompositeRegionsSectionContent: View {
         let stretch = composite.activeDraftStretch
         let regions = stretch?.regions ?? []
         let rangeText = stretch.map {
-            "\(CompositeWorkspace.shortTime($0.startSeconds))–\(CompositeWorkspace.shortTime($0.endSeconds))"
+            "\(LuttyTimeFormat.clock($0.startSeconds, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock($0.endSeconds, rounding: .toNearestOrAwayFromZero))"
         } ?? "0:00–0:00"
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -1293,6 +1293,6 @@ struct CompositeRegionsSectionContent: View {
         }
         let s = max(0, start ?? 0)
         let e = max(s, end ?? fallbackDuration)
-        return "\(CompositeWorkspace.shortTime(s))–\(CompositeWorkspace.shortTime(e))"
+        return "\(LuttyTimeFormat.clock(s, rounding: .toNearestOrAwayFromZero))–\(LuttyTimeFormat.clock(e, rounding: .toNearestOrAwayFromZero))"
     }
 }

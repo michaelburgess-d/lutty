@@ -171,8 +171,7 @@ private struct MomentInspectorRow: View {
 
     private var durationText: String? {
         guard let span = entry.span else { return nil }
-        let seconds = max(0, span.upperBound - span.lowerBound)
-        return String(format: "%.1fs", seconds)
+        return LuttyTimeFormat.seconds(span.upperBound - span.lowerBound)
     }
 
     private var reasonsTooltip: String {

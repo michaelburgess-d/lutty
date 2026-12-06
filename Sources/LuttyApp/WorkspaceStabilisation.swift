@@ -28,11 +28,9 @@ final class StabilisationSession: ObservableObject {
     var cachedFingerprint: UnifyFileFingerprint?
     var cachedIncludesRollingShutter = false
     var task: Task<Void, Never>?
-    var jobDelayTask: Task<Void, Never>?
-    var jobID: UUID?
+    var delayedJob: DelayedBackgroundJob?
     var schedulerJobID: UUID?
     var schedulerEventHandlerID: UUID?
-    var pendingPauseReason: AnalysisScheduler.PauseReason?
     var analysisRequestID: UInt64 = 0
     var solvingSynchronously = false
     var failedRollingShutterLevel: StabilisationSettings.RollingShutterLevel?
@@ -45,21 +43,18 @@ final class StabilisationSession: ObservableObject {
     }
 
     func cancelAnalysis(jobs: BackgroundJobs, finishState: BackgroundJob.State = .cancelled) {
+        _ = jobs
         analysisRequestID &+= 1
         task?.cancel()
         task = nil
-        jobDelayTask?.cancel()
-        jobDelayTask = nil
+        let delayedJob = self.delayedJob
+        self.delayedJob = nil
         if let handlerID = schedulerEventHandlerID {
             schedulerEventHandlerID = nil
             Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
         }
         schedulerJobID = nil
-        pendingPauseReason = nil
-        if let id = jobID {
-            jobs.finish(id, state: finishState)
-            jobID = nil
-        }
+        delayedJob?.finish(state: finishState)
     }
 
     func reset(jobs: BackgroundJobs) {
@@ -833,7 +828,6 @@ extension Workspace {
                 )
                 let schedulerJobID = jobRequest.id
                 self.stabilisationSession.schedulerJobID = schedulerJobID
-                self.stabilisationSession.pendingPauseReason = nil
 
                 let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] eventJobID, event in
                     guard eventJobID == schedulerJobID else { return }
@@ -841,16 +835,9 @@ extension Workspace {
                         guard let self, self.stabilisationSession.analysisRequestID == requestID else { return }
                         switch event {
                         case .paused(let rawReason):
-                            let reason = rawReason.pauseReason
-                            self.stabilisationSession.pendingPauseReason = reason
-                            if let id = self.stabilisationSession.jobID {
-                                self.jobs.markPaused(id, reason: reason)
-                            }
+                            self.stabilisationSession.delayedJob?.markPaused(reason: rawReason.pauseReason)
                         case .resumed:
-                            self.stabilisationSession.pendingPauseReason = nil
-                            if let id = self.stabilisationSession.jobID {
-                                self.jobs.markResumed(id)
-                            }
+                            self.stabilisationSession.delayedJob?.markResumed()
                         default:
                             break
                         }
@@ -860,40 +847,29 @@ extension Workspace {
                 self.stabilisationSession.schedulerEventHandlerID = handlerID
 
                 // Register in the Jobs tray only if analysis takes longer than 500 ms.
-                self.stabilisationSession.jobDelayTask = Task { [weak self] in
-                    do {
-                        try await Task.sleep(for: .milliseconds(500))
-                    } catch {
-                        return
+                self.stabilisationSession.delayedJob = self.jobs.startDelayed(
+                    after: .milliseconds(500),
+                    "Stabilise \(source.lastPathComponent)",
+                    kind: .analysis,
+                    detail: detail,
+                    scope: source.lastPathComponent,
+                    resumable: true,
+                    sourceDestination: .picture(file: source, section: "picture.stabilisation"),
+                    deduplicationKey: dedupKey,
+                    pauseControls: BackgroundJob.PauseControls(
+                        onPause: { Task { await AnalysisScheduler.shared.pause(jobID: schedulerJobID) } },
+                        onResume: { Task { await AnalysisScheduler.shared.resume(jobID: schedulerJobID) } },
+                        onRunNow: { Task { await AnalysisScheduler.shared.runNow(jobID: schedulerJobID) } }
+                    ),
+                    isStillValid: { [weak self] in
+                        guard let self else { return false }
+                        return self.stabilisationSession.analysisRequestID == requestID
+                            && self.stabilisationSession.isAnalysing
+                    },
+                    cancellation: { [weak self] in
+                        self?.cancelStabilisationAnalysis()
                     }
-                    guard !Task.isCancelled, let self,
-                          self.stabilisationSession.analysisRequestID == requestID,
-                          self.stabilisationSession.isAnalysing else { return }
-                    let id = self.jobs.start(
-                        "Stabilise \(source.lastPathComponent)",
-                        kind: .analysis,
-                        detail: detail,
-                        scope: source.lastPathComponent,
-                        resumable: true,
-                        sourceDestination: .picture(file: source, section: "picture.stabilisation"),
-                        deduplicationKey: dedupKey,
-                        pauseControls: BackgroundJob.PauseControls(
-                            onPause: { Task { await AnalysisScheduler.shared.pause(jobID: schedulerJobID) } },
-                            onResume: { Task { await AnalysisScheduler.shared.resume(jobID: schedulerJobID) } },
-                            onRunNow: { Task { await AnalysisScheduler.shared.runNow(jobID: schedulerJobID) } }
-                        ),
-                        cancellation: { [weak self] in
-                            self?.cancelStabilisationAnalysis()
-                        }
-                    )
-                    self.stabilisationSession.jobID = id
-                    if case .analysing(let progress) = self.stabilisationSession.state, progress > 0 {
-                        self.jobs.updateFraction(id, fraction: progress)
-                    }
-                    if let paused = self.stabilisationSession.pendingPauseReason {
-                        self.jobs.markPaused(id, reason: paused)
-                    }
-                }
+                )
 
                 let result = try await AnalysisScheduler.shared.submit(jobRequest) { context in
                     try await StabilisationAnalyzer.shared.analyze(
@@ -911,9 +887,7 @@ extension Workspace {
                                       self.stabilisationSession.isAnalysing else { return }
                                 let clamped = min(1, max(0, fraction))
                                 self.stabilisationSession.state = .analysing(progress: clamped)
-                                if let id = self.stabilisationSession.jobID {
-                                    self.jobs.updateFraction(id, fraction: clamped)
-                                }
+                                self.stabilisationSession.delayedJob?.updateFraction(clamped)
                             }
                         },
                         checkpoint: {
@@ -934,30 +908,23 @@ extension Workspace {
             }
             if self.stabilisationSession.analysisRequestID == requestID {
                 self.stabilisationSession.schedulerJobID = nil
-                self.stabilisationSession.pendingPauseReason = nil
             }
 
             guard !Task.isCancelled,
                   self.stabilisationSession.analysisRequestID == requestID else { return }
 
-            self.stabilisationSession.jobDelayTask?.cancel()
-            self.stabilisationSession.jobDelayTask = nil
+            let delayedJob = self.stabilisationSession.delayedJob
+            self.stabilisationSession.delayedJob = nil
             self.stabilisationSession.task = nil
 
             guard self.selection == source else {
-                if let id = self.stabilisationSession.jobID {
-                    self.jobs.finish(id, state: .cancelled)
-                    self.stabilisationSession.jobID = nil
-                }
+                delayedJob?.finish(state: .cancelled)
                 return
             }
 
             switch outcome {
             case .success(let result):
-                if let id = self.stabilisationSession.jobID {
-                    self.jobs.finish(id, state: .completed)
-                    self.stabilisationSession.jobID = nil
-                }
+                delayedJob?.finish(state: .completed)
                 let finalFingerprint = UnifyFileFingerprint.resolved(source)
                 if let initialFingerprint, let finalFingerprint, initialFingerprint != finalFingerprint {
                     self.stabilisationSession.cachedFingerprint = initialFingerprint
@@ -974,18 +941,12 @@ extension Workspace {
 
             case .failure(let error):
                 if error is CancellationError {
-                    if let id = self.stabilisationSession.jobID {
-                        self.jobs.finish(id, state: .cancelled)
-                        self.stabilisationSession.jobID = nil
-                    }
+                    delayedJob?.finish(state: .cancelled)
                     self.restoreStabilisationStateAfterCancellation()
                     return
                 }
                 let message = Self.stabilisationFailureMessage(for: error)
-                if let id = self.stabilisationSession.jobID {
-                    self.jobs.finish(id, state: .failed, detail: message)
-                    self.stabilisationSession.jobID = nil
-                }
+                delayedJob?.finish(state: .failed, detail: message)
                 self.stabilisationSession.failedRollingShutterLevel = self.grade.stabilisation.rollingShutter
                 self.stabilisationSession.state = .failed(message: message)
                 self.status = message

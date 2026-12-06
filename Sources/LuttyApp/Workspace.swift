@@ -18,11 +18,6 @@ private final class GenerationPreviewState {
 }
 
 @Observable @MainActor
-private final class ViewportPan {
-    var offset = CGSize.zero
-}
-
-@Observable @MainActor
 final class ViewerMetrics {
     @ObservationIgnored private(set) var owner: ObjectIdentifier?
     var pointSize = CGSize.zero
@@ -173,6 +168,10 @@ final class Workspace: ObservableObject {
     )
     let enhanceStore = EnhanceStore()
     let stylePreviewStore = StylePreviewStore()
+    let viewportStore = ViewportZoomStore()
+    let exportProgressStore = ExportProgressStore()
+    let searchStore = SearchFilterStore()
+    let startupStore = WorkspaceStartupStore()
 
     private(set) var nativeFullscreen: Bool {
         get { layoutStore.nativeFullscreen }
@@ -286,7 +285,14 @@ final class Workspace: ObservableObject {
     private var helpTopicObserver: AnyCancellable?
     private var smartMaskOverlayTutorialObserver: AnyCancellable?
     /// Shared Help › Search Help query & expanded HelpTopic ID (`UX-127`).
-    @Published var helpSearchQuery: String = ""
+    var helpSearchQuery: String {
+        get { searchStore.helpSearchQuery }
+        set {
+            if searchStore.helpSearchQuery != newValue {
+                searchStore.helpSearchQuery = newValue
+            }
+        }
+    }
     @Published var expandedHelpTopicID: String? = nil
     /// Standardized folder URL awaiting capture metadata completion before applying O-16 default sort/group (`UX-095`).
     var pendingFolderDefaultOrderFor: URL?
@@ -555,12 +561,16 @@ final class Workspace: ObservableObject {
     }
     /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
     /// Media's inspector and the media selector's filters edit the same values; `visibleMedia` lists what they match.
-    @Published var mediaSearch = "" {
-        didSet {
+    var mediaSearch: String {
+        get { searchStore.mediaSearch }
+        set {
+            let oldValue = searchStore.mediaSearch
+            guard newValue != oldValue else { return }
+            searchStore.mediaSearch = newValue
             invalidateMediaLists()
             // Search also matches saved place names, which need capture info. Read it only when search starts or
             // ends, not on every keystroke.
-            if mediaSearch.isEmpty != oldValue.isEmpty,
+            if newValue.isEmpty != oldValue.isEmpty,
                !placeNames.savedNames.isEmpty || mediaCatalog.phase != .idle {
                 refreshMediaCatalog()
             }
@@ -589,7 +599,14 @@ final class Workspace: ObservableObject {
     private var placeNameSettingsObserver: AnyCancellable?
     private var placeNameRevisionObserver: AnyCancellable?
     @Published var includeSubfolders = false
-    @Published var styleSearch = ""
+    var styleSearch: String {
+        get { searchStore.styleSearch }
+        set {
+            if searchStore.styleSearch != newValue {
+                searchStore.styleSearch = newValue
+            }
+        }
+    }
     /// Focus Search (⌘F), for the one search field it targets. That field clears it once it has focused.
     @Published var searchFocusRequest: SearchFocusRequest?
     @Published var styleCollection: StyleCollection?
@@ -650,7 +667,14 @@ final class Workspace: ObservableObject {
     var folderScanRequest = 0
     var requestedFolder: URL?
     var mediaDates: [URL: Date] = [:]
-    @Published var mediaInfoRevision = 0
+    var mediaInfoRevision: Int {
+        get { searchStore.mediaInfoRevision }
+        set {
+            if searchStore.mediaInfoRevision != newValue {
+                searchStore.mediaInfoRevision = newValue
+            }
+        }
+    }
     var pendingPosters: Set<URL> = []
     /// URLs currently displaying a provisional Quick Look thumbnail pending Lutty's authoritative poster.
     var provisionalPosters: Set<URL> = []
@@ -677,6 +701,8 @@ final class Workspace: ObservableObject {
     }
 
     var visibleMedia: [URL] {
+        // Ensure SwiftUI Observation tracks `mediaSearch` even when serving the cached list.
+        _ = searchStore.mediaSearch
         let sorted: [URL]
         if let cachedMedia {
             sorted = cachedMedia
@@ -754,6 +780,8 @@ final class Workspace: ObservableObject {
     }
 
     var visibleExamples: [URL] {
+        // Ensure SwiftUI Observation tracks `mediaSearch` even when serving the cached list.
+        _ = searchStore.mediaSearch
         if let cachedExamples { return cachedExamples }
         let result = filteredMedia(examples)
         cachedExamples = result
@@ -1372,7 +1400,10 @@ final class Workspace: ObservableObject {
     @Published var exportSets: [ExportSet] = []
     @Published var selectedExportSetID: UUID?
     @Published var batchExportSetID: UUID?
-    @Published var exportJobProgress: [UUID: Double] = [:]
+    var exportJobProgress: [UUID: Double] {
+        get { exportProgressStore.jobProgress }
+        set { exportProgressStore.jobProgress = newValue }
+    }
     var exportTasks: [UUID: Task<Void, Never>] = [:] {
         didSet {
             let handles = Array(exportTasks.values)
@@ -1644,7 +1675,14 @@ final class Workspace: ObservableObject {
             stabilisationGradeDidChange(from: oldValue)
         }
     }
-    @Published var zoom = 1.0
+    var zoom: Double {
+        get { viewportStore.zoom }
+        set {
+            if viewportStore.zoom != newValue {
+                viewportStore.zoom = newValue
+            }
+        }
+    }
     private let playbackPosition = PlaybackPosition()
     var playhead: Double {
         get { playbackPosition.seconds }
@@ -1686,7 +1724,14 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    @Published var geometryDragging = false
+    var geometryDragging: Bool {
+        get { viewportStore.geometryDragging }
+        set {
+            if viewportStore.geometryDragging != newValue {
+                viewportStore.geometryDragging = newValue
+            }
+        }
+    }
     let cropRegion = CropDraft()
     var activeCropPreset: FrameCrop { cropEditing ? cropPreset : grade.crop }
     var activeGeometry: PictureGeometry { cropEditing ? cropRegion.geometry : grade.geometry }
@@ -1714,7 +1759,14 @@ final class Workspace: ObservableObject {
     }
     var viewportSize = CGSize.zero
     let viewerMetrics = ViewerMetrics()
-    @Published var scrubbing = false
+    var scrubbing: Bool {
+        get { viewportStore.scrubbing }
+        set {
+            if viewportStore.scrubbing != newValue {
+                viewportStore.scrubbing = newValue
+            }
+        }
+    }
     var queuedSeek: (time: CMTime, precise: Bool)?
     /// The selected clip's frame timeline. A failed read is not kept, so the next split or step reads again.
     let timelineLoad = SharedAsyncLoad<VideoFrameTimeline>()
@@ -1726,13 +1778,12 @@ final class Workspace: ObservableObject {
     var navigationRevision = 0
     var activeSeek: CMTime?
     var seeking: Bool { activeSeek != nil }
-    private let viewportPan = ViewportPan()
     /// Viewer pan offset in logical view points (y up).
     var pan: CGSize {
-        get { viewportPan.offset }
+        get { viewportStore.pan }
         set {
-            if viewportPan.offset != newValue {
-                viewportPan.offset = newValue
+            if viewportStore.pan != newValue {
+                viewportStore.pan = newValue
             }
         }
     }
@@ -1774,7 +1825,14 @@ final class Workspace: ObservableObject {
     var sourceFrameDuration: CMTime? = nil
     @Published var hasAudioTrack = false
     @Published var showingSegmentSpeedPopover = false
-    @Published var loadedExamples = false
+    var loadedExamples: Bool {
+        get { startupStore.loadedExamples }
+        set {
+            if startupStore.loadedExamples != newValue {
+                startupStore.loadedExamples = newValue
+            }
+        }
+    }
     var loadExamplesTask: Task<Void, Never>? {
         didSet { teardownBag.track("loadExamplesTask", task: loadExamplesTask) }
     }
@@ -1887,6 +1945,7 @@ final class Workspace: ObservableObject {
     init() {
         layoutStore.onLayoutChanged = { [weak self] in self?.requestViewerRedraw() }
         stylePreviewStore.onHoverChanged = { [weak self] in self?.requestViewerRedraw() }
+        viewportStore.onRedrawNeeded = { [weak self] in self?.requestViewerRedraw() }
         recordTrayObserver = recordTrayState.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
         compositeReturnObserver = compositeReturn.objectWillChange

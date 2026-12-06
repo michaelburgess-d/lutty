@@ -7,52 +7,24 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Stable lifetime owner for `Workspace` with zero `@Published` properties so `LuttyApp.body`
+/// (its `WindowGroup` scene and `.commands` hierarchy) never re-evaluates on `Workspace.objectWillChange`.
+@MainActor
+private final class AppWorkspaceOwner: ObservableObject {
+    let workspace = Workspace()
+}
+
 @main
 struct LuttyApp: App {
-    @StateObject private var workspace = Workspace()
+    @StateObject private var owner = AppWorkspaceOwner()
     @NSApplicationDelegateAdaptor(ExportAppDelegate.self) private var appDelegate
 
     var body: some Scene {
+        let workspace = owner.workspace
         WindowGroup {
-            Group {
-                if workspace.loadedExamples {
-                    WorkspaceView(workspace: workspace)
-                        .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
-                        .task(id: workspace.smartMaskTaskKey) { await workspace.refreshSmartMattes() }
-                        .task(id: workspace.depthTaskKey) { await workspace.refreshDepthMap() }
-                        .task(id: workspace.selection) { await workspace.refreshAvailableCameraMattes() }
-                        .task(id: workspace.stabilisationTaskKey) { await workspace.refreshStabilisation() }
-                        .task(id: workspace.selection) { await workspace.refreshCameraAuxiliaryDepth() }
-                        .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(minWidth: 820, minHeight: 570)
-            .preferredColorScheme(.dark)
-            .task {
-                LuttyProfiler.active?.monitorMainThread()
-                if CommandLine.arguments.contains("--capture-receipt") {
-                    let arguments = CommandLine.arguments
-                    let explicitSide: LayoutSide? = arguments.firstIndex(of: "--capture-side")
-                        .flatMap { index in arguments.indices.contains(index + 1) ? arguments[index + 1] : nil }
-                        .flatMap(LayoutSide.init(rawValue:))
-                    let resolvedSide = explicitSide
-                        ?? SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:))
-                    if let resolvedSide {
-                        workspace.changeLayout {
-                            $0.setSide(resolvedSide)
-                            $0.setInspectorWidth(nil)
-                        }
-                    }
-                }
-                await workspace.loadStartup()
-                if workspace.layout.selector == .rows {
-                    workspace.changeLayout { $0 = $0.appNormalized() }
-                }
-                appDelegate.workspace = workspace
-                await workspace.automation.load()
-            }
+            LuttyWindowRoot(workspace: workspace, appDelegate: appDelegate)
+                .frame(minWidth: 820, minHeight: 570)
+                .preferredColorScheme(.dark)
         }
         .defaultSize(width: 1120, height: 740)
         .commands {
@@ -83,8 +55,6 @@ struct LuttyApp: App {
                 // Inspector, timeline lanes, Single | Multi, preview overlays (PreviewOverlays.swift).
                 LayoutCommands(workspace: workspace)
                 ViewSectionCommands(workspace: workspace)
-                Button("Reset UI", action: workspace.resetUI)
-                    .help(workspace.resetUIDetail)
             }
             CommandMenu("Go") {
                 GoMenuCommands(workspace: workspace)
@@ -96,6 +66,122 @@ struct LuttyApp: App {
                 HelpMenuCommands(workspace: workspace)
             }
         }
+    }
+}
+
+/// Root window container that observes only `WorkspaceStartupStore.loadedExamples` via `@Observable`,
+/// mounting `WorkspaceView` and isolated background task watchers once startup completes.
+private struct LuttyWindowRoot: View {
+    let workspace: Workspace
+    let appDelegate: ExportAppDelegate
+
+    var body: some View {
+        Group {
+            if workspace.loadedExamples {
+                WorkspaceView(workspace: workspace)
+                    .background(WorkspaceBackgroundWatchers(workspace: workspace))
+            } else {
+                Color.clear
+            }
+        }
+        .task {
+            LuttyProfiler.active?.monitorMainThread()
+            if CommandLine.arguments.contains("--capture-receipt") {
+                let arguments = CommandLine.arguments
+                let explicitSide: LayoutSide? = arguments.firstIndex(of: "--capture-side")
+                    .flatMap { index in arguments.indices.contains(index + 1) ? arguments[index + 1] : nil }
+                    .flatMap(LayoutSide.init(rawValue:))
+                let resolvedSide = explicitSide
+                    ?? SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:))
+                if let resolvedSide {
+                    workspace.changeLayout {
+                        $0.setSide(resolvedSide)
+                        $0.setInspectorWidth(nil)
+                    }
+                }
+            }
+            await workspace.loadStartup()
+            if workspace.layout.selector == .rows {
+                workspace.changeLayout { $0 = $0.appNormalized() }
+            }
+            appDelegate.workspace = workspace
+            await workspace.automation.load()
+        }
+    }
+}
+
+/// Isolates background `.task(id:)` watchers on lightweight zero-size leaf views instead of wrapping
+/// `WorkspaceView` inside `LuttyApp.body`.
+private struct WorkspaceBackgroundWatchers: View {
+    let workspace: Workspace
+
+    var body: some View {
+        ZStack {
+            WorkspaceAutoTaskWatcher(workspace: workspace)
+            WorkspaceSmartMaskTaskWatcher(workspace: workspace)
+            WorkspaceDepthTaskWatcher(workspace: workspace)
+            WorkspaceSelectionTaskWatcher(workspace: workspace)
+            WorkspaceStabilisationTaskWatcher(workspace: workspace)
+            WorkspaceExportPreviewTaskWatcher(workspace: workspace)
+        }
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct WorkspaceAutoTaskWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Color.clear
+            .task(id: workspace.autoTaskKey) { await workspace.refreshAuto() }
+    }
+}
+
+private struct WorkspaceSmartMaskTaskWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Color.clear
+            .task(id: workspace.smartMaskTaskKey) { await workspace.refreshSmartMattes() }
+    }
+}
+
+private struct WorkspaceDepthTaskWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Color.clear
+            .task(id: workspace.depthTaskKey) { await workspace.refreshDepthMap() }
+    }
+}
+
+private struct WorkspaceSelectionTaskWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Color.clear
+            .task(id: workspace.selection) { await workspace.refreshAvailableCameraMattes() }
+            .task(id: workspace.selection) { await workspace.refreshCameraAuxiliaryDepth() }
+    }
+}
+
+private struct WorkspaceStabilisationTaskWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Color.clear
+            .task(id: workspace.stabilisationTaskKey) { await workspace.refreshStabilisation() }
+    }
+}
+
+private struct WorkspaceExportPreviewTaskWatcher: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Color.clear
+            .task(id: workspace.exportPreviewKey) { await workspace.refreshExportPreview() }
     }
 }
 
@@ -347,7 +433,7 @@ private struct LoadedRecordingMenuCommand: View {
 /// View ▸ Media Selector (`UX-019`, `UX-023`, `UX-037`): checkmarked selector size choices (`Hidden`, `Strip`,
 /// `Grid`). Retired `Rows` is omitted from the menu and migrates to `Strip`.
 private struct AppMediaSelectorCommands: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
 
     var body: some View {
         Picker("Media Selector", selection: Binding(
@@ -390,6 +476,9 @@ private struct ViewSectionCommands: View {
               : (anyOpen
                  ? "Close every section on this tab. Reset UI reopens the starting section."
                  : "Open every section on this tab."))
+
+        Button("Reset UI", action: workspace.resetUI)
+            .help(workspace.resetUIDetail)
     }
 }
 
@@ -632,8 +721,8 @@ private struct HelpMenuCommands: View {
 }
 
 private struct SafeZoneGuideCommands: View {
-    // Observed so the picker checkmarks the current guide when it changes elsewhere (plan 65 UX-011).
-    @ObservedObject var workspace: Workspace
+    // Observes `workspace.layoutStore` via Swift Observation when the guide changes elsewhere (plan 65 UX-011).
+    let workspace: Workspace
 
     var body: some View {
         let layout = workspace.layout

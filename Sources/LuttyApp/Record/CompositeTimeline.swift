@@ -69,7 +69,7 @@ struct CompositeTransportBar: View {
             .help("Next frame")
             .accessibilityLabel("Next frame")
 
-            Text("\(CompositeWorkspace.timecode(playback.currentTime)) / \(CompositeWorkspace.timecode(playback.duration))")
+            Text("\(LuttyTimeFormat.tenths(playback.currentTime)) / \(LuttyTimeFormat.tenths(playback.duration))")
                 .font(LuttyTheme.captionFont.monospacedDigit())
                 .foregroundStyle(LuttyTheme.primary)
                 .lineLimit(1)
@@ -437,7 +437,7 @@ struct CompositeTimeline: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: x + 1)
-                .help("\(planned.name ?? planned.layout.name) (\(CompositeWorkspace.timecode(planned.startTime.seconds)) – \(CompositeWorkspace.timecode(planned.endTime.seconds)))")
+                .help("\(planned.name ?? planned.layout.name) (\(LuttyTimeFormat.tenths(planned.startTime.seconds)) – \(LuttyTimeFormat.tenths(planned.endTime.seconds)))")
             }
 
             // Ephemeral dashed Suggest Scenes preview blocks (UX-248)
@@ -498,7 +498,7 @@ struct CompositeTimeline: View {
                     }
                     .offset(x: max(0, x - 5))
                     .allowsHitTesting(false)
-                    .help("\(marker.label) at \(CompositeWorkspace.timecode(marker.timeSeconds))")
+                    .help("\(marker.label) at \(LuttyTimeFormat.tenths(marker.timeSeconds))")
                 }
             }
 
@@ -509,7 +509,7 @@ struct CompositeTimeline: View {
                     .fill(Color.yellow)
                     .frame(width: 2, height: 10)
                     .offset(x: min(max(0, x), max(0, contentWidth - 2)), y: -9)
-                    .help("Mark at \(CompositeWorkspace.timecode(mark.timeSeconds))")
+                    .help("Mark at \(LuttyTimeFormat.tenths(mark.timeSeconds))")
             }
 
             // Redo markers
@@ -524,8 +524,8 @@ struct CompositeTimeline: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: max(0, x - 5), y: -10)
-                .help("Redo marker at \(CompositeWorkspace.timecode(redo.timeSeconds)) — click to cut back here.")
-                .accessibilityLabel("Cut back to redo marker at \(CompositeWorkspace.timecode(redo.timeSeconds))")
+                .help("Redo marker at \(LuttyTimeFormat.tenths(redo.timeSeconds)) — click to cut back here.")
+                .accessibilityLabel("Cut back to redo marker at \(LuttyTimeFormat.tenths(redo.timeSeconds))")
             }
         }
         .frame(width: contentWidth, height: Self.scenesRowHeight)
@@ -781,12 +781,6 @@ private struct CompositeTimelineRulerRow: View {
     }
 }
 
-/// File-scope hover state for Composite's LHS `Edit ▾` menu button (avoids `@State` under CLT).
-@MainActor
-private final class CompositeRailMenuHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// Calm **`Edit ▾`** menu button (`54 × 24`) on Composite's LHS rail replacing the cramped 25×18 icon grid (`A1-13`).
 @MainActor
 private struct CompositeRailEditMenu: View {
@@ -796,7 +790,7 @@ private struct CompositeRailEditMenu: View {
     let canCut: Bool
     let canDelete: Bool
     let redoCount: Int
-    @StateObject private var hover = CompositeRailMenuHoverState()
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         Menu {
@@ -878,7 +872,7 @@ private struct CompositeTimelineReadout: View {
 
     var body: some View {
         let shown = nleState.hoveredTime ?? playback.currentTime
-        Text(NLETimelineView.formatTimecode(shown))
+        Text(LuttyTimeFormat.centiseconds(shown))
             .font(LuttyTheme.microFont.weight(.medium).monospaced())
             .monospacedDigit()
             .foregroundStyle(nleState.hoveredTime != nil ? LuttyTheme.accent : LuttyTheme.secondary)

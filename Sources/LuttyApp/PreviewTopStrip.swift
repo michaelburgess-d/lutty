@@ -65,13 +65,8 @@ struct PreviewTopStripButton: View {
     var accessibilityLabel: String? = nil
     let action: () -> Void
 
-    @StateObject private var hover = HoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
 
     init(
         _ title: String? = nil,
@@ -140,13 +135,8 @@ struct PreviewTopStripMenuLabel: View {
     var isSelected: Bool = false
     var showsChevron: Bool = true
 
-    @StateObject private var hover = HoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
 
     init(
         title: String,
@@ -199,12 +189,7 @@ struct PreviewTopStripMenuLabel: View {
 struct ExternalDisplayTransportMenu: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var controller: ExternalViewerController
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
+    @StateObject private var hover = LuttyHoverBox()
 
     init(workspace: Workspace) {
         self.workspace = workspace

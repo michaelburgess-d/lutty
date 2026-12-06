@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 /// - Full-width aspect-locked Programme monitor showing exact `LiveCompositor` frames plus preview-only safe-area overlay.
 /// Sources live in `StreamPanel`'s collapsible `Sources` inspector section (`record.stream.sources`).
 struct StreamStage: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var stream: StreamWorkspace
 
@@ -275,7 +275,7 @@ private struct StreamSafeAreaOverlay: View {
 /// Inspector sections for `Record › Stream` (Plan 83 / Plan 100).
 /// Ordered macro-to-micro: Display → Sources → Connect to… → Stream → Sound.
 struct StreamPanel: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var stream: StreamWorkspace
 

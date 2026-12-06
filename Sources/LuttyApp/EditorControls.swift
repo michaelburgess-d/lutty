@@ -1978,11 +1978,6 @@ struct LuttyRegistrySettingRow: View {
 
 // MARK: - Shared Component Kit (Plan 100 Batch 6.1)
 
-@MainActor
-private final class LuttyHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// Shared 1 pt hairline divider (horizontal by default, or vertical when `vertical: true`).
 struct LuttyDivider: View {
     var vertical: Bool = false
@@ -2108,7 +2103,7 @@ struct LuttyChip: View {
     var tint: Color = LuttyTheme.accent
     let action: () -> Void
 
-    @StateObject private var hover = LuttyHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
 
     init(
@@ -2224,7 +2219,7 @@ struct LuttyGroupLabel: View {
 private struct LuttyLinkButtonBody: View {
     let configuration: ButtonStyle.Configuration
     let quiet: Bool
-    @StateObject private var hover = LuttyHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -2327,7 +2322,7 @@ struct LuttyRailCell<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
-    @StateObject private var hover = LuttyHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
 
     init(
@@ -2411,7 +2406,7 @@ struct LuttyListRow<Content: View>: View {
     var action: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
-    @StateObject private var hover = LuttyHoverState()
+    @StateObject private var hover = LuttyHoverBox()
     @Environment(\.isEnabled) private var isEnabled
 
     init(
@@ -2649,5 +2644,77 @@ struct LuttySheet<Content: View>: View {
         .frame(width: width)
         .luttyFormControls()
         .background(LuttyTheme.inspector)
+    }
+}
+
+/// Single-field name prompt sheet built on `LuttySheet` (save/rename preset, style, or layout).
+struct LuttyNamePromptSheet: View {
+    let title: String
+    var subtitle: String? = nil
+    var placeholder: String = "Name"
+    var primaryTitle: String = "Save"
+    var cancelTitle: String = "Cancel"
+    var width: CGFloat = 380
+    let onCancel: () -> Void
+    let onSubmit: (String) throws -> Void
+
+    @StateObject private var model: Model
+
+    @MainActor
+    private final class Model: ObservableObject {
+        @Published var text: String
+        @Published var errorMessage: String?
+
+        init(text: String) {
+            self.text = text
+        }
+    }
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        placeholder: String = "Name",
+        initialText: String = "",
+        primaryTitle: String = "Save",
+        cancelTitle: String = "Cancel",
+        width: CGFloat = 380,
+        onCancel: @escaping () -> Void,
+        onSubmit: @escaping (String) throws -> Void
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.placeholder = placeholder
+        self.primaryTitle = primaryTitle
+        self.cancelTitle = cancelTitle
+        self.width = width
+        self.onCancel = onCancel
+        self.onSubmit = onSubmit
+        _model = StateObject(wrappedValue: Model(text: initialText))
+    }
+
+    var body: some View {
+        LuttySheet(
+            title: title,
+            subtitle: subtitle,
+            primaryTitle: primaryTitle,
+            primaryDisabled: model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            cancelTitle: cancelTitle,
+            width: width,
+            onCancel: onCancel,
+            onPrimary: {
+                do {
+                    try onSubmit(model.text)
+                } catch {
+                    model.errorMessage = error.localizedDescription
+                }
+            }
+        ) {
+            VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                TextField(placeholder, text: $model.text)
+                if let errorMessage = model.errorMessage {
+                    LuttyBanner(severity: .warning, message: errorMessage)
+                }
+            }
+        }
     }
 }

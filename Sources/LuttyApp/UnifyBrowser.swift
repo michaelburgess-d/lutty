@@ -607,18 +607,12 @@ struct UnifyTransport: View {
         HStack(spacing: 10) {
             if let plan = unify.plan {
                 playArea
-                Slider(value: Binding(get: { min(unify.inspectTime, plan.duration) }, set: { unify.scrub(to: $0) }),
-                       in: 0...max(0.1, plan.duration)) {
-                    Text("Storyboard time")
-                }
-                .labelsHidden()
-                .disabled(unify.isStale)
-                .help("Scrub through the reel timeline.")
-                .accessibilityValue("\(UnifyFormat.duration(unify.inspectTime)) of \(UnifyFormat.duration(plan.duration))")
-                Text("\(UnifyFormat.duration(unify.inspectTime)) / \(UnifyFormat.duration(plan.duration))")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize()
-                    .accessibilityHidden(true)
+                UnifyTransportScrubber(
+                    clock: unify.playbackClock,
+                    duration: plan.duration,
+                    isStale: unify.isStale,
+                    onScrub: { unify.scrub(to: $0) }
+                )
             } else {
                 Spacer()
             }
@@ -636,22 +630,12 @@ struct UnifyTransport: View {
 
     @ViewBuilder
     private var playArea: some View {
-        if case let .rendering(fraction) = unify.draft {
-            HStack(spacing: 6) {
-                ProgressView(value: fraction)
-                    .frame(width: 68)
-                    .accessibilityLabel("Rendering draft preview")
-                Text("\(Int((fraction * 100).rounded()))%")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize()
-                LuttyIconButton(
-                    title: "Cancel Draft",
-                    systemImage: "xmark",
-                    detail: "Stop rendering the draft preview.",
-                    action: unify.cancelDraft
-                )
-            }
+        if case let .rendering(fallbackFraction) = unify.draft {
+            UnifyDraftRenderProgress(
+                clock: unify.playbackClock,
+                fallbackFraction: fallbackFraction,
+                onCancel: unify.cancelDraft
+            )
             .tutorialTarget(.reelDraft)
         } else {
             let playing = unify.showsDraft && unify.playing
@@ -669,6 +653,58 @@ struct UnifyTransport: View {
             }
             .disabled(!unify.canTogglePlayback)
             .tutorialTarget(.reelDraft)
+        }
+    }
+}
+
+/// Isolated 15 Hz scrubber + time readout observing only `UnifyPlaybackClock.inspectTime`.
+private struct UnifyTransportScrubber: View {
+    let clock: UnifyPlaybackClock
+    let duration: Double
+    let isStale: Bool
+    let onScrub: @MainActor (Double) -> Void
+
+    var body: some View {
+        let time = clock.inspectTime
+        HStack(spacing: 10) {
+            Slider(value: Binding(get: { min(time, duration) }, set: { onScrub($0) }),
+                   in: 0...max(0.1, duration)) {
+                Text("Storyboard time")
+            }
+            .labelsHidden()
+            .disabled(isStale)
+            .help("Scrub through the reel timeline.")
+            .accessibilityValue("\(UnifyFormat.duration(time)) of \(UnifyFormat.duration(duration))")
+            Text("\(UnifyFormat.duration(time)) / \(UnifyFormat.duration(duration))")
+                .font(LuttyTheme.secondaryFont.monospacedDigit()).foregroundStyle(LuttyTheme.secondary)
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Isolated draft-render progress readout observing only `UnifyPlaybackClock.draftRenderFraction`.
+private struct UnifyDraftRenderProgress: View {
+    let clock: UnifyPlaybackClock
+    let fallbackFraction: Double
+    let onCancel: () -> Void
+
+    var body: some View {
+        let fraction = clock.draftRenderFraction ?? fallbackFraction
+        HStack(spacing: 6) {
+            ProgressView(value: fraction)
+                .frame(width: 68)
+                .accessibilityLabel("Rendering draft preview")
+            Text("\(Int((fraction * 100).rounded()))%")
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize()
+            LuttyIconButton(
+                title: "Cancel Draft",
+                systemImage: "xmark",
+                detail: "Stop rendering the draft preview.",
+                action: onCancel
+            )
         }
     }
 }

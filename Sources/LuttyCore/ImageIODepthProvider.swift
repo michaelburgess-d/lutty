@@ -11,12 +11,6 @@ package struct ImageIODepthProvider: Sendable {
     package static let disparityModelID = "apple.imageio.auxiliary.disparity"
     package static let depthModelID = "apple.imageio.auxiliary.depth"
 
-    private static let renderContext = CIContext(options: [
-        .workingColorSpace: NSNull(),
-        .outputColorSpace: NSNull(),
-        .cacheIntermediates: false,
-    ])
-
     package enum AuxiliaryKind: String, Sendable {
         case disparity
         case depth
@@ -264,7 +258,7 @@ package struct ImageIODepthProvider: Sendable {
 
         var pixels = [Float](repeating: 0, count: targetWidth * targetHeight)
         pixels.withUnsafeMutableBytes { dst in
-            renderContext.render(
+            SharedCIContexts.unmanagedNoCache.render(
                 sized,
                 toBitmap: dst.baseAddress!,
                 rowBytes: targetWidth * MemoryLayout<Float>.stride,

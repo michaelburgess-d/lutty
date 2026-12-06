@@ -2,7 +2,22 @@ import AppKit
 @preconcurrency import AVFoundation
 import CoreImage
 import LuttyCore
+import Observation
 import SwiftUI
+
+/// Isolated high-frequency playback clock and draft-render progress for `UnifyWorkspace`
+/// (mirroring `Workspace`'s `PlaybackPosition`).
+///
+/// Updates at 15 Hz during draft playback via `AVPlayer.addPeriodicTimeObserver` and on every
+/// draft-render progress callback. Keeping `inspectTime`, `draftDuration`, and `draftRenderFraction`
+/// on an `@Observable` store prevents `UnifyWorkspace.objectWillChange` from invalidating
+/// `UnifyPanel`, every `UnifyStoryboardTile`, and `MediaSelector.UnifyChanges` 15×/sec.
+@MainActor @Observable
+final class UnifyPlaybackClock {
+    var inspectTime: Double = 0.0
+    var draftDuration: Double = 0.0
+    var draftRenderFraction: Double?
+}
 
 /// The Unify tab: an ordered selection of photos and videos, the options that shape the reel,
 /// the storyboard planned from them, preview stills, a draft movie and background exports.
@@ -116,10 +131,25 @@ final class UnifyWorkspace: ObservableObject {
     @Published private(set) var status = Status.empty
     /// True from the moment a refresh is scheduled (including the 160 ms debounce) until planning settles or fails.
     @Published private(set) var pendingRefresh = false
-    @Published private(set) var prepared: Prepared?
+    @Published private(set) var prepared: Prepared? {
+        didSet {
+            let nextDuration = prepared?.plan.duration ?? 0
+            if playbackClock.draftDuration != nextDuration {
+                playbackClock.draftDuration = nextDuration
+            }
+        }
+    }
     @Published private(set) var thumbnails: [Int: CGImage] = [:]
     @Published private(set) var inspectedSegment: Int?
-    @Published private(set) var inspectTime = 0.0
+    let playbackClock = UnifyPlaybackClock()
+    private(set) var inspectTime: Double {
+        get { playbackClock.inspectTime }
+        set {
+            if playbackClock.inspectTime != newValue {
+                playbackClock.inspectTime = newValue
+            }
+        }
+    }
     /// The last frame rendered for the storyboard. It stays on screen while a new storyboard is
     /// prepared or when planning fails, rather than giving way to a spinner.
     @Published private(set) var still: CGImage?
@@ -1100,6 +1130,7 @@ final class UnifyWorkspace: ObservableObject {
         draftJob = job
         autoplay.request(job)
         draftSignature = full.signature
+        playbackClock.draftRenderFraction = 0
         draft = .rendering(0)
         draftTask = Task { [weak self] in
             guard let self else { return }
@@ -1126,6 +1157,7 @@ final class UnifyWorkspace: ObservableObject {
                 try Task.checkCancellation()
                 guard self.draftJob == job else { throw CancellationError() }
                 self.currentDraft = draft
+                self.playbackClock.draftRenderFraction = nil
                 self.draft = .ready
                 self.jobs.finish(job, detail: "Ready to play")
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: draft.url))
@@ -1157,6 +1189,7 @@ final class UnifyWorkspace: ObservableObject {
                 self.jobs.finish(job, state: message == nil ? .cancelled : .failed, detail: message)
                 if self.draftJob == job {
                     self.draftSignature = nil
+                    self.playbackClock.draftRenderFraction = nil
                     if let message { self.draft = .failed(message) } else { self.draft = .none }
                 }
             }
@@ -1190,8 +1223,15 @@ final class UnifyWorkspace: ObservableObject {
 
     private func reportDraft(_ fraction: Double, job: UUID) {
         guard draftJob == job else { return }
-        draft = .rendering(fraction)
-        jobs.updateFraction(job, fraction: fraction, detail: "Rendering draft")
+        let clamped = min(max(0, fraction), 1)
+        if let existing = playbackClock.draftRenderFraction {
+            if abs(clamped - existing) >= 0.005 || clamped >= 1 {
+                playbackClock.draftRenderFraction = clamped
+            }
+        } else {
+            playbackClock.draftRenderFraction = clamped
+        }
+        jobs.updateFraction(job, fraction: clamped, detail: "Rendering draft")
     }
 
     /// Stop and delete the draft; it no longer matches the storyboard.
@@ -1209,6 +1249,7 @@ final class UnifyWorkspace: ObservableObject {
         draftSignature = nil
         showsDraft = false
         playing = false
+        playbackClock.draftRenderFraction = nil
         draft = .none
     }
 
@@ -1459,7 +1500,10 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     private func reportExport(_ id: UUID, job: UUID, fraction: Double) {
-        updateExport(id) { $0.fraction = fraction }
+        if let index = exports.firstIndex(where: { $0.id == id }),
+           abs(fraction - exports[index].fraction) >= 0.005 || fraction >= 1.0 {
+            updateExport(id) { $0.fraction = fraction }
+        }
         jobs.updateFraction(job, fraction: fraction, detail: "Rendering")
     }
 

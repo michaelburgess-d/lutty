@@ -1993,30 +1993,20 @@ private struct SelectorFilterFields: View {
     }
 }
 
-/// View state for `SelectorFilterPopover` (no `@State` in `Sources/LuttyApp/`).
-@MainActor
-private final class SelectorFilterPopoverState: ObservableObject {
-    @Published var moreFiltersExpanded: Bool
-
-    init(moreFiltersExpanded: Bool) {
-        self.moreFiltersExpanded = moreFiltersExpanded
-    }
-}
-
 /// The shared filter popover (`UX-036`, `A1-15`) for both Strip and Grid. Its search field takes focus when it
 /// opens from Strip, and its collapsed `More filters` disclosure holds `MediaFilterControls` (auto-expanded whenever
 /// any metadata filter inside it is active).
 private struct SelectorFilterPopover: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var cull: CullController
-    @StateObject private var state: SelectorFilterPopoverState
+    @StateObject private var moreFiltersExpanded: BoolBox
     @FocusState private var searchFocused: Bool
     let includeSearch: Bool
 
     init(workspace: Workspace, includeSearch: Bool = true) {
         _workspace = ObservedObject(wrappedValue: workspace)
         _cull = ObservedObject(wrappedValue: workspace.cull)
-        _state = StateObject(wrappedValue: SelectorFilterPopoverState(moreFiltersExpanded: !workspace.mediaFilter.isEmpty))
+        _moreFiltersExpanded = StateObject(wrappedValue: BoolBox(!workspace.mediaFilter.isEmpty))
         self.includeSearch = includeSearch
     }
 
@@ -2034,7 +2024,8 @@ private struct SelectorFilterPopover: View {
                                 set: { workspace.setTrayMediaScope($0) }
                             ),
                             choices: TrayMediaScope.allCases.map { LuttyChoice($0, $0.rawValue) },
-                            showsTitle: true
+                            showsTitle: true,
+                            detail: { "Show \($0.rawValue.lowercased()) media in the tray." }
                         )
                     }
                     if workspace.traySelectorRole == .compositeSources {
@@ -2057,10 +2048,10 @@ private struct SelectorFilterPopover: View {
                 LuttyDivider()
                 VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                     Button {
-                        state.moreFiltersExpanded.toggle()
+                        moreFiltersExpanded.value.toggle()
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: state.moreFiltersExpanded ? "chevron.down" : "chevron.right")
+                            Image(systemName: moreFiltersExpanded.value ? "chevron.down" : "chevron.right")
                                 .font(LuttyTheme.microFont.weight(.semibold))
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .frame(width: 10)
@@ -2076,10 +2067,10 @@ private struct SelectorFilterPopover: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("More filters")
-                    .accessibilityValue(state.moreFiltersExpanded ? "Expanded" : "Collapsed")
+                    .accessibilityValue(moreFiltersExpanded.value ? "Expanded" : "Collapsed")
                     .accessibilityIdentifier("lutty.tray.moreFilters")
 
-                    if state.moreFiltersExpanded {
+                    if moreFiltersExpanded.value {
                         MediaFilterControls(workspace: workspace)
                     }
                 }
@@ -2110,7 +2101,7 @@ private struct SelectorFilterPopover: View {
         .frame(maxHeight: 480)
         .onAppear {
             if !workspace.mediaFilter.isEmpty {
-                state.moreFiltersExpanded = true
+                moreFiltersExpanded.value = true
             }
             if includeSearch {
                 DispatchQueue.main.async { searchFocused = true }
@@ -2118,7 +2109,7 @@ private struct SelectorFilterPopover: View {
         }
         .onChange(of: hasMetadataFilters) { _, active in
             if active {
-                state.moreFiltersExpanded = true
+                moreFiltersExpanded.value = true
             }
         }
         .accessibilityElement(children: .contain)

@@ -303,8 +303,7 @@ extension Workspace {
         let request = enhanceRequest
         enhancingAsset = asset
         enhanceNotice = nil
-        enhanceSpinnerTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        enhanceSpinnerTask = BackgroundJobs.scheduleDelayed(after: .milliseconds(500)) { [weak self] in
             guard let self, self.enhanceRequest == request, self.enhancingAsset == asset else { return }
             self.enhanceSpinner = true
             self.status = "Enhancing \(asset.lastPathComponent)…"

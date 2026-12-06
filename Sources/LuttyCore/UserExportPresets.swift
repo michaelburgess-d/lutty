@@ -312,10 +312,12 @@ public final class UserExportPresetStore: Sendable {
         var presets: [UserExportPreset] = []
         var preservedUnknownPresets: [PreservedUnknownPreset] = []
         var loadError: String? = nil
+        var fileIdentity: FileStatIdentity? = nil
     }
 
     public let fileURL: URL
     public var directory: URL { fileURL.deletingLastPathComponent() }
+    private var lockFileURL: URL { directory.appending(path: ".\(fileURL.lastPathComponent).lock") }
     private let state: OSAllocatedUnfairLock<State>
     // Serializes blocking disk reads and atomic writes outside `state`.
     private let writeLock = NSLock()
@@ -331,8 +333,10 @@ public final class UserExportPresetStore: Sendable {
     }
 
     private static let storeCache = OSAllocatedUnfairLock<[String: UserExportPresetStore]>(initialState: [:])
+    private static let storeCacheLimit = 64
 
-    /// Process-wide store honoring `LUTTY_EXPORT_PRESETS_PATH` or `LUTTY_EXPORT_PRESETS_DIR` when set.
+    /// Process-wide store honoring `LUTTY_EXPORT_PRESETS_PATH` or `LUTTY_EXPORT_PRESETS_DIR` when set,
+    /// re-stat'ing `(mtime, inode, size)` to detect cross-process edits.
     public static var shared: UserExportPresetStore {
         let env = ProcessInfo.processInfo.environment
         let overrideURL: URL?
@@ -348,17 +352,26 @@ public final class UserExportPresetStore: Sendable {
         if let url = overrideURL {
             let cacheKey = url.path
             if let cached = storeCache.withLock({ $0[cacheKey] }) {
+                cached.refreshIfChangedOnDisk()
                 return cached
             }
             let created = UserExportPresetStore(fileURL: url)
-            return storeCache.withLock { cache in
+            let store = storeCache.withLock { cache -> UserExportPresetStore in
                 if let existing = cache[cacheKey] {
                     return existing
+                }
+                if cache.count >= storeCacheLimit {
+                    cache.removeAll(keepingCapacity: true)
                 }
                 cache[cacheKey] = created
                 return created
             }
+            if store !== created {
+                store.refreshIfChangedOnDisk()
+            }
+            return store
         }
+        sharedDefault.refreshIfChangedOnDisk()
         return sharedDefault
     }
 
@@ -382,15 +395,23 @@ public final class UserExportPresetStore: Sendable {
     public func reload() throws {
         try writeLock.withLock {
             do {
-                let loaded = try Self.readDiskState(from: fileURL)
+                let loaded = try readDiskStateWithOptionalLock()
                 state.withLock { $0 = loaded }
             } catch {
                 let message = (error as? LuttyError)?.localizedDescription
                     ?? "Could not read export presets file at \(fileURL.path): \(error.localizedDescription)"
-                state.withLock { $0 = State(loadError: message) }
+                let identity = FileStatIdentity.stat(at: fileURL)
+                state.withLock { $0 = State(loadError: message, fileIdentity: identity) }
                 throw error
             }
         }
+    }
+
+    private func refreshIfChangedOnDisk() {
+        let cachedIdentity = state.withLock(\.fileIdentity)
+        let diskIdentity = FileStatIdentity.stat(at: fileURL)
+        guard diskIdentity != cachedIdentity else { return }
+        try? reload()
     }
 
     /// Returns user-saved presets sorted deterministically by name then ID, optionally filtered by media kind.
@@ -426,11 +447,7 @@ public final class UserExportPresetStore: Sendable {
         var candidate = try preset.validated(requireID: false)
         let key = Self.normalizedName(candidate.name)
         let now = Date()
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             if let conflict = snapshot.preservedUnknownPresets.first(where: {
                 (!candidate.id.isEmpty && $0.id == candidate.id) || $0.normalizedName == key
             }) {
@@ -471,10 +488,9 @@ public final class UserExportPresetStore: Sendable {
             }
             let sorted = Self.sortPresets(next)
             try writeDocument(presets: sorted, preservedUnknownPresets: snapshot.preservedUnknownPresets)
-            state.withLock { current in
-                current.presets = sorted
-            }
-            return candidate
+            var updated = snapshot
+            updated.presets = sorted
+            return (candidate, updated)
         }
     }
 
@@ -490,11 +506,7 @@ public final class UserExportPresetStore: Sendable {
         }
         let key = Self.normalizedName(trimmed)
         let now = Date()
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             if let conflict = snapshot.preservedUnknownPresets.first(where: { $0.id == id || $0.normalizedName == key }) {
                 throw LuttyError.message("Export preset '\(conflict.name)' requires a newer version of Lutty and cannot be modified.")
             }
@@ -511,32 +523,25 @@ public final class UserExportPresetStore: Sendable {
             next[index] = updated
             let sorted = Self.sortPresets(next)
             try writeDocument(presets: sorted, preservedUnknownPresets: snapshot.preservedUnknownPresets)
-            state.withLock { current in
-                current.presets = sorted
-            }
-            return updated
+            var nextState = snapshot
+            nextState.presets = sorted
+            return (updated, nextState)
         }
     }
 
     /// Removes a user export preset by ID. Returns nil when not present; throws if the store is unreadable.
     @discardableResult
     public func remove(id: String) throws -> UserExportPreset? {
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             guard let index = snapshot.presets.firstIndex(where: { $0.id == id }) else {
-                return nil
+                return (nil, nil)
             }
             var next = snapshot.presets
             let removed = next.remove(at: index)
-            let committed = next
-            try writeDocument(presets: committed, preservedUnknownPresets: snapshot.preservedUnknownPresets)
-            state.withLock { current in
-                current.presets = committed
-            }
-            return removed
+            try writeDocument(presets: next, preservedUnknownPresets: snapshot.preservedUnknownPresets)
+            var updated = snapshot
+            updated.presets = next
+            return (removed, updated)
         }
     }
 
@@ -545,11 +550,7 @@ public final class UserExportPresetStore: Sendable {
     public func remove(idOrName query: String) throws -> UserExportPreset? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = Self.normalizedName(trimmed)
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             guard !trimmed.isEmpty else {
                 throw LuttyError.message("Unknown export preset '\(trimmed)'.")
             }
@@ -560,16 +561,86 @@ public final class UserExportPresetStore: Sendable {
             }
             var next = snapshot.presets
             let removed = next.remove(at: index)
-            let committed = next
-            try writeDocument(presets: committed, preservedUnknownPresets: snapshot.preservedUnknownPresets)
-            state.withLock { current in
-                current.presets = committed
-            }
-            return removed
+            try writeDocument(presets: next, preservedUnknownPresets: snapshot.preservedUnknownPresets)
+            var updated = snapshot
+            updated.presets = next
+            return (removed, updated)
         }
     }
 
     // MARK: - Disk I/O (always called under `writeLock` and outside `state` lock)
+
+    private func withLockedTransaction<T>(_ body: (State) throws -> (T, State?)) throws -> T {
+        try writeLock.withLock {
+            let preSnapshot = state.withLock { $0 }
+            if let loadError = preSnapshot.loadError,
+               FileStatIdentity.stat(at: fileURL) == preSnapshot.fileIdentity {
+                throw LuttyError.message(loadError)
+            }
+            try Self.validateNotSymlink(at: directory, expectDirectory: true)
+            try Self.validateNotSymlink(at: fileURL, expectDirectory: false)
+            let lockResult: Result<T, Error>
+            do {
+                lockResult = try POSIXFileLock.withExclusiveLock(at: lockFileURL, timeout: .seconds(5)) {
+                    Result {
+                        let current = try refreshStateLocked()
+                        if let loadError = current.loadError {
+                            throw LuttyError.message(loadError)
+                        }
+                        let (result, nextState) = try body(current)
+                        if var committed = nextState {
+                            committed.fileIdentity = FileStatIdentity.stat(at: fileURL)
+                            let finalState = committed
+                            state.withLock { $0 = finalState }
+                        }
+                        return result
+                    }
+                }
+            } catch let error as POSIXError {
+                throw LuttyError.message("Could not lock export presets store at \(directory.path): \(error.localizedDescription)")
+            }
+            return try lockResult.get()
+        }
+    }
+
+    private func refreshStateLocked() throws -> State {
+        let cached = state.withLock { $0 }
+        let diskIdentity = FileStatIdentity.stat(at: fileURL)
+        if diskIdentity == cached.fileIdentity {
+            return cached
+        }
+        do {
+            let reloaded = try Self.readDiskState(from: fileURL)
+            state.withLock { $0 = reloaded }
+            return reloaded
+        } catch {
+            let message = (error as? LuttyError)?.localizedDescription
+                ?? "Could not read export presets file at \(fileURL.path): \(error.localizedDescription)"
+            state.withLock { $0 = State(loadError: message, fileIdentity: diskIdentity) }
+            throw error
+        }
+    }
+
+    private func readDiskStateWithOptionalLock() throws -> State {
+        guard let dirStat = FileStatIdentity.stat(at: directory),
+              (dirStat.mode & S_IFMT) == S_IFDIR,
+              FileStatIdentity.stat(at: fileURL) != nil || FileStatIdentity.stat(at: lockFileURL) != nil else {
+            return try Self.readDiskState(from: fileURL)
+        }
+        let readResult: Result<State, Error>
+        do {
+            readResult = try POSIXFileLock.withExclusiveLock(
+                at: lockFileURL,
+                createParentDirectory: false,
+                timeout: .seconds(5)
+            ) {
+                Result { try Self.readDiskState(from: fileURL) }
+            }
+        } catch is POSIXError {
+            return try Self.readDiskState(from: fileURL)
+        }
+        return try readResult.get()
+    }
 
     private func writeDocument(
         presets: [UserExportPreset],
@@ -723,18 +794,23 @@ public final class UserExportPresetStore: Sendable {
     }
 
     private static func loadInitialState(from url: URL) -> State {
+        let identity = FileStatIdentity.stat(at: url)
         do {
             return try readDiskState(from: url)
         } catch let error as LuttyError {
-            return State(loadError: error.localizedDescription)
+            return State(loadError: error.localizedDescription, fileIdentity: identity)
         } catch {
-            return State(loadError: "Could not read export presets file at \(url.path): \(error.localizedDescription)")
+            return State(
+                loadError: "Could not read export presets file at \(url.path): \(error.localizedDescription)",
+                fileIdentity: identity
+            )
         }
     }
 
     private static func readDiskState(from url: URL) throws -> State {
         try validateNotSymlink(at: url.deletingLastPathComponent(), expectDirectory: true)
         try validateNotSymlink(at: url, expectDirectory: false)
+        let identity = FileStatIdentity.stat(at: url)
         let data: Data
         do {
             data = try BoundedInput.readRegularFile(
@@ -743,9 +819,9 @@ public final class UserExportPresetStore: Sendable {
                 limitMessage: "The export presets file exceeds the 1 MiB limit."
             )
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return State()
+            return State(fileIdentity: nil)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
-            return State()
+            return State(fileIdentity: nil)
         } catch let error as BoundedInput.Invalid {
             throw LuttyError.message(error.message)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain {
@@ -801,6 +877,11 @@ public final class UserExportPresetStore: Sendable {
                 loaded.append(validated.preset)
             }
         }
-        return State(presets: sortPresets(loaded), preservedUnknownPresets: preservedUnknown, loadError: nil)
+        return State(
+            presets: sortPresets(loaded),
+            preservedUnknownPresets: preservedUnknown,
+            loadError: nil,
+            fileIdentity: identity
+        )
     }
 }

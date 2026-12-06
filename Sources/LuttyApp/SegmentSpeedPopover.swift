@@ -477,14 +477,9 @@ struct SegmentSpeedPopover: View {
 
 /// Interactive monotone cubic speed-ramp curve editor (2–6 control points, log-rate vertical axis).
 private struct SpeedRampCurveEditor: View {
-    @MainActor
-    private final class DragState: ObservableObject {
-        @Published var draggedIndex: Int?
-    }
-
     @Binding var points: [SpeedRampPoint]
     let onCommit: () -> Void
-    @StateObject private var drag = DragState()
+    @StateObject private var draggedIndex = ValueBox<Int?>(nil)
 
     private let minLog = log2(0.1)
     private let maxLog = log2(16.0)
@@ -561,18 +556,18 @@ private struct SpeedRampCurveEditor: View {
                         y: yForRate(point.rate, in: plot)
                     )
                     Circle()
-                        .fill(drag.draggedIndex == index ? Color.white : LuttyTheme.accent)
+                        .fill(draggedIndex.value == index ? Color.white : LuttyTheme.accent)
                         .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
                         .frame(width: 10, height: 10)
                         .position(pos)
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onChanged { value in
-                                    drag.draggedIndex = index
+                                    draggedIndex.value = index
                                     updatePoint(at: index, to: value.location, in: plot)
                                 }
                                 .onEnded { _ in
-                                    drag.draggedIndex = nil
+                                    draggedIndex.value = nil
                                     onCommit()
                                 }
                         )

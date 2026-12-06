@@ -402,6 +402,14 @@ final class ModelStoreController: ObservableObject {
         await refresh()
     }
 
+    /// Returns availability for `modelID`, running a single coalesced `refresh()` first when not yet probed.
+    func ensureAvailability(modelID: String) async -> ModelAvailability {
+        let current = availability(modelID)
+        guard current == .unknown else { return current }
+        await refresh()
+        return availability(modelID)
+    }
+
     /// Reads every model's status, disk usage and free space from the store, off the main actor. A refresh in
     /// flight is joined rather than repeated.
     func refresh() async {

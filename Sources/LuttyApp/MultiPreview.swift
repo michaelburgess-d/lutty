@@ -221,12 +221,7 @@ private struct MultiPreviewCellView: View {
     let isCurrent: Bool
     let cleanExternalOutput: Bool
     let choose: () -> Void
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
-    }
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
         let showPlaybackBar = cell.isVideo && !cleanExternalOutput && (isCurrent || hover.isHovered || cell.playing)
@@ -422,15 +417,7 @@ private struct MultiPreviewCellView: View {
     }
 
     static func formatTimecode(_ seconds: Double) -> String {
-        let clamped = max(0, seconds.isFinite ? seconds : 0)
-        let total = Int(clamped.rounded(.down))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, secs)
-        }
-        return String(format: "%d:%02d", minutes, secs)
+        LuttyTimeFormat.clock(seconds)
     }
 }
 

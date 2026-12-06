@@ -2064,43 +2064,12 @@ package actor ModelStore {
             let canUseStaging = (try? Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDir, label: ".staging directory")) != nil
                 && (try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)) != nil
             for modelID in downloadableModelIDs {
-                guard let pointer = try? readActivePointer(id: modelID),
-                      (try? Self.validateSinglePathComponent(pointer.directoryName, label: "directory")) != nil else {
-                    continue
-                }
-                let modelDir = modelDirectory(id: modelID)
-                guard let names = try? FileManager.default.contentsOfDirectory(atPath: modelDir.path) else {
-                    continue
-                }
-                for name in names where !name.hasPrefix(".") && name != pointer.directoryName {
-                    let child = modelDir.appending(path: name)
-                    var info = stat()
-                    let st = child.withUnsafeFileSystemRepresentation { path -> Int32 in
-                        guard let path else { errno = EINVAL; return -1 }
-                        return lstat(path, &info)
-                    }
-                    guard st == 0, (info.st_mode & S_IFMT) == S_IFDIR else { continue }
-                    let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000.0
-                    guard mtime < cutoff else { continue }
-                    let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
-                    if let dirVersion, dirVersion != pointer.version,
-                       !SettingsStore.shared.bool(for: "models.removeOlderVersionsAfterUpdate") {
-                        continue
-                    }
-                    if activeLeaseChecker(modelID, dirVersion, name) {
-                        continue
-                    }
-
-                    if canUseStaging {
-                        let sweepTarget = stagingDir.appending(path: ".gc-\(UUID().uuidString)")
-                        if (try? Self.renameAtomically(from: child, to: sweepTarget)) != nil {
-                            Self.touchModificationDate(at: sweepTarget)
-                            toDelete.append(sweepTarget)
-                            continue
-                        }
-                    }
-                    toDelete.append(child)
-                }
+                toDelete.append(contentsOf: collectPrunableGenerations(
+                    modelID: modelID,
+                    olderThan: cutoff,
+                    stagingDir: stagingDir,
+                    canUseStaging: canUseStaging
+                ))
             }
 
             return toDelete
@@ -2120,45 +2089,14 @@ package actor ModelStore {
         let toDelete: [URL]
         do {
             toDelete = try await withStoreLock {
-                guard let pointer = try? readActivePointer(id: id),
-                      (try? Self.validateSinglePathComponent(pointer.directoryName, label: "directory")) != nil else {
-                    return []
-                }
-                let modelDir = modelDirectory(id: id)
-                guard let names = try? FileManager.default.contentsOfDirectory(atPath: modelDir.path) else {
-                    return []
-                }
                 let canUseStaging = (try? Self.ensureDirectoryOrMissingIsNotSymlink(at: stagingDir, label: ".staging directory")) != nil
                     && (try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)) != nil
-
-                var candidates: [URL] = []
-                for name in names where !name.hasPrefix(".") && name != pointer.directoryName {
-                    let child = modelDir.appending(path: name)
-                    var info = stat()
-                    let st = child.withUnsafeFileSystemRepresentation { path -> Int32 in
-                        guard let path else { errno = EINVAL; return -1 }
-                        return lstat(path, &info)
-                    }
-                    guard st == 0, (info.st_mode & S_IFMT) == S_IFDIR else { continue }
-                    let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
-                    if let dirVersion, dirVersion != pointer.version,
-                       !SettingsStore.shared.bool(for: "models.removeOlderVersionsAfterUpdate") {
-                        continue
-                    }
-                    if activeLeaseChecker(id, dirVersion, name) {
-                        continue
-                    }
-                    if canUseStaging {
-                        let sweepTarget = stagingDir.appending(path: ".gc-\(UUID().uuidString)")
-                        if (try? Self.renameAtomically(from: child, to: sweepTarget)) != nil {
-                            Self.touchModificationDate(at: sweepTarget)
-                            candidates.append(sweepTarget)
-                            continue
-                        }
-                    }
-                    candidates.append(child)
-                }
-                return candidates
+                return collectPrunableGenerations(
+                    modelID: id,
+                    olderThan: nil,
+                    stagingDir: stagingDir,
+                    canUseStaging: canUseStaging
+                )
             }
         } catch {
             return
@@ -2167,6 +2105,56 @@ package actor ModelStore {
         for url in toDelete {
             await Self.removeItemOffActor(at: url)
         }
+    }
+
+    /// Collects unleased superseded generation directories for `modelID` (optionally gated by `mtime < olderThan`),
+    /// staging them into `stagingDir` when `canUseStaging` is true. Must run under `withStoreLock`.
+    private func collectPrunableGenerations(
+        modelID: String,
+        olderThan cutoff: TimeInterval?,
+        stagingDir: URL,
+        canUseStaging: Bool
+    ) -> [URL] {
+        guard let pointer = try? readActivePointer(id: modelID),
+              (try? Self.validateSinglePathComponent(pointer.directoryName, label: "directory")) != nil else {
+            return []
+        }
+        let modelDir = modelDirectory(id: modelID)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: modelDir.path) else {
+            return []
+        }
+        var candidates: [URL] = []
+        for name in names where !name.hasPrefix(".") && name != pointer.directoryName {
+            let child = modelDir.appending(path: name)
+            var info = stat()
+            let st = child.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return lstat(path, &info)
+            }
+            guard st == 0, (info.st_mode & S_IFMT) == S_IFDIR else { continue }
+            if let cutoff {
+                let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000.0
+                guard mtime < cutoff else { continue }
+            }
+            let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
+            if let dirVersion, dirVersion != pointer.version,
+               !SettingsStore.shared.bool(for: "models.removeOlderVersionsAfterUpdate") {
+                continue
+            }
+            if activeLeaseChecker(modelID, dirVersion, name) {
+                continue
+            }
+            if canUseStaging {
+                let sweepTarget = stagingDir.appending(path: ".gc-\(UUID().uuidString)")
+                if (try? Self.renameAtomically(from: child, to: sweepTarget)) != nil {
+                    Self.touchModificationDate(at: sweepTarget)
+                    candidates.append(sweepTarget)
+                    continue
+                }
+            }
+            candidates.append(child)
+        }
+        return candidates
     }
 
     /// Reclaims redundant user-downloaded copies and partial files in `rootDirectory` for models

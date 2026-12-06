@@ -1,11 +1,6 @@
 import LuttyCore
 import SwiftUI
 
-@MainActor
-private final class LuttyResetButtonHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 /// Unified compact reset (`↺`) button shared across `LuttyDisclosure`, `sliderReset`, and `LuttySetting*Row`.
 ///
 /// Callers render `LuttyResetButton` only when a value or section is modified/overridden; at defaults, omit it
@@ -22,7 +17,7 @@ struct LuttyResetButton: View {
     var accessibilityIdentifier: String? = nil
     let action: () -> Void
 
-    @StateObject private var hover = LuttyResetButtonHoverState()
+    @StateObject private var hover = LuttyHoverBox()
 
     private var resolvedLabel: String {
         title.hasPrefix("Reset ") ? title : "Reset \(title)"

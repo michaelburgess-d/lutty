@@ -31,19 +31,32 @@ private final class FolderAnalyzeControlState {
 }
 
 @MainActor
-private enum FolderAnalyzeControlRegistry {
-    static var states: [ObjectIdentifier: FolderAnalyzeControlState] = [:]
+enum FolderAnalyzeControlRegistry {
+    fileprivate static var states: [ObjectIdentifier: FolderAnalyzeControlState] = [:]
 
-    static func state(for workspace: Workspace) -> FolderAnalyzeControlState {
+    fileprivate static func state(for workspace: Workspace) -> FolderAnalyzeControlState {
         let key = ObjectIdentifier(workspace)
         if let existing = states[key] { return existing }
         let created = FolderAnalyzeControlState()
         states[key] = created
+        workspace.teardownBag.storeCleanup("folderAnalyzeControl") {
+            Task { @MainActor in
+                FolderAnalyzeControlRegistry.remove(forKey: key)
+            }
+        }
         return created
     }
 
+    static func remove(for workspace: Workspace) {
+        workspace.teardownBag.removeCleanup("folderAnalyzeControl")
+        remove(forKey: ObjectIdentifier(workspace))
+    }
+
     static func clear(for workspace: Workspace) {
-        let key = ObjectIdentifier(workspace)
+        remove(for: workspace)
+    }
+
+    private static func remove(forKey key: ObjectIdentifier) {
         states.removeValue(forKey: key)?.cleanupHandler()
     }
 }
@@ -238,10 +251,7 @@ extension Workspace {
             return schedulerReason.statusLine
         }
         if playing { return "Paused during playback" }
-        if exporting || exportPreparation != nil
-            || exportJobs.contains(where: { $0.status == .waiting || $0.status == .rendering }) {
-            return "Paused during export"
-        }
+        if isExportBusy { return "Paused during export" }
         if automation.running { return "Paused during workflow" }
         if step == .cull, cull.progress.running { return "Paused during Cull analysis" }
         if step == .moments, moments.running { return "Paused during Find Moments" }
@@ -252,10 +262,7 @@ extension Workspace {
         let control = FolderAnalyzeControlRegistry.state(for: self)
         var triggers: [AnyPublisher<Void, Never>] = [
             control.pauseSignal.eraseToAnyPublisher(),
-            $playing.map { _ in () }.eraseToAnyPublisher(),
-            $exporting.map { _ in () }.eraseToAnyPublisher(),
-            $exportJobs.map { _ in () }.eraseToAnyPublisher(),
-            $exportPreparation.map { _ in () }.eraseToAnyPublisher(),
+        ] + backgroundAnalysisPauseTriggers + [
             automation.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
         ]
         if step == .cull {

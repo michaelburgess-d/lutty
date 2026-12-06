@@ -126,11 +126,9 @@ final class DepthSession: ObservableObject {
     struct VideoAnalysisRun {
         let runID: UUID
         var task: Task<Void, Never>?
-        var jobDelayTask: Task<Void, Never>?
-        var jobID: UUID?
+        var delayedJob: DelayedBackgroundJob?
         var schedulerJobID: UUID?
         var schedulerEventHandlerID: UUID?
-        var pendingPauseReason: AnalysisScheduler.PauseReason?
     }
 
     @Published var isPickingFocus = false
@@ -177,19 +175,17 @@ final class DepthSession: ObservableObject {
     }
 
     func cancelVideoAnalysis(finishingJobs jobs: BackgroundJobs?) {
+        _ = jobs
         guard let run = videoAnalysisRun else {
             if analysisProgress != nil { analysisProgress = nil }
             return
         }
         videoAnalysisRun = nil
-        run.jobDelayTask?.cancel()
         run.task?.cancel()
         if let handlerID = run.schedulerEventHandlerID {
             Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
         }
-        if let jobID = run.jobID {
-            jobs?.finish(jobID, state: .cancelled)
-        }
+        run.delayedJob?.finish(state: .cancelled)
         analysisProgress = nil
     }
 
@@ -746,18 +742,15 @@ extension Workspace {
 
         // Check availability before running ML inference (never block non-depth editing).
         if !depthSession.hasCameraAuxiliaryDepth {
-            let state = models.availability(CoreMLDepthBackend.manifestModelID)
-            if state == .unknown {
-                await models.refresh()
-                guard !Task.isCancelled, selection == asset else { return }
-            }
+            let availability = await models.ensureAvailability(modelID: CoreMLDepthBackend.manifestModelID)
+            guard !Task.isCancelled, selection == asset else { return }
             let refreshedKey = depthTaskKey
             guard refreshedKey.needsDepth else {
                 depthSession.lastResolvedTaskKey = nil
                 if case .estimating = depthSession.status { depthSession.status = .idle }
                 return
             }
-            if !models.isReady(CoreMLDepthBackend.manifestModelID) {
+            if availability != .ready {
                 // Still check disk/memory cache read-only in case a cached map exists.
                 let snapshot = grade
                 let anchor = depthSourceTime()
@@ -880,12 +873,11 @@ extension Workspace {
     private func startPickingDepthFocusAfterCropCheck(for asset: URL) {
         LuttySectionRegistry.open("picture.depth")
         if !canResolveDepthNow && grade.depthMap == nil {
-            let state = models.availability(CoreMLDepthBackend.manifestModelID)
-            if state == .unknown {
+            if models.availability(CoreMLDepthBackend.manifestModelID) == .unknown {
                 depthSession.modelCheckTask?.cancel()
                 depthSession.modelCheckTask = Task { [weak self] in
                     guard let self else { return }
-                    await self.models.refresh()
+                    _ = await self.models.ensureAvailability(modelID: CoreMLDepthBackend.manifestModelID)
                     guard !Task.isCancelled, self.selection == asset, self.page == .picture else { return }
                     if self.canResolveDepthNow {
                         self.activateDepthFocusPicker()
@@ -1318,41 +1310,31 @@ extension Workspace {
         let jobTitle = scope == .clip ? "Analyse Clip Depth" : "Analyse Shot Depth"
         let canonicalAsset = asset.resolvingSymlinksInPath().standardizedFileURL
         let dedupKey = "depth-analyze:\(asset.standardizedFileURL.path):\(scope == .clip ? "clip" : "shot")"
-        let jobDelayTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self,
-                  self.depthSession.videoAnalysisRun?.runID == runID,
-                  self.depthSession.videoAnalysisRun?.jobID == nil else { return }
-            let progress = self.depthSession.analysisProgress
-            let jobID = self.jobs.start(
-                jobTitle,
-                kind: .analysis,
-                detail: progress?.stage ?? asset.lastPathComponent,
-                scope: asset.lastPathComponent,
-                resumable: true,
-                sourceDestination: .picture(file: asset, section: "picture.depth"),
-                deduplicationKey: dedupKey,
-                pauseControls: BackgroundJob.PauseControls(
-                    onPause: { [weak self] in
-                        self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .pause)
-                    },
-                    onResume: { [weak self] in
-                        self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .resume)
-                    },
-                    onRunNow: { [weak self] in
-                        self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .runNow)
-                    }
-                ),
-                cancellation: { [weak self] in self?.cancelVideoDepthAnalysis() }
-            )
-            if let fraction = progress?.fraction {
-                self.jobs.updateFraction(jobID, fraction: fraction, detail: progress?.detail.isEmpty == false ? progress?.detail : progress?.stage)
-            }
-            if let paused = self.depthSession.videoAnalysisRun?.pendingPauseReason {
-                self.jobs.markPaused(jobID, reason: paused)
-            }
-            self.depthSession.videoAnalysisRun?.jobID = jobID
-        }
+        let delayedJob = jobs.startDelayed(
+            after: .milliseconds(500),
+            jobTitle,
+            kind: .analysis,
+            detail: initialStage,
+            scope: asset.lastPathComponent,
+            resumable: true,
+            sourceDestination: .picture(file: asset, section: "picture.depth"),
+            deduplicationKey: dedupKey,
+            pauseControls: BackgroundJob.PauseControls(
+                onPause: { [weak self] in
+                    self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .pause)
+                },
+                onResume: { [weak self] in
+                    self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .resume)
+                },
+                onRunNow: { [weak self] in
+                    self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .runNow)
+                }
+            ),
+            isStillValid: { [weak self] in
+                self?.depthSession.videoAnalysisRun?.runID == runID
+            },
+            cancellation: { [weak self] in self?.cancelVideoDepthAnalysis() }
+        )
 
         let gradeSnapshot = grade
         let snapshotInput = gradeSnapshot.input.supported(for: asset)
@@ -1386,16 +1368,9 @@ extension Workspace {
                     guard self.depthSession.videoAnalysisRun?.schedulerJobID == eventJobID else { return }
                     switch event {
                     case .paused(let rawReason):
-                        let reason = rawReason.pauseReason
-                        self.depthSession.videoAnalysisRun?.pendingPauseReason = reason
-                        if let uiJobID = self.depthSession.videoAnalysisRun?.jobID {
-                            self.jobs.markPaused(uiJobID, reason: reason)
-                        }
+                        self.depthSession.videoAnalysisRun?.delayedJob?.markPaused(reason: rawReason.pauseReason)
                     case .resumed:
-                        self.depthSession.videoAnalysisRun?.pendingPauseReason = nil
-                        if let uiJobID = self.depthSession.videoAnalysisRun?.jobID {
-                            self.jobs.markResumed(uiJobID)
-                        }
+                        self.depthSession.videoAnalysisRun?.delayedJob?.markResumed()
                     default:
                         break
                     }
@@ -1419,9 +1394,10 @@ extension Workspace {
                         detail: detailText,
                         scope: scope
                     )
-                    if let jobID = self.depthSession.videoAnalysisRun?.jobID {
-                        self.jobs.updateFraction(jobID, fraction: progress.fraction, detail: detailText.isEmpty ? progress.stage : detailText)
-                    }
+                    self.depthSession.videoAnalysisRun?.delayedJob?.updateFraction(
+                        progress.fraction,
+                        detail: detailText.isEmpty ? progress.stage : detailText
+                    )
                 }
             }
 
@@ -1451,30 +1427,27 @@ extension Workspace {
             guard self.depthSession.videoAnalysisRun?.runID == runID else { return }
             let run = self.depthSession.videoAnalysisRun
             self.depthSession.videoAnalysisRun = nil
-            run?.jobDelayTask?.cancel()
             self.depthSession.analysisProgress = nil
 
             if Task.isCancelled || self.selection != asset {
-                if let jobID = run?.jobID { self.jobs.finish(jobID, state: .cancelled) }
+                run?.delayedJob?.finish(state: .cancelled)
                 return
             }
 
             switch outcome {
             case .failure(let error):
                 if error is CancellationError {
-                    if let jobID = run?.jobID { self.jobs.finish(jobID, state: .cancelled) }
+                    run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
                 let reason = error.localizedDescription
-                if let jobID = run?.jobID { self.jobs.finish(jobID, state: .failed, detail: reason) }
+                run?.delayedJob?.finish(state: .failed, detail: reason)
                 self.depthSession.status = .failed(reason)
                 self.status = reason
                 self.announceDepthStatus(reason)
 
             case .success(let report):
-                if let jobID = run?.jobID {
-                    self.jobs.finish(jobID, state: .completed, detail: "Stabilised \(report.framesAnalyzed) frames")
-                }
+                run?.delayedJob?.finish(state: .completed, detail: "Stabilised \(report.framesAnalyzed) frames")
                 guard self.grade.input.supported(for: asset) == snapshotInput,
                       (!self.isRawStill || self.grade.geometry.rawLensCorrection) == snapshotLensCorrection else {
                     return
@@ -1488,8 +1461,7 @@ extension Workspace {
         depthSession.videoAnalysisRun = DepthSession.VideoAnalysisRun(
             runID: runID,
             task: task,
-            jobDelayTask: jobDelayTask,
-            jobID: nil
+            delayedJob: delayedJob
         )
     }
 

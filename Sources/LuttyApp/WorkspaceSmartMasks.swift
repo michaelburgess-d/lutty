@@ -71,11 +71,9 @@ final class SmartMaskSession: ObservableObject {
     struct TrackingRun {
         let runID: UUID
         var task: Task<Void, Never>?
-        var jobDelayTask: Task<Void, Never>?
-        var jobID: UUID?
+        var delayedJob: DelayedBackgroundJob?
         var schedulerJobID: UUID?
         var schedulerEventHandlerID: UUID?
-        var pendingPauseReason: AnalysisScheduler.PauseReason?
     }
 
     @Published var status: [UUID: TransientStatus] = [:]
@@ -151,18 +149,16 @@ final class SmartMaskSession: ObservableObject {
     }
 
     func cancelTracking(for layerID: UUID, finishingJobs jobs: BackgroundJobs?) {
+        _ = jobs
         guard let run = trackingRuns.removeValue(forKey: layerID) else {
             trackingProgress[layerID] = nil
             return
         }
-        run.jobDelayTask?.cancel()
         run.task?.cancel()
         if let handlerID = run.schedulerEventHandlerID {
             Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
         }
-        if let jobID = run.jobID {
-            jobs?.finish(jobID, state: .cancelled)
-        }
+        run.delayedJob?.finish(state: .cancelled)
         trackingProgress[layerID] = nil
     }
 
@@ -1006,41 +1002,31 @@ extension Workspace {
         let jobTitle = "Track \(config.kind.title) Mask"
         let canonicalAsset = asset.resolvingSymlinksInPath().standardizedFileURL
         let dedupKey = "smartmask-track:\(asset.standardizedFileURL.path):\(layerID.uuidString)"
-        let jobDelayTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self,
-                  self.smartMaskSession.trackingRuns[layerID]?.runID == runID,
-                  self.smartMaskSession.trackingRuns[layerID]?.jobID == nil else { return }
-            let progress = self.smartMaskSession.trackingProgress[layerID]
-            let jobID = self.jobs.start(
-                jobTitle,
-                kind: .analysis,
-                detail: progress?.stage ?? asset.lastPathComponent,
-                scope: asset.lastPathComponent,
-                resumable: true,
-                sourceDestination: .picture(file: asset, section: "styles.mask"),
-                deduplicationKey: dedupKey,
-                pauseControls: BackgroundJob.PauseControls(
-                    onPause: { [weak self] in
-                        self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .pause)
-                    },
-                    onResume: { [weak self] in
-                        self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .resume)
-                    },
-                    onRunNow: { [weak self] in
-                        self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .runNow)
-                    }
-                ),
-                cancellation: { [weak self] in self?.cancelSmartMaskTracking(layerID) }
-            )
-            if let fraction = progress?.fraction {
-                self.jobs.updateFraction(jobID, fraction: fraction, detail: progress?.stage)
-            }
-            if let paused = self.smartMaskSession.trackingRuns[layerID]?.pendingPauseReason {
-                self.jobs.markPaused(jobID, reason: paused)
-            }
-            self.smartMaskSession.trackingRuns[layerID]?.jobID = jobID
-        }
+        let delayedJob = jobs.startDelayed(
+            after: .milliseconds(500),
+            jobTitle,
+            kind: .analysis,
+            detail: initialStage,
+            scope: asset.lastPathComponent,
+            resumable: true,
+            sourceDestination: .picture(file: asset, section: "styles.mask"),
+            deduplicationKey: dedupKey,
+            pauseControls: BackgroundJob.PauseControls(
+                onPause: { [weak self] in
+                    self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .pause)
+                },
+                onResume: { [weak self] in
+                    self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .resume)
+                },
+                onRunNow: { [weak self] in
+                    self?.controlSmartMaskTrackingScheduler(layerID: layerID, title: jobTitle, canonicalAsset: canonicalAsset, action: .runNow)
+                }
+            ),
+            isStillValid: { [weak self] in
+                self?.smartMaskSession.trackingRuns[layerID]?.runID == runID
+            },
+            cancellation: { [weak self] in self?.cancelSmartMaskTracking(layerID) }
+        )
 
         let gradeSnapshot = grade
         let sourceDur = sourceDuration
@@ -1073,16 +1059,9 @@ extension Workspace {
                     guard self.smartMaskSession.trackingRuns[layerID]?.schedulerJobID == eventJobID else { return }
                     switch event {
                     case .paused(let rawReason):
-                        let reason = rawReason.pauseReason
-                        self.smartMaskSession.trackingRuns[layerID]?.pendingPauseReason = reason
-                        if let uiJobID = self.smartMaskSession.trackingRuns[layerID]?.jobID {
-                            self.jobs.markPaused(uiJobID, reason: reason)
-                        }
+                        self.smartMaskSession.trackingRuns[layerID]?.delayedJob?.markPaused(reason: rawReason.pauseReason)
                     case .resumed:
-                        self.smartMaskSession.trackingRuns[layerID]?.pendingPauseReason = nil
-                        if let uiJobID = self.smartMaskSession.trackingRuns[layerID]?.jobID {
-                            self.jobs.markResumed(uiJobID)
-                        }
+                        self.smartMaskSession.trackingRuns[layerID]?.delayedJob?.markResumed()
                     default:
                         break
                     }
@@ -1104,9 +1083,10 @@ extension Workspace {
                         stage: progress.stage,
                         scope: scope
                     )
-                    if let jobID = self.smartMaskSession.trackingRuns[layerID]?.jobID {
-                        self.jobs.updateFraction(jobID, fraction: progress.fraction, detail: progress.stage)
-                    }
+                    self.smartMaskSession.trackingRuns[layerID]?.delayedJob?.updateFraction(
+                        progress.fraction,
+                        detail: progress.stage
+                    )
                 }
             }
 
@@ -1138,22 +1118,21 @@ extension Workspace {
 
             guard self.smartMaskSession.trackingRuns[layerID]?.runID == runID else { return }
             let run = self.smartMaskSession.trackingRuns.removeValue(forKey: layerID)
-            run?.jobDelayTask?.cancel()
             self.smartMaskSession.trackingProgress[layerID] = nil
 
             if Task.isCancelled || self.selection != asset {
-                if let jobID = run?.jobID { self.jobs.finish(jobID, state: .cancelled) }
+                run?.delayedJob?.finish(state: .cancelled)
                 return
             }
 
             switch outcome {
             case .failure(let error):
                 if error is CancellationError {
-                    if let jobID = run?.jobID { self.jobs.finish(jobID, state: .cancelled) }
+                    run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
                 let reason = error.localizedDescription
-                if let jobID = run?.jobID { self.jobs.finish(jobID, state: .failed, detail: reason) }
+                run?.delayedJob?.finish(state: .failed, detail: reason)
                 self.status = reason
                 if let live = self.displayedStyleLayer(withID: layerID) {
                     self.smartMaskSession.status[layerID] = .failed(reason: reason, tag: .init(layer: live), config: expectedConfig)
@@ -1161,9 +1140,7 @@ extension Workspace {
                 self.announceSmartMaskStatus(reason)
 
             case .success(let result):
-                if let jobID = run?.jobID {
-                    self.jobs.finish(jobID, state: .completed, detail: "Tracked \(result.framesTracked) frames")
-                }
+                run?.delayedJob?.finish(state: .completed, detail: "Tracked \(result.framesTracked) frames")
                 guard let live = self.displayedStyleLayer(withID: layerID),
                       live.mask == .smart,
                       var updatedConfig = live.smartMask,
@@ -1213,8 +1190,7 @@ extension Workspace {
         smartMaskSession.trackingRuns[layerID] = SmartMaskSession.TrackingRun(
             runID: runID,
             task: task,
-            jobDelayTask: jobDelayTask,
-            jobID: nil
+            delayedJob: delayedJob
         )
     }
 
@@ -1493,44 +1469,52 @@ extension Workspace {
 
         case .click:
             cancelSmartMaskTracking(id)
-            let availability = models.availability(CoreMLSAM2Backend.manifestModelID)
-            switch availability {
-            case .ready:
-                activateClickMask(for: id)
-            case .unknown:
-                smartMaskSession.clickModelCheckTask?.cancel()
-                smartMaskSession.clickModelCheckTask = Task { [weak self] in
-                    guard let self else { return }
-                    await self.models.refresh()
-                    guard !Task.isCancelled else { return }
-                    if self.models.isReady(CoreMLSAM2Backend.manifestModelID) {
-                        self.activateClickMask(for: id)
-                    } else {
-                        self.smartMaskSession.clickDownloadPromptLayerID = id
-                    }
-                }
-            default:
-                smartMaskSession.clickDownloadPromptLayerID = id
-            }
+            preflightSmartMaskModel(
+                modelID: CoreMLSAM2Backend.manifestModelID,
+                asset: selection,
+                checkTask: \.clickModelCheckTask,
+                onReady: { $0.activateClickMask(for: id) },
+                onUnavailable: { $0.smartMaskSession.clickDownloadPromptLayerID = id }
+            )
 
         case .depth:
             cancelSmartMaskTracking(id)
-            if depthSession.hasCameraAuxiliaryDepth || grade.depthMap != nil || models.isReady(CoreMLDepthBackend.manifestModelID) {
-                activateDepthMask(for: id)
-            } else if models.availability(CoreMLDepthBackend.manifestModelID) == .unknown {
-                smartMaskSession.depthModelCheckTask?.cancel()
-                smartMaskSession.depthModelCheckTask = Task { [weak self] in
-                    guard let self else { return }
-                    await self.models.refresh()
-                    guard !Task.isCancelled else { return }
-                    if self.depthSession.hasCameraAuxiliaryDepth || self.grade.depthMap != nil || self.models.isReady(CoreMLDepthBackend.manifestModelID) {
-                        self.activateDepthMask(for: id)
-                    } else {
-                        self.smartMaskSession.depthDownloadPromptLayerID = id
-                    }
-                }
+            preflightSmartMaskModel(
+                modelID: CoreMLDepthBackend.manifestModelID,
+                asset: selection,
+                alreadyAvailable: { $0.depthSession.hasCameraAuxiliaryDepth || $0.grade.depthMap != nil },
+                checkTask: \.depthModelCheckTask,
+                onReady: { $0.activateDepthMask(for: id) },
+                onUnavailable: { $0.smartMaskSession.depthDownloadPromptLayerID = id }
+            )
+        }
+    }
+
+    private func preflightSmartMaskModel(
+        modelID: String,
+        asset: URL?,
+        alreadyAvailable: @escaping @MainActor (Workspace) -> Bool = { _ in false },
+        checkTask keyPath: ReferenceWritableKeyPath<SmartMaskSession, Task<Void, Never>?>,
+        onReady: @escaping @MainActor (Workspace) -> Void,
+        onUnavailable: @escaping @MainActor (Workspace) -> Void
+    ) {
+        if alreadyAvailable(self) || models.isReady(modelID) {
+            onReady(self)
+            return
+        }
+        guard models.availability(modelID) == .unknown else {
+            onUnavailable(self)
+            return
+        }
+        smartMaskSession[keyPath: keyPath]?.cancel()
+        smartMaskSession[keyPath: keyPath] = Task { [weak self] in
+            guard let self else { return }
+            let resolved = await self.models.ensureAvailability(modelID: modelID)
+            guard !Task.isCancelled, self.selection == asset else { return }
+            if alreadyAvailable(self) || resolved == .ready {
+                onReady(self)
             } else {
-                smartMaskSession.depthDownloadPromptLayerID = id
+                onUnavailable(self)
             }
         }
     }

@@ -439,7 +439,7 @@ public struct FrameTransformStack: Sendable {
 
     /// Single-pass Catmull-Rom bicubic kernel matching `PictureFraming.resampleKernel`'s pixel-center
     /// convention and antialiased source-extent coverage.
-    private static let stabiliseKernel = CIKernel(source: """
+    private static let stabiliseKernel = CIKernel(source: ResampleKernels.catmullRom16Tap + """
         kernel vec4 resampleStabilisation(sampler image, vec3 row0, vec3 row1, vec3 row2, vec2 centre, vec4 bounds) {
             vec2 d = destCoord() - centre;
             vec3 p = vec3(d.x, d.y, 1.0);
@@ -447,31 +447,7 @@ public struct FrameTransformStack: Sendable {
             vec2 src = centre + vec2(dot(row0, p), dot(row1, p)) / max(w, 0.0001);
             float inside = min(min(src.x - bounds.x, bounds.z - src.x), min(src.y - bounds.y, bounds.w - src.y));
             float cover = clamp(inside + 0.5, 0.0, 1.0) * step(0.0001, w);
-            vec2 base = floor(src - 0.5) + 0.5;
-            vec2 t = src - base;
-            vec4 wx = vec4(((-0.5 * t.x + 1.0) * t.x - 0.5) * t.x, (1.5 * t.x - 2.5) * t.x * t.x + 1.0,
-                           ((-1.5 * t.x + 2.0) * t.x + 0.5) * t.x, (0.5 * t.x - 0.5) * t.x * t.x);
-            vec4 wy = vec4(((-0.5 * t.y + 1.0) * t.y - 0.5) * t.y, (1.5 * t.y - 2.5) * t.y * t.y + 1.0,
-                           ((-1.5 * t.y + 2.0) * t.y + 0.5) * t.y, (0.5 * t.y - 0.5) * t.y * t.y);
-            vec4 r0 = sample(image, samplerTransform(image, base + vec2(-1.0, -1.0))) * wx.x
-                + sample(image, samplerTransform(image, base + vec2(0.0, -1.0))) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, -1.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, -1.0))) * wx.w;
-            vec4 r1 = sample(image, samplerTransform(image, base + vec2(-1.0, 0.0))) * wx.x
-                + sample(image, samplerTransform(image, base)) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, 0.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, 0.0))) * wx.w;
-            vec4 r2 = sample(image, samplerTransform(image, base + vec2(-1.0, 1.0))) * wx.x
-                + sample(image, samplerTransform(image, base + vec2(0.0, 1.0))) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, 1.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, 1.0))) * wx.w;
-            vec4 r3 = sample(image, samplerTransform(image, base + vec2(-1.0, 2.0))) * wx.x
-                + sample(image, samplerTransform(image, base + vec2(0.0, 2.0))) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, 2.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, 2.0))) * wx.w;
-            vec4 value = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
-            value.a = clamp(value.a, 0.0, 1.0);
-            return value * cover;
+            return sampleCatmullRom16Tap(image, src) * cover;
         }
         """)
 }
