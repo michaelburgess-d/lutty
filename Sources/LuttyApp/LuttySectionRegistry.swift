@@ -8,8 +8,8 @@ import SwiftUI
 //
 // - **Ids** are saved, so they never change with a title: Media's folder section is "media.folder" whatever folder
 //   is open. Settings ▸ Keys and AI build theirs from `ShortcutAction.Group` and `GenerationShelf` raw values.
-// - **Scopes.** Collapse All acts on one tab, or on one Settings subsection (Keys, UI, Edit, Models, AI). Reset UI acts on
-//   every scope, groups included.
+// - **Scopes.** Collapse All acts on one tab, or on one Settings subsection (Interface, Editing, Models, AI, Privacy,
+//   Shortcuts). Reset UI acts on every scope, groups included.
 // - **Saved state** is what a person, or an action taken for them, chose: a title click, Collapse All, Reset UI, a
 //   palette jump, a search-focus request or Choose Models. It lives in `LuttySettings` and defaults to collapsed.
 //   A scope with no saved choice at all has never been visited: its first visit and Reset UI open exactly its
@@ -301,9 +301,10 @@ enum LuttySectionRegistry {
         entries += [
             .section("settings.keys.recordCues", .settings(.shortcuts)),
             .section("settings.ui.appearance", .settings(.interface)),
+            .section("settings.interface.general", .settings(.interface)),
             .section("settings.ui.tooltips", .settings(.interface)),
             .section("settings.ui.layout", .settings(.interface)),
-            .section("settings.ui.developer", .settings(.interface)),
+            .section("settings.interface.advanced", .settings(.interface)),
             .section("settings.editing.enhance", .settings(.editing)),
             .section("settings.editing.styles", .settings(.editing)),
             .section("settings.editing.brushes", .settings(.editing)),
@@ -312,11 +313,15 @@ enum LuttySectionRegistry {
             .section("settings.editing.places", .settings(.editing)),
             .section("settings.editing.export", .settings(.editing)),
             .section("settings.editing.mediaTools", .settings(.editing)),
+            .section("settings.editing.advanced", .settings(.editing)),
             .section("settings.models.storage", .settings(.models)),
+            .section("settings.models.performance", .settings(.models)),
             .section("settings.models.downloaded", .settings(.models)),
             .section("settings.models.available", .settings(.models)),
             .section("settings.models.builtIn", .settings(.models)),
             .section("settings.ai.search", .settings(.ai)),
+            .section("settings.privacy.network", .settings(.privacy)),
+            .section("settings.privacy.permissions", .settings(.privacy)),
         ]
         entries += GenerationShelf.allCases.map { LuttySectionEntry.section("settings.ai.\($0.rawValue)", .settings(.ai)) }
         return entries
@@ -379,7 +384,7 @@ enum LuttySectionRegistry {
             if needsPermission { return ["record.permissions"] }
             if !state.recordHasAnySource { return ["record.sources"] }
             return state.recordHasCompletedTake ? [] : ["record.recording"]
-        case .page(.unify): return ["unify.style"]
+        case .page(.unify): return ["unify.reel", "unify.style"]
         case .page(.batch): return state.batchSelectionIsEmpty ? ["batch.selection"] : []
         case .page(.generation): return ["generation.task", "generation.prompt"]
         case .page(.automation):
@@ -389,8 +394,10 @@ enum LuttySectionRegistry {
             return state.hasSavedWorkflow ? ["workflows.run"] : ["workflows.record"]
         case .page(.help): return ["help.tutorials"]
         case .settings(.interface): return ["settings.ui.appearance"]
+        case .settings(.models): return ["settings.models.storage"]
+        case .settings(.privacy): return ["settings.privacy.network"]
         case .composite, .page(.updates), .page(.settings),
-             .settings(.shortcuts), .settings(.editing), .settings(.models), .settings(.ai):
+             .settings(.shortcuts), .settings(.editing), .settings(.ai):
             return []
         }
     }
@@ -486,6 +493,7 @@ enum LuttySectionRegistry {
     ) {
         let settings = settings ?? .shared
         settings.resetSections()
+        settings.lastSettingsSection = nil
         for entry in entries {
             if case .defaults(let key) = entry.storage { (defaults ?? .standard).set(false, forKey: key) }
         }

@@ -7,6 +7,24 @@ import SwiftUI
 /// prompt for the same model.
 struct ModelsSettingsView: View {
     @ObservedObject var controller: ModelStoreController
+    var onOpenPrivacy: (() -> Void)? = nil
+    var onClearAnalysisCache: (() -> Void)? = nil
+    var clearingAnalysisCache: Bool = false
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @StateObject private var uiState = UIState()
+
+    @MainActor
+    private final class UIState: ObservableObject {
+        @Published var confirmingClearCache = false
+        @Published var confirmingResetPerformance = false
+    }
+
+    private static let performanceKeys = [
+        "models.computeUnits",
+        "models.pauseOnLowPowerMode",
+        "models.removeOlderVersionsAfterUpdate",
+    ]
 
     var body: some View {
         let downloaded = controller.models.filter {
@@ -18,13 +36,33 @@ struct ModelsSettingsView: View {
         let builtIn = controller.models.filter {
             $0.downloadPackage == nil || controller.isBundled($0.id)
         }
+        let performanceOverrides = settings.overriddenCount(forKeys: Self.performanceKeys)
+        let storageChanged = settings.isOverridden("cache.analysis.maxMB")
         VStack(alignment: .leading, spacing: 14) {
             // section-inventory: header. The privacy note introduces the whole Models section and stays visible
             // while its sections are collapsed.
             privacyBanner
             LuttyDisclosure("Storage", id: "settings.models.storage", systemImage: "internaldrive",
-                            detail: ModelFormat.bytes(controller.totalInstalledBytes), busy: controller.refreshing) {
+                            detail: storageDisclosureDetail(changed: storageChanged), busy: controller.refreshing) {
                 storage
+            }
+            .resetAction(title: "Reset Storage Settings",
+                         detail: "Restore the default 4 GB analysis cache limit.",
+                         disabled: !storageChanged) {
+                _ = try? settings.reset(key: "cache.analysis.maxMB")
+            }
+            LuttyDisclosure("Performance", id: "settings.models.performance", systemImage: "gauge.with.dots.needle.67percent",
+                            detail: performanceDisclosureDetail(overrides: performanceOverrides)) {
+                performance
+            }
+            .resetAction(title: "Reset Performance Settings",
+                         detail: "Restore Automatic compute units, Low Power Mode pause, and automatic version cleanup.",
+                         disabled: performanceOverrides == 0) {
+                if performanceOverrides > 1 {
+                    uiState.confirmingResetPerformance = true
+                } else {
+                    settings.resetModelsPerformance()
+                }
             }
             LuttyDisclosure("Downloaded", id: "settings.models.downloaded", systemImage: "checkmark.circle",
                             detail: "\(downloaded.count)") {
@@ -41,9 +79,53 @@ struct ModelsSettingsView: View {
             }
         }
         .task { await controller.refresh() }
+        .onChange(of: clearingAnalysisCache) { wasClearing, nowClearing in
+            if wasClearing && !nowClearing {
+                Task { await controller.refreshAnalysisCacheStats() }
+            }
+        }
         .sheet(item: $controller.acknowledgements) { request in
             AcknowledgementsView(controller: controller, focus: request.modelID)
         }
+        .alert("Empty Analysis Cache?", isPresented: $uiState.confirmingClearCache) {
+            Button("Cancel", role: .cancel) {}
+            Button("Empty Cache", role: .destructive) {
+                if let onClearAnalysisCache {
+                    onClearAnalysisCache()
+                } else {
+                    Task {
+                        _ = await Task.detached(priority: .utility) {
+                            try? AnalysisCache.shared?.clear()
+                        }.value
+                        await controller.refreshAnalysisCacheStats()
+                    }
+                }
+            }
+        } message: {
+            Text("Remove cached on-device model analysis results (\(ModelFormat.bytes(controller.analysisCacheBytes)))? "
+                 + "Existing edits stay intact, and Lutty will re-analyse files when needed. This can’t be undone.")
+        }
+        .alert("Reset Performance Settings?", isPresented: $uiState.confirmingResetPerformance) {
+            Button("Export First…") {
+                LuttySettingsFocusBus.shared.includeSettingsExporter = true
+            }
+            Button("Reset Performance", role: .destructive) {
+                settings.resetModelsPerformance()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Reset \(performanceOverrides) overridden settings in Performance to defaults? This can’t be undone.")
+        }
+    }
+
+    private func storageDisclosureDetail(changed: Bool) -> String {
+        let base = ModelFormat.bytes(controller.totalInstalledBytes + controller.analysisCacheBytes)
+        return changed ? "\(base) · 1 changed" : base
+    }
+
+    private func performanceDisclosureDetail(overrides: Int) -> String {
+        let label = computeUnitChoices.first { $0.id == settings.modelsComputeUnits }?.title ?? "Automatic"
+        return overrides > 0 ? "\(label) · \(overrides) changed" : label
     }
 
     private var privacyBanner: some View {
@@ -51,27 +133,80 @@ struct ModelsSettingsView: View {
             Image(systemName: "lock.shield")
                 .foregroundStyle(LuttyTheme.accent)
                 .accessibilityHidden(true)
-            (Text("Private and on-device.").fontWeight(.semibold)
-                + Text(" On-device models process your photos, videos, and audio locally on this Mac. "
-                       + "For these models, network access is used only to download verified model files."))
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("These on-device models use the network only to download. AI Generation is separate — see Privacy.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let onOpenPrivacy {
+                    Button("Open Privacy", action: onOpenPrivacy)
+                        .buttonStyle(.link)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                }
+            }
             OnDeviceBadge()
         }
         .padding(10)
         .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider, lineWidth: 1))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Value stored in `cache.analysis.maxMB` for the "No limit" option (`0` = unbounded in `AnalysisCache` & `SettingsRegistry`).
+    private var analysisCacheNoLimitMB: Int { 0 }
+
+    private var analysisCacheChoices: [LuttyChoice<Int>] {
+        let noLimit = analysisCacheNoLimitMB
+        var values = [1024, 2048, 4096, 8192, noLimit]
+        let current = settings.analysisCacheMaxMB
+        if !values.contains(current) {
+            values.insert(current, at: 0)
+        }
+        var seen: Set<Int> = []
+        return values.filter { seen.insert($0).inserted }.map { mb in
+            let title: String
+            if mb == noLimit {
+                title = "No limit"
+            } else if mb >= 1024 && mb % 1024 == 0 {
+                title = "\(mb / 1024) GB"
+            } else {
+                title = "\(mb) MB"
+            }
+            return LuttyChoice(mb, title)
+        }
+    }
+
+    private var analysisCacheLimitDisplay: String {
+        let current = settings.analysisCacheMaxMB
+        if current == analysisCacheNoLimitMB { return "No limit" }
+        if current >= 1024 && current % 1024 == 0 { return "\(current / 1024) GB" }
+        return "\(current) MB"
+    }
+
+    private var combinedStorageSummary: String {
+        let modelsText = ModelFormat.bytes(controller.totalInstalledBytes)
+        if !controller.analysisCacheAvailable {
+            return "Models \(modelsText) · Analysis cache disabled"
+        }
+        let cacheUsed = ModelFormat.bytes(controller.analysisCacheBytes)
+        return "Models \(modelsText) · Analysis cache \(cacheUsed) of \(analysisCacheLimitDisplay)"
     }
 
     private var storage: some View {
         let remaining = controller.downloadAllBytes
         let candidates = controller.downloadAllCandidates.count
         return VStack(alignment: .leading, spacing: 10) {
+            Text(combinedStorageSummary)
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(LuttyTheme.primary)
+                .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
                 value("Downloaded models", ModelFormat.bytes(controller.totalInstalledBytes))
+                value("Analysis cache", controller.analysisCacheAvailable
+                      ? "\(ModelFormat.bytes(controller.analysisCacheBytes)) of \(analysisCacheLimitDisplay)"
+                      : "Disabled")
                 if controller.totalPartialBytes > 0 {
                     value("Partial downloads", ModelFormat.bytes(controller.totalPartialBytes))
                 }
@@ -79,6 +214,39 @@ struct ModelsSettingsView: View {
                     value("Temporary files", ModelFormat.bytes(controller.totalStagingBytes))
                 }
                 value("Available on volume", controller.availableVolumeBytes.map(ModelFormat.bytes) ?? "—")
+            }
+            LuttySettingPickerRow(
+                key: "cache.analysis.maxMB",
+                selection: Binding(
+                    get: { settings.analysisCacheMaxMB },
+                    set: { settings.analysisCacheMaxMB = $0 }
+                ),
+                choices: analysisCacheChoices,
+                title: "Analysis cache limit"
+            )
+            .accessibilityIdentifier("lutty.settings.models.analysisCacheLimit")
+            let emptyCacheDetail: String = if clearingAnalysisCache {
+                "Emptying cached on-device model analysis records…"
+            } else if !controller.analysisCacheAvailable {
+                "Analysis cache is unavailable."
+            } else if controller.analysisCacheBytes == 0 {
+                "Analysis cache is already empty"
+            } else {
+                "Delete cached on-device model analysis records to reclaim disk space. Existing edits stay intact."
+            }
+            HStack(spacing: 8) {
+                LuttyIconButton(
+                    title: clearingAnalysisCache ? "Emptying Cache…" : "Empty Analysis Cache…",
+                    systemImage: "trash",
+                    detail: emptyCacheDetail,
+                    role: .destructive,
+                    showsTitle: true
+                ) {
+                    uiState.confirmingClearCache = true
+                }
+                .disabled(clearingAnalysisCache || !controller.analysisCacheAvailable || controller.analysisCacheBytes == 0)
+                .accessibilityIdentifier("lutty.settings.models.emptyAnalysisCache")
+                if clearingAnalysisCache { ProgressView().controlSize(.small) }
             }
             if controller.isOffline {
                 Label("Offline — connect to download models. Installed and built-in models work as usual.",
@@ -134,6 +302,56 @@ struct ModelsSettingsView: View {
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var computeUnitChoices: [LuttyChoice<String>] {
+        if let choices = SettingsRegistry.descriptor(for: "models.computeUnits")?.choices, !choices.isEmpty {
+            return choices.map { LuttyChoice($0.value, $0.title) }
+        }
+        return [
+            LuttyChoice("automatic", "Automatic (recommended)"),
+            LuttyChoice("cpuAndNeuralEngine", "CPU & Neural Engine"),
+            LuttyChoice("cpuAndGPU", "CPU & GPU"),
+            LuttyChoice("cpuOnly", "CPU Only"),
+        ]
+    }
+
+    private var performance: some View {
+        let envOverride = ModelComputePreference.environmentOverride()
+        let envOverrideRaw = ProcessInfo.processInfo.environment["LUTTY_ML_COMPUTE_UNITS"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+            LuttySettingPickerRow(
+                key: "models.computeUnits",
+                selection: $settings.modelsComputeUnits,
+                choices: computeUnitChoices,
+                title: "Compute units"
+            )
+            .accessibilityIdentifier("lutty.settings.models.computeUnits")
+            LuttyRowNote("Applies the next time a model loads. Automatic falls back when a model can’t use the Neural Engine.")
+            if let envOverride {
+                let displayValue = envOverrideRaw.flatMap { $0.isEmpty ? nil : $0 } ?? envOverride.rawValue
+                Label("Overridden by environment variable LUTTY_ML_COMPUTE_UNITS=\(displayValue).",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.settings.models.computeUnitsEnvOverride")
+            }
+            LuttySettingToggleRow(
+                key: "models.pauseOnLowPowerMode",
+                isOn: $settings.modelsPauseOnLowPowerMode,
+                title: "Pause background analysis on Low Power Mode"
+            )
+            .accessibilityIdentifier("lutty.settings.models.pauseOnLowPowerMode")
+            LuttySettingToggleRow(
+                key: "models.removeOlderVersionsAfterUpdate",
+                isOn: $settings.modelsRemoveOlderVersionsAfterUpdate,
+                title: "Remove older model versions after update"
+            )
+            .accessibilityIdentifier("lutty.settings.models.removeOlderVersionsAfterUpdate")
         }
     }
 
@@ -217,6 +435,26 @@ private struct ModelSettingsRow: View {
                 }
             } else {
                 status(state)
+                if controller.hasUpdateAvailable(for: model) {
+                    updateAvailableBadge
+                }
+                if case .ready = state, let updateFailure = controller.rows[model.id]?.failure {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Label(
+                            ModelStoreController.message(for: updateFailure, model: model),
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Dismiss") {
+                            controller.dismissFailure(model.id)
+                        }
+                        .buttonStyle(.link)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                    }
+                }
                 if let error = controller.rows[model.id]?.removeError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(LuttyTheme.secondaryFont)
@@ -292,12 +530,33 @@ private struct ModelSettingsRow: View {
         }
     }
 
+    private var updateAvailableBadge: some View {
+        let versionPart = model.version.map { " · \(ModelFormat.version($0))" } ?? ""
+        let sizePart = model.sizeBytes.map { " (\(ModelFormat.bytes($0)))" } ?? ""
+        return HStack(spacing: 5) {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityHidden(true)
+            Text("Update available\(versionPart)\(sizePart)")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.accent)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(LuttyTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+        .accessibilityElement(children: .combine)
+    }
+
     @ViewBuilder
     private func actions(_ state: ModelAvailability) -> some View {
         if model.downloadPackage != nil && !controller.isBundled(model.id) {
             HStack(spacing: 8) {
                 switch state {
                 case .ready:
+                    if controller.hasUpdateAvailable(for: model) {
+                        updateButton
+                    }
                     removeButton
                 case .missing(let partial):
                     downloadButton(partial > 0 ? "Resume" : "Download")
@@ -313,6 +572,23 @@ private struct ModelSettingsRow: View {
                 }
             }
         }
+    }
+
+    private var updateButton: some View {
+        let size = model.sizeBytes.map(ModelFormat.bytes) ?? ""
+        return LuttyIconButton(
+            title: "Update",
+            systemImage: "arrow.up.circle",
+            detail: controller.isOffline
+                ? "Offline — connect to download the update. The installed version keeps working offline."
+                : "Download and install the newer \(model.shortName) version (\(size)). Existing edits stay intact.",
+            prominent: true,
+            showsTitle: true
+        ) {
+            controller.updateModel(model.id)
+        }
+        .disabled(controller.isOffline)
+        .accessibilityLabel("Update \(model.displayName)")
     }
 
     private func downloadButton(_ title: String) -> some View {

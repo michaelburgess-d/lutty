@@ -525,7 +525,7 @@ package actor AnalysisScheduler {
     package init(
         cache: AnalysisCache? = .shared,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
-        pauseOnLowPowerMode: Bool = true,
+        pauseOnLowPowerMode: Bool? = nil,
         thermalResumeHysteresis: Duration = .seconds(15),
         initialResourceState: SystemResourceState? = nil,
         observeSystemNotifications: Bool = true
@@ -533,6 +533,7 @@ package actor AnalysisScheduler {
         self.cache = cache
         self.isCompactRAM = physicalMemoryBytes <= 8 * 1024 * 1024 * 1024
         self.pauseOnLowPowerMode = pauseOnLowPowerMode
+            ?? SettingsStore.shared.bool(for: "models.pauseOnLowPowerMode")
         self.thermalResumeHysteresis = thermalResumeHysteresis
         let initial = initialResourceState ?? SystemResourceState.current()
         self.resourceState = initial

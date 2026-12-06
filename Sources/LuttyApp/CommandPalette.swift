@@ -89,6 +89,14 @@ enum PaletteCommand: Sendable {
     case control(PaletteDestination)
     /// Opens a registered inspector disclosure directly (e.g. `styles.recipes`). Changes no edits.
     case inspectorSection(String)
+    /// Opens Settings at a specific `SettingsRegistry` key and highlights its row (`UX-126`). Changes no edits.
+    case setting(String)
+    /// Starts a guided tutorial, or opens Help if another tutorial is already running (`UX-126`).
+    case tutorial(TutorialGuide)
+    /// Opens Help without cancelling a running tutorial (`UX-126`). Changes no edits.
+    case helpTopic(String)
+    /// Opens Updates (`What's New`), optionally expanding the matching release disclosure (`UX-126`). Changes no edits.
+    case whatsNew(releaseID: String?)
     /// Runs an NLE timeline view control (zoom, fit, magnetic snapping). Changes no edits.
     case nleTimeline(NLETimelineCommand)
     /// Runs a shell layout preference command (Inspector side, Collapse/Expand All Sections). Changes no edits.
@@ -147,11 +155,11 @@ final class CommandPaletteModel: ObservableObject {
     }
 
     func present(window: NSWindow?, entries: [(PaletteEntry, PaletteCommand)],
-                 media: PaletteMediaSource, selection: URL?) {
+                 media: PaletteMediaSource, selection: URL?, initialQuery: String? = nil) {
         restoreWindow = window
         restoreResponder = window?.firstResponder
         notice = nil
-        query = ""
+        query = initialQuery ?? ""
         replace(entries: entries, media: media, selection: selection)
         isPresented = true
         refreshResults(keepSelection: false)
@@ -346,8 +354,20 @@ struct PaletteUsageStore {
 
 @MainActor
 extension Workspace {
+    private static let bundledChangelogReleases: [ReleaseEntry] = ReleaseChangelog.loadDefault().releases
+
     func openCommandPalette() {
-        guard !commandPalette.isPresented else { return }
+        openCommandPalette(initialQuery: nil)
+    }
+
+    func openCommandPalette(initialQuery: String?) {
+        if commandPalette.isPresented {
+            if let initialQuery {
+                commandPalette.query = initialQuery
+                commandPalette.requestFocus()
+            }
+            return
+        }
         // A held compare key or a style audition would otherwise stay on while the palette has the keyboard.
         shortcuts.cancelHeld()
         compareMode = nil
@@ -357,7 +377,8 @@ extension Workspace {
         retouchSession.spacePanHeld = false
         OptionTooltips.dismissAll()
         commandPalette.present(window: NSApp.keyWindow, entries: paletteEntries(),
-                               media: paletteMediaSource(), selection: selection)
+                               media: paletteMediaSource(), selection: selection,
+                               initialQuery: initialQuery)
     }
 
     func closeCommandPalette() { commandPalette.close() }
@@ -409,9 +430,9 @@ extension Workspace {
         switch command {
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
-                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch].contains(action)
-        case .recentFolder, .control, .inspectorSection:
-            // A jump needs the palette gone to show the control it highlights.
+                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
+        case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .helpTopic, .whatsNew:
+            // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
@@ -492,6 +513,28 @@ extension Workspace {
             return jumpToPaletteDestination(destination)
         case .inspectorSection(let sectionID):
             openInspectorSection(sectionID)
+        case .setting(let key):
+            beginSettingJump(key)
+        case .tutorial(let guide):
+            if tutorials.run != nil {
+                openInspectorSection("help.tutorials")
+            } else {
+                page = .help
+                showLayoutRegion(.inspector)
+                beginTutorial(guide)
+            }
+        case .helpTopic(let topicID):
+            OptionTooltips.dismissAll()
+            LuttySettingsFocusBus.shared.requestedHelpTopicID = topicID
+            page = .help
+            showLayoutRegion(.inspector)
+        case .whatsNew(let releaseID):
+            OptionTooltips.dismissAll()
+            page = .updates
+            showLayoutRegion(.inspector)
+            if let releaseID {
+                LuttySectionRegistry.open("updates.release.\(releaseID)")
+            }
         case .nleTimeline(let command):
             switch command {
             case .zoomIn: zoomInTimeline()
@@ -666,6 +709,8 @@ extension Workspace {
                 return paletteControlUnavailableReason(.audioDenoise)
             }
             return nil
+        case .setting, .tutorial, .helpTopic, .whatsNew:
+            return nil
         case .nleTimeline(let nleCommand):
             guard canUseNLETimelineControls else {
                 return "Needs a video or Composite timeline with visible lanes"
@@ -763,6 +808,8 @@ extension Workspace {
             ("On-Device Models Settings", ["on-device models", "models settings", "models"])
         case .generationSettings:
             ("AI Generation Settings", ["ai generation", "ai settings"])
+        case .privacySettings:
+            ("Privacy Settings", ["privacy", "permissions", "network", "camera", "microphone", "screen recording", "photos"])
         case .exposure:
             (entry.title, ["style controls", "picture controls", "look adjustments", "adjustments", "auto adjust"])
         case .warmth, .tint:
@@ -958,6 +1005,44 @@ extension Workspace {
         )
         entries.append((exportDeliverEntry, .inspectorSection("export.deliver")))
 
+        for entry in PaletteIndex.settingEntries(descriptors: SettingsRegistry.all) {
+            let key: String
+            if let settingKey = entry.settingKey {
+                key = settingKey
+            } else if entry.id.hasPrefix("setting:") {
+                key = String(entry.id.dropFirst("setting:".count))
+            } else {
+                key = entry.id
+            }
+            entries.append((entry, .setting(key)))
+        }
+
+        let tutorialGuides = TutorialGuide.allCases
+        let tutorialEntries = PaletteIndex.tutorialEntries(guides: tutorialGuides)
+        for (index, entry) in tutorialEntries.enumerated() {
+            let guide = tutorialGuides.first {
+                entry.id == "tutorial:\($0.rawValue)" || entry.id == $0.rawValue
+            } ?? (tutorialGuides.indices.contains(index) ? tutorialGuides[index] : nil)
+            if let guide {
+                entries.append((entry, .tutorial(guide)))
+            }
+        }
+
+        for entry in PaletteIndex.helpTopicEntries() {
+            let topicID = entry.id.hasPrefix("help:")
+                ? String(entry.id.dropFirst("help:".count))
+                : entry.id
+            entries.append((entry, .helpTopic(topicID)))
+        }
+
+        let releases = Self.bundledChangelogReleases
+        for entry in PaletteIndex.whatsNewEntries(releases: releases) {
+            let releaseID = releases.first { release in
+                entry.subtitle == release.version || entry.id.hasPrefix("whatsNew:\(release.version):")
+            }?.id
+            entries.append((entry, .whatsNew(releaseID: releaseID)))
+        }
+
         let validStyles: [(look: Cube, token: String)] = (stockStyles + looks).compactMap { look in
             styleToken(look).map { (look, $0) }
         }
@@ -1024,7 +1109,7 @@ extension Workspace {
         })
         entries.append(contentsOf: zip(textEntries, textPresets.map(PaletteCommand.textPreset)))
 
-        let unifyStyles = UnifyStyle.allCases
+        let unifyStyles = UnifyStyle.gridTemplates
         let unifyEntries = PaletteCatalog.unifyStyleEntries(unifyStyles.map { style in
             PaletteCatalog.UnifyStyleDescriptor(
                 rawValue: style.rawValue,
@@ -1133,7 +1218,7 @@ struct CommandPaletteOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
-                TextField("Search actions, tabs, styles, presets and files", text: $palette.query)
+                TextField("Search actions, settings, tutorials, tabs, styles and files", text: $palette.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 17))
                     .focused($searchFocused)
@@ -1207,13 +1292,19 @@ struct CommandPaletteOverlay: View {
                 Text(Self.kindTitle(entry))
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 64, alignment: .leading)
+                    .lineLimit(1)
+                    .frame(width: 76, alignment: .leading)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(entry.title)
                         .foregroundStyle(entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
                         .lineLimit(1)
                     if let reason = entry.disabledReason {
                         Text(reason)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                    } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
                             .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
@@ -1261,6 +1352,9 @@ struct CommandPaletteOverlay: View {
         case .unifyStyle: "Unify"
         case .control: "Control"
         case .setting: "Setting"
+        case .tutorial: "Tutorial"
+        case .helpTopic: "Help"
+        case .whatsNew: "What's New"
         case .media: "Media"
         case .recentFolder: "Folder"
         }

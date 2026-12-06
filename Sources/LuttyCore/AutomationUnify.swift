@@ -20,23 +20,15 @@ extension UnifyOptions {
         return next
     }
 
-    /// Every style-driven option, including Before / After and Beat Sync, returned to the current style's recipe.
+    /// Every template-owned option, including Before / After, Beat Sync, grading, and clip audio,
+    /// returned to the current style's recipe.
     public func withStyleDefaults() -> UnifyOptions {
         var next = self
-        next.photoSeconds = nil
-        next.maxClipSeconds = nil
-        next.transition = nil
-        next.transitionSeconds = nil
-        next.motion = nil
-        next.targetSeconds = nil
-        next.beforeAfter = nil
-        next.beatSync = nil
-        next.audio.clipAudio = .style
-        next.audio.noiseReduction = nil
+        next.resetTemplateOverrides()
         return next
     }
 
-    public var usesStyleDefaults: Bool { withStyleDefaults() == self }
+    public var usesStyleDefaults: Bool { !hasTemplateOverrides }
 }
 
 // MARK: Undo history

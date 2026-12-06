@@ -98,6 +98,10 @@ final class LuttySettings: ObservableObject {
         var photosDestinationAlbum: String? = nil
         /// Whether to copy the post caption automatically when an export finishes (plan 88).
         var copyCaptionAfterExport: Bool? = nil
+        /// Last opened Settings section identifier key (`UX-118`). Reset on Reset UI.
+        var lastSettingsSection: String? = nil
+        /// Whether the person has used Record, used to default Global Recording Cues off (`UX-123`).
+        var hasUsedRecord: Bool? = nil
     }
 
     private let defaults: UserDefaults
@@ -128,6 +132,80 @@ final class LuttySettings: ObservableObject {
         didSet {
             guard !syncingFromStore else { return }
             _ = try? store.set(.bool(showArt), for: "appearance.showArt")
+            save()
+        }
+    }
+    /// Whether to show subtle contextual tips in the interface (`appearance.tips.enabled`). On by default.
+    @Published var showTimelyTips: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(showTimelyTips), for: "appearance.tips.enabled")
+        }
+    }
+    /// Tab opened on launch (`general.startPage`, `UX-256`). Defaults to `"media"`.
+    @Published var startPage: String {
+        didSet {
+            guard !syncingFromStore else { return }
+            if (try? store.set(.string(startPage), for: "general.startPage")) == nil {
+                let authoritative = store.string(for: "general.startPage") ?? "media"
+                if startPage != authoritative {
+                    syncingFromStore = true
+                    startPage = authoritative
+                    syncingFromStore = false
+                }
+            }
+        }
+    }
+    /// Whether launching Lutty reopens the last opened folder (`general.reopenLastFolder`, `UX-256`). On by default.
+    @Published var reopenLastFolder: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(reopenLastFolder), for: "general.reopenLastFolder")
+        }
+    }
+    /// Preferred Core ML compute units for on-device models (`models.computeUnits`, `UX-216`/`UX-284`).
+    @Published var modelsComputeUnits: String {
+        didSet {
+            guard !syncingFromStore else { return }
+            if (try? store.set(.string(modelsComputeUnits), for: "models.computeUnits")) == nil {
+                let authoritative = store.string(for: "models.computeUnits") ?? "automatic"
+                if modelsComputeUnits != authoritative {
+                    syncingFromStore = true
+                    modelsComputeUnits = authoritative
+                    syncingFromStore = false
+                }
+            }
+            syncModelRuntimeSettings()
+        }
+    }
+    /// Pause background on-device model analysis when macOS Low Power Mode is active (`models.pauseOnLowPowerMode`).
+    @Published var modelsPauseOnLowPowerMode: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(modelsPauseOnLowPowerMode), for: "models.pauseOnLowPowerMode")
+            syncModelRuntimeSettings()
+        }
+    }
+    /// Remove superseded on-device model versions after installing an update (`models.removeOlderVersionsAfterUpdate`).
+    @Published var modelsRemoveOlderVersionsAfterUpdate: Bool {
+        didSet {
+            guard !syncingFromStore else { return }
+            _ = try? store.set(.bool(modelsRemoveOlderVersionsAfterUpdate), for: "models.removeOlderVersionsAfterUpdate")
+        }
+    }
+    /// Last opened Settings section identifier key (`UX-118`). Nil on fresh install and after Reset UI.
+    @Published var lastSettingsSection: String? {
+        didSet {
+            guard !syncingFromStore, lastSettingsSection != oldValue else { return }
+            save()
+        }
+    }
+    /// Tracks whether `LuttySettingsPanel` already applied `lastSettingsSection` in this session.
+    var hasAppliedInitialSettingsSection = false
+    /// Whether the person has used Record, so Global Recording Cues default off beforehand (`UX-123`).
+    @Published var hasUsedRecord: Bool {
+        didSet {
+            guard !syncingFromStore, hasUsedRecord != oldValue else { return }
             save()
         }
     }
@@ -462,6 +540,14 @@ final class LuttySettings: ObservableObject {
         shotMatchSkinAwareWhenFacesFound = store.bool(for: "editing.shotMatch.skinAwareWhenFacesFound")
         appearance = store.string(for: "appearance.theme").flatMap(LuttyAppearance.init(rawValue:)) ?? .nearBlack
         showArt = store.bool(for: "appearance.showArt")
+        showTimelyTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
+        startPage = store.string(for: "general.startPage") ?? "media"
+        reopenLastFolder = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
+        modelsComputeUnits = store.string(for: "models.computeUnits") ?? "automatic"
+        modelsPauseOnLowPowerMode = store.value(for: "models.pauseOnLowPowerMode")?.boolValue ?? true
+        modelsRemoveOlderVersionsAfterUpdate = store.value(for: "models.removeOlderVersionsAfterUpdate")?.boolValue ?? true
+        lastSettingsSection = stored.lastSettingsSection
+        hasUsedRecord = stored.hasUsedRecord ?? false
         notifyLongJobs = store.bool(for: "appearance.notifications.longJobs")
         ffmpegPath = store.optionalString(for: "tools.ffmpegPath")
         ffprobePath = store.optionalString(for: "tools.ffprobePath")
@@ -503,6 +589,7 @@ final class LuttySettings: ObservableObject {
         expandedSections = expanded
         shortcuts = stored.shortcuts.validationProblems().isEmpty ? stored.shortcuts : ShortcutProfile()
         MediaFormats.setToolPaths(ffmpeg: ffmpegPath, ffprobe: ffprobePath)
+        syncModelRuntimeSettings()
         if migratesSections || migratedRetired.changed { save() }
     }
 
@@ -520,14 +607,32 @@ final class LuttySettings: ObservableObject {
         save()
     }
 
-    // MARK: Registry facade (Plan 96 Stage 2 & UI Foundation Slice F)
+    // MARK: Registry facade (Plan 96 Stage 2 & UI Foundation Slice F & Wave 5B)
 
     func value(for key: String) -> SettingValue? {
         store.value(for: key)
     }
 
+    func value(forKey key: String) -> SettingValue? {
+        store.value(for: key)
+    }
+
     func isOverridden(_ key: String) -> Bool {
         store.isOverridden(key)
+    }
+
+    func overriddenCount(forKeys keys: [String]) -> Int {
+        keys.reduce(into: 0) { count, key in
+            if store.isOverridden(key) { count += 1 }
+        }
+    }
+
+    var hasAnyOverrides: Bool {
+        !store.allOverrides().isEmpty
+    }
+
+    var allOverriddenKeys: [String] {
+        store.allOverrides().keys.sorted()
     }
 
     @discardableResult
@@ -541,6 +646,11 @@ final class LuttySettings: ObservableObject {
     }
 
     @discardableResult
+    func setValue(_ value: SettingValue, forKey key: String) throws -> Bool {
+        try set(value, for: key)
+    }
+
+    @discardableResult
     func reset(key: String) throws -> Bool {
         let changed = try store.reset(key: key)
         if changed, let value = store.value(for: key) {
@@ -548,6 +658,101 @@ final class LuttySettings: ObservableObject {
             syncPublishedFromStore(changedKeys: [key])
         }
         return changed
+    }
+
+    @discardableResult
+    func resetKey(_ key: String) throws -> Bool {
+        try reset(key: key)
+    }
+
+    /// Exports all overridden settings as versioned JSON (`UX-125`).
+    func exportSettingsData() throws -> Data {
+        try store.exportData()
+    }
+
+    /// Computes a dry-run diff preview for an imported settings JSON file (`UX-125`).
+    func previewSettingsImport(from data: Data) throws -> SettingsImportPreview {
+        let plan = try store.importPlan(from: data)
+        return SettingsImportPreview(plan: plan)
+    }
+
+    /// Validates and applies an imported settings JSON payload, syncing live app properties (`UX-125`).
+    @discardableResult
+    func applySettingsImport(from data: Data) throws -> SettingsImportPreview {
+        let preview = try previewSettingsImport(from: data)
+        try applySettingsImport(preview)
+        return preview
+    }
+
+    /// Applies a previously computed dry-run import preview (`UX-125`).
+    func applySettingsImport(_ preview: SettingsImportPreview) throws {
+        try store.applyImport(preview.plan)
+        let changedKeys = preview.changes.map(\.key)
+        for key in changedKeys {
+            if let value = store.value(for: key) {
+                SettingsMigration.mirrorToLegacyDefaults(value, for: key, defaults: defaults)
+            }
+        }
+        syncPublishedFromStore(changedKeys: changedKeys)
+    }
+
+    /// Human-readable display label for a setting's current or explicit `SettingValue`.
+    func formattedValue(for descriptor: SettingDescriptor, value explicit: SettingValue? = nil) -> String {
+        let val = explicit ?? store.value(for: descriptor.key) ?? descriptor.defaultValue
+        return Self.formatSettingValue(val, descriptor: descriptor)
+    }
+
+    static func formatSettingValue(_ value: SettingValue, descriptor: SettingDescriptor) -> String {
+        switch descriptor.kind {
+        case .bool:
+            return (value.boolValue ?? false) ? "On" : "Off"
+        case .choice(let choices):
+            if let raw = value.stringValue, let choice = choices.first(where: { $0.value == raw }) {
+                return choice.title
+            }
+            return value.stringValue ?? "Default"
+        case .int(_, _, _, let unit):
+            let number = value.intValue ?? 0
+            if descriptor.key == "cache.analysis.maxMB", number == 0 {
+                return "No limit"
+            }
+            if unit == "MB", number >= 1024, number % 1024 == 0 {
+                return "\(number / 1024) GB"
+            }
+            if let unit, !unit.isEmpty { return "\(number) \(unit)" }
+            return "\(number)"
+        case .double(_, _, _, let unit):
+            let number = value.doubleValue ?? 0
+            if unit == "s" {
+                return number.formatted(.number.precision(.fractionLength(1))) + " s"
+            }
+            if unit == nil, descriptor.key.contains("brush") || descriptor.key.contains("retouch") || descriptor.key.contains("Fraction") {
+                return number.formatted(.percent.precision(.fractionLength(0...1)))
+            }
+            let text = number.formatted(.number.precision(.fractionLength(0...2)))
+            if let unit, !unit.isEmpty { return "\(text) \(unit)" }
+            return text
+        case .string:
+            return value.stringValue ?? ""
+        case .optionalString:
+            if let text = value.optionalStringValue, !text.isEmpty { return text }
+            return descriptor.key == "export.photosAlbum" ? "None (Recents)" : "Automatic"
+        case .stringList:
+            let items = value.stringListValue ?? []
+            if items.isEmpty { return "None" }
+            return items.map { item in
+                switch item {
+                case "colour": "Colour"
+                case "frame": "Level & Frame"
+                case "audio": "Loudness"
+                default: item.capitalized
+                }
+            }.joined(separator: ", ")
+        }
+    }
+
+    func markRecordUsed() {
+        if !hasUsedRecord { hasUsedRecord = true }
     }
 
     @discardableResult
@@ -581,7 +786,7 @@ final class LuttySettings: ObservableObject {
     }
 
     @discardableResult
-    private func reset(keys: [String]) throws -> [String] {
+    func reset(keys: [String]) throws -> [String] {
         let resetKeys = try store.reset(keys: keys)
         if !resetKeys.isEmpty {
             for key in resetKeys {
@@ -596,6 +801,23 @@ final class LuttySettings: ObservableObject {
 
     func resetAppearance() {
         _ = try? reset(keys: ["appearance.theme", "appearance.showArt", "appearance.notifications.longJobs"])
+    }
+
+    func resetGeneral() {
+        _ = try? reset(keys: [
+            "general.startPage",
+            "general.reopenLastFolder",
+            "general.recentFolders.limit",
+            "appearance.tips.enabled",
+        ])
+    }
+
+    func resetModelsPerformance() {
+        _ = try? reset(keys: [
+            "models.computeUnits",
+            "models.pauseOnLowPowerMode",
+            "models.removeOlderVersionsAfterUpdate",
+        ])
     }
 
     func resetTooltips() {
@@ -643,10 +865,19 @@ final class LuttySettings: ObservableObject {
         ])
     }
 
+    private func syncModelRuntimeSettings() {
+        let preference = ModelComputePreference(rawValue: modelsComputeUnits) ?? .automatic
+        let pauseOnLowPowerMode = modelsPauseOnLowPowerMode
+        Task {
+            await ModelRuntime.shared.setDefaultComputePreference(preference)
+            await AnalysisScheduler.shared.setPauseOnLowPowerMode(pauseOnLowPowerMode)
+        }
+    }
+
     private static func clampedTooltips(_ value: TooltipPreferences) -> TooltipPreferences {
         var next = value
         next.delay = next.delay.isFinite ? min(2, max(0, next.delay)) : 0.3
-        next.duration = next.duration.isFinite ? min(5, max(0.5, next.duration)) : 1.0
+        next.duration = next.duration.isFinite ? min(5, max(0.5, next.duration)) : 3.0
         return next
     }
 
@@ -667,6 +898,25 @@ final class LuttySettings: ObservableObject {
         }
         let nextShowArt = store.bool(for: "appearance.showArt")
         if showArt != nextShowArt { showArt = nextShowArt }
+        let nextShowTips = store.value(for: "appearance.tips.enabled")?.boolValue ?? true
+        if showTimelyTips != nextShowTips { showTimelyTips = nextShowTips }
+        let nextStartPage = store.string(for: "general.startPage") ?? "media"
+        if startPage != nextStartPage { startPage = nextStartPage }
+        let nextReopenLast = store.value(for: "general.reopenLastFolder")?.boolValue ?? true
+        if reopenLastFolder != nextReopenLast { reopenLastFolder = nextReopenLast }
+        let nextComputeUnits = store.string(for: "models.computeUnits") ?? "automatic"
+        let computeUnitsChanged = modelsComputeUnits != nextComputeUnits
+        if computeUnitsChanged { modelsComputeUnits = nextComputeUnits }
+        let nextPauseLPM = store.value(for: "models.pauseOnLowPowerMode")?.boolValue ?? true
+        let pauseLPMChanged = modelsPauseOnLowPowerMode != nextPauseLPM
+        if pauseLPMChanged { modelsPauseOnLowPowerMode = nextPauseLPM }
+        if computeUnitsChanged || pauseLPMChanged
+            || changedKeys.contains("models.computeUnits")
+            || changedKeys.contains("models.pauseOnLowPowerMode") {
+            syncModelRuntimeSettings()
+        }
+        let nextRemoveOlder = store.value(for: "models.removeOlderVersionsAfterUpdate")?.boolValue ?? true
+        if modelsRemoveOlderVersionsAfterUpdate != nextRemoveOlder { modelsRemoveOlderVersionsAfterUpdate = nextRemoveOlder }
         let nextNotifyLongJobs = store.bool(for: "appearance.notifications.longJobs")
         if notifyLongJobs != nextNotifyLongJobs { notifyLongJobs = nextNotifyLongJobs }
         let nextStyleDelay = store.double(for: "editing.stylePreviewDelay")
@@ -831,7 +1081,10 @@ final class LuttySettings: ObservableObject {
     /// Reset UI: forgets every saved section, including ids no panel uses any more, so each shows its collapsed
     /// default. `LuttySectionRegistry.reset()` calls it and then tells bound disclosures.
     func resetSections() {
-        guard !collapsedSections.isEmpty || !expandedSections.isEmpty else { return }
+        let hadSavedSection = lastSettingsSection != nil
+        lastSettingsSection = nil
+        hasAppliedInitialSettingsSection = false
+        guard !collapsedSections.isEmpty || !expandedSections.isEmpty || hadSavedSection else { return }
         collapsedSections = []
         expandedSections = []
         save()
@@ -852,10 +1105,34 @@ final class LuttySettings: ObservableObject {
                                     developerMode: developerMode, layout: layout, sectionStateVersion: 1,
                                     lookUpPlaceNames: lookUpPlaceNames, record: record,
                                     photosDestinationAlbum: photosDestinationAlbum,
-                                    copyCaptionAfterExport: copyCaptionAfterExport)
+                                    copyCaptionAfterExport: copyCaptionAfterExport,
+                                    lastSettingsSection: lastSettingsSection,
+                                    hasUsedRecord: hasUsedRecord ? true : nil)
         if let data = try? JSONEncoder().encode(stored) {
             defaults.set(data, forKey: storageKey)
         }
+    }
+}
+
+/// Dry-run diff preview for an in-app Settings JSON import (`UX-125`).
+struct SettingsImportPreview: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let version: Int
+    let changes: [SettingsImportChange]
+    let unchangedCount: Int
+    let unknownKeys: [String]
+    let plan: SettingsImportPlan
+
+    init(plan: SettingsImportPlan) {
+        self.version = plan.version
+        self.changes = plan.changes
+        self.unchangedCount = plan.unchangedCount
+        self.unknownKeys = plan.unknownKeys
+        self.plan = plan
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.plan == rhs.plan
     }
 }
 

@@ -29,8 +29,9 @@ PREFIXES = {
     "page.audio": ("audio.",), "page.text": ("text.",), "page.export": ("export.",), "page.unify": ("unify.",),
     "page.batch": ("batch.",), "page.generation": ("generation.",), "page.automation": ("workflows.",),
     "page.help": ("help.",), "page.updates": ("updates.",), "page.record": ("record.",), "settings.shortcuts": ("settings.keys.", "settings.shortcuts."),
-    "settings.interface": ("settings.ui.",), "settings.editing": ("settings.editing.",),
+    "settings.interface": ("settings.ui.", "settings.interface."), "settings.editing": ("settings.editing.",),
     "settings.models": ("settings.models.",), "settings.ai": ("settings.ai.",),
+    "settings.privacy": ("settings.privacy.",),
 }
 # Interpolated ids in panels, and the enum whose raw values fill them.
 COMPUTED = {"settings.ai.": "GenerationShelf", "settings.shortcuts.": "ShortcutAction.Group"}

@@ -677,3 +677,19 @@ import Testing
     #expect(migrated.bindings(for: .openSegmentSpeed).isEmpty)
     #expect(migrated.bindings(for: .addText).isEmpty)
 }
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func openModelsShortcutIsGlobalUnboundAndAvailableEverywhere() {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.openModels.scope == .global)
+    #expect(ShortcutAction.openModels.group == .navigation)
+    #expect(ShortcutAction.openModels.worksWhileTyping)
+    #expect(ShortcutAction.openModels.title == "Open On-Device Models")
+    #expect(ShortcutAction.openModels.defaults.isEmpty)
+    #expect(profile.bindings(for: .openModels).isEmpty)
+
+    let context = ShortcutContext(page: "media", hasSelection: false, isVideo: false)
+    #expect(context.canPerformAppShortcut(.openModels) == true)
+    #expect(context.canPerformHeadlessShortcut(.openModels) == true)
+    #expect(context.headlessPaletteUnavailableReason(for: .openModels) == nil)
+}

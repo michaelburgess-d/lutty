@@ -3619,6 +3619,7 @@ final class RecordWorkspace: ObservableObject {
     private func startRecordingFlow(skipCountdown: Bool) {
         flushPendingNameEdit()
         guard canRecord else { return }
+        LuttySettings.shared.markRecordUsed()
         startError = nil
         diskWarning = nil
         phase = .preparing

@@ -302,7 +302,7 @@ package struct PaletteCatalog: Sendable {
             id: "unify:\(descriptor.rawValue)",
             kind: .unifyStyle,
             title: descriptor.title,
-            keywords: ["Unify", "reel", "vibe"],
+            keywords: ["Unify", "reel", "vibe", "template"],
             suggestedAction: "Use",
             disabledReason: descriptor.disabledReason
         )
@@ -365,7 +365,7 @@ package struct PaletteCatalog: Sendable {
                 TabDescriptor(
                     pageName: "help",
                     title: "Help",
-                    keywords: ["tutorials", "guide", "learn"],
+                    keywords: ["tutorials", "guide", "learn", "feedback"],
                     shortcutText: inputs.shortcuts.bindings(for: .helpTab).first?.display,
                     shortcutAction: .helpTab
                 ),

@@ -14,13 +14,26 @@ struct WorkspaceView: View {
     @ObservedObject private var clipboard = EditClipboard.shared
 
     @MainActor private final class Navigation: ObservableObject {
-        @Published var settingsSection = SettingsSection.interface
+        @Published var settingsSection: SettingsSection
         @Published var windowNumber: Int?
         /// True only when the hosting window uses `.fullSizeContentView` outside native full screen,
         /// so left-bias traffic-light clearance is applied only when traffic lights actually overlap the content view.
         @Published var usesFullSizeContentView = false
         /// The last palette jump whose Settings section was applied, so a resubscription does not reapply it.
         var appliedJump: Int?
+
+        init() {
+            self.settingsSection = Self.restoredSettingsSection()
+        }
+
+        static func restoredSettingsSection() -> SettingsSection {
+            guard let saved = LuttySettings.shared.lastSettingsSection else {
+                return .interface
+            }
+            return SettingsSection.allCases.first {
+                $0.identifierKey == saved || $0.rawValue == saved
+            } ?? .interface
+        }
     }
 
     private var pasteSpecialRequest: Binding<EditClipboard.SpecialRequest?> {
@@ -109,21 +122,48 @@ struct WorkspaceView: View {
         .onChange(of: navigation.settingsSection, initial: true) { _, next in
             workspace.activeSettingsSection = next
         }
+        .onChange(of: navigation.settingsSection) { _, next in
+            guard !workspace.isCaptureSession else { return }
+            if LuttySettings.shared.lastSettingsSection == nil && next == .interface { return }
+            LuttySettings.shared.lastSettingsSection = next.identifierKey
+        }
+        .onReceive(LuttySettings.shared.$sectionCommand) { command in
+            guard command?.action == .reset else { return }
+            if navigation.settingsSection != .interface {
+                navigation.settingsSection = .interface
+            }
+        }
+        .onReceive(LuttySettingsFocusBus.shared.$pendingSettingJumpSerial) { _ in
+            guard let key = LuttySettingsFocusBus.shared.pendingSettingKey else { return }
+            if workspace.paletteJump.highlightedSettingKey != key {
+                workspace.beginSettingJump(key)
+            }
+        }
         .onReceive(workspace.paletteJump.$request) { request in
             // A palette jump to a Settings entry opens that section, as choosing it in Settings does.
             guard let request, request.id != navigation.appliedJump else { return }
             navigation.appliedJump = request.id
-            if let section = request.destination.settingsSection, navigation.settingsSection != section {
-                navigation.settingsSection = section
+            if let section = request.destination.settingsSection {
+                LuttySettingsFocusBus.shared.clearSearchFilter()
+                if navigation.settingsSection != section {
+                    navigation.settingsSection = section
+                }
             }
         }
         .onChange(of: workspace.requestedSettingsSection) { _, target in
             guard let target else { return }
+            LuttySettingsFocusBus.shared.clearSearchFilter()
             if navigation.settingsSection != target { navigation.settingsSection = target }
             workspace.requestedSettingsSection = nil
         }
         // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006, UX-115).
-        .onChange(of: workspace.page) { _, _ in workspace.clearTransientToolHintForTabSwitch() }
+        .onChange(of: workspace.page) { _, next in
+            workspace.clearTransientToolHintForTabSwitch()
+            workspace.recordLastUsedPage(next)
+            if next == .record, !workspace.isCaptureSession {
+                LuttySettings.shared.markRecordUsed()
+            }
+        }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
@@ -202,6 +242,7 @@ struct WorkspaceView: View {
                 JobsStatusItem(
                     jobs: workspace.jobs,
                     compact: tier.compactJobsNote,
+                    openModels: { workspace.perform(.openModels) },
                     openSource: openJobSource
                 )
                 .devLabel("JobsStatusItem")
@@ -283,8 +324,7 @@ struct WorkspaceView: View {
     private func openJobSource(_ destination: BackgroundJob.SourceDestination) {
         switch destination {
         case .models:
-            workspace.openModelSettings()
-            workspace.showLayoutRegion(.inspector)
+            workspace.perform(.openModels)
         case .workflowLastRun:
             workspace.openInspectorSection("workflows.lastRun")
         case .batchApply:
@@ -443,6 +483,7 @@ struct WorkspaceView: View {
         case .generation:
             GenerationPanel(workspace: workspace, model: workspace.generation) {
                 // Choose Models opens Settings ▸ AI.
+                LuttySettingsFocusBus.shared.clearSearchFilter()
                 navigation.settingsSection = .ai
                 workspace.page = .settings
             }
@@ -497,6 +538,11 @@ struct WorkspaceColumnHost: View {
                 .devLabel("CompositeStage")
         case .record:
             RecordStage(workspace: workspace, record: workspace.record)
+                .onAppear {
+                    if !workspace.isCaptureSession {
+                        LuttySettings.shared.markRecordUsed()
+                    }
+                }
                 .devLabel("RecordStage")
         case .workflowGraph:
             WorkflowNodeCanvas(workspace: workspace, automation: automation)

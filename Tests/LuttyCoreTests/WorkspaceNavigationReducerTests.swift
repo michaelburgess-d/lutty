@@ -220,7 +220,7 @@ struct WorkspaceNavigationReducerTests {
             #expect(action.scope == .global)
             #expect(action.defaults.isEmpty)
         }
-        #expect(ShortcutAction.addSelectionToComposite.title == "Add Selected Media to Composite")
+        #expect(ShortcutAction.addSelectionToComposite.title == "Add Selection to Composite")
         #expect(ShortcutAction.returnToComposite.title == "Back to Composite")
         #expect(ShortcutAction.switchTrayToTakes.title == "Show Session Takes in Media Selector")
 

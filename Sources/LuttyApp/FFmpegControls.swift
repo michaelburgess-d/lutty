@@ -12,23 +12,40 @@ struct FFmpegControls: View {
 
     var body: some View {
         let capabilities = MediaFormats.capabilities
+        let ffmpegOverridden = settings.isOverridden("tools.ffmpegPath")
+        let ffprobeOverridden = settings.isOverridden("tools.ffprobePath")
         Text("FFmpeg for MKV")
             .font(LuttyTheme.bodyFont.weight(.semibold))
         Label(capabilities.ffmpegAvailable ? "MKV import and export available" : "FFmpeg and FFprobe are required for MKV",
               systemImage: capabilities.ffmpegAvailable ? "checkmark.circle" : "exclamationmark.circle")
             .font(LuttyTheme.secondaryFont)
             .foregroundStyle(capabilities.ffmpegAvailable ? Color.secondary : .orange)
-        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-            GridRow {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                LuttySettingOverriddenDot(isOverridden: ffmpegOverridden)
                 Text("FFmpeg")
+                    .frame(width: 56, alignment: .leading)
                 TextField("FFmpeg path", text: $paths.ffmpeg, prompt: Text(capabilities.ffmpegPath ?? "Automatic"))
                     .labelsHidden()
+                LuttySettingRowResetButton(title: "FFmpeg path", isOverridden: ffmpegOverridden, defaultLabel: "Automatic") {
+                    paths.ffmpeg = ""
+                    _ = try? settings.reset(key: "tools.ffmpegPath")
+                }
             }
-            GridRow {
+            .paletteSettingTarget("tools.ffmpegPath")
+
+            HStack(spacing: 6) {
+                LuttySettingOverriddenDot(isOverridden: ffprobeOverridden)
                 Text("FFprobe")
+                    .frame(width: 56, alignment: .leading)
                 TextField("FFprobe path", text: $paths.ffprobe, prompt: Text(capabilities.ffprobePath ?? "Automatic"))
                     .labelsHidden()
+                LuttySettingRowResetButton(title: "FFprobe path", isOverridden: ffprobeOverridden, defaultLabel: "Automatic") {
+                    paths.ffprobe = ""
+                    _ = try? settings.reset(key: "tools.ffprobePath")
+                }
             }
+            .paletteSettingTarget("tools.ffprobePath")
         }
         .onSubmit(save)
         .onAppear {
@@ -43,12 +60,6 @@ struct FFmpegControls: View {
         }
         HStack {
             LuttyIconButton(title: "Apply Paths", systemImage: "checkmark", showsTitle: true, action: save)
-            LuttyIconButton(title: "Use Automatic", systemImage: "arrow.counterclockwise",
-                            detail: "Clear the custom FFmpeg and FFprobe paths.", showsTitle: true) {
-                paths.ffmpeg = ""
-                paths.ffprobe = ""
-                save()
-            }
         }
     }
 

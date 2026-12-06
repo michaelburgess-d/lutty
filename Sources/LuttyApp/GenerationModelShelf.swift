@@ -361,9 +361,9 @@ struct GenerationModelSettingsControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Search models", text: $search)
+            TextField("Filter models", text: $search)
             Text("Choose up to six models for each group. AI Generation shows only these. A group left on Automatic "
-                 + "shows the first six models Lutty lists for it. The catalog comes from OpenRouter and is listed "
+                 + "shows the first six models Lutty lists for it. The catalogue comes from OpenRouter and is listed "
                  + "without a key.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)

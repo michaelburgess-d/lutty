@@ -256,6 +256,24 @@ extension Workspace {
                 }
             }
         }
+        // Unify storyboard: Delete / Backspace removes the inspected shot from the reel (undoable with ⌘Z).
+        if event.type == .keyDown, !event.isARepeat,
+           page == .unify, !isCompositeActive,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText, !(window.firstResponder is NSTextField),
+               let logical = ShortcutRouter.chord(event, physical: false),
+               (logical.key == "delete" || logical.key == "forward-delete"),
+               logical.modifiers.isEmpty,
+               let shotURL = unify.inspectedShotURL {
+                unify.remove(shotURL)
+                return true
+            }
+        }
         // UX-247: ⌘[ returns to Compose › Composite whenever editing a Composite source in another tab.
         if event.type == .keyDown, !event.isARepeat,
            !isCompositeActive,
@@ -357,8 +375,8 @@ extension Workspace {
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
-        // Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
-        case .focusSearch: page == .media || page == .looks || showsTraySelector
+        // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
+        case .focusSearch: page == .settings || page == .media || page == .looks || showsTraySelector
         case .deleteSection: nleTimelineState.selectedTransitionID != nil || canDeleteTimelineSegment
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
@@ -414,6 +432,11 @@ extension Workspace {
         }
     }
 
+    /// Runs a shortcut action through the workspace's unified shortcut handler (`UX-284`).
+    func perform(_ action: ShortcutAction) {
+        performShortcut(action)
+    }
+
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
         case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
@@ -445,6 +468,11 @@ extension Workspace {
         case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch:
+            if page == .settings {
+                showLayoutRegion(.inspector)
+                LuttySettingsFocusBus.shared.focusSearch()
+                return
+            }
             let target: SearchFocusRequest.Target = switch page {
             case .media: .mediaInspector
             case .looks: .stylesInspector
@@ -629,6 +657,10 @@ extension Workspace {
             togglePickingDepthFocus()
         case .toggleDepthOverlay:
             toggleDepthOverlay()
+        case .openModels:
+            requestedSettingsSection = .models
+            if page != .settings { page = .settings }
+            showLayoutRegion(.inspector)
         }
     }
 

@@ -195,7 +195,13 @@ private struct AppSettingsMenuCommands: View {
                           fallback: KeyboardShortcut(",", modifiers: .command))
             .disabled(!workspace.loadedExamples)
             .help(workspace.loadedExamples
-                  ? "Configure interface, editing tools, on-device models, AI generation, and keyboard shortcuts."
+                  ? "Configure interface, editing tools, on-device models, AI generation, privacy, and keyboard shortcuts."
+                  : "Library is still loading.")
+        Button("On-Device Models…") { workspace.perform(.openModels) }
+            .menuShortcut(.openModels, in: settings.shortcuts)
+            .disabled(!workspace.loadedExamples)
+            .help(workspace.loadedExamples
+                  ? "Manage downloaded on-device models, storage, compute units, and licences."
                   : "Library is still loading.")
         Divider()
         Button("Model Licences…") { workspace.openModelSettings(showingLicences: true) }

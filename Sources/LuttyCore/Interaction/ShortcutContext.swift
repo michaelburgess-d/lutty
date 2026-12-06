@@ -444,7 +444,7 @@ public struct ShortcutContext: Equatable, Sendable {
         case .selectVisible, .clearSelection, .playPause, .stop, .split, .commitCrop, .cancelCrop,
              .undo, .redo, .showHistory, .addMoment, .dismissMoment, .toggleStabilisation,
              .cycleMediaSelector, .toggleMediaSelector, .toggleInspector, .resetUI,
-             .toggleProfileGrid:
+             .toggleProfileGrid, .openModels:
             return nil
         case .setReelCover:
             return (isVideo && hasSelection) ? nil : "Select a video first"
@@ -548,7 +548,7 @@ public struct ShortcutContext: Equatable, Sendable {
             nil
         case .openFolder, .importMedia, .importStyles,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab, .batchTab,
-             .settingsTab, .helpTab, .updatesTab, .generationTab, .automationTab, .workflowsTab,
+             .settingsTab, .openModels, .helpTab, .updatesTab, .generationTab, .automationTab, .workflowsTab,
              .recordTab, .recordCaptureTab, .recordCompositeTab, .recordStreamTab,
              .selectVisible, .clearSelection,
              .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,

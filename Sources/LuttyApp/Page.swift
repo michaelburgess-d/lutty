@@ -110,7 +110,7 @@ enum Page: String, CaseIterable {
         case .generation: "Generate and clean up images and videos using configured AI models."
         case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection, "
             + "or the Unify reel."
-        case .settings: "Configure interface, editing tools, on-device models, AI generation, and keyboard shortcuts."
+        case .settings: "Configure interface, editing tools, on-device models, AI generation, privacy, and keyboard shortcuts."
         case .help: "Learn Lutty with step-by-step guided tutorials on bundled media."
         case .updates: "See what is new in each Lutty release."
         }

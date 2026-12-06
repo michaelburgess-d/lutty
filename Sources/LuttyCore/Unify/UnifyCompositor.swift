@@ -308,9 +308,37 @@ final class UnifyCompositor {
         return placed.composited(over: fill)
     }
 
+    /// Subtle dark rounded scrim opacity behind Before / After labels (UX-292).
+    static let labelScrimAlpha: CGFloat = 0.55
+
+    /// Ensures short shots still hold the original "Before" state for at least `UnifyPlan.Comparison.shortBeforeHold`
+    /// after the incoming transition finishes whenever the segment has room (clamped cleanly below 0.8 s).
+    func effectiveComparison(for segment: UnifyPlan.Segment) -> UnifyPlan.Comparison? {
+        guard var comparison = segment.comparison else { return nil }
+        let span = plan.clearSpan(of: segment.index)
+        let visible = span.upperBound - span.lowerBound
+        guard visible > 0 else { return comparison }
+        let maxReveal = visible * 0.7
+        let minimumHold = segment.duration >= UnifyPlan.Comparison.shortShotThreshold
+            && maxReveal > UnifyPlan.Comparison.shortBeforeHold + 1e-3
+            ? UnifyPlan.Comparison.shortBeforeHold
+            : min(UnifyPlan.Comparison.shortBeforeHold, visible * 0.4)
+        let floorEnd = span.lowerBound + minimumHold
+        if comparison.beforeEnd < floorEnd {
+            comparison.beforeEnd = floorEnd
+            let maxWipeEnd = span.lowerBound + maxReveal
+            if comparison.wipeEnd <= comparison.beforeEnd {
+                comparison.wipeEnd = max(comparison.beforeEnd, maxWipeEnd)
+            } else {
+                comparison.wipeEnd = min(comparison.wipeEnd, maxWipeEnd)
+            }
+        }
+        return comparison
+    }
+
     /// Wipe from "before" (right) to "after" (left) with a light divider at the edge.
     func comparison(before: CIImage, after: CIImage, segment: UnifyPlan.Segment, local: Double) -> CIImage {
-        guard let comparison = segment.comparison else { return after }
+        guard let comparison = effectiveComparison(for: segment) else { return after }
         let progress = comparison.wipe(at: local)
         let after = labels.after.composited(over: after)
         let before = labels.before.composited(over: before)
@@ -356,12 +384,12 @@ final class UnifyCompositor {
         return fitted.isEmpty ? nil : fitted
     }
 
-    /// A rounded, translucent dark plate that keeps a white label legible over bright pictures.
+    /// A rounded, translucent dark scrim (`rgba(0, 0, 0, 0.55)`) that keeps a white label legible over bright highlights.
     private func labelBacking(for overlay: TextOverlay) -> CIImage? {
         guard let rect = labelRect(for: overlay),
               let plate = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
                   "inputExtent": CIVector(cgRect: rect), "inputRadius": rect.height * 0.3,
-                  "inputColor": CIColor(red: 0, green: 0, blue: 0, alpha: 0.55),
+                  "inputColor": CIColor(red: 0, green: 0, blue: 0, alpha: Self.labelScrimAlpha),
               ])?.outputImage else { return nil }
         return plate.cropped(to: rect)
     }

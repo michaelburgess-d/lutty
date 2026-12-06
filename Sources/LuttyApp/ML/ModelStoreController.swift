@@ -83,6 +83,8 @@ struct ModelRowState: Equatable {
     var verificationFailure: String?
     /// The last Remove's error, shown in Settings until the next Remove or download.
     var removeError: String?
+    /// True when the manifest ships a newer version than the installed copy (`UX-216`, `UX-284`).
+    var updateAvailable = false
 
     var partialBytes: Int64 {
         if case .partial(let bytes) = status { return bytes }
@@ -200,6 +202,10 @@ final class ModelStoreController: ObservableObject {
     @Published private(set) var verificationSummary: String?
     /// Free space on the models volume, nil until measured.
     @Published private(set) var availableVolumeBytes: Int64?
+    /// Live analysis cache usage for the combined Storage summary (`UX-216`, `UX-284`).
+    @Published private(set) var analysisCacheBytes: Int64 = 0
+    @Published private(set) var analysisCacheEntries: Int = 0
+    @Published private(set) var analysisCacheAvailable = true
     @Published private(set) var refreshing = false
     /// Set while the acknowledgements sheet should show.
     @Published var acknowledgements: AcknowledgementsRequest?
@@ -351,6 +357,21 @@ final class ModelStoreController: ObservableObject {
 
     func isReady(_ id: String) -> Bool { availability(id) == .ready }
 
+    /// Whether an installed downloadable model has a newer manifest version available (`UX-216`, `UX-284`).
+    func hasUpdateAvailable(for descriptor: ModelDescriptor) -> Bool {
+        guard descriptor.downloadPackage != nil, !isBundled(descriptor.id), let row = rows[descriptor.id] else {
+            return false
+        }
+        if row.updateAvailable { return true }
+        if case .installed(let installedVersion) = row.status,
+           let manifestVersion = descriptor.version,
+           !installedVersion.isEmpty,
+           installedVersion != manifestVersion {
+            return true
+        }
+        return false
+    }
+
     func isActive(_ id: String) -> Bool { active[id] != nil }
 
     var hasActiveDownloads: Bool { !active.isEmpty }
@@ -427,7 +448,8 @@ final class ModelStoreController: ObservableObject {
             if entry.status != nil { row.unsupportedReason = entry.unsupportedReason }
             row.installedBytes = entry.installedBytes
             row.bundledBytes = entry.bundledBytes
-            if case .installed = row.status { row.failure = nil }
+            row.updateAvailable = entry.updateAvailable
+            if case .installed = row.status, !row.updateAvailable { row.failure = nil }
             if case .bundled = row.status {
                 row.failure = nil
                 row.removeError = nil
@@ -442,6 +464,23 @@ final class ModelStoreController: ObservableObject {
         totalPartialBytes = snapshot.partialBytes
         totalStagingBytes = snapshot.stagingBytes
         availableVolumeBytes = snapshot.freeBytes
+        analysisCacheBytes = snapshot.analysisCacheBytes
+        analysisCacheEntries = snapshot.analysisCacheEntries
+        analysisCacheAvailable = snapshot.analysisCacheAvailable
+    }
+
+    /// Re-reads analysis cache statistics off the main actor after a clear or settings change (`UX-284`).
+    func refreshAnalysisCacheStats() async {
+        let result = await Task.detached(priority: .utility) { () -> (bytes: Int64, entries: Int, available: Bool) in
+            guard let cache = AnalysisCache.shared else { return (0, 0, false) }
+            if let stats = try? cache.stats() {
+                return (stats.bytes, stats.entries, true)
+            }
+            return (0, 0, true)
+        }.value
+        analysisCacheBytes = result.bytes
+        analysisCacheEntries = result.entries
+        analysisCacheAvailable = result.available
     }
 
     private struct Snapshot: Sendable {
@@ -451,6 +490,7 @@ final class ModelStoreController: ObservableObject {
             var unsupportedReason: String?
             var installedBytes: Int64 = 0
             var bundledBytes: Int64 = 0
+            var updateAvailable = false
         }
 
         var entries: [String: Entry] = [:]
@@ -459,6 +499,9 @@ final class ModelStoreController: ObservableObject {
         var partialBytes: Int64 = 0
         var stagingBytes: Int64 = 0
         var freeBytes: Int64?
+        var analysisCacheBytes: Int64 = 0
+        var analysisCacheEntries: Int = 0
+        var analysisCacheAvailable = true
         var ranBundledPrune = false
     }
 
@@ -478,6 +521,7 @@ final class ModelStoreController: ObservableObject {
                 if case .bundled = status { hasBundledCoreML = true }
                 let support = await store.platformSupport(for: model.id)
                 entry.unsupportedReason = support.supported ? nil : (support.reason ?? "Unsupported on this Mac.")
+                entry.updateAvailable = await store.hasUpdateAvailable(for: model.id)
             } else if checkBuiltIn {
                 // Bundled weights are hashed here, once per launch; macOS frameworks are probed.
                 entry.available = ModelInventory.isAvailable(model)
@@ -505,6 +549,15 @@ final class ModelStoreController: ObservableObject {
         snapshot.partialBytes = usage.totalPartialBytes
         snapshot.stagingBytes = usage.totalStagingBytes
         snapshot.freeBytes = try? await store.availableDiskSpace()
+        if let cache = AnalysisCache.shared {
+            snapshot.analysisCacheAvailable = true
+            if let stats = try? cache.stats() {
+                snapshot.analysisCacheBytes = stats.bytes
+                snapshot.analysisCacheEntries = stats.entries
+            }
+        } else {
+            snapshot.analysisCacheAvailable = false
+        }
         return snapshot
     }
 
@@ -515,6 +568,7 @@ final class ModelStoreController: ObservableObject {
         let status = await store.status(for: id)
         let bytes = await store.installedBytes(for: id)
         let bundled = await store.bundledBytes(for: id)
+        let updateAvailable = await store.hasUpdateAvailable(for: id)
         let usage = await store.diskUsage()
         let freeBytes = try? await store.availableDiskSpace()
         if rowEpochs[id, default: 0] == epoch {
@@ -522,7 +576,8 @@ final class ModelStoreController: ObservableObject {
                 $0.status = status
                 $0.installedBytes = bytes
                 $0.bundledBytes = bundled
-                if case .installed = status { $0.failure = nil }
+                $0.updateAvailable = updateAvailable
+                if case .installed = status, !updateAvailable { $0.failure = nil }
                 if case .bundled = status {
                     $0.failure = nil
                     $0.removeError = nil
@@ -585,7 +640,7 @@ final class ModelStoreController: ObservableObject {
             }
             return completion == nil ? nil : token
         }
-        if isReady(id) {
+        if isReady(id) && !hasUpdateAvailable(for: model) {
             completion?()
             return nil
         }
@@ -625,6 +680,12 @@ final class ModelStoreController: ObservableObject {
         if let reason = rows[id]?.unsupportedReason { return .unsupported(reason) }
         if isOffline { return .offline }
         return nil
+    }
+
+    /// Downloads and installs a newer manifest version for an installed model (`UX-216`, `UX-284`).
+    @discardableResult
+    func updateModel(_ id: String, completion: (@MainActor () -> Void)? = nil) -> UUID? {
+        download(id, completion: completion)
     }
 
     /// Clears the last failure and downloads again; partial bytes resume.
@@ -1014,6 +1075,7 @@ final class ModelStoreController: ObservableObject {
             $0.failure = nil
             $0.verificationFailure = nil
             $0.removeError = nil
+            $0.updateAvailable = false
             $0.status = .installed(version: descriptor(id)?.version ?? "")
             $0.installedBytes = bytes
         }

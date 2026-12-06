@@ -306,6 +306,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let folder: String?
     let page: String
     let recordSection: String?
+    let settingsSection: String?
     let mediaCount: Int
     let current: String?
     let mark: MediaMark?
@@ -379,6 +380,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var committedStyle = false
     private var shortcutAction: ShortcutAction?
     private var paletteDestination: PaletteDestination?
+    private var settingsSection: String?
     private var selectedMoment: (file: String, id: UUID)?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
@@ -558,7 +560,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             lanesOverride: nav.surfaceLanesOverride
         ))
         return WorkspaceInteractionSnapshot(
-            folder: state.folder, page: state.view.page, recordSection: state.view.recordSection, mediaCount: state.files.count,
+            folder: state.folder, page: state.view.page, recordSection: state.view.recordSection,
+            settingsSection: state.view.page == "settings" ? settingsSection : nil,
+            mediaCount: state.files.count,
             current: state.current, mark: source.map { edits.mark(for: $0, in: state) },
             marks: edits.marks(in: state), selected: state.selected,
             previewLook: nav.previewLook, committedLook: committedLook,
@@ -1361,6 +1365,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
         case .toggleStabilisation:
             try edits.toggleStabilisation(in: state)
+        case .openModels:
+            settingsSection = "models"
+            try await applyNavigation(.jumpToPaletteDestination(pageName: "settings"))
         default: break
         }
     }
@@ -1390,9 +1397,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 disabledReason: "Use export run with a destination"
             )
         }
-        return PaletteCatalog.searchCLI(
-            query,
-            inputs: .init(
+        let baseEntries = PaletteCatalog.buildCLIEntries(
+            .init(
                 context: context,
                 shortcuts: shortcuts,
                 importedStyles: imported,
@@ -1400,9 +1406,14 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 recentFolders: state.recentFolders ?? [],
                 exportPresets: presets,
                 hasFolder: state.folder != nil
-            ),
-            limit: limit
+            )
         )
+        let settingEntries = PaletteIndex.settingEntries()
+        let tutorialEntries = PaletteIndex.tutorialEntries()
+        let helpTopicEntries = PaletteIndex.helpTopicEntries()
+        let whatsNewEntries = PaletteIndex.whatsNewEntries(releases: ReleaseChangelog.loadDefault().releases)
+        return PaletteIndex(entries: baseEntries + settingEntries + tutorialEntries + helpTopicEntries + whatsNewEntries)
+            .search(query, limit: limit)
     }
 
     /// Whether the current file has a clip-level or per-shot Match Layer, with this session's edits.
@@ -1552,10 +1563,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .tab:
             try await applyNavigation(.navigate(page: target))
         case .control, .setting:
+            if let settingKey = entry.settingKey, let descriptor = SettingsRegistry.descriptor(for: settingKey) {
+                settingsSection = SettingsRegistry.uiSectionID(forKey: settingKey, descriptor: descriptor)
+                try await applyNavigation(.jumpToPaletteDestination(pageName: "settings"))
+                return
+            }
             guard let destination = PaletteDestination(rawValue: target) else {
                 throw CLIError.failed("E_UI", "That palette destination is unavailable.")
             }
             paletteDestination = destination
+            if let section = Self.settingsSectionName(for: destination) {
+                settingsSection = section
+            }
             try await applyNavigation(.jumpToPaletteDestination(pageName: destination.pageName))
             if destination == .compositeRegions {
                 state.view.recordSection = "composite"
@@ -1563,6 +1582,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if destination == .recordStream {
                 state.view.recordSection = "stream"
             }
+        case .tutorial, .helpTopic:
+            try await applyNavigation(.jumpToPaletteDestination(pageName: "help"))
+        case .whatsNew:
+            try await applyNavigation(.jumpToPaletteDestination(pageName: "updates"))
         case .style:
             nav.previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)
@@ -1588,6 +1611,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
         decision.cropVariants = grade.cropVariants.isEmpty ? nil
             : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+    }
+
+    private static func settingsSectionName(for destination: PaletteDestination) -> String? {
+        switch destination {
+        case .keyboardSettings: "shortcuts"
+        case .toolSettings: "editing"
+        case .appearanceSettings: "interface"
+        case .modelsSettings: "models"
+        case .generationSettings: "ai"
+        case .privacySettings: "privacy"
+        default: nil
+        }
     }
 
     private mutating func hoverLook(_ name: String) throws {
@@ -1624,6 +1659,8 @@ extension AdditionalCommands {
                                        "action": entry.suggestedAction, "enabled": entry.isEnabled]
             if let reason = entry.disabledReason { item["disabledReason"] = reason }
             if let shortcut = entry.shortcutText { item["shortcut"] = shortcut }
+            if let settingKey = entry.settingKey { item["settingKey"] = settingKey }
+            if let subtitle = entry.subtitle { item["subtitle"] = subtitle }
             return item
         }
     }

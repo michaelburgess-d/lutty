@@ -92,20 +92,21 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                     Rectangle().fill(LuttyTheme.divider).frame(height: 1)
                         .padding(.horizontal, LuttyTheme.paneInset)
                 }
-                ScrollViewReader { proxy in
-                    inspectorScroll
-                        .modifier(InspectorAutoScroll(tutorials: tutorials, jump: paletteJump, proxy: proxy))
-                        .onChange(of: workspace.styleLibraryScrollRequest) { _, _ in
-                            guard page == .looks else { return }
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(30))
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    proxy.scrollTo("lutty.styles.library.header", anchor: .top)
-                                }
-                            }
-                        }
+                if page == .settings {
+                    VStack(spacing: 0) {
+                        LuttySettingsPinnedHeader(workspace: workspace)
+                            .padding(.horizontal, LuttyTheme.paneInset)
+                            .padding(.top, 10)
+                            .padding(.bottom, 8)
+                        Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+                            .padding(.horizontal, LuttyTheme.paneInset)
+                        inspectorScrollContainer
+                    }
+                    .tutorialViewport(.inspector)
+                } else {
+                    inspectorScrollContainer
+                        .tutorialViewport(.inspector)
                 }
-                .frame(maxHeight: .infinity)
             }
             .frame(width: width)
             // Only the background runs under the top safe area in native full screen; the masthead stays below it.
@@ -135,6 +136,23 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
             .zIndex(1)
     }
 
+    private var inspectorScrollContainer: some View {
+        ScrollViewReader { proxy in
+            inspectorScroll
+                .modifier(InspectorAutoScroll(tutorials: tutorials, jump: paletteJump, proxy: proxy))
+                .onChange(of: workspace.styleLibraryScrollRequest) { _, _ in
+                    guard page == .looks else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(30))
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            proxy.scrollTo("lutty.styles.library.header", anchor: .top)
+                        }
+                    }
+                }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
     private var inspectorScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14, content: inspector)
@@ -142,7 +160,6 @@ struct WorkspaceInspectorHost<Inspector: View>: View {
                 .padding(LuttyTheme.paneInset)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .tutorialViewport(.inspector)
         .environment(\.luttySectionTracker, sectionTracker)
     }
 }

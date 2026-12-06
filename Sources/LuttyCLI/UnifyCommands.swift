@@ -21,7 +21,7 @@ enum UnifyCommands {
         let input = try await Input(command, workspace: workspace).applyingWorkflowGrades()
         switch command.command.id {
         case "unify plan":
-            let project = try await prepare(input)
+            let project = try await prepareCollectingIssues(input)
             return try input.reportingUnsavedMoments(in: describe(input, project: project))
         case "unify frame":
             return try await input.reportingUnsavedMoments(in: frame(command, input: input))
@@ -74,6 +74,8 @@ enum UnifyCommands {
         /// The workflow given with `--workflow`. Its Unify steps have shaped `sources` and `options`; its grade steps
         /// apply in `applyingWorkflowGrades()`.
         let workflow: AutomationWorkflow?
+        /// Pre-analysis per-file read issues isolated during `unify plan` (`UX-292`).
+        let preflightIssues: [UnifyPlan.ItemIssue]
         /// Each source's saved decision, and the imported styles they resolve against.
         private let decisions: [Decision]
         private let library: [URL]
@@ -129,9 +131,33 @@ enum UnifyCommands {
                 try UnifyCommands.checkSoundtrack(options)
             }
             guard !files.isEmpty else { throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.") }
-            for file in files {
-                try Task.checkCancellation()
-                try UnifyCommands.checkSource(file)
+            var preflightIssues: [UnifyPlan.ItemIssue] = []
+            if id == "unify plan" {
+                var readableFiles: [String] = []
+                var firstError: Error?
+                for file in files {
+                    try Task.checkCancellation()
+                    do {
+                        try UnifyCommands.checkSource(file)
+                        readableFiles.append(file)
+                    } catch {
+                        if firstError == nil { firstError = error }
+                        preflightIssues.append(UnifyPlan.ItemIssue(
+                            file: URL(fileURLWithPath: file).lastPathComponent,
+                            readError: error.localizedDescription
+                        ))
+                    }
+                }
+                if readableFiles.isEmpty {
+                    if let firstError { throw firstError }
+                    throw CLIError.failed("E_MEDIA", "Choose at least one photo or video for Unify.")
+                }
+                files = readableFiles
+            } else {
+                for file in files {
+                    try Task.checkCancellation()
+                    try UnifyCommands.checkSource(file)
+                }
             }
             let library = state?.styleURLs ?? []
             // Never-opened clips default to their camera log tag, as in the app.
@@ -149,16 +175,18 @@ enum UnifyCommands {
             }
             let moments = files.map { state?.moments(for: $0) ?? ClipMoments() }
             let enhanceDeclines = files.map { state?.enhanceRecord(for: $0).declined ?? [] }
-            self.init(sources: sources, options: options, workflow: workflow, decisions: decisions, library: library,
-                      moments: moments, enhanceDeclines: enhanceDeclines, skippedMomentOperations: 0)
+            self.init(sources: sources, options: options, workflow: workflow, preflightIssues: preflightIssues,
+                      decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
+                      skippedMomentOperations: 0)
         }
 
         private init(sources: [UnifySource], options: UnifyOptions, workflow: AutomationWorkflow?,
-                     decisions: [Decision], library: [URL], moments: [ClipMoments],
-                     enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int) {
+                     preflightIssues: [UnifyPlan.ItemIssue], decisions: [Decision], library: [URL],
+                     moments: [ClipMoments], enhanceDeclines: [Set<EnhanceStep>], skippedMomentOperations: Int) {
             self.sources = sources
             self.options = options
             self.workflow = workflow
+            self.preflightIssues = preflightIssues
             self.decisions = decisions
             self.library = library
             self.moments = moments
@@ -199,8 +227,9 @@ enum UnifyCommands {
                     throw CLIError.failed("E_AUTOMATION", "\(source.url.lastPathComponent): \(error.localizedDescription)")
                 }
             }
-            return Input(sources: graded, options: options, workflow: workflow, decisions: decisions, library: library,
-                         moments: moments, enhanceDeclines: enhanceDeclines, skippedMomentOperations: skippedMoments)
+            return Input(sources: graded, options: options, workflow: workflow, preflightIssues: preflightIssues,
+                         decisions: decisions, library: library, moments: moments, enhanceDeclines: enhanceDeclines,
+                         skippedMomentOperations: skippedMoments)
         }
     }
 
@@ -327,6 +356,21 @@ enum UnifyCommands {
         }
     }
 
+    static func prepareCollectingIssues(_ input: Input, progress: (@Sendable (Double) async -> Void)? = nil) async throws -> UnifyProject {
+        do {
+            return try await Unify.prepareCollectingIssues(
+                input.sources,
+                options: input.options,
+                initialIssues: input.preflightIssues,
+                progress: progress
+            )
+        } catch is CancellationError {
+            throw CLIError.failed("E_CANCELLED", "The Unify job was cancelled.")
+        } catch {
+            throw CLIError.failed("E_UNIFY", error.localizedDescription)
+        }
+    }
+
     static func describe(_ input: Input, project: UnifyProject) throws -> [String: Any] {
         let plan = project.plan
         var result: [String: Any] = [
@@ -337,6 +381,7 @@ enum UnifyCommands {
             "summary": summary(plan),
         ]
         result["soundtrack"] = try project.soundtrack.map { try json($0) } ?? NSNull()
+        if !plan.itemIssues.isEmpty { result["itemIssues"] = try json(plan.itemIssues) }
         if let workflow = input.workflow { result["workflow"] = AutomationCommands.describe(workflow) }
         return result
     }
@@ -348,6 +393,9 @@ enum UnifyCommands {
             "hasAudio": plan.hasAudio, "beatSynced": plan.beatSynced, "warnings": plan.warnings,
         ]
         summary["tempo"] = plan.tempo ?? NSNull()
+        if !plan.itemIssues.isEmpty {
+            summary["itemIssues"] = plan.itemIssues.map { ["file": $0.file, "readError": $0.readError] }
+        }
         return summary
     }
 

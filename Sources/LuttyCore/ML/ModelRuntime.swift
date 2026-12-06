@@ -422,7 +422,7 @@ public actor ModelRuntime {
     private let memoryPressureSequence = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private nonisolated(unsafe) var memoryPressureSource: (any DispatchSourceMemoryPressure)?
 
-    private var defaultComputePreference: ModelComputePreference = .automatic
+    private var defaultComputePreference: ModelComputePreference?
     private var residents: [ResidentKey: ResidentEntry] = [:]
     private var inFlightLoads: [ResidentKey: InFlightLoad] = [:]
     private var workingComputeUnits: [ComputeCacheKey: MLComputeUnits] = [:]
@@ -684,7 +684,15 @@ public actor ModelRuntime {
         if let envOverride = ModelComputePreference.environmentOverride(environment: environmentProvider()) {
             return envOverride
         }
-        return defaultComputePreference
+        if let defaultComputePreference {
+            return defaultComputePreference
+        }
+        if let configured = SettingsStore.shared.string(for: "models.computeUnits"),
+           let preference = ModelComputePreference(rawValue: configured)
+               ?? ModelComputePreference.parseEnvironmentValue(configured) {
+            return preference
+        }
+        return .automatic
     }
 
     private func checkoutExistingResident(for key: ResidentKey) -> ModelLease? {

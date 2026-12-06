@@ -905,7 +905,7 @@ struct MediaSelector: View {
         case .choose:
             return "\(visible.count) shown · " + (workspace.batchSelection.isEmpty ? "none selected" : workspace.selectionSummary)
         case .storyboardMembership:
-            return "\(visible.count) shown · \(unify?.selection.count ?? 0) in the video"
+            return "\(visible.count) shown · \(unify?.selection.count ?? 0) in the reel"
         case .compositeSources:
             let compositeCount = record?.composite.project.sources.count ?? 0
             return "\(visible.count) shown · \(compositeCount) in Composite"

@@ -222,6 +222,9 @@ private struct EnhancePopover: View {
 /// Settings › Editing › Enhance: which automatic corrections Enhance runs, separately for photos and video (`O-6`, `O-12`).
 struct EnhanceSettings: View {
     @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+    @StateObject private var stillNoteState = SettingAppliesToNoteState()
+    @StateObject private var videoNoteState = SettingAppliesToNoteState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -229,24 +232,45 @@ struct EnhanceSettings: View {
                  + "the preview. Undo restores everything it changed.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            group("Photos", video: false)
-            group("Video", video: true)
-            LuttyIconButton(title: "Restore Defaults", systemImage: "arrow.counterclockwise",
-                            detail: "Colour for photos, and Colour and Loudness for video. Level & Frame is off.",
-                            showsTitle: true) {
-                settings.resetEnhanceSteps()
-                EnhanceFrontDoorStore.reset()
+            if let folder = workspace.currentFolder {
+                let folderSummary = workspace.folderEnhanceEnabled
+                    ? "Enhance on Open (\(folder.lastPathComponent)) — This folder: On (app default: Off)"
+                    : "Enhance on Open (\(folder.lastPathComponent)) — This folder: Off (app default: Off)"
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(folderSummary)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Show Control") {
+                        workspace.beginPaletteJump(.folderEnhance, page: .media)
+                    }
+                    .buttonStyle(.link)
+                    .font(LuttyTheme.captionFont.weight(.medium))
+                }
             }
-            .disabled(!settings.isOverridden("editing.enhance.stillSteps")
-                      && !settings.isOverridden("editing.enhance.videoSteps"))
+            group("Photos", key: "editing.enhance.stillSteps", video: false)
+            group("Video", key: "editing.enhance.videoSteps", video: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lutty.settings.enhance")
     }
 
-    private func group(_ title: String, video: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(LuttyTheme.bodyFont.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    private func group(_ title: String, key: String, video: Bool) -> some View {
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let overridden = settings.isOverridden(key)
+        let noteState = video ? videoNoteState : stillNoteState
+        let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) }
+            ?? (video ? "Colour, Loudness" : "Colour")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                LuttySettingOverriddenDot(isOverridden: overridden)
+                Text(title).font(LuttyTheme.bodyFont.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                LuttySettingRowResetButton(title: "Enhance \(title)", isOverridden: overridden, defaultLabel: defaultText) {
+                    _ = try? settings.reset(key: key)
+                }
+            }
             ForEach(EnhanceStep.offered(video: video), id: \.self) { step in
                 VStack(alignment: .leading, spacing: 2) {
                     toggle(step, video: video)
@@ -257,7 +281,15 @@ struct EnhanceSettings: View {
                         .padding(.leading, 20)
                 }
             }
+            LuttySettingFlagsCaption(
+                descriptor: descriptor,
+                showingAppliesToConfirmation: noteState.showingConfirmation,
+                onShowControl: LuttySettingControlMap.canJump(for: key)
+                    ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                    : nil
+            )
         }
+        .paletteSettingTarget(key)
     }
 
     static func detail(_ step: EnhanceStep, video: Bool) -> String {
@@ -281,7 +313,17 @@ struct EnhanceSettings: View {
                 var next = chosen
                 if on { next.insert(step) } else { next.remove(step) }
                 let ordered = EnhanceStep.offered(video: video).filter(next.contains)
-                if video { settings.enhanceVideoSteps = ordered } else { settings.enhanceStillSteps = ordered }
+                if video {
+                    if settings.enhanceVideoSteps != ordered {
+                        settings.enhanceVideoSteps = ordered
+                        videoNoteState.triggerOnce(for: SettingsRegistry.descriptor(for: "editing.enhance.videoSteps"))
+                    }
+                } else {
+                    if settings.enhanceStillSteps != ordered {
+                        settings.enhanceStillSteps = ordered
+                        stillNoteState.triggerOnce(for: SettingsRegistry.descriptor(for: "editing.enhance.stillSteps"))
+                    }
+                }
             }
         ))
         .toggleStyle(.checkbox)

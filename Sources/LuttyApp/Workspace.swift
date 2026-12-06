@@ -212,7 +212,10 @@ final class Workspace: ObservableObject {
                     unify.refresh()
                 }
             case .composite:
-                if unifyLoaded { unify.pausePlayback() }
+                if unifyLoaded {
+                    unify.pausePlayback()
+                    unify.clearHoverPreview()
+                }
                 if record.section != .composite {
                     record.section = .composite
                 }
@@ -1476,7 +1479,10 @@ final class Workspace: ObservableObject {
                 invalidateNavigation()
             }
             if oldValue == .unify {
-                if unifyLoaded { unify.pausePlayback() }
+                if unifyLoaded {
+                    unify.pausePlayback()
+                    unify.clearHoverPreview()
+                }
                 loadedRecord?.composite.pause()
             }
             if page == .unify {

@@ -161,6 +161,20 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "openModels",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "models list",
+        "ui action openModels"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "helpTab",
       "where": "Sources/LuttyCore/Shortcuts.swift:116",
       "cli": [

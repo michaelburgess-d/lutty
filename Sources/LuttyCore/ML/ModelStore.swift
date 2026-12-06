@@ -89,6 +89,16 @@ package enum ModelStatus: Sendable, Equatable {
         case .corrupt: "corrupt"
         }
     }
+
+    /// True when an installed or bundled model is on an older version than the manifest's `latestVersion`.
+    package func hasUpdateAvailable(latestVersion: String) -> Bool {
+        switch self {
+        case .installed(let version), .bundled(let version):
+            return version != latestVersion
+        case .notInstalled, .partial, .corrupt:
+            return false
+        }
+    }
 }
 
 package struct ModelInstallProgress: Sendable, Equatable {
@@ -597,7 +607,7 @@ package actor ModelStore {
                             var isDir: ObjCBool = false
                             if !FileManager.default.fileExists(atPath: compiledDir.path, isDirectory: &isDir) || !isDir.boolValue {
                                 failureReason = "Missing compiled/ directory for version \(pointer.version)."
-                            } else {
+                            } else if pointer.version == package.version {
                                 var missingComponent: String?
                                 for component in package.components {
                                     let componentURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
@@ -608,6 +618,15 @@ package actor ModelStore {
                                     }
                                 }
                                 failureReason = missingComponent.map { "Missing compiled component '\($0).mlmodelc'." }
+                            } else {
+                                let compiledItems = (try? FileManager.default.contentsOfDirectory(atPath: compiledDir.path)) ?? []
+                                let hasCompiledModel = compiledItems.contains { name in
+                                    guard name.hasSuffix(".mlmodelc") else { return false }
+                                    var compDir: ObjCBool = false
+                                    let url = compiledDir.appending(path: name, directoryHint: .isDirectory)
+                                    return FileManager.default.fileExists(atPath: url.path, isDirectory: &compDir) && compDir.boolValue
+                                }
+                                failureReason = hasCompiledModel ? nil : "Missing compiled model components for version \(pointer.version)."
                             }
                         }
                     }
@@ -668,6 +687,20 @@ package actor ModelStore {
         default:
             return nil
         }
+    }
+
+    /// True when `descriptor` is installed on disk with a version older than or different from the manifest's
+    /// pinned version (Plan 96 UX-216 / UX-284).
+    package func hasUpdateAvailable(for descriptor: ModelDescriptor) -> Bool {
+        guard case .download(let package) = descriptor.delivery else {
+            return false
+        }
+        return status(for: descriptor.id).hasUpdateAvailable(latestVersion: package.version)
+    }
+
+    package func hasUpdateAvailable(for id: String) -> Bool {
+        guard let model = descriptor(for: id) else { return false }
+        return hasUpdateAvailable(for: model)
     }
 
     package func installedBytes(for id: String) async -> Int64 {
@@ -838,33 +871,85 @@ package actor ModelStore {
             let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
             var compiledComponents: [String: URL] = [:]
             var componentComputeUnits: [String: ModelComputePreference] = [:]
-            var missingComponent: String?
 
-            for component in package.components {
-                try Self.validateSinglePathComponent(component.name, label: "component")
-                let componentURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
-                var info = stat()
-                let st = componentURL.withUnsafeFileSystemRepresentation { path -> Int32 in
-                    guard let path else { errno = EINVAL; return -1 }
-                    return lstat(path, &info)
-                }
-                if st == 0, (info.st_mode & S_IFMT) == S_IFDIR {
-                    compiledComponents[component.name] = componentURL
-                    if let preference = component.defaultComputeUnits {
-                        componentComputeUnits[component.name] = preference
+            if pointer.version == package.version {
+                var missingComponent: String?
+                for component in package.components {
+                    try Self.validateSinglePathComponent(component.name, label: "component")
+                    let componentURL = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+                    var info = stat()
+                    let st = componentURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                        guard let path else { errno = EINVAL; return -1 }
+                        return lstat(path, &info)
                     }
-                } else {
-                    missingComponent = component.name
-                    break
+                    if st == 0, (info.st_mode & S_IFMT) == S_IFDIR {
+                        compiledComponents[component.name] = componentURL
+                        if let preference = component.defaultComputeUnits {
+                            componentComputeUnits[component.name] = preference
+                        }
+                    } else {
+                        missingComponent = component.name
+                        break
+                    }
                 }
-            }
 
-            if let missingComponent {
-                if pointerChanged() { continue }
-                throw ModelStoreError.verificationFailed(
-                    modelID: id,
-                    reason: "Missing compiled component '\(missingComponent).mlmodelc'."
+                if let missingComponent {
+                    if pointerChanged() { continue }
+                    throw ModelStoreError.verificationFailed(
+                        modelID: id,
+                        reason: "Missing compiled component '\(missingComponent).mlmodelc'."
+                    )
+                }
+            } else {
+                var compiledInfo = stat()
+                let compiledStat = compiledDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                    guard let path else { errno = EINVAL; return -1 }
+                    return lstat(path, &compiledInfo)
+                }
+                if compiledStat == 0, (compiledInfo.st_mode & S_IFMT) != S_IFDIR {
+                    throw ModelStoreError.unsafePath("Compiled directory is not a regular directory.")
+                }
+                guard compiledStat == 0 else {
+                    if pointerChanged() { continue }
+                    throw ModelStoreError.verificationFailed(
+                        modelID: id,
+                        reason: "Missing compiled/ directory for version \(pointer.version)."
+                    )
+                }
+                let computeByName = Dictionary(
+                    package.components.compactMap { component in
+                        component.defaultComputeUnits.map { (component.name, $0) }
+                    },
+                    uniquingKeysWith: { first, _ in first }
                 )
+                let entries = ((try? FileManager.default.contentsOfDirectory(atPath: compiledDir.path)) ?? []).sorted()
+                for entry in entries where entry.hasSuffix(".mlmodelc") {
+                    let componentName = String(entry.dropLast(".mlmodelc".count))
+                    guard !componentName.isEmpty else { continue }
+                    try Self.validateSinglePathComponent(componentName, label: "component")
+                    let componentURL = compiledDir.appending(path: entry, directoryHint: .isDirectory)
+                    var info = stat()
+                    let st = componentURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                        guard let path else { errno = EINVAL; return -1 }
+                        return lstat(path, &info)
+                    }
+                    if st == 0, (info.st_mode & S_IFMT) != S_IFDIR {
+                        throw ModelStoreError.unsafePath("Compiled component '\(entry)' is not a regular directory.")
+                    }
+                    if st == 0 {
+                        compiledComponents[componentName] = componentURL
+                        if let preference = computeByName[componentName] {
+                            componentComputeUnits[componentName] = preference
+                        }
+                    }
+                }
+                if compiledComponents.isEmpty {
+                    if pointerChanged() { continue }
+                    throw ModelStoreError.verificationFailed(
+                        modelID: id,
+                        reason: "Missing compiled model components for version \(pointer.version)."
+                    )
+                }
             }
 
             let assetsDir = installDir.appending(path: "assets", directoryHint: .isDirectory)
@@ -1377,8 +1462,12 @@ package actor ModelStore {
                         try? FileManager.default.removeItem(at: entry.partialURL)
                     }
                     // Atomically move previous generation directory out after commit for off-actor deletion,
-                    // unless an active runtime lease still pins that generation on disk.
-                    if let previousDirName, previousDirName != installDirName,
+                    // unless an active runtime lease still pins that generation on disk or the user opted
+                    // to keep older versions after a model update.
+                    let shouldRemovePrevious = previousPointer?.version == package.version
+                        || SettingsStore.shared.bool(for: "models.removeOlderVersionsAfterUpdate")
+                    if shouldRemovePrevious,
+                       let previousDirName, previousDirName != installDirName,
                        (try? Self.validateSinglePathComponent(previousDirName, label: "directory")) != nil,
                        !activeLeaseChecker(id, previousPointer?.version, previousDirName) {
                         let oldDir = modelDir.appending(path: previousDirName, directoryHint: .isDirectory)
@@ -1686,20 +1775,25 @@ package actor ModelStore {
                 )
             }
 
-            // Verify receipt's file digests match the pinned manifest.
-            guard receipt.fileDigests.count == expectedDigests.count else {
-                throw ModelStoreError.verificationFailed(modelID: id, reason: "Receipt file list does not match the manifest.")
-            }
-            for (key, expectedHash) in expectedDigests {
-                guard let recordedHash = receipt.fileDigests[key],
-                      Self.constantTimeEquals(recordedHash, expectedHash) else {
-                    throw ModelStoreError.checksumMismatch(
-                        modelID: id,
-                        file: key,
-                        expected: expectedHash,
-                        actual: receipt.fileDigests[key] ?? "<missing>"
-                    )
+            // When the installed version matches the manifest, verify receipt file digests match the pinned manifest.
+            // Older installed versions stay verifiable without failing as damaged while an update is available (UX-216/UX-284).
+            if pointer.version == package.version {
+                guard receipt.fileDigests.count == expectedDigests.count else {
+                    throw ModelStoreError.verificationFailed(modelID: id, reason: "Receipt file list does not match the manifest.")
                 }
+                for (key, expectedHash) in expectedDigests {
+                    guard let recordedHash = receipt.fileDigests[key],
+                          Self.constantTimeEquals(recordedHash, expectedHash) else {
+                        throw ModelStoreError.checksumMismatch(
+                            modelID: id,
+                            file: key,
+                            expected: expectedHash,
+                            actual: receipt.fileDigests[key] ?? "<missing>"
+                        )
+                    }
+                }
+            } else if receipt.fileDigests.isEmpty {
+                throw ModelStoreError.verificationFailed(modelID: id, reason: "Receipt file digest list is empty for version \(pointer.version).")
             }
 
             // Verify NOTICE.txt is a non-empty regular file (no symlinks).
@@ -1723,26 +1817,59 @@ package actor ModelStore {
 
             // Verify all expected compiled components exist as regular directories (no symlinks).
             let compiledDir = installDir.appending(path: "compiled", directoryHint: .isDirectory)
-            var missingComponent: String?
-            for component in package.components {
-                try Self.validateSinglePathComponent(component.name, label: "component")
-                let componentDir = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
-                var compInfo = stat()
-                let compStat = componentDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+            if pointer.version == package.version {
+                var missingComponent: String?
+                for component in package.components {
+                    try Self.validateSinglePathComponent(component.name, label: "component")
+                    let componentDir = compiledDir.appending(path: "\(component.name).mlmodelc", directoryHint: .isDirectory)
+                    var compInfo = stat()
+                    let compStat = componentDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                        guard let path else { errno = EINVAL; return -1 }
+                        return lstat(path, &compInfo)
+                    }
+                    if compStat == 0, (compInfo.st_mode & S_IFMT) != S_IFDIR {
+                        throw ModelStoreError.unsafePath("Compiled component '\(component.name).mlmodelc' is not a regular directory.")
+                    }
+                    if compStat != 0 {
+                        missingComponent = component.name
+                        break
+                    }
+                }
+                if let missingComponent {
+                    if pointerChanged() { continue }
+                    throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(missingComponent).mlmodelc'.")
+                }
+            } else {
+                var compiledInfo = stat()
+                let compiledStat = compiledDir.withUnsafeFileSystemRepresentation { path -> Int32 in
                     guard let path else { errno = EINVAL; return -1 }
-                    return lstat(path, &compInfo)
+                    return lstat(path, &compiledInfo)
                 }
-                if compStat == 0, (compInfo.st_mode & S_IFMT) != S_IFDIR {
-                    throw ModelStoreError.unsafePath("Compiled component '\(component.name).mlmodelc' is not a regular directory.")
+                if compiledStat == 0, (compiledInfo.st_mode & S_IFMT) != S_IFDIR {
+                    throw ModelStoreError.unsafePath("Compiled directory is not a regular directory.")
                 }
-                if compStat != 0 {
-                    missingComponent = component.name
-                    break
+                guard compiledStat == 0 else {
+                    if pointerChanged() { continue }
+                    throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled/ directory for version \(pointer.version).")
                 }
-            }
-            if let missingComponent {
-                if pointerChanged() { continue }
-                throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled component '\(missingComponent).mlmodelc'.")
+                let entries = (try? FileManager.default.contentsOfDirectory(atPath: compiledDir.path)) ?? []
+                var foundCompiled = false
+                for entry in entries where entry.hasSuffix(".mlmodelc") {
+                    let componentDir = compiledDir.appending(path: entry, directoryHint: .isDirectory)
+                    var compInfo = stat()
+                    let compStat = componentDir.withUnsafeFileSystemRepresentation { path -> Int32 in
+                        guard let path else { errno = EINVAL; return -1 }
+                        return lstat(path, &compInfo)
+                    }
+                    if compStat == 0, (compInfo.st_mode & S_IFMT) != S_IFDIR {
+                        throw ModelStoreError.unsafePath("Compiled component '\(entry)' is not a regular directory.")
+                    }
+                    if compStat == 0 { foundCompiled = true }
+                }
+                if !foundCompiled {
+                    if pointerChanged() { continue }
+                    throw ModelStoreError.verificationFailed(modelID: id, reason: "Missing compiled model components for version \(pointer.version).")
+                }
             }
 
             // Recompute tree digest over compiled/ (+ optional assets/) off-actor and compare against receipt.
@@ -1956,6 +2083,10 @@ package actor ModelStore {
                     let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000.0
                     guard mtime < cutoff else { continue }
                     let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
+                    if let dirVersion, dirVersion != pointer.version,
+                       !SettingsStore.shared.bool(for: "models.removeOlderVersionsAfterUpdate") {
+                        continue
+                    }
                     if activeLeaseChecker(modelID, dirVersion, name) {
                         continue
                     }
@@ -2010,6 +2141,10 @@ package actor ModelStore {
                     }
                     guard st == 0, (info.st_mode & S_IFMT) == S_IFDIR else { continue }
                     let dirVersion = (try? readReceipt(at: child.appending(path: "receipt.json")))?.version
+                    if let dirVersion, dirVersion != pointer.version,
+                       !SettingsStore.shared.bool(for: "models.removeOlderVersionsAfterUpdate") {
+                        continue
+                    }
                     if activeLeaseChecker(id, dirVersion, name) {
                         continue
                     }

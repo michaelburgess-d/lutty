@@ -28,20 +28,24 @@ enum SettingsCommands {
         } catch let error as LuttyError {
             throw CLIError.usage(error.localizedDescription)
         }
-        let section: SettingSection?
+        let baseDescriptors: [SettingDescriptor]
         if let rawSection = command["section"] {
-            guard let parsed = SettingSection(rawValue: rawSection.lowercased()) else {
+            guard let matched = SettingsRegistry.descriptors(matchingSectionName: rawSection) else {
                 let allowed = SettingSection.allCases.map(\.rawValue).joined(separator: ", ")
                 throw CLIError.usage("Unknown section '\(rawSection)'. Choose one of: \(allowed).")
             }
-            section = parsed
+            baseDescriptors = matched
         } else {
-            section = nil
+            baseDescriptors = SettingsRegistry.all.sorted {
+                ($0.section.order, $0.order, $0.key) < ($1.section.order, $1.order, $1.key)
+            }
         }
 
         let query = command["search"] ?? ""
         let changedOnly = command["changed"] != nil
-        var descriptors = SettingsRegistry.search(query, section: section, includeAdvanced: true)
+        var descriptors = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? baseDescriptors
+            : PaletteIndex.searchSettings(query, descriptors: baseDescriptors)
         if changedOnly {
             descriptors = descriptors.filter { store.isOverridden($0.key) }
         }
@@ -84,7 +88,7 @@ enum SettingsCommands {
         } catch let error as LuttyError {
             throw CLIError.usage(error.localizedDescription)
         }
-        return [
+        var payload: [String: Any] = [
             "key": key,
             "oldValue": result.old.jsonObject,
             "newValue": result.new.jsonObject,
@@ -92,6 +96,10 @@ enum SettingsCommands {
             "isOverridden": store.isOverridden(key),
             "changed": result.changed,
         ]
+        if descriptor.flags.contains(.appliesToNewEdits) {
+            payload["appliesTo"] = "new-edits"
+        }
+        return payload
     }
 
     private static func reset(_ command: Invocation, store: SettingsStore) throws -> [String: Any] {
@@ -124,7 +132,7 @@ enum SettingsCommands {
         }
 
         if let rawSection = command["section"] {
-            guard let section = SettingSection(rawValue: rawSection.lowercased()) else {
+            guard let section = SettingsRegistry.section(matchingAlias: rawSection) else {
                 let allowed = SettingSection.allCases.map(\.rawValue).joined(separator: ", ")
                 throw CLIError.usage("Unknown section '\(rawSection)'. Choose one of: \(allowed).")
             }
@@ -227,6 +235,12 @@ enum SettingsCommands {
             "flags": descriptor.flags.names,
             "affectsRendering": descriptor.affectsRendering,
         ]
+        if descriptor.flags.contains(.appliesToNewEdits) {
+            result["appliesTo"] = "new-edits"
+            if let note = descriptor.effectiveAppliesToNote {
+                result["appliesToNote"] = note
+            }
+        }
         switch descriptor.kind {
         case .bool, .string, .optionalString:
             break

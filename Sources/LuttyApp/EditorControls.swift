@@ -185,9 +185,16 @@ private struct LuttyFormRowLayout: Layout {
 struct LuttySliderHeader: View {
     let title: String
     let value: String
+    var isOverridden = false
 
     var body: some View {
         HStack(spacing: 5) {
+            if isOverridden {
+                Circle()
+                    .fill(LuttyTheme.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
             Text(title).lineLimit(1)
             Spacer(minLength: 4)
             Text(value).monospacedDigit().foregroundStyle(LuttyTheme.secondary).lineLimit(1)
@@ -207,16 +214,19 @@ struct LuttySlider: View {
     let readout: String
     var resetTo: Double?
     var accessibilityTitle: String?
+    var isOverridden = false
+    var defaultLabel: String? = nil
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: title, value: readout)
+            LuttySliderHeader(title: title, value: readout, isOverridden: isOverridden)
             slider
                 .labelsHidden()
                 .accessibilityLabel(accessibilityTitle ?? title)
                 .accessibilityValue(readout)
                 .modifier(OptionalSliderReset(title: accessibilityTitle ?? title, value: $value, resetTo: resetTo,
+                                              defaultLabel: defaultLabel,
                                               onReset: { onEditingChanged(false) }))
         }
     }
@@ -234,11 +244,12 @@ private struct OptionalSliderReset: ViewModifier {
     let title: String
     @Binding var value: Double
     let resetTo: Double?
+    var defaultLabel: String? = nil
     let onReset: () -> Void
 
     func body(content: Content) -> some View {
         if let resetTo {
-            content.sliderReset(title, value: $value, to: resetTo, onReset: onReset)
+            content.sliderReset(title, value: $value, to: resetTo, defaultLabel: defaultLabel, onReset: onReset)
         } else {
             content
         }
@@ -1141,7 +1152,222 @@ private struct SliderTrackInteractionOverlay: NSViewRepresentable {
     }
 }
 
-/// Toggle row backed by `SettingsRegistry` metadata (`title` and `summary`).
+// MARK: - Settings Registry Row Chrome (Plan 96 UX-121, UX-122, UX-255)
+
+/// Maps setting keys to their inline owning control for `Show Control` jumps (`UX-121`, `UX-255`).
+enum LuttySettingControlMap {
+    struct ControlHome {
+        let tabName: String
+        let destination: PaletteDestination?
+        let sectionID: String?
+        let scope: String
+    }
+
+    static func home(for key: String) -> ControlHome? {
+        if key.hasPrefix("editing.brush.") {
+            return ControlHome(tabName: "Styles", destination: .styleLayers, sectionID: nil, scope: "App")
+        }
+        if key.hasPrefix("editing.retouch.") {
+            return ControlHome(tabName: "Picture", destination: .retouch, sectionID: nil, scope: "App")
+        }
+        if key.hasPrefix("editing.shotMatch.") {
+            return ControlHome(tabName: "Styles", destination: .shotMatch, sectionID: nil, scope: "App")
+        }
+        switch key {
+        case "editing.enhance.stillSteps", "editing.enhance.videoSteps":
+            return ControlHome(tabName: "Enhance", destination: .folderEnhance, sectionID: nil, scope: "App")
+        case "editing.styleAuto.method":
+            return ControlHome(tabName: "Styles", destination: .sourceAuto, sectionID: nil, scope: "App")
+        case "editing.crop.guide":
+            return ControlHome(tabName: "Picture", destination: .cropPresets, sectionID: nil, scope: "App")
+        case "editing.timeline.rippleDelete", "timeline.freezeFrame.defaultSeconds":
+            return ControlHome(tabName: "Timeline", destination: nil, sectionID: "timeline", scope: "App")
+        case "text.title.defaultDurationSeconds":
+            return ControlHome(tabName: "Text", destination: .textLayers, sectionID: nil, scope: "App")
+        case "media.placeNames.enabled":
+            return ControlHome(tabName: "Media", destination: .mediaGroup, sectionID: nil, scope: "App")
+        case "ai.openRouter.credentialSource":
+            return ControlHome(tabName: "AI Generation", destination: nil, sectionID: "generation.account", scope: "App")
+        case "ai.generation.defaultMode":
+            return ControlHome(tabName: "AI Generation", destination: nil, sectionID: "generation.task", scope: "App")
+        case "appearance.viewer.sdrViewingTransform":
+            return ControlHome(tabName: "View menu", destination: nil, sectionID: nil, scope: "App")
+        case "appearance.layout.showInspector":
+            return ControlHome(tabName: "View menu", destination: nil, sectionID: nil, scope: "App")
+        default:
+            return nil
+        }
+    }
+
+    @MainActor
+    static func canJump(for key: String) -> Bool {
+        guard let home = home(for: key) else { return false }
+        return home.destination != nil || home.sectionID != nil
+    }
+
+    @MainActor
+    static func jump(for key: String, workspace: Workspace) {
+        guard let home = home(for: key) else { return }
+        if let destination = home.destination, let page = destination.page {
+            workspace.beginPaletteJump(destination, page: page)
+        } else if let sectionID = home.sectionID {
+            workspace.openInspectorSection(sectionID)
+        }
+    }
+}
+
+/// Filled accent indicator shown beside overridden setting rows (`UX-122`).
+struct LuttySettingOverriddenDot: View {
+    let isOverridden: Bool
+
+    var body: some View {
+        if isOverridden {
+            Circle()
+                .fill(LuttyTheme.accent)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Inline per-row `↺` reset button for Settings rows (`O-21`, `UXP-7`, `UX-122`).
+/// Always visible: dimmed with `"Nothing to reset"` at default, one-click reset when overridden.
+struct LuttySettingRowResetButton: View {
+    let title: String
+    let isOverridden: Bool
+    let defaultLabel: String
+    let action: () -> Void
+
+    @StateObject private var hover = HoverState()
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @MainActor
+    private final class HoverState: ObservableObject {
+        @Published var isHovered = false
+    }
+
+    private var tooltipDetail: String {
+        isOverridden ? "Reset \(title) to \(defaultLabel)." : "Nothing to reset"
+    }
+
+    var body: some View {
+        let dimmedOpacity = contrast == .increased ? 0.45 : 0.28
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(isOverridden && hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
+                .frame(width: 17, height: 19)
+                .background {
+                    if isOverridden && hover.isHovered {
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                            .fill(LuttyTheme.primary.opacity(0.08))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isOverridden)
+        .opacity(isOverridden ? 0.85 : dimmedOpacity)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel("Reset \(title)")
+        .accessibilityHint(tooltipDetail)
+        .optionTooltip("Reset \(title)", detail: tooltipDetail)
+    }
+}
+
+/// Tracks one-time `.appliesToNewEdits` confirmation notes (`UX-255`) without `@State`.
+@MainActor
+final class SettingAppliesToNoteState: ObservableObject {
+    private static var shownKeys: Set<String> = []
+    @Published var showingConfirmation = false
+
+    func triggerOnce(for descriptor: SettingDescriptor?) {
+        guard let descriptor, descriptor.flags.contains(.appliesToNewEdits) else { return }
+        guard Self.shownKeys.insert(descriptor.key).inserted else { return }
+        showingConfirmation = true
+    }
+}
+
+/// Pre-edit registry flags (`Needs restart`, `Uses network`, `Downloads a model`, `Applies to new edits`)
+/// plus optional one-time post-change confirmation with a `Show Control` jump (`UX-122`, `UX-255`).
+struct LuttySettingFlagsCaption: View {
+    let descriptor: SettingDescriptor?
+    var showingAppliesToConfirmation = false
+    var onShowControl: (() -> Void)? = nil
+
+    private var badgeTexts: [(symbol: String, text: String)] {
+        guard let descriptor else { return [] }
+        var items: [(String, String)] = []
+        if descriptor.flags.contains(.needsRestart) {
+            items.append(("arrow.clockwise", "Needs restart"))
+        }
+        if descriptor.flags.contains(.usesNetwork) {
+            items.append(("network", "Uses network"))
+        }
+        if descriptor.flags.contains(.requiresDownload) {
+            items.append(("arrow.down.circle", "Downloads a model"))
+        }
+        return items
+    }
+
+    private var appliesToNote: String? {
+        guard let descriptor else { return nil }
+        if let note = descriptor.effectiveAppliesToNote, !note.isEmpty {
+            return note
+        }
+        if descriptor.flags.contains(.appliesToNewEdits) {
+            return "Applies to new edits — existing edits stay unchanged."
+        }
+        return nil
+    }
+
+    var body: some View {
+        let badges = badgeTexts
+        let note = appliesToNote
+        if !badges.isEmpty || note != nil || showingAppliesToConfirmation {
+            VStack(alignment: .leading, spacing: 3) {
+                if !badges.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(badges, id: \.text) { badge in
+                            HStack(spacing: 3) {
+                                Image(systemName: badge.symbol)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .accessibilityHidden(true)
+                                Text(badge.text)
+                                    .font(LuttyTheme.captionFont)
+                            }
+                            .foregroundStyle(LuttyTheme.secondary)
+                        }
+                    }
+                }
+                if let note {
+                    Text(note)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if showingAppliesToConfirmation, let descriptor {
+                    let tabName = LuttySettingControlMap.home(for: descriptor.key)?.tabName
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(tabName.map { "Existing edits are unchanged. To update a file, change it in \($0)." }
+                             ?? "Existing edits are unchanged.")
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let onShowControl {
+                            Button("Show Control", action: onShowControl)
+                                .buttonStyle(.link)
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Toggle row backed by `SettingsRegistry` metadata (`title`, `summary`, overridden dot, inline `↺` reset,
+/// pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
 struct LuttySettingToggleRow: View {
     let key: String
     @Binding var isOn: Bool
@@ -1149,22 +1375,64 @@ struct LuttySettingToggleRow: View {
     var tooltipTitle: String? = nil
     var detail: String? = nil
     var caption: String? = nil
+    var isOverriddenOverride: Bool? = nil
+    var onReset: (() -> Void)? = nil
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+    @StateObject private var noteState = SettingAppliesToNoteState()
 
     var body: some View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let resolvedTitle = title ?? descriptor?.title ?? key
         let resolvedDetail = detail ?? descriptor?.summary
-        LuttyToggleRow(
-            title: resolvedTitle,
-            isOn: $isOn,
-            tooltipTitle: tooltipTitle ?? resolvedTitle,
-            detail: resolvedDetail,
-            caption: caption
+        let overridden = isOverriddenOverride ?? settings.isOverridden(key)
+        let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
+        let watchedBinding = Binding<Bool>(
+            get: { isOn },
+            set: { next in
+                if next != isOn {
+                    isOn = next
+                    noteState.triggerOnce(for: descriptor)
+                }
+            }
         )
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                LuttySettingOverriddenDot(isOverridden: overridden)
+                LuttyToggleRow(
+                    title: resolvedTitle,
+                    isOn: watchedBinding,
+                    tooltipTitle: tooltipTitle ?? resolvedTitle,
+                    detail: resolvedDetail,
+                    caption: nil
+                )
+                Spacer(minLength: 4)
+                LuttySettingRowResetButton(title: resolvedTitle, isOverridden: overridden, defaultLabel: defaultText) {
+                    if let onReset {
+                        onReset()
+                    } else {
+                        _ = try? settings.reset(key: key)
+                    }
+                }
+            }
+            if let caption, !caption.isEmpty {
+                LuttyRowNote(caption)
+            }
+            LuttySettingFlagsCaption(
+                descriptor: descriptor,
+                showingAppliesToConfirmation: noteState.showingConfirmation,
+                onShowControl: LuttySettingControlMap.canJump(for: key)
+                    ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                    : nil
+            )
+        }
+        .paletteSettingTarget(key)
     }
 }
 
-/// Picker row backed by `SettingsRegistry` metadata (`title` and `summary`).
+/// Picker row backed by `SettingsRegistry` metadata (`title`, `summary`, overridden dot, inline `↺` reset,
+/// pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
 struct LuttySettingPickerRow<Value: Hashable>: View {
     let key: String
     @Binding var selection: Value
@@ -1172,21 +1440,61 @@ struct LuttySettingPickerRow<Value: Hashable>: View {
     var title: String? = nil
     var detail: String? = nil
     var showsTitle = true
+    var isOverriddenOverride: Bool? = nil
+    var onReset: (() -> Void)? = nil
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+    @StateObject private var noteState = SettingAppliesToNoteState()
 
     var body: some View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let resolvedTitle = title ?? descriptor?.title ?? key
         let resolvedDetail = detail ?? descriptor?.summary
-        let picker = LuttyPicker(resolvedTitle, selection: $selection, choices: choices, showsTitle: showsTitle)
-        if let resolvedDetail, !resolvedDetail.isEmpty {
-            picker.optionTooltip(resolvedTitle, detail: resolvedDetail)
-        } else {
-            picker
+        let overridden = isOverriddenOverride ?? settings.isOverridden(key)
+        let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
+        let watchedBinding = Binding<Value>(
+            get: { selection },
+            set: { next in
+                if next != selection {
+                    selection = next
+                    noteState.triggerOnce(for: descriptor)
+                }
+            }
+        )
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                LuttySettingOverriddenDot(isOverridden: overridden)
+                let picker = LuttyPicker(resolvedTitle, selection: watchedBinding, choices: choices, showsTitle: showsTitle)
+                Group {
+                    if let resolvedDetail, !resolvedDetail.isEmpty {
+                        picker.optionTooltip(resolvedTitle, detail: resolvedDetail)
+                    } else {
+                        picker
+                    }
+                }
+                LuttySettingRowResetButton(title: resolvedTitle, isOverridden: overridden, defaultLabel: defaultText) {
+                    if let onReset {
+                        onReset()
+                    } else {
+                        _ = try? settings.reset(key: key)
+                    }
+                }
+            }
+            LuttySettingFlagsCaption(
+                descriptor: descriptor,
+                showingAppliesToConfirmation: noteState.showingConfirmation,
+                onShowControl: LuttySettingControlMap.canJump(for: key)
+                    ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                    : nil
+            )
         }
+        .paletteSettingTarget(key)
     }
 }
 
-/// Slider row backed by `SettingsRegistry` metadata (`doubleSliderSpec`, `title`, and `summary`).
+/// Slider row backed by `SettingsRegistry` metadata (`doubleSliderSpec`, `title`, `summary`, overridden dot,
+/// inline `↺` reset, pre-edit flags, `.appliesToNewEdits` confirmation, and `.paletteSettingTarget`).
 struct LuttySettingSliderRow: View {
     let key: String
     @Binding var value: Double
@@ -1196,26 +1504,429 @@ struct LuttySettingSliderRow: View {
     var title: String? = nil
     var detail: String? = nil
     var accessibilityTitle: String? = nil
+    var isOverriddenOverride: Bool? = nil
     let readout: (Double) -> String
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+    @StateObject private var noteState = SettingAppliesToNoteState()
 
     var body: some View {
         let descriptor = SettingsRegistry.descriptor(for: key)
         let spec = descriptor?.doubleSliderSpec
         let resolvedTitle = title ?? descriptor?.title ?? key
         let resolvedDetail = detail ?? descriptor?.summary
-        let slider = LuttySlider(
-            title: resolvedTitle,
-            value: $value,
-            range: spec?.range ?? fallbackRange,
-            step: spec?.step ?? fallbackStep,
-            readout: readout(value),
-            resetTo: spec?.defaultValue ?? fallbackResetTo,
-            accessibilityTitle: accessibilityTitle
+        let overridden = isOverriddenOverride ?? settings.isOverridden(key)
+        let resolvedReset = spec?.defaultValue ?? fallbackResetTo
+        let defaultLabel = resolvedReset.map(readout)
+        let watchedBinding = Binding<Double>(
+            get: { value },
+            set: { next in
+                if next != value {
+                    value = next
+                    noteState.triggerOnce(for: descriptor)
+                }
+            }
         )
-        if let resolvedDetail, !resolvedDetail.isEmpty {
-            slider.optionTooltip(resolvedTitle, detail: resolvedDetail)
-        } else {
-            slider
+        VStack(alignment: .leading, spacing: 4) {
+            let slider = LuttySlider(
+                title: resolvedTitle,
+                value: watchedBinding,
+                range: spec?.range ?? fallbackRange,
+                step: spec?.step ?? fallbackStep,
+                readout: readout(value),
+                resetTo: resolvedReset,
+                accessibilityTitle: accessibilityTitle,
+                isOverridden: overridden,
+                defaultLabel: defaultLabel
+            )
+            Group {
+                if let resolvedDetail, !resolvedDetail.isEmpty {
+                    slider.optionTooltip(resolvedTitle, detail: resolvedDetail)
+                } else {
+                    slider
+                }
+            }
+            LuttySettingFlagsCaption(
+                descriptor: descriptor,
+                showingAppliesToConfirmation: noteState.showingConfirmation,
+                onShowControl: LuttySettingControlMap.canJump(for: key)
+                    ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                    : nil
+            )
+        }
+        .paletteSettingTarget(key)
+    }
+}
+
+/// Integer stepper/picker row backed by `SettingsRegistry` metadata (`UX-122`).
+struct LuttySettingIntRow: View {
+    let key: String
+    @Binding var value: Int
+    var fallbackRange: ClosedRange<Int> = 0...100
+    var fallbackStep: Int = 1
+    var title: String? = nil
+    var detail: String? = nil
+    var unit: String? = nil
+    var choices: [LuttyChoice<Int>]? = nil
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+    @StateObject private var noteState = SettingAppliesToNoteState()
+
+    var body: some View {
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let resolvedTitle = title ?? descriptor?.title ?? key
+        let resolvedDetail = detail ?? descriptor?.summary
+        let overridden = settings.isOverridden(key)
+        let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
+        let bounds: (range: ClosedRange<Int>, unit: String?) = {
+            if case .int(let minVal, let maxVal, _, let descUnit) = descriptor?.kind {
+                return (minVal...maxVal, unit ?? descUnit)
+            }
+            return (fallbackRange, unit)
+        }()
+        let watchedBinding = Binding<Int>(
+            get: { value },
+            set: { next in
+                let clamped = min(bounds.range.upperBound, max(bounds.range.lowerBound, next))
+                if clamped != value {
+                    value = clamped
+                    noteState.triggerOnce(for: descriptor)
+                }
+            }
+        )
+        let readoutText: String = {
+            if key == "cache.analysis.maxMB", value == 0 {
+                return "No limit"
+            }
+            if bounds.unit == "MB", value >= 1024, value % 1024 == 0 {
+                return "\(value / 1024) GB"
+            }
+            if let suffix = bounds.unit, !suffix.isEmpty {
+                return "\(value) \(suffix)"
+            }
+            return "\(value)"
+        }()
+
+        VStack(alignment: .leading, spacing: 4) {
+            if let choices, !choices.isEmpty {
+                HStack(spacing: 4) {
+                    LuttySettingOverriddenDot(isOverridden: overridden)
+                    let picker = LuttyPicker(resolvedTitle, selection: watchedBinding, choices: choices)
+                    Group {
+                        if let resolvedDetail, !resolvedDetail.isEmpty {
+                            picker.optionTooltip(resolvedTitle, detail: resolvedDetail)
+                        } else {
+                            picker
+                        }
+                    }
+                    LuttySettingRowResetButton(title: resolvedTitle, isOverridden: overridden, defaultLabel: defaultText) {
+                        _ = try? settings.reset(key: key)
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    LuttySettingOverriddenDot(isOverridden: overridden)
+                    Text(resolvedTitle)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Text(readoutText)
+                        .font(LuttyTheme.secondaryFont)
+                        .monospacedDigit()
+                        .foregroundStyle(LuttyTheme.secondary)
+                    Stepper("", value: watchedBinding, in: bounds.range, step: fallbackStep)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .accessibilityLabel(resolvedTitle)
+                        .accessibilityValue(readoutText)
+                    LuttySettingRowResetButton(title: resolvedTitle, isOverridden: overridden, defaultLabel: defaultText) {
+                        _ = try? settings.reset(key: key)
+                    }
+                }
+                .frame(minHeight: LuttyTheme.formRowHeight)
+                .optionTooltip(resolvedTitle, detail: resolvedDetail ?? "")
+            }
+            LuttySettingFlagsCaption(
+                descriptor: descriptor,
+                showingAppliesToConfirmation: noteState.showingConfirmation,
+                onShowControl: LuttySettingControlMap.canJump(for: key)
+                    ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                    : nil
+            )
+        }
+        .paletteSettingTarget(key)
+    }
+}
+
+/// Read-only preference home link row (`UX-121`, `UX-125`): shows current value, scope (`App`/`This folder`/`This file`),
+/// optional inline reset when overridden, and a `Show Control` jump to the inline control that owns it.
+struct LuttySettingLinkRow: View {
+    let key: String
+    let title: String
+    let valueText: String
+    var scope: String = "App"
+    var caption: String? = nil
+    var showControlTitle: String = "Show Control"
+    var allowReset = true
+    var onShowControl: (() -> Void)? = nil
+
+    @ObservedObject private var settings = LuttySettings.shared
+
+    var body: some View {
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let overridden = settings.isOverridden(key)
+        let defaultText = descriptor.map { LuttySettings.formatSettingValue($0.defaultValue, descriptor: $0) } ?? "default"
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                LuttySettingOverriddenDot(isOverridden: overridden)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(LuttyTheme.bodyFont)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(scope)
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    Text(valueText)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                if let onShowControl {
+                    Button(showControlTitle, action: onShowControl)
+                        .buttonStyle(.link)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                }
+                if allowReset {
+                    LuttySettingRowResetButton(title: title, isOverridden: overridden, defaultLabel: defaultText) {
+                        _ = try? settings.reset(key: key)
+                    }
+                }
+            }
+            if let caption, !caption.isEmpty {
+                LuttyRowNote(caption)
+            }
+            LuttySettingFlagsCaption(descriptor: descriptor)
+        }
+        .accessibilityElement(children: .contain)
+        .paletteSettingTarget(key)
+    }
+}
+
+/// Generic registry-driven row for any `SettingDescriptor` in `SettingsRegistry.all` (`UX-119`, `UX-122`).
+/// Used both in cross-section Search / `"Changed only"` results and for dynamically surfaced Advanced descriptors.
+struct LuttyRegistrySettingRow: View {
+    let descriptor: SettingDescriptor
+    var breadcrumb: String? = nil
+    var onOpenOwningSection: (() -> Void)? = nil
+
+    @ObservedObject private var settings = LuttySettings.shared
+    @EnvironmentObject private var workspace: Workspace
+    @StateObject private var textState = TextDraftState()
+
+    @MainActor
+    private final class TextDraftState: ObservableObject {
+        @Published var draft = ""
+        @Published var loaded = false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let breadcrumb, !breadcrumb.isEmpty {
+                HStack(spacing: 6) {
+                    Text(breadcrumb)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.secondary)
+                    Spacer(minLength: 4)
+                    if let onOpenOwningSection {
+                        Button("Open Section", action: onOpenOwningSection)
+                            .buttonStyle(.link)
+                            .font(LuttyTheme.captionFont)
+                    }
+                }
+            }
+            controlBody
+        }
+    }
+
+    @ViewBuilder
+    private var controlBody: some View {
+        let key = descriptor.key
+        switch descriptor.kind {
+        case .bool:
+            if key == "appearance.layout.showInspector" || key == "editing.timeline.rippleDelete" {
+                let current = settings.formattedValue(for: descriptor)
+                let hint = key == "appearance.layout.showInspector"
+                    ? "Hide with View › Hide Inspector (\(settings.shortcuts.bindings(for: .toggleInspector).first?.display ?? "⌥⌘I"))."
+                    : "Change directly on the Timeline toolbar."
+                LuttySettingLinkRow(
+                    key: key,
+                    title: descriptor.title,
+                    valueText: current,
+                    scope: "App",
+                    caption: hint,
+                    allowReset: key != "appearance.layout.showInspector",
+                    onShowControl: LuttySettingControlMap.canJump(for: key)
+                        ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                        : nil
+                )
+            } else {
+                let binding = Binding<Bool>(
+                    get: { settings.value(forKey: key)?.boolValue ?? descriptor.defaultValue.boolValue ?? false },
+                    set: { _ = try? settings.setValue(.bool($0), forKey: key) }
+                )
+                LuttySettingToggleRow(key: key, isOn: binding)
+            }
+
+        case .choice(let choices):
+            if key == "editing.crop.guide" || key == "appearance.viewer.sdrViewingTransform" || key == "ai.openRouter.credentialSource" {
+                let current = settings.formattedValue(for: descriptor)
+                let caption: String = switch key {
+                case "editing.crop.guide": "Change directly in Picture › Crop & Framing."
+                case "appearance.viewer.sdrViewingTransform": "Change from View › SDR Viewing."
+                case "ai.openRouter.credentialSource": "Manage OpenRouter credentials in AI Generation."
+                default: descriptor.summary
+                }
+                LuttySettingLinkRow(
+                    key: key,
+                    title: descriptor.title,
+                    valueText: current,
+                    scope: "App",
+                    caption: caption,
+                    allowReset: key != "ai.openRouter.credentialSource",
+                    onShowControl: LuttySettingControlMap.canJump(for: key)
+                        ? { LuttySettingControlMap.jump(for: key, workspace: workspace) }
+                        : nil
+                )
+            } else {
+                let binding = Binding<String>(
+                    get: { settings.value(forKey: key)?.stringValue ?? descriptor.defaultValue.stringValue ?? choices.first?.value ?? "" },
+                    set: { _ = try? settings.setValue(.string($0), forKey: key) }
+                )
+                LuttySettingPickerRow(
+                    key: key,
+                    selection: binding,
+                    choices: choices.map { LuttyChoice($0.value, $0.title) }
+                )
+            }
+
+        case .int(let minVal, let maxVal, let allowed, let unit):
+            let binding = Binding<Int>(
+                get: { settings.value(forKey: key)?.intValue ?? descriptor.defaultValue.intValue ?? minVal },
+                set: { _ = try? settings.setValue(.int($0), forKey: key) }
+            )
+            let pickerChoices: [LuttyChoice<Int>]? = {
+                if let allowed, !allowed.isEmpty {
+                    return allowed.map { LuttyChoice($0, "\($0)") }
+                }
+                if unit == "MB" {
+                    let presets = (key == "cache.analysis.maxMB"
+                        ? [1024, 2048, 4096, 8192, 0]
+                        : [512, 1024, 2048, 4096, 8192, 10240, 16384, 32768, 65536])
+                        .filter { (minVal...maxVal).contains($0) }
+                    if !presets.isEmpty {
+                        var list = presets
+                        let current = binding.wrappedValue
+                        if !list.contains(current) { list.insert(current, at: 0) }
+                        return list.map { mb in
+                            let label: String
+                            if key == "cache.analysis.maxMB", mb == 0 {
+                                label = "No limit"
+                            } else if mb >= 1024 && mb % 1024 == 0 {
+                                label = "\(mb / 1024) GB"
+                            } else {
+                                label = "\(mb) MB"
+                            }
+                            return LuttyChoice(mb, label)
+                        }
+                    }
+                }
+                return nil
+            }()
+            let step: Int = (maxVal - minVal) >= 500 ? 50 : ((maxVal - minVal) >= 100 ? 10 : 1)
+            LuttySettingIntRow(
+                key: key,
+                value: binding,
+                fallbackRange: minVal...maxVal,
+                fallbackStep: step,
+                unit: unit,
+                choices: pickerChoices
+            )
+
+        case .double(let minVal, let maxVal, let step, _):
+            let binding = Binding<Double>(
+                get: { settings.value(forKey: key)?.doubleValue ?? descriptor.defaultValue.doubleValue ?? minVal },
+                set: { _ = try? settings.setValue(.double($0), forKey: key) }
+            )
+            LuttySettingSliderRow(
+                key: key,
+                value: binding,
+                fallbackRange: minVal...maxVal,
+                fallbackStep: step,
+                fallbackResetTo: descriptor.defaultValue.doubleValue
+            ) { val in
+                LuttySettings.formatSettingValue(.double(val), descriptor: descriptor)
+            }
+
+        case .string, .optionalString:
+            let overridden = settings.isOverridden(key)
+            let defaultText = LuttySettings.formatSettingValue(descriptor.defaultValue, descriptor: descriptor)
+            let currentText = settings.value(forKey: key)?.optionalStringValue ?? ""
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    LuttySettingOverriddenDot(isOverridden: overridden)
+                    Text(descriptor.title)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    TextField(defaultText, text: $textState.draft)
+                        .frame(maxWidth: 160)
+                        .onSubmit {
+                            let trimmed = textState.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if case .optionalString = descriptor.kind {
+                                _ = try? settings.setValue(trimmed.isEmpty ? .null : .string(trimmed), forKey: key)
+                            } else {
+                                _ = try? settings.setValue(.string(textState.draft), forKey: key)
+                            }
+                        }
+                    LuttySettingRowResetButton(title: descriptor.title, isOverridden: overridden, defaultLabel: defaultText) {
+                        _ = try? settings.reset(key: key)
+                        textState.draft = settings.value(forKey: key)?.optionalStringValue ?? ""
+                    }
+                }
+                LuttySettingFlagsCaption(descriptor: descriptor)
+            }
+            .onAppear {
+                if !textState.loaded {
+                    textState.draft = currentText
+                    textState.loaded = true
+                }
+            }
+            .onChange(of: currentText) { _, next in
+                if textState.draft != next { textState.draft = next }
+            }
+            .paletteSettingTarget(key)
+
+        case .stringList:
+            let current = settings.formattedValue(for: descriptor)
+            LuttySettingLinkRow(
+                key: key,
+                title: descriptor.title,
+                valueText: current,
+                scope: "App",
+                caption: descriptor.summary,
+                showControlTitle: "Edit",
+                allowReset: true,
+                onShowControl: onOpenOwningSection
+            )
         }
     }
 }

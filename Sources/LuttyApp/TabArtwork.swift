@@ -553,7 +553,7 @@ private struct LuttySwitcherWord<Value: Hashable>: View {
             open()
             return .handled
         }
-        .optionTooltip(word.title, detail: word.detail, action: word.shortcut)
+        .optionTooltip(word.accessibilityTitle, detail: word.detail, action: word.shortcut)
         .accessibilityLabel(word.accessibilityTitle)
         .accessibilityValue(current ? currentValue : "")
         .accessibilityAddTraits(current ? [.isSelected, .isHeader] : [])

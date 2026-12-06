@@ -88,7 +88,6 @@ The coordinator checks reports against the code before relaying them, and record
 ## Repo conventions that matter to agents
 
 - `main` is the integration branch. Do large efforts in a worktree under `.claude/worktrees/` on their own branch, and merge when done.
-- The Unify generator (`Sources/LuttyCore/Unify/`, `UNIFY-RESUME.md`) is owned by a separate thread. Leave it alone unless asked.
 - Plans for upcoming features are in `Plans/`, indexed in `Plans/README.md`. Known open work is in `OPEN_ISSUES.md`.
 - To see the app, use `Scripts/ui-capture/lutty_ui.py` (see its README). It screenshots a hidden, isolated Lutty instance with every tab, section, popover and menu, without taking focus or needing Screen Recording. Agents still can't click through the GUI any other way.
 - Preview and export must render the same pixels. Anything a user commits must be undoable, recorded by Automation, and available from the CLI.

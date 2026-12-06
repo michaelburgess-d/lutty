@@ -10,8 +10,8 @@ struct JobsStatusItem: View {
     var compact = false
     /// Legacy tab fallback retained until `WorkspaceView` switches to `openSource`.
     var open: (BackgroundJob.OpenTarget) -> Void = { _ in }
-    /// Legacy Settings › Models fallback retained until `WorkspaceView` switches to `openSource`.
-    var openModels: () -> Void = {}
+    /// Unified Settings › On-Device Models handler (`ShortcutAction.openModels`, `UX-284`).
+    var openModels: (() -> Void)? = nil
     /// Preferred typed destination router (`UX-285`): opens exact owning tab, section, and optional file.
     var openSource: ((BackgroundJob.SourceDestination) -> Void)? = nil
     @StateObject private var presentation = Presentation()
@@ -122,12 +122,14 @@ struct JobsStatusItem: View {
 
     private func routeToSource(_ destination: BackgroundJob.SourceDestination) {
         presentation.visible = false
-        if let openSource {
+        if case .models = destination, let openModels {
+            openModels()
+        } else if let openSource {
             openSource(destination)
         } else if let legacyTarget = destination.openTarget {
             open(legacyTarget)
         } else {
-            openModels()
+            openModels?()
         }
     }
 

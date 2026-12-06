@@ -112,6 +112,8 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
 
 public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, audioTab, textTab, exportTab, unifyTab, batchTab, settingsTab
+    /// Plan 96 UX-216 / UX-284: open Settings › On-Device Models (unbound by default).
+    case openModels
     /// Plan 57 UX-024: Go to Help (`⌘?`) and Go to Updates (`⌥⌘?`).
     case helpTab, updatesTab
     case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
@@ -133,7 +135,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var worksWhileTyping: Bool {
         switch self {
-        case .openFolder, .importMedia, .importStyles, .settingsTab, .helpTab, .updatesTab,
+        case .openFolder, .importMedia, .importStyles, .settingsTab, .openModels, .helpTab, .updatesTab,
              .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch,
              .recordTab, .startRecording:
@@ -191,7 +193,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
              .resetUI, .recordTab:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
@@ -253,13 +255,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         // Workflows and Repeat became one page. Both actions open it so saved shortcut profiles still resolve.
         case .workflowsTab: "Go to Workflows (Alternate)"
         case .settingsTab: "Go to Settings"
+        case .openModels: "Open On-Device Models"
         case .helpTab: "Go to Help"
         case .updatesTab: "Go to Updates"
         case .previousMedia: "Previous Media"
         case .nextMedia: "Next Media"
         case .extendPreviousMedia: "Extend Selection to Previous Media"
         case .extendNextMedia: "Extend Selection to Next Media"
-        case .openInPicture: "Open Selected Media in Picture"
+        case .openInPicture: "Open Current File in Picture"
         case .focusSearch: "Focus Search"
         case .selectVisible: "Select Shown"
         case .clearSelection: "Clear Selection"
@@ -290,8 +293,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareNormalized: "Compare Input"
         case .split: "Split at Playhead"
         case .freezeFrame: "Freeze Frame"
-        case .openSegmentSpeed: "Segment Speed"
-        case .resetSegmentSpeed: "Reset Segment Speed"
+        case .openSegmentSpeed: "Shot Speed"
+        case .resetSegmentSpeed: "Reset Shot Speed"
         case .detectShots: "Detect Shots"
         case .deleteSection: "Delete Section"
         case .rippleDelete: "Toggle Ripple Delete"
@@ -346,7 +349,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .pasteEditsSpecial: "Paste Edits Special"
         case .sameAsPrevious: "Same as Previous"
         case .focusGenerationPrompt: "Focus Generation Prompt"
-        case .addGenerationReference: "Add Selected Media as Reference"
+        case .addGenerationReference: "Add Current File as Reference"
         case .reviewGeneration: "Review Generation Cost"
         case .commandPalette: "Command Palette"
         case .enhance: "Enhance"
@@ -391,7 +394,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .shareLastExport: "Share Last Export"
         case .pickFocusPoint: "Pick Focus Point"
         case .toggleDepthOverlay: "Toggle Depth Overlay"
-        case .addSelectionToComposite: "Add Selected Media to Composite"
+        case .addSelectionToComposite: "Add Selection to Composite"
         case .returnToComposite: "Back to Composite"
         case .switchTrayToTakes: "Show Session Takes in Media Selector"
         }
@@ -434,7 +437,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
              .compositeNextFocus, .compositeCutScene:
             .composite
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .helpTab, .updatesTab, .focusSearch, .revealOutput,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
              .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,

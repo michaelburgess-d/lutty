@@ -170,10 +170,136 @@ extension Workspace {
             generation.selectMode(mode, persist: false)
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
+        let explicitURLs = Self.explicitLaunchURLs(from: arguments)
+        let isTutorialLaunch = value("--capture-tutorial") != nil || value("--tutorial") != nil
+        let isCleanInteractiveLaunch = captureReceipt == nil
+            && value("--capture-page") == nil
+            && !isTutorialLaunch
+            && explicitURLs.isEmpty
+
+        if !explicitURLs.isEmpty {
+            _ = dropFiles(explicitURLs)
+        } else if isCleanInteractiveLaunch {
+            let configuredStartPage = SettingsStore.shared.string(for: "general.startPage") ?? "media"
+            let startupResolution = Self.resolveStartupPage(
+                configured: configuredStartPage,
+                lastSavedPage: libraryGlobal.page
+            )
+            if startupResolution.page != page {
+                page = startupResolution.page
+            }
+            let reopenLastFolder = SettingsStore.shared.value(for: "general.reopenLastFolder")?.boolValue ?? true
+            if reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, currentFolder == nil,
+               let lastFolder = recentFolders.first,
+               !VolumeSpace.isUnmountedVolumePath(lastFolder) {
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: lastFolder.path, isDirectory: &isDirectory),
+                   isDirectory.boolValue {
+                    let hint = startupResolution.hint
+                    openFolder(lastFolder) { [weak self] in
+                        if let hint {
+                            self?.lastCommandNotice = hint
+                            self?.status = hint
+                        }
+                    }
+                }
+            } else if !reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, startupResolution.hint == nil {
+                status = "Open a folder or drop files to start."
+            }
+            if let hint = startupResolution.hint {
+                lastCommandNotice = hint
+                status = hint
+            }
+        }
+
         if let name = value("--capture-tutorial") ?? value("--tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
             beginTutorial(guide)
         }
+    }
+
+    /// Saves the active tab into `libraryGlobal.page` so `general.startPage = lastUsed` can restore it safely
+    /// on the next launch (`UX-256`). Ignored during captures or before startup finishes.
+    func recordLastUsedPage(_ next: Page) {
+        guard !isCaptureSession, saveEnabled, loadedExamples else { return }
+        let pageName = next.automationName
+        guard libraryGlobal.page != pageName else { return }
+        libraryGlobal.page = pageName
+        pendingLibraryMutations.page = .some(pageName)
+        scheduleLibraryWrite()
+    }
+
+    /// Resolves the startup landing tab from `general.startPage` and the saved `LibraryGlobalState.page` (`UX-256`).
+    /// Safely excludes `.record` and `.settings` even under `lastUsed`; when Record was last open, lands on `.media`
+    /// with a quiet non-blocking hint showing Record's shortcut.
+    static func resolveStartupPage(
+        configured: String,
+        lastSavedPage: String?
+    ) -> (page: Page, hint: String?) {
+        let normalized = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized == "lastUsed" || normalized == "last-used" || normalized == "last_used" {
+            let saved = lastSavedPage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if saved == Page.record.automationName {
+                let recordKey = LuttySettings.shared.shortcuts.bindings(for: .recordTab).first?.display ?? "⌘6"
+                return (.media, "Record was open last time — press \(recordKey) or Go › Record to return.")
+            }
+            if saved == Page.settings.automationName || saved == nil || saved?.isEmpty == true {
+                return (.media, nil)
+            }
+            if let matched = Page.allCases.first(where: {
+                $0.automationName == saved || $0.rawValue.lowercased() == saved
+            }), matched != .record && matched != .settings {
+                return (matched, nil)
+            }
+            return (.media, nil)
+        }
+
+        let lowered = normalized.lowercased()
+        if lowered.isEmpty || lowered == Page.record.automationName || lowered == Page.settings.automationName {
+            return (.media, nil)
+        }
+        if let matched = Page.allCases.first(where: {
+            $0.automationName == lowered || $0.rawValue.lowercased() == lowered
+        }), matched != .record && matched != .settings {
+            return (matched, nil)
+        }
+        return (.media, nil)
+    }
+
+    /// Extracts explicit file or folder paths passed on the command line (Finder/CLI launch), ignoring flags and
+    /// macOS launch arguments (`-psn_*`, `-NS*`, `-Apple*`).
+    private static func explicitLaunchURLs(from arguments: [String]) -> [URL] {
+        let valueFlags: Set<String> = [
+            "--samples", "--capture-receipt", "--capture-content", "--capture-time", "--capture-page",
+            "--capture-section", "--capture-file", "--capture-look", "--capture-text-preset",
+            "--capture-generation-mode", "--capture-tutorial", "--tutorial", "--capture-side",
+            "--profile", "--profile-out",
+        ]
+        var urls: [URL] = []
+        var index = 1
+        while index < arguments.count {
+            let arg = arguments[index]
+            if valueFlags.contains(arg) {
+                index += 2
+                continue
+            }
+            if arg.hasPrefix("-") {
+                // macOS defaults flags like -NSDocumentRevisionsDebugMode YES take a trailing value.
+                if (arg.hasPrefix("-NS") || arg.hasPrefix("-Apple")),
+                   index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") {
+                    index += 2
+                } else {
+                    index += 1
+                }
+                continue
+            }
+            let url = URL(fileURLWithPath: arg).standardizedFileURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                urls.append(url)
+            }
+            index += 1
+        }
+        return urls
     }
 
     /// Starts a guided tutorial. Batch, Workflows and Unify work on several samples, which have to be in the library
