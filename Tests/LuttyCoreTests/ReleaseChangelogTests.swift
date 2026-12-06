@@ -110,13 +110,13 @@ struct ReleaseChangelogTests {
         #expect(!loaded.releases.isEmpty)
 
         let expectedVersions = [
-            "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.3.1", "v0.3.0", "v0.2.0", "v0.1.0",
+            "v0.10.0", "v0.9.0", "v0.8.0", "v0.7.0", "v0.6.0", "v0.5.0", "v0.3.1", "v0.3.0", "v0.2.0", "v0.1.0",
         ]
         for version in expectedVersions {
             let match = loaded.release(matching: version)
             #expect(match != nil, "Missing expected release \(version)")
         }
-        #expect(loaded.release(matching: "latest")?.version == "v0.9.0")
+        #expect(loaded.release(matching: "latest")?.version == "v0.10.0")
 
         var seenReleaseIDs: Set<String> = []
         for entry in loaded.releases {
