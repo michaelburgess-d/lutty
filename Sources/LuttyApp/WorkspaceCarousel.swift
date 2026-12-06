@@ -17,7 +17,7 @@ enum BatchExportMode: String, CaseIterable, Identifiable {
 extension Workspace {
     /// True when the current Export preset and selected still support panoramic Carousel Split.
     var isCarouselSplitSupported: Bool {
-        !isVideo && (exportTarget == .instagramFeed || exportTarget == .instagramPortrait)
+        !isVideo && selectedUserExportPresetID == nil && (exportTarget == .instagramFeed || exportTarget == .instagramPortrait)
     }
 
     /// True when Carousel Split is both supported and enabled (`2...5` slides).

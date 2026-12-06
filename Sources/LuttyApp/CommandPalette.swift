@@ -45,6 +45,8 @@ enum PaletteCommand: Sendable {
     case recipe(UUID)
     /// Queues the selected media using the chosen preset and the current export destination.
     case exportPreset(ExportTarget)
+    /// Queues the selected media using a saved user export preset.
+    case userExportPreset(UserExportPreset)
     /// `addTextOverlay`, as the Text tab's preset menu.
     case textPreset(TextPreset)
     /// `UnifyWorkspace.choose`, as the Unify tab's style grid.
@@ -369,7 +371,7 @@ extension Workspace {
         case .recentFolder, .control:
             // A jump needs the palette gone to show the control it highlights.
             return true
-        case .tab, .style, .recipe, .exportPreset, .textPreset, .unifyStyle, .media, .nleTimeline:
+        case .tab, .style, .recipe, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media, .nleTimeline:
             return false
         }
     }
@@ -391,8 +393,12 @@ extension Workspace {
             }
             Task { await applySavedRecipe(recipe, groups: recipe.groups, targets: [selection]) }
         case .exportPreset(let target):
-            if exportTarget != target { exportTarget = target }
+            selectBuiltInExportTarget(target)
             if let selection, selection == tutorials.run?.source { tutorials.perform(.preset(target)) }
+            page = .export
+            return export(scope: .current) ? nil : status
+        case .userExportPreset(let saved):
+            selectUserExportPreset(saved)
             page = .export
             return export(scope: .current) ? nil : status
         case .textPreset(let preset):
@@ -494,10 +500,19 @@ extension Workspace {
             if recipe.groups.isEmpty { return "The recipe has no edits to apply" }
             return selection == nil ? "Needs selected media" : nil
         case .exportPreset(let target):
-            if let reason = exportUnavailableReason(preset: target, scope: .current) { return reason }
+            if let reason = exportUnavailableReason(preset: target, scope: .current, ignoreSelectedUserPreset: true) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
             guard let selection else { return "Needs selected media" }
             guard let extensions = try? ProductionExport.outputExtensions(source: selection, preset: target.rawValue),
+                  !extensions.isEmpty else { return "This preset needs a different media type" }
+            return nil
+        case .userExportPreset(let saved):
+            if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
+            guard let selection else { return "Needs selected media" }
+            guard saved.mediaKind == (GradeEngine.isVideo(selection) ? .video : .photo) else {
+                return "This preset needs a different media type"
+            }
+            guard let extensions = try? ProductionExport.outputExtensions(source: selection, preset: saved.id),
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .textPreset:
@@ -602,18 +617,35 @@ extension Workspace {
         })
         entries.append(contentsOf: zip(recipeEntries, recipes.map { .recipe($0.id) }))
 
-        let exportTargets = ExportTarget.allCases
+        let exportTargets = ExportTarget.paletteCases
         let exportEntries = PaletteCatalog.exportPresetEntries(exportTargets.map { target in
-            PaletteCatalog.PresetDescriptor(
+            var keywords = [target.summary, target.category.title, "export", "preset"]
+                + target.supportedKinds.map(\.title)
+            if target.isCustomPreset { keywords.append("custom") }
+            if target.isPrintPreset { keywords.append(contentsOf: ["print", "300 dpi"]) }
+            return PaletteCatalog.PresetDescriptor(
                 idPrefix: "export",
                 id: target.rawValue,
                 title: target.title,
-                keywords: [target.summary, "export", "preset"],
+                keywords: keywords,
                 suggestedAction: "Export Current Media",
                 disabledReason: paletteUnavailableReason(.exportPreset(target))
             )
         })
         entries.append(contentsOf: zip(exportEntries, exportTargets.map(PaletteCommand.exportPreset)))
+
+        let savedPresets = userExportPresets
+        let savedExportEntries = PaletteCatalog.exportPresetEntries(savedPresets.map { saved in
+            PaletteCatalog.PresetDescriptor(
+                idPrefix: "export",
+                id: saved.id,
+                title: saved.name,
+                keywords: [saved.mediaKind.title, ExportSet.presetTitle(for: saved.basePreset), "saved", "export", "preset"],
+                suggestedAction: "Export Current Media",
+                disabledReason: paletteUnavailableReason(.userExportPreset(saved))
+            )
+        })
+        entries.append(contentsOf: zip(savedExportEntries, savedPresets.map(PaletteCommand.userExportPreset)))
 
         let textPresets = TextPreset.allCases
         let textEntries = PaletteCatalog.textPresetEntries(textPresets.map { preset in

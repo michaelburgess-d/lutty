@@ -62,7 +62,7 @@ extension Workspace {
         let members = batchSelection
         let stillSteps = EnhancePreferences.steps(video: false)
         let videoSteps = EnhancePreferences.steps(video: true)
-        let automaticLoudness = ProductionExport.defaultLoudnessTarget(forPreset: batchTarget.rawValue)
+        let automaticLoudness = ProductionExport.defaultLoudnessTarget(forPreset: effectiveBatchVideoPresetID)
         let ordered = media.filter { members.contains($0) }
         let selected = ordered.compactMap { url -> (URL, [EnhanceStep])? in
             let steps = GradeEngine.isVideo(url) ? videoSteps : stillSteps

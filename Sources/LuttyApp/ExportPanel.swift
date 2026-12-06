@@ -3,76 +3,114 @@ import LuttyCore
 import SwiftUI
 
 enum ExportTarget: String, CaseIterable, Identifiable {
+    // Photo & Dual-mode Social
     case instagramFeed = "instagram-feed"
     case instagramPortrait = "instagram-portrait"
-    case instagramReel = "instagram-reel"
+    case instagramSquare = "instagram-square"
     case instagramStory = "instagram-story"
+    case whatsapp
+    case socialWide = "social-wide"
+    // Photo Web & Portfolio
+    case web2048 = "web-2048"
+    case webEmail = "web-email"
+    case portfolio4K = "portfolio-4k"
+    case pngAlpha = "png-alpha"
+    // Photo Print (300 DPI)
+    case print4x6 = "print-4x6"
+    case print5x7 = "print-5x7"
+    case print8x10 = "print-8x10"
+    case printA4 = "print-a4"
+    // Photo Masters & HDR
+    case highDefImage = "high-def-image"
+    case archivalTIFF = "archival-tiff"
+    case hdrHEIF = "hdr-heif"
+    case customPhoto = "custom-photo"
+    // Video
+    case instagramReel = "instagram-reel"
+    case verticalHD = "vertical-hd"
     case youtubeHD = "youtube-1080p"
     case youtube4K = "youtube-4k"
-    case whatsapp
     case whatsapp480p = "whatsapp-480p"
-    case highDefImage = "high-def-image"
     case highDefVideo = "high-def-video"
     case posterFrame = "poster-frame"
+    case customVideo = "custom-video"
+    // Legacy dual-media alias
     case custom
 
     var id: Self { self }
 
-    var title: String {
-        switch self {
-        case .instagramFeed: "Instagram Feed (4:5)"
-        case .instagramPortrait: "Instagram Feed (3:4)"
-        case .instagramReel: "Instagram Reel"
-        case .instagramStory: "Instagram Story"
-        case .youtubeHD: "YouTube 1080p"
-        case .youtube4K: "YouTube 4K"
-        case .whatsapp: "WhatsApp"
-        case .whatsapp480p: "WhatsApp 480p"
-        case .highDefImage: "High-def image"
-        case .highDefVideo: "High-def video"
-        case .posterFrame: "Poster Frame"
-        case .custom: "Custom"
-        }
+    var definition: ExportPresetDefinition? {
+        ExportPresetCatalog.definition(for: rawValue)
     }
 
-    var summary: String {
+    var title: String { definition?.title ?? rawValue }
+    var tileTitle: String { definition?.tileTitle ?? title }
+    var summary: String { definition?.summary ?? "" }
+    var detail: String { definition?.detail ?? "" }
+    var supportedKinds: [ExportMediaKind] { definition?.supportedKinds ?? [.photo, .video] }
+    var category: ExportPresetCategory { definition?.category ?? .custom }
+    var defaultIncludeLocation: Bool { definition?.defaultIncludeLocation ?? false }
+    var isPrintPreset: Bool { category == .print }
+    var isCustomPreset: Bool { self == .custom || self == .customPhoto || self == .customVideo }
+
+    var defaultPrintFormat: MediaFormats.StillFormat {
+        (self == .print8x10 || self == .printA4) ? .tiff : .jpeg
+    }
+
+    func supports(_ kind: ExportMediaKind) -> Bool {
+        supportedKinds.contains(kind)
+    }
+
+    func supports(isVideo: Bool) -> Bool {
+        supports(isVideo ? .video : .photo)
+    }
+
+    /// Curated built-in presets for Photo or Video grids, matching `ExportPresetCatalog`.
+    static func presets(for kind: ExportMediaKind) -> [ExportTarget] {
+        ExportPresetCatalog.presets(for: kind).compactMap { ExportTarget(rawValue: $0.id) }
+    }
+
+    /// Curated built-in presets for a given media kind and UI category.
+    static func presets(for kind: ExportMediaKind, category: ExportPresetCategory) -> [ExportTarget] {
+        presets(for: kind).filter { $0.category == category }
+    }
+
+    /// Non-alias, non-utility presets surfaced in Command Palette and Export Set pickers.
+    static var paletteCases: [ExportTarget] {
+        ExportPresetCatalog.all
+            .filter { $0.category != .utility && !$0.isLegacyAlias }
+            .compactMap { ExportTarget(rawValue: $0.id) }
+    }
+
+    func tileSubtitle(for kind: ExportMediaKind) -> String {
         switch self {
-        case .instagramFeed: "1080 × 1350"
-        case .instagramPortrait: "1080 × 1440"
-        case .instagramReel: "1080 × 1920"
-        case .instagramStory: "1080 × 1920"
-        case .youtubeHD: "1920 × 1080"
-        case .youtube4K: "3840 × 2160"
-        case .whatsapp: "1280 px long edge"
-        case .whatsapp480p: "Up to 854 × 480"
+        case .instagramFeed: kind == .photo ? "1080 × 1350 · JPEG" : "1080 × 1350 · MP4"
+        case .instagramPortrait: "1080 × 1440 · JPEG"
+        case .instagramSquare: "1080 × 1080 · JPEG"
+        case .instagramReel: "1080 × 1920 · 60 fps"
+        case .instagramStory: kind == .photo ? "1080 × 1920 · JPEG" : "1080 × 1920 · MP4"
+        case .whatsapp: kind == .photo ? "1600 px · JPEG" : "1280 px · ≤ 16 MB"
+        case .whatsapp480p: "854 × 480 · MP4"
+        case .socialWide: "2048 px · JPEG"
+        case .web2048: "2048 px · 72 DPI"
+        case .webEmail: "1280 px · ≤ 500 KB"
+        case .portfolio4K: "3840 px · P3"
+        case .pngAlpha: "PNG · Alpha"
+        case .print4x6: "1800 × 1200 · 300 DPI"
+        case .print5x7: "2100 × 1500 · 300 DPI"
+        case .print8x10: "3000 × 2400 · 300 DPI"
+        case .printA4: "3508 × 2480 · 300 DPI"
         case .highDefImage: "16-bit TIFF + JPEG"
+        case .archivalTIFF: "16-bit TIFF · P3"
+        case .hdrHEIF: "10-bit HDR HEIF"
+        case .verticalHD: "1080 × 1920 · 60 fps"
+        case .youtubeHD: "1920 × 1080 · MP4"
+        case .youtube4K: "3840 × 2160 · MP4"
         case .highDefVideo: "ProRes / HEVC"
         case .posterFrame: "JPEG / PNG still"
+        case .customPhoto: "JPEG / HEIF / PNG / TIFF"
+        case .customVideo: "MP4 / MOV / MKV"
         case .custom: "Format and size"
-        }
-    }
-
-    var tileTitle: String {
-        switch self {
-        case .instagramFeed: "Feed 4:5"
-        case .instagramPortrait: "Feed 3:4"
-        case .instagramReel: "Reel"
-        case .instagramStory: "Story"
-        case .youtubeHD: "YouTube HD"
-        case .youtube4K: "YouTube 4K"
-        case .whatsapp, .whatsapp480p: "WhatsApp"
-        case .highDefImage: "Photo Master"
-        case .highDefVideo: "Video Master"
-        case .posterFrame: "Poster Frame"
-        case .custom: "Custom"
-        }
-    }
-
-    var tileSubtitle: String {
-        switch self {
-        case .instagramFeed, .instagramPortrait, .instagramReel, .instagramStory: "Instagram · " + summary
-        case .whatsapp480p: "480p · 854 × 480"
-        default: summary
         }
     }
 
@@ -80,46 +118,44 @@ enum ExportTarget: String, CaseIterable, Identifiable {
         switch self {
         case .instagramFeed: "camera"
         case .instagramPortrait: "rectangle.portrait"
+        case .instagramSquare: "square"
         case .instagramReel: "play.rectangle"
         case .instagramStory: "rectangle.portrait.on.rectangle.portrait"
-        case .youtubeHD, .youtube4K: "play.fill"
         case .whatsapp, .whatsapp480p: "phone.bubble.fill"
+        case .socialWide: "globe"
+        case .web2048: "safari"
+        case .webEmail: "envelope"
+        case .portfolio4K: "sparkles.rectangle.stack"
+        case .pngAlpha: "checkerboard.rectangle"
+        case .print4x6, .print5x7, .print8x10, .printA4: "printer"
         case .highDefImage: "photo"
+        case .archivalTIFF: "archivebox"
+        case .hdrHEIF: "sun.max"
+        case .verticalHD: "iphone"
+        case .youtubeHD, .youtube4K: "play.fill"
         case .highDefVideo: "film"
         case .posterFrame: "photo.on.rectangle.angled"
-        case .custom: "slider.horizontal.3"
+        case .customPhoto, .customVideo, .custom: "slider.horizontal.3"
         }
     }
 
     var tint: Color {
         switch self {
-        case .instagramFeed, .instagramPortrait, .instagramReel, .instagramStory: .pink
+        case .instagramFeed, .instagramPortrait, .instagramSquare, .instagramReel, .instagramStory: .pink
         case .youtubeHD, .youtube4K: .red
         case .whatsapp, .whatsapp480p: .green
-        case .highDefImage: .cyan
+        case .socialWide, .portfolio4K: .blue
+        case .web2048, .webEmail: .teal
+        case .pngAlpha: .mint
+        case .print4x6, .print5x7, .print8x10, .printA4: .orange
+        case .highDefImage, .archivalTIFF: .cyan
+        case .hdrHEIF: .yellow
+        case .verticalHD: .indigo
         case .highDefVideo: .purple
         case .posterFrame: .orange
-        case .custom: .secondary
+        case .customPhoto, .customVideo, .custom: .secondary
         }
     }
-
-    var detail: String {
-        switch self {
-        case .instagramFeed: "Portrait 4:5 output. Exports sRGB JPEG or H.264 video at up to 30 fps."
-        case .instagramPortrait: "Native 3:4 portrait photo for Instagram's profile grid. Exports 1080 × 1440 sRGB JPEG."
-        case .instagramReel: "Vertical 9:16 video at up to 60 fps. Defaults to SDR H.264 with optional HLG HEVC 10-bit."
-        case .instagramStory: "Vertical 9:16 photo or video up to 60 seconds at 30 fps."
-        case .youtubeHD: "Full HD MP4 with H.264 video and AAC audio."
-        case .youtube4K: "4K UHD MP4 with H.264 video and AAC audio."
-        case .whatsapp: "JPEG for photos or H.264 and AAC for video. Reduces video bitrate when the estimated file exceeds 16 MB."
-        case .whatsapp480p: "Smaller H.264 video. Fits landscape or portrait in a 480p frame and preserves the aspect ratio."
-        case .highDefImage: "Creates a 16-bit TIFF master and a JPEG copy at the cropped source dimensions."
-        case .highDefVideo: "QuickTime master at the cropped source dimensions. Select ProRes 422 or HEVC 10-bit."
-        case .posterFrame: "Single graded JPEG or PNG frame from a video or photo, using its matching crop."
-        case .custom: "Choose the output format, size, aspect, and bitrate or JPEG quality."
-        }
-    }
-
 }
 
 enum AppExportScope: String, CaseIterable {
@@ -168,6 +204,11 @@ struct AppExportJob: Identifiable {
     var writeCaptionSidecar: Bool = false
     var coverOutput: URL? = nil
     var captionSidecarOutput: URL? = nil
+    var userPresetID: String? = nil
+    var userPresetTitle: String? = nil
+
+    var effectivePresetID: String { userPresetID ?? preset.rawValue }
+    var effectivePresetTitle: String { userPresetTitle ?? preset.title }
 
     var isExportSetGroup: Bool {
         groupID != nil && (groupKind == .exportSet || (groupKind == nil && groupName != nil))
@@ -177,6 +218,12 @@ struct AppExportJob: Identifiable {
 struct ExportPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
+    @StateObject private var saveSheet = SavePresetPresentation()
+
+    @MainActor
+    private final class SavePresetPresentation: ObservableObject {
+        @Published var isPresented = false
+    }
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -187,11 +234,7 @@ struct ExportPanel: View {
         // Tutorial steps hold the section they point into open, without changing what it returns to.
         LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
                         revealed: revealsPresets) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 2), spacing: 7) {
-                ForEach(ExportTarget.allCases) { target in
-                    presetButton(target)
-                }
-            }
+            ExportPresetsGridView(workspace: workspace, tutorials: tutorials)
         }
         .paletteTarget(.exportPresets)
         LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up") {
@@ -200,113 +243,15 @@ struct ExportPanel: View {
         .paletteTarget(.exportSets)
         LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
                         revealed: tutorials.expected == .exportScope) {
-            if let plan = workspace.exportPreviewPlan {
-                VStack(alignment: .leading, spacing: 4) {
-                    LuttyValueRow("Output frame", value: "\(plan.width) × \(plan.height)").monospacedDigit()
-                    LuttyValueRow("Output format", value: plan.container.uppercased()
-                                  + (plan.preservesAlpha ? " · Transparency" : "") + colorDetail(plan))
-                    if let bytes = plan.estimatedBytes {
-                        LuttyValueRow("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
-                    }
-                }
-                .font(LuttyTheme.secondaryFont)
-                let preflightMessages = Set(plan.preflight.map(\.message))
-                ForEach(plan.preflight) { notice in
-                    Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if plan.preflight.contains(where: { $0.code == "still-file-size" }),
-                   !workspace.isVideo, !workspace.instagramStillAutoFit, !workspace.deliveryBudget.enabled {
-                    LuttyIconButton(title: "Auto-fit ≤ 8 MB", systemImage: "arrow.down.right.and.arrow.up.left",
-                                    detail: "Automatically fit this JPEG under Instagram's 8 MB upload ceiling.",
-                                    showsTitle: true) {
-                        workspace.instagramStillAutoFit = true
-                    }
-                }
-                ForEach(plan.warnings.filter { !preflightMessages.contains($0) }, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope) {
-                Label(unavailableReason, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            outputPlanReadout
+            if workspace.outputsStillInExportInspector {
+                PhotoOutputSettingsView(workspace: workspace)
+            } else {
+                VideoOutputSettingsView(workspace: workspace)
             }
-            if workspace.exportTarget == .instagramReel {
-                LuttyPicker("Dynamic range", selection: $workspace.instagramReelDynamicRange,
-                            choices: [.init(.sdr, "SDR · H.264"), .init(.hlg, "HLG · HEVC 10-bit")])
-                Text("SDR H.264 is the default for compatibility. Opt in to HLG (HEVC 10-bit) to preserve HDR highlights on supported displays.")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if workspace.isInstagramStillTarget && !workspace.isVideo && !workspace.deliveryBudget.enabled {
-                Toggle("Fit under 8 MB", isOn: $workspace.instagramStillAutoFit)
-            }
-            CarouselSplitControls(workspace: workspace)
-            ReelCoverControls(workspace: workspace)
             LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
                         choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
-            if workspace.exportTarget == .highDefVideo && !workspace.deliveryBudget.enabled {
-                LuttyPicker("Codec", selection: $workspace.highDefCodec,
-                            choices: [.init("prores", "ProRes 422"), .init("hevc-10bit", "HEVC 10-bit")])
-            }
-            if workspace.exportTarget == .highDefVideo {
-                LuttyPicker("Dynamic range", selection: $workspace.highDefDynamicRange,
-                            choices: DynamicRange.allCases.map { .init($0, $0.title) })
-                if workspace.highDefDynamicRange == .hlg {
-                    Text("HLG shows as HDR on HDR screens and as SDR elsewhere. HLG and PQ sources keep their highlights.")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                }
-            }
-            if workspace.exportTarget == .highDefImage {
-                LuttyPicker("Color space", selection: $workspace.highDefColorSpace,
-                            choices: StillColorSpace.allCases.map { .init($0, $0.title) })
-            }
-            if workspace.exportTarget == .custom {
-                CustomExportControls(settings: $workspace.customExport, showsStill: !workspace.isVideo,
-                                     showsVideo: workspace.isVideo, targetSize: workspace.deliveryBudget.enabled)
-            }
-            TargetSizeControls(budget: $workspace.deliveryBudget,
-                               isVideo: workspace.isVideo && workspace.exportTarget != .posterFrame,
-                               plan: workspace.exportPreviewPlan)
-            if !workspace.isCarouselSplitActive {
-                LuttyPicker("Framing", selection: $workspace.exportAspect,
-                            choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
-                Text(workspace.exportAspect == .keep
-                     ? "Keeps your crop inside the output frame. Fill pads any remaining space."
-                     : "Trims the image to fill the output frame (reusing a saved crop variant if one matches).")
-                    .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                if workspace.exportAspect == .keep {
-                    LuttyPicker("Fill", selection: $workspace.exportFill,
-                                choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
-                    Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
-                    if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
-                        LuttyFormRow("Fill color") {
-                            ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
-                        }
-                        .help("The color around the picture when its shape differs from the output frame.")
-                    }
-                    if workspace.exportFill == .matte {
-                        VStack(alignment: .leading, spacing: 2) {
-                            LuttySliderHeader(title: "Matte border",
-                                              value: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                            Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
-                                .labelsHidden()
-                                .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
-                                .sliderReset("Matte border", value: $workspace.exportMatteWidth,
-                                             to: ProductionExport.defaultMatteWidth)
-                        }
-                        LuttyFormRow("Matte color") {
-                            ColorPicker("Matte color", selection: matteColor, supportsOpacity: false).labelsHidden()
-                        }
-                        .help("The color of the border around the picture.")
-                    }
-                }
-            }
+            framingControls
             LuttyPicker("Media scope", selection: Binding(
                 get: { workspace.exportScope },
                 set: { scope in
@@ -318,7 +263,18 @@ struct ExportPanel: View {
             ), choices: AppExportScope.allCases.map { .init($0, $0.rawValue) })
                 .tutorialTarget(.exportScope)
             destinationControls
-            Toggle("Include Location", isOn: $workspace.exportLocation)
+            privacyControls
+            LuttyIconButton(
+                title: "Save Current Settings as Preset…",
+                systemImage: "bookmark.badge.plus",
+                detail: "Save these output settings as a reusable \(workspace.exportMediaMode.title.lowercased()) preset.",
+                showsTitle: true
+            ) {
+                saveSheet.isPresented = true
+            }
+            .sheet(isPresented: $saveSheet.isPresented) {
+                SaveExportPresetSheet(workspace: workspace)
+            }
         }
         .resetAction(title: "Reset Output Settings",
                      detail: "Restore default framing, fill, scope, destination and format options.",
@@ -411,10 +367,106 @@ struct ExportPanel: View {
         var parts: [String] = []
         if plan.dynamicRange == .hlg { parts.append("HLG") }
         if plan.codec == MediaFormats.VideoCodec.hevc10.rawValue { parts.append("HEVC 10-bit") }
-        if plan.stillBitDepth == 16 { parts.append("16-bit") }
+        if plan.stillHDR { parts.append("10-bit HDR") }
+        else if plan.stillBitDepth == 16 { parts.append("16-bit") }
+        else if plan.stillBitDepth == 10 { parts.append("10-bit") }
         if plan.stillBitDepth != nil, plan.stillColorSpace != .sRGB { parts.append(plan.stillColorSpace.title) }
         if plan.viewingTransform == .bt1886 { parts.append("BT.1886") }
         return parts.map { " · " + $0 }.joined()
+    }
+
+    @ViewBuilder
+    private var outputPlanReadout: some View {
+        if let plan = workspace.exportPreviewPlan {
+            VStack(alignment: .leading, spacing: 4) {
+                LuttyValueRow("Output frame", value: "\(plan.width) × \(plan.height)").monospacedDigit()
+                LuttyValueRow("Output format", value: plan.container.uppercased()
+                              + (plan.preservesAlpha ? " · Transparency" : "") + colorDetail(plan))
+                if let dpi = plan.dpi {
+                    LuttyValueRow("Density", value: "\(dpi) DPI").monospacedDigit()
+                }
+                if let bytes = plan.estimatedBytes {
+                    LuttyValueRow("Estimated size", value: bytes.formatted(.byteCount(style: .file)))
+                }
+            }
+            .font(LuttyTheme.secondaryFont)
+            let preflightMessages = Set(plan.preflight.map(\.message))
+            ForEach(plan.preflight) { notice in
+                Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if plan.preflight.contains(where: { $0.code == "still-file-size" }),
+               !workspace.isVideo, !workspace.instagramStillAutoFit, !workspace.deliveryBudget.enabled {
+                LuttyIconButton(title: "Auto-fit ≤ 8 MB", systemImage: "arrow.down.right.and.arrow.up.left",
+                                detail: "Automatically fit this JPEG under Instagram's 8 MB upload ceiling.",
+                                showsTitle: true) {
+                    workspace.instagramStillAutoFit = true
+                }
+            }
+            ForEach(plan.warnings.filter { !preflightMessages.contains($0) }, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope) {
+            Label(unavailableReason, systemImage: "exclamationmark.triangle")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var framingControls: some View {
+        if !workspace.isCarouselSplitActive {
+            LuttyPicker("Framing", selection: $workspace.exportAspect,
+                        choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
+            Text(workspace.exportAspect == .keep
+                 ? "Keeps your crop inside the output frame. Fill pads any remaining space."
+                 : "Trims the image to fill the output frame (reusing a saved crop variant if one matches).")
+                .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+            if workspace.exportAspect == .keep {
+                LuttyPicker("Fill", selection: $workspace.exportFill,
+                            choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
+                Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+                if workspace.exportFill == .color, workspace.exportPreviewPlan?.preservesAlpha != true {
+                    LuttyFormRow("Fill color") {
+                        ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
+                    }
+                    .help("The color around the picture when its shape differs from the output frame.")
+                }
+                if workspace.exportFill == .matte {
+                    VStack(alignment: .leading, spacing: 2) {
+                        LuttySliderHeader(title: "Matte border",
+                                          value: workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                        Slider(value: matteWidth, in: 0...0.2) { Text("Matte border") }
+                            .labelsHidden()
+                            .accessibilityValue(workspace.exportMatteWidth.formatted(.percent.precision(.fractionLength(0))))
+                            .sliderReset("Matte border", value: $workspace.exportMatteWidth,
+                                         to: ProductionExport.defaultMatteWidth)
+                    }
+                    LuttyFormRow("Matte color") {
+                        ColorPicker("Matte color", selection: matteColor, supportsOpacity: false).labelsHidden()
+                    }
+                    .help("The color of the border around the picture.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var privacyControls: some View {
+        if workspace.outputsStillInExportInspector {
+            Toggle("Include EXIF / Camera Info", isOn: $workspace.exportIncludeMetadata)
+            Toggle("Strip Location (GPS)", isOn: Binding(
+                get: { !workspace.exportLocation },
+                set: { workspace.exportLocation = !$0 }
+            ))
+        } else {
+            Toggle("Include Location", isOn: $workspace.exportLocation)
+        }
     }
 
     private var fillDetail: String {
@@ -544,40 +596,5 @@ struct ExportPanel: View {
         }
     }
 
-
-    private func presetButton(_ target: ExportTarget) -> some View {
-        let selected = workspace.exportTarget == target
-        return Button {
-            workspace.exportTarget = target
-            if workspace.selection == tutorials.run?.source { tutorials.perform(.preset(target)) }
-        } label: {
-            VStack(spacing: 6) {
-                if target == .youtubeHD || target == .youtube4K {
-                    Image(systemName: target.icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 27, height: 18)
-                        .background(.red, in: RoundedRectangle(cornerRadius: 5))
-                } else {
-                    Image(systemName: target.icon)
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(target.tint)
-                        .frame(height: 19)
-                }
-                LuttyOptionLabel(title: target.tileTitle, subtitle: target.tileSubtitle)
-            }
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity)
-            .frame(height: 81)
-            .background { LuttyTheme.optionSurface(selected: selected) }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(target.title)
-        .accessibilityValue(target.summary)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .optionTooltip(target.title, detail: target.summary + " · " + target.detail)
-        .tutorialTarget(.preset(target))
-    }
 
 }

@@ -21,10 +21,16 @@ public enum SafeZoneGuide: String, CaseIterable, Codable, Sendable, Identifiable
         }
     }
 
-    /// Resolves `.followExportPreset` against the active export preset ID.
-    public func resolved(forExportPreset preset: String?) -> SafeZoneGuide {
+    /// Resolves `.followExportPreset` against the active export preset ID (including `user:` presets).
+    public func resolved(forExportPreset preset: String?, store: UserExportPresetStore = .shared) -> SafeZoneGuide {
         guard self == .followExportPreset else { return self }
-        switch preset {
+        let effective: String?
+        if let preset, preset.hasPrefix(UserExportPreset.idPrefix) {
+            effective = store.preset(id: preset)?.basePreset
+        } else {
+            effective = preset
+        }
+        switch effective {
         case "instagram-reel": return .instagramReel
         case "instagram-story": return .instagramStory
         case "instagram-feed", "instagram-portrait": return .instagramGridCrop

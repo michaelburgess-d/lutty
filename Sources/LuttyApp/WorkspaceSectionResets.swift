@@ -476,11 +476,27 @@ extension Workspace {
             && exportFill == .color
             && exportFillColor == "000000"
             && abs(exportMatteWidth - ProductionExport.defaultMatteWidth) < 1e-9
-            && exportMatteColor == "ffffff"
+            && exportMatteColor == ProductionExport.defaultMatteColor
             && exportScope == .current
             && exportDirectory == nil
-            && !exportLocation
+            && exportLocation == activeExportBaseTarget.defaultIncludeLocation
+            && exportIncludeMetadata
+            && exportDPI == nil
             && deliveryBudget == DeliveryBudget()
+            && printFormatOverride == nil
+            && printOrientation == "auto"
+            && printColorSpace == .sRGB
+            && printBitDepth == 16
+            && portfolioFormat == .jpeg
+            && portfolioColorSpace == .displayP3
+            && pngAlphaBitDepth == 8
+            && pngAlphaColorSpace == .displayP3
+            && archivalTIFFCompression == "lzw"
+            && archivalTIFFColorSpace == .displayP3
+            && hdrHEIFQuality == "0.9"
+            && hdrHEIFColorSpace == .displayP3
+            && verticalHDCodec == "h264"
+            && verticalHDDynamicRange == .sdr
             && highDefCodec == "prores"
             && highDefDynamicRange == .sdr
             && highDefColorSpace == .sRGB
@@ -488,18 +504,37 @@ extension Workspace {
             && !instagramStillAutoFit
             && instagramReelDynamicRange == .sdr
             && !exportReelCover
+            && carouselSplitSlides == 0
+            && abs(carouselSplitAlignment) < 1e-9
     }
 
     func resetExportOutputSettings() {
+        let defaultLocation = activeExportBaseTarget.defaultIncludeLocation
         exportAspect = .keep
         exportFill = .color
         exportFillColor = "000000"
         exportMatteWidth = ProductionExport.defaultMatteWidth
-        exportMatteColor = "ffffff"
+        exportMatteColor = ProductionExport.defaultMatteColor
         exportScope = .current
         exportDirectory = nil
-        exportLocation = false
+        exportLocation = defaultLocation
+        exportIncludeMetadata = true
+        exportDPI = nil
         deliveryBudget = DeliveryBudget()
+        printFormatOverride = nil
+        printOrientation = "auto"
+        printColorSpace = .sRGB
+        printBitDepth = 16
+        portfolioFormat = .jpeg
+        portfolioColorSpace = .displayP3
+        pngAlphaBitDepth = 8
+        pngAlphaColorSpace = .displayP3
+        archivalTIFFCompression = "lzw"
+        archivalTIFFColorSpace = .displayP3
+        hdrHEIFQuality = "0.9"
+        hdrHEIFColorSpace = .displayP3
+        verticalHDCodec = "h264"
+        verticalHDDynamicRange = .sdr
         highDefCodec = "prores"
         highDefDynamicRange = .sdr
         highDefColorSpace = .sRGB
@@ -507,5 +542,7 @@ extension Workspace {
         instagramStillAutoFit = false
         instagramReelDynamicRange = .sdr
         exportReelCover = false
+        carouselSplitSlides = 0
+        carouselSplitAlignment = 0
     }
 }

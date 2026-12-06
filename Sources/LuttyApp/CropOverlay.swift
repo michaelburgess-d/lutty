@@ -147,7 +147,7 @@ struct CropOverlay: View {
                     if let safeZones = SafeZoneLayout.regions(
                         for: workspace.layout.safeZoneGuide,
                         in: screen,
-                        exportPreset: workspace.exportTarget.rawValue,
+                        exportPreset: workspace.activeExportPresetID,
                         showGridCrop: workspace.layout.showReelGridCrop,
                         topLeftOrigin: true
                     ) {

@@ -163,7 +163,7 @@ extension Workspace {
     func exportReelCoverOnly() {
         guard let source = selection, isVideo else { return }
         let directory = mainExportDestination ?? defaultExportDirectory(for: source, batch: false)
-        let stem = source.deletingPathExtension().lastPathComponent + "__" + exportTarget.rawValue
+        let stem = source.deletingPathExtension().lastPathComponent + "__" + Self.exportPresetFilenameSlug(activeExportPresetID)
         let videoPlaceholder = directory.appending(path: "\(stem).mp4")
         let destination = ReelCover.coverDestination(for: videoPlaceholder, reserving: reservedExportDestinations)
         activeCoverExportDestinations.insert(destination)
@@ -173,7 +173,7 @@ extension Workspace {
             decision.textTokenContext = textTokenContext(for: source)
         }
         let exportGrade = decision
-        let preset = exportTarget.rawValue
+        let preset = activeExportPresetID
         let aspect = exportAspect.rawValue
         let includeLocation = exportLocation
         let settings = exportSettings(for: source, includeCarouselSplit: false)

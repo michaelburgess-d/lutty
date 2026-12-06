@@ -48,7 +48,7 @@ public enum CarouselFrame: String, CaseIterable, Codable, Equatable, Sendable, I
             self = .feed4x5
         case "3:4", "instagram-portrait":
             self = .portrait3x4
-        case "1:1", "square":
+        case "1:1", "square", "instagram-square":
             self = .square1x1
         default:
             return nil

@@ -175,7 +175,7 @@ struct AudioPanel: View {
             Toggle("Normalize Loudness", isOn: $workspace.grade.audio.normalizeLoudness)
                 .paletteTarget(.normalizeLoudness)
             if workspace.grade.audio.normalizeLoudness {
-                let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.exportTarget.rawValue)
+                let automatic = ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID)
                 LuttyPicker("Target", selection: loudnessTarget,
                             choices: AudioEdits.LoudnessTargetSetting.allCases.map { setting in
                                 let target = setting.target ?? automatic
@@ -204,7 +204,7 @@ struct AudioPanel: View {
         var detail = target.detail
         if workspace.grade.audio.loudnessTarget == nil {
             detail = "Automatic follows the export preset: Social for YouTube, Instagram and WhatsApp, "
-                + "Podcast otherwise. \(workspace.exportTarget.title) uses \(automatic.title)."
+                + "Podcast otherwise. \(workspace.activeExportPresetTitle) uses \(automatic.title)."
         }
         return detail + " Exported audio is checked after encoding to peak below −1 dBTP, "
             + "or −2 dBTP for AAC at 48 kbps per channel or less."

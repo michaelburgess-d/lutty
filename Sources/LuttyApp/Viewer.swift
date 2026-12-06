@@ -765,6 +765,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // HLG and PQ sources show their highlights on an EDR surface, limited to the screen's current
         // headroom; SDR frames go through the viewer's viewing transform (or a still plan's).
         let viewing = ViewingTransform.viewerSetting()
+        let effectiveViewing = ViewingTransform.forViewer(viewing, exportPlan: exportPlan)
         // The track and input decide the EDR surface; each frame decides whether it has HDR highlights to restore,
         // as in an HLG export: an SDR buffer in a mixed track, or an HDR buffer read as camera log, has none.
         let sourceIsHDR = isHDRVideo(input: grade.input)
@@ -854,7 +855,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                             trackedDepthTime: hasTrackedDepthMap ? time : nil,
                             overlays: overlays, textTokenContext: tokenContext,
                             fullResolution: fullResolution,
-                            viewing: viewing, highDynamicRange: compositeIsHDR, headroom: headroom,
+                            viewing: effectiveViewing, highDynamicRange: compositeIsHDR, headroom: headroom,
                             anchor: anchor, backingScale: backingScale,
                             referenceCompare: activeReferenceCompare)
         lastOverlayTime = time

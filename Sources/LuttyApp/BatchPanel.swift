@@ -432,15 +432,17 @@ struct BatchPanel: View {
             if count == 0 { note("Select files to export.") }
         } else if !guidedBatchExport && workspace.batchExportMode == .exportSet {
             BatchExportSetControls(workspace: workspace, targets: targets)
+        } else if !guidedBatchExport {
+            BatchFilesExportControls(workspace: workspace, targets: targets)
         } else {
             // Every choice reports its preset to the tutorial, so choosing the preset already shown still counts.
             LuttyPicker("Preset", selection: Binding(get: { workspace.batchTarget }, set: { target in
                             workspace.batchTarget = target
                             tutorials.perform(.batchPreset(target))
                         }),
-                        choices: ExportTarget.allCases.map { .init($0, $0.title) })
+                        choices: ExportTarget.paletteCases.map { .init($0, $0.title) })
                 .tutorialTarget(expectedTarget { if case .batchPreset = $0 { true } else { false } })
-            if workspace.batchTarget == .custom {
+            if [.custom, .customPhoto, .customVideo].contains(workspace.batchTarget) {
                 let selected = workspace.batchSelection
                 CustomExportControls(settings: $workspace.batchCustomExport,
                                      showsStill: selected.isEmpty || selected.contains(where: GradeEngine.isStill),

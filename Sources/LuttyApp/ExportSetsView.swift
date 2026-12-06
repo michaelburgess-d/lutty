@@ -293,9 +293,10 @@ struct ExportJobRowView: View {
         let hasOutput = !shareable.isEmpty
         VStack(alignment: .leading, spacing: 6) {
             Text(job.destination.lastPathComponent).lineLimit(1).font(LuttyTheme.bodyFont.weight(.semibold))
-            Text(job.error ?? job.actualBytes.map {
+            let statusLine = job.error ?? job.actualBytes.map {
                 "Done · \($0.formatted(.byteCount(style: .file)))"
-            } ?? job.status.rawValue.capitalized)
+            } ?? job.status.rawValue.capitalized
+            Text(job.userPresetTitle.map { "\($0) · \(statusLine)" } ?? statusLine)
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             if job.status == .done {
                 let extras = [
@@ -469,24 +470,28 @@ private struct ExportSetEditorSheet: View {
                         let currentIndex = editor.draft.members.firstIndex(where: { $0.id == member.id })
                         let isFirst = currentIndex == 0
                         let isLast = currentIndex.map { $0 + 1 >= editor.draft.members.count } ?? true
+                        let currentRaw = editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
+                        let catalogIDs = ExportPresetCatalog.all
+                            .filter { $0.id != "prototype" && !$0.isLegacyAlias }
+                            .map(\.id)
+                        let pickerIDs = catalogIDs.contains(currentRaw) ? catalogIDs : [currentRaw] + catalogIDs
                         HStack(spacing: 8) {
                             Picker("Preset", selection: Binding(
                                 get: {
-                                    let raw = editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
-                                    return ExportTarget(rawValue: raw) ?? .custom
+                                    editor.draft.members.first(where: { $0.id == member.id })?.preset ?? member.preset
                                 },
-                                set: { newTarget in
+                                set: { newPresetID in
                                     guard let idx = editor.draft.members.firstIndex(where: { $0.id == member.id }) else { return }
-                                    if editor.draft.members[idx].preset != newTarget.rawValue {
-                                        editor.draft.members[idx].preset = newTarget.rawValue
+                                    if editor.draft.members[idx].preset != newPresetID {
+                                        editor.draft.members[idx].preset = newPresetID
                                         editor.draft.members[idx].settings = [:]
                                         editor.draft.members[idx].stillSettings = nil
                                         editor.draft.members[idx].videoSettings = nil
                                     }
                                 }
                             )) {
-                                ForEach(ExportTarget.allCases) { target in
-                                    Text(target.title).tag(target)
+                                ForEach(pickerIDs, id: \.self) { presetID in
+                                    Text(ExportSet.presetTitle(for: presetID)).tag(presetID)
                                 }
                             }
                             .labelsHidden()

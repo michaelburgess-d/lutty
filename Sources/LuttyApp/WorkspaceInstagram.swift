@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 extension Workspace {
     var isInstagramStillTarget: Bool {
-        [.instagramFeed, .instagramPortrait, .instagramStory].contains(exportTarget)
+        [.instagramFeed, .instagramPortrait, .instagramSquare, .instagramStory].contains(activeExportBaseTarget)
     }
 
     func safeZoneGuideBinding() -> Binding<SafeZoneGuide> {
@@ -28,39 +28,46 @@ extension Workspace {
 
     /// Concise notice when some (but not all) scoped items will be skipped by `preset`.
     func exportPartialSkipNotice(for preset: ExportTarget, scope: AppExportScope) -> String? {
+        if preset == exportTarget, let saved = selectedUserExportPreset {
+            return exportPartialSkipNotice(forPresetID: saved.id, title: saved.name, scope: scope)
+        }
+        return exportPartialSkipNotice(forPresetID: preset.rawValue, title: preset.title, scope: scope)
+    }
+
+    func exportPartialSkipNotice(forPresetID presetID: String, title: String, scope: AppExportScope) -> String? {
         guard scope != .current else { return nil }
         let scoped = exportScopedURLs(for: scope)
         guard !scoped.isEmpty else { return nil }
-        let incompatible = exportMediaIncompatibleCount(for: preset, in: scoped)
+        let incompatible = exportMediaIncompatibleCount(for: presetID, in: scoped)
         guard incompatible > 0, incompatible < scoped.count else { return nil }
+        let supportsPhoto = ExportPresetCatalog.supports(presetID: presetID, isVideo: false)
+        let supportsVideo = ExportPresetCatalog.supports(presetID: presetID, isVideo: true)
         let noun: String
-        switch preset {
-        case .instagramReel, .youtubeHD, .youtube4K, .whatsapp480p, .highDefVideo:
+        if supportsVideo && !supportsPhoto {
             noun = incompatible == 1 ? "photo" : "photos"
-        case .instagramPortrait, .highDefImage:
+        } else if supportsPhoto && !supportsVideo {
             noun = incompatible == 1 ? "video" : "videos"
-        case .instagramFeed, .instagramStory, .whatsapp, .posterFrame, .custom:
+        } else {
             noun = incompatible == 1 ? "item" : "items"
         }
-        return "\(incompatible) \(noun) will be skipped by \(preset.title)."
+        return "\(incompatible) \(noun) will be skipped by \(title)."
     }
 
     /// Number of items in `urls` whose media type is incompatible with `preset`.
     func exportMediaIncompatibleCount(for preset: ExportTarget, in urls: [URL]) -> Int {
-        switch preset {
-        case .instagramReel, .youtubeHD, .youtube4K, .whatsapp480p, .highDefVideo:
-            return urls.filter { !GradeEngine.isVideo($0) }.count
-        case .instagramPortrait, .highDefImage:
-            return urls.filter { GradeEngine.isVideo($0) }.count
-        case .instagramFeed, .instagramStory, .whatsapp, .posterFrame, .custom:
-            return 0
-        }
+        exportMediaIncompatibleCount(for: preset.rawValue, in: urls)
+    }
+
+    /// Number of items in `urls` whose media type is incompatible with `presetID` (built-in or `user:`).
+    func exportMediaIncompatibleCount(for presetID: String, in urls: [URL]) -> Int {
+        urls.filter { !ExportPresetCatalog.supports(presetID: presetID, isVideo: GradeEngine.isVideo($0)) }.count
     }
 
     /// Resolves safe-zone overlay geometry in SwiftUI top-left point coordinates for the current viewer state.
     func safeZoneGeometry(in pointSize: CGSize, displayScale: CGFloat) -> SafeZoneOverlayGeometry? {
         let guide = layout.safeZoneGuide
-        guard guide.resolved(forExportPreset: exportTarget.rawValue) != .off,
+        let presetID = activeExportBaseTarget.rawValue
+        guard guide.resolved(forExportPreset: presetID) != .off,
               pointSize.width > 0, pointSize.height > 0,
               selection != nil else { return nil }
         let drawable = viewerMetrics.resolvedDrawableSize(for: pointSize, displayScale: displayScale)
@@ -77,7 +84,7 @@ extension Workspace {
                 for: guide,
                 in: fit,
                 pointSize: pointSize,
-                exportPreset: exportTarget.rawValue,
+                exportPreset: presetID,
                 showGridCrop: layout.showReelGridCrop,
                 topLeftOrigin: true
             )
@@ -95,7 +102,7 @@ extension Workspace {
             return SafeZoneLayout.regions(
                 for: guide,
                 in: cropRect,
-                exportPreset: exportTarget.rawValue,
+                exportPreset: presetID,
                 showGridCrop: layout.showReelGridCrop,
                 topLeftOrigin: true
             )
@@ -125,7 +132,7 @@ extension Workspace {
             for: guide,
             in: stack,
             pointSize: pointSize,
-            exportPreset: exportTarget.rawValue,
+            exportPreset: presetID,
             showGridCrop: layout.showReelGridCrop,
             topLeftOrigin: true
         )
@@ -134,7 +141,8 @@ extension Workspace {
     /// Non-blocking overlap warnings for enabled text layers intersecting the active safe-zone guide.
     func safeZoneTextOverlaps(names: [UUID: String]) -> [String] {
         let guide = layout.safeZoneGuide
-        let resolved = guide.resolved(forExportPreset: exportTarget.rawValue)
+        let presetID = activeExportBaseTarget.rawValue
+        let resolved = guide.resolved(forExportPreset: presetID)
         guard resolved == .instagramReel || resolved == .instagramStory,
               selection != nil, sourceSize.width > 0, sourceSize.height > 0 else { return [] }
         let cropSize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
@@ -148,7 +156,7 @@ extension Workspace {
                 in: canvas,
                 context: context,
                 guide: guide,
-                exportPreset: exportTarget.rawValue
+                exportPreset: presetID
             )
             guard !roles.isEmpty else { continue }
             let layerName = names[overlay.id] ?? overlay.kind.title

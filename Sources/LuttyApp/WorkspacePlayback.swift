@@ -67,7 +67,7 @@ extension Workspace {
 
     /// The target an Automatic loudness setting previews: the selected export preset's default.
     var previewLoudnessTarget: AudioEdits.LoudnessTarget {
-        grade.audio.loudnessTarget ?? ProductionExport.defaultLoudnessTarget(forPreset: exportTarget.rawValue)
+        grade.audio.loudnessTarget ?? ProductionExport.defaultLoudnessTarget(forPreset: activeExportPresetID)
     }
 
     func refreshAudioMix() {

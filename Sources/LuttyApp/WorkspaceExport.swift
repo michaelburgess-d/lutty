@@ -22,9 +22,9 @@ extension Workspace {
             exportPreviewSource = nil
         }
         let settings = exportSettings(for: selection)
-        let profile = exportTarget
+        let presetID = activeExportPresetID
         do {
-            let options = try ProductionExport.outputExtensions(source: selection, preset: profile.rawValue, settings: settings)
+            let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)
             guard let ext = options.first else {
                 exportPreviewPlan = nil
                 exportPreviewSource = nil
@@ -32,7 +32,7 @@ extension Workspace {
             }
             let plan = try await ProductionExport.plan(source: selection, grade: grade,
                 destination: URL(fileURLWithPath: "/preview").appendingPathExtension(ext),
-                preset: profile.rawValue, aspect: exportAspect.rawValue, settings: settings)
+                preset: presetID, aspect: exportAspect.rawValue, settings: settings)
             if !Task.isCancelled, exportPreviewKey == key {
                 exportPreviewPlan = plan
                 exportPreviewSource = key.source
@@ -66,9 +66,18 @@ extension Workspace {
         return parent.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory)
     }
 
-    func exportUnavailableReason(preset: ExportTarget, scope: AppExportScope) -> String? {
+    func exportUnavailableReason(
+        preset: ExportTarget,
+        scope: AppExportScope,
+        ignoreSelectedUserPreset: Bool = false
+    ) -> String? {
         guard let selection else { return "Select media to export." }
-        if isCarouselSplitActive && preset == exportTarget && scope != .current {
+        let activeUserPreset = (!ignoreSelectedUserPreset && preset == exportTarget) ? selectedUserExportPreset : nil
+        let effectiveTarget = activeUserPreset.flatMap { ExportTarget(rawValue: $0.basePreset) } ?? preset
+        let effectiveID = activeUserPreset?.id ?? preset.rawValue
+        let effectiveTitle = activeUserPreset?.name ?? preset.title
+
+        if isCarouselSplitActive && preset == exportTarget && activeUserPreset == nil && scope != .current {
             return "Carousel split exports the current still photo. Choose Current Media under Media scope."
         }
         // Selected Media is the one selection, which a plain click no longer fills.
@@ -82,18 +91,34 @@ extension Workspace {
         case .filtered: visibleMedia
         case .picked: media.filter { workflow.mark(for: $0) == .pick }
         }
-        if !scoped.isEmpty, exportMediaIncompatibleCount(for: preset, in: scoped) == scoped.count {
+        if !scoped.isEmpty, exportMediaIncompatibleCount(for: effectiveID, in: scoped) == scoped.count {
+            if let activeUserPreset {
+                let kindLabel = activeUserPreset.mediaKind == .video ? "video" : "photos"
+                return "\"\(activeUserPreset.name)\" exports \(kindLabel) only."
+            }
             if preset == .instagramReel {
                 return "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
             }
             if preset == .instagramPortrait {
                 return "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
             }
+            if preset.supports(.photo) && !preset.supports(.video) {
+                return "\(effectiveTitle) exports photos only. Switch to Video presets for video clips."
+            }
+            if preset.supports(.video) && !preset.supports(.photo) {
+                return "\(effectiveTitle) exports video only. Switch to Photo presets for still photos."
+            }
         }
         guard deliveryBudget.enabled else { return nil }
         guard deliveryBudget.targetBytes != nil else { return "Set a delivery size target." }
-        if preset == .custom && !isVideo && customExport.imageFormat == .png && scope == .current {
-            return "Choose a different image format for a delivery size target."
+        let hasScopedStill = scoped.contains { !GradeEngine.isVideo($0) }
+        if hasScopedStill {
+            if (effectiveTarget == .custom || effectiveTarget == .customPhoto) && customExport.imageFormat == .png {
+                return "Choose a different image format for a delivery size target."
+            }
+            if effectiveTarget == .pngAlpha || effectiveTarget == .archivalTIFF {
+                return "\(effectiveTitle) is lossless. Turn off Fit to Target Size or choose a JPEG or HEIF preset."
+            }
         }
         return nil
     }
@@ -132,8 +157,8 @@ extension Workspace {
             return enqueueCarouselSplit(for: selection, preset: exportTarget, location: exportLocation,
                                         directory: exportDirectory)
         }
-        return enqueueExports(sources, preset: exportTarget, aspect: exportAspect, location: exportLocation,
-                              batch: false, tutorialSource: tutorialSource)
+        return enqueueExports(sources, preset: activeExportBaseTarget, aspect: exportAspect, location: exportLocation,
+                              batch: false, tutorialSource: tutorialSource, userPreset: selectedUserExportPreset)
     }
 
     func enqueueQuickExport(source: URL, configuration: QuickExportConfiguration) -> Bool {
@@ -145,8 +170,18 @@ extension Workspace {
             let set = ExportSet(name: configuration.exportSetName ?? "Export Set", members: members)
             return enqueueExportSet(set, sources: [source], batch: false, quick: configuration)
         }
-        guard let preset = ExportTarget(rawValue: configuration.preset),
-              let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
+        guard let aspect = ExportAspect(rawValue: configuration.aspect) else { return false }
+        if configuration.preset.hasPrefix(UserExportPreset.idPrefix) {
+            guard let saved = UserExportPresetStore.shared.preset(id: configuration.preset) else {
+                status = "The saved quick export preset is no longer available."
+                return false
+            }
+            let baseTarget = ExportTarget(rawValue: saved.basePreset)
+                ?? (saved.mediaKind == .video ? .customVideo : .customPhoto)
+            return enqueueExports([source], preset: baseTarget, aspect: aspect, location: configuration.location,
+                                  batch: false, quick: configuration, userPreset: saved)
+        }
+        guard let preset = ExportTarget(rawValue: configuration.preset) else { return false }
         return enqueueExports([source], preset: preset, aspect: aspect, location: configuration.location,
                               batch: false, quick: configuration)
     }
@@ -167,21 +202,23 @@ extension Workspace {
                 tutorials.exportFailed(status)
                 return
             }
+            enqueueExports(sources, preset: batchTarget, aspect: .keep,
+                           location: batchTarget.defaultIncludeLocation, batch: true,
+                           tutorialBatch: true)
+            return
         }
-        if !guided && batchExportMode == .carousel {
+        if batchExportMode == .carousel {
             let ordered = (batchCarouselUseGridOrder && hasCustomProfileGridOrder)
                 ? ProfileGridLayout.ordered(sources, customOrder: libraryGlobal.profileGridOrder?[profileGridOrderKey])
                 : sources
             _ = enqueueBatchCarousel(ordered)
             return
         }
-        if !guided && batchExportMode == .exportSet {
+        if batchExportMode == .exportSet {
             exportBatchSet()
             return
         }
-        enqueueExports(sources, preset: batchTarget, aspect: .keep,
-                       location: [.highDefImage, .highDefVideo].contains(batchTarget), batch: true,
-                       tutorialBatch: guided)
+        _ = exportBatchFilesMixed(sources: sources)
     }
 
     var reservedExportDestinations: [URL] {
@@ -205,7 +242,8 @@ extension Workspace {
     /// Queues each source with its committed edits. Batch exports use Batch's preset and custom settings.
     func enqueueExports(_ sources: [URL], preset: ExportTarget, aspect: ExportAspect,
                                 location: Bool, batch: Bool, quick: QuickExportConfiguration? = nil,
-                                tutorialSource: URL? = nil, tutorialBatch: Bool = false) -> Bool {
+                                tutorialSource: URL? = nil, tutorialBatch: Bool = false,
+                                userPreset: UserExportPreset? = nil) -> Bool {
         if exportPreparation != nil {
             status = "Already preparing an export."
             return false
@@ -216,13 +254,16 @@ extension Workspace {
         // A clip that was never opened takes its camera's log tag as its default input, as the viewer would.
         guard whenCameraTagsKnown(sources, { [weak self] in
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
+                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch, userPreset: userPreset)
         }) else { return true }
         guard whenTextTokenMetadataKnown(sources, { [weak self] in
             self?.enqueueExports(sources, preset: preset, aspect: aspect, location: location, batch: batch, quick: quick,
-                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch)
+                                 tutorialSource: tutorialSource, tutorialBatch: tutorialBatch, userPreset: userPreset)
         }) else { return true }
         let overrideDirectory = batch ? nil : (quick == nil ? exportDirectory : quick?.destination)
+        let effectivePresetID = userPreset?.id ?? preset.rawValue
+        let effectivePresetTitle = userPreset?.name ?? preset.title
+        let filenameSlug = Self.exportPresetFilenameSlug(effectivePresetID)
         var pending: [AppExportJob] = []
         var skipped: [String] = []
         var names = ExportNames(reserving: reservedExportDestinations)
@@ -231,13 +272,13 @@ extension Workspace {
             do {
                 let directory = overrideDirectory ?? defaultExportDirectory(for: source, batch: batch)
                 var settings = batch
-                    ? (preset == .custom ? batchCustomExport.settings(video: GradeEngine.isVideo(source)) : [:])
+                    ? (preset.isCustomPreset ? batchCustomExport.settings(video: GradeEngine.isVideo(source)) : [:])
                     : (quick?.settings(for: source) ?? exportSettings(for: source, includeCarouselSplit: false))
                 settings.removeValue(forKey: "carouselSlides")
                 settings.removeValue(forKey: "carouselAlign")
-                let formats = try ProductionExport.outputExtensions(source: source, preset: preset.rawValue, settings: settings)
+                let formats = try ProductionExport.outputExtensions(source: source, preset: effectivePresetID, settings: settings)
                 guard !formats.isEmpty else {
-                    skipped.append("\(source.lastPathComponent) is incompatible with this preset.")
+                    skipped.append("\(source.lastPathComponent) is incompatible with \(effectivePresetTitle).")
                     continue
                 }
                 if !preparedFolders.contains(directory) {
@@ -251,13 +292,14 @@ extension Workspace {
                 }
                 let includeCover = !batch && preset == .instagramReel && GradeEngine.isVideo(source) && exportReelCover
                 for ext in formats {
-                    let stem = source.deletingPathExtension().lastPathComponent + "__" + preset.rawValue
+                    let stem = source.deletingPathExtension().lastPathComponent + "__" + filenameSlug
                     let destination = names.allocate(directory.appending(path: "\(stem).\(ext)"))
                     let batchConform = (batch && GradeEngine.isVideo(source)) ? batchConformHighFPS.frameRate : nil
                     pending.append(AppExportJob(source: source, destination: destination, grade: decision, preset: preset,
                                                 aspect: aspect, location: location, settings: settings,
                                                 conformHighFPS: batchConform,
-                                                exportCover: includeCover, writeCaptionSidecar: exportWriteCaptionSidecar))
+                                                exportCover: includeCover, writeCaptionSidecar: exportWriteCaptionSidecar,
+                                                userPresetID: userPreset?.id, userPresetTitle: userPreset?.name))
                 }
             } catch {
                 skipped.append("\(source.lastPathComponent) · \(error.localizedDescription)")
@@ -270,7 +312,7 @@ extension Workspace {
             return false
         }
         if !batch && quick == nil {
-            workflow.lastExport = QuickExportConfiguration(preset: preset.rawValue, aspect: aspect.rawValue,
+            workflow.lastExport = QuickExportConfiguration(preset: effectivePresetID, aspect: aspect.rawValue,
                 location: location, settings: firstJob.settings, destination: overrideDirectory,
                 stillSettings: exportSettings(video: false, includeCarouselSplit: false),
                 videoSettings: exportSettings(video: true, includeCarouselSplit: false))
@@ -286,7 +328,7 @@ extension Workspace {
             status = "Queued \(pending.count) exports. Skipped \(skipped.count). \(first)"
         } else if let quick {
             let outputFolder = quick.destination ?? defaultExportDirectory(for: firstJob.source, batch: false)
-            status = "Queued \(preset.title) · \(outputFolder.lastPathComponent)"
+            status = "Queued \(effectivePresetTitle) · \(outputFolder.lastPathComponent)"
         }
         return true
     }
@@ -294,15 +336,17 @@ extension Workspace {
     func exportSettings(for source: URL, includeCarouselSplit: Bool = true) -> [String: String] {
         let isVideo = GradeEngine.isVideo(source)
         var settings = exportSettings(video: isVideo, includeCarouselSplit: includeCarouselSplit)
-        if exportTarget == .posterFrame && isVideo && source == selection {
+        if activeExportBaseTarget == .posterFrame && isVideo && source == selection {
             let time = playhead.isFinite ? max(0, playhead) : 0
             settings["time"] = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), time)
         }
         return settings
     }
 
-    private func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
-        var settings = deliveryBudget.settings(forVideo: video && exportTarget != .posterFrame)
+    func exportSettings(video: Bool, includeCarouselSplit: Bool = true) -> [String: String] {
+        let target = activeExportBaseTarget
+        let isUserPreset = selectedUserExportPreset != nil
+        var settings = deliveryBudget.settings(forVideo: video && target != .posterFrame)
         if exportAspect == .keep && exportFill != .color {
             settings["fill"] = exportFill.rawValue
             if exportFill == .matte {
@@ -312,28 +356,126 @@ extension Workspace {
         } else if exportAspect == .keep && exportFillColor != "000000" {
             settings["fillColor"] = exportFillColor
         }
-        if exportTarget == .highDefVideo && highDefCodec != "prores" { settings["codec"] = highDefCodec }
-        if exportTarget == .highDefVideo && video && highDefDynamicRange != .sdr {
-            settings["dynamicRange"] = highDefDynamicRange.rawValue
+        let outputsStill = !video || target == .posterFrame
+        if !exportLocation {
+            settings["stripGPS"] = "true"
+        } else if isUserPreset {
+            settings["stripGPS"] = "false"
         }
-        if exportTarget == .highDefImage && !video && highDefColorSpace != .sRGB {
-            settings["colorSpace"] = highDefColorSpace.rawValue
-        }
-        if exportTarget == .instagramReel && video && instagramReelDynamicRange == .hlg {
-            settings["dynamicRange"] = DynamicRange.hlg.rawValue
-            settings["codec"] = MediaFormats.VideoCodec.hevc10.rawValue
-        }
-        if isInstagramStillTarget && !video && instagramStillAutoFit && !deliveryBudget.enabled {
-            settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
-        }
-        if includeCarouselSplit && !video && isCarouselSplitActive {
-            settings["carouselSlides"] = String(carouselSplitSlides)
-            if carouselSplitAlignment != 0 {
-                settings["carouselAlign"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), carouselSplitAlignment)
+        if outputsStill {
+            if !exportIncludeMetadata {
+                settings["includeMetadata"] = "false"
+            } else if isUserPreset {
+                settings["includeMetadata"] = "true"
+            }
+            if let dpi = exportDPI, target != .custom, target != .customPhoto {
+                settings["dpi"] = String(dpi)
             }
         }
-        guard exportTarget == .custom else { return settings }
-        settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }
+        switch target {
+        case .highDefVideo:
+            if highDefCodec != "prores" || isUserPreset { settings["codec"] = highDefCodec }
+            if video && (highDefDynamicRange != .sdr || isUserPreset) {
+                settings["dynamicRange"] = highDefDynamicRange.rawValue
+            }
+        case .highDefImage:
+            if !video && (highDefColorSpace != .sRGB || isUserPreset) {
+                settings["colorSpace"] = highDefColorSpace.rawValue
+            }
+        case .instagramReel:
+            if video {
+                if instagramReelDynamicRange == .hlg {
+                    settings["dynamicRange"] = DynamicRange.hlg.rawValue
+                    settings["codec"] = MediaFormats.VideoCodec.hevc10.rawValue
+                } else if isUserPreset {
+                    settings["dynamicRange"] = DynamicRange.sdr.rawValue
+                    settings["codec"] = "h264"
+                }
+            }
+        case .verticalHD:
+            if video {
+                if verticalHDCodec != "h264" || isUserPreset {
+                    settings["codec"] = verticalHDCodec
+                }
+                if verticalHDCodec == MediaFormats.VideoCodec.hevc10.rawValue && verticalHDDynamicRange == .hlg {
+                    settings["dynamicRange"] = DynamicRange.hlg.rawValue
+                } else if isUserPreset {
+                    settings["dynamicRange"] = DynamicRange.sdr.rawValue
+                }
+            }
+        case .instagramFeed, .instagramPortrait, .instagramSquare, .instagramStory:
+            if !video && instagramStillAutoFit && !deliveryBudget.enabled {
+                settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
+            }
+            if includeCarouselSplit && !video && isCarouselSplitActive && (target == .instagramFeed || target == .instagramPortrait) {
+                settings["carouselSlides"] = String(carouselSplitSlides)
+                if carouselSplitAlignment != 0 {
+                    settings["carouselAlign"] = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), carouselSplitAlignment)
+                }
+            }
+        case .print4x6, .print5x7, .print8x10, .printA4:
+            if !video {
+                let effectiveFormat = printFormatOverride ?? target.defaultPrintFormat
+                if let override = printFormatOverride {
+                    settings["format"] = override.rawValue
+                } else if isUserPreset {
+                    settings["format"] = effectiveFormat.rawValue
+                }
+                if effectiveFormat == .tiff && (printBitDepth != 16 || isUserPreset) {
+                    settings["bitDepth"] = String(printBitDepth)
+                }
+                if printOrientation != "auto" || isUserPreset {
+                    settings["orientation"] = printOrientation
+                }
+                if printColorSpace != .sRGB || isUserPreset {
+                    settings["colorSpace"] = printColorSpace.rawValue
+                }
+            }
+        case .portfolio4K:
+            if !video {
+                if portfolioFormat != .jpeg || isUserPreset {
+                    settings["format"] = portfolioFormat.rawValue
+                }
+                if portfolioColorSpace != .displayP3 || isUserPreset {
+                    settings["colorSpace"] = portfolioColorSpace.rawValue
+                }
+            }
+        case .pngAlpha:
+            if !video {
+                if pngAlphaBitDepth != 8 || isUserPreset {
+                    settings["bitDepth"] = String(pngAlphaBitDepth)
+                }
+                if pngAlphaColorSpace != .displayP3 || isUserPreset {
+                    settings["colorSpace"] = pngAlphaColorSpace.rawValue
+                }
+            }
+        case .archivalTIFF:
+            if !video {
+                if archivalTIFFCompression != "lzw" || isUserPreset {
+                    settings["compression"] = archivalTIFFCompression
+                }
+                if archivalTIFFColorSpace != .displayP3 || isUserPreset {
+                    settings["colorSpace"] = archivalTIFFColorSpace.rawValue
+                }
+            }
+        case .hdrHEIF:
+            if !video {
+                let trimmed = hdrHEIFQuality.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty, trimmed != "0.9" || isUserPreset {
+                    settings["quality"] = trimmed
+                }
+                if hdrHEIFColorSpace != .displayP3 || isUserPreset {
+                    settings["colorSpace"] = hdrHEIFColorSpace.rawValue
+                }
+            }
+        case .custom, .customPhoto, .customVideo:
+            let matchesMedia = target == .custom || (target == .customPhoto && !video) || (target == .customVideo && video)
+            if matchesMedia {
+                settings.merge(customExport.settings(video: video, targetSize: deliveryBudget.enabled)) { _, custom in custom }
+            }
+        default:
+            break
+        }
         return settings
     }
 
@@ -383,7 +525,7 @@ extension Workspace {
                 jobs.run(job.id, detail: "Preparing export")
             }
             let profile = LuttyProfiler.active
-            let trace = profile?.begin("export.start", page: page.automationName, outcome: job.preset.rawValue)
+            let trace = profile?.begin("export.start", page: page.automationName, outcome: job.effectivePresetID)
             exportTasks[job.id] = Task.detached(priority: .userInitiated) { [weak self] in
                 // A published export is a success even if cancelled afterwards. Anything an interrupted export
                 // may have left keeps its reason and location, and a file-system failure keeps its cause, even
@@ -395,7 +537,7 @@ extension Workspace {
                     if !job.carouselSplitOutputs.isEmpty {
                         let result = try await ProductionExport.runCarouselSplitVerified(
                             source: job.source, grade: grade, destinations: job.carouselSplitOutputs,
-                            preset: job.preset.rawValue, aspect: job.aspect.rawValue,
+                            preset: job.effectivePresetID, aspect: job.aspect.rawValue,
                             includeLocation: job.location, settings: job.settings
                         ) { [weak self] progress in
                             await self?.reportExportProgress(progress, id: job.id)
@@ -429,7 +571,7 @@ extension Workspace {
                             }
                         }
                         let result = try await ProductionExport.runVerified(
-                            source: job.source, grade: exportGrade, destination: job.destination, preset: job.preset.rawValue,
+                            source: job.source, grade: exportGrade, destination: job.destination, preset: job.effectivePresetID,
                             aspect: job.aspect.rawValue, includeLocation: job.location, settings: job.settings,
                             onStaged: { [weak self] file in
                                 if !retry.isEmpty { await self?.resumeExportScratch(job.id, at: file) }
@@ -457,7 +599,7 @@ extension Workspace {
                                 do {
                                     let cover = try await ReelCover.exportCover(
                                         from: job.source, grade: exportGrade, to: coverDest,
-                                        preset: job.preset.rawValue, aspect: job.aspect.rawValue,
+                                        preset: job.effectivePresetID, aspect: job.aspect.rawValue,
                                         includeLocation: job.location, settings: job.settings
                                     )
                                     coverOutput = cover.destination
@@ -482,7 +624,7 @@ extension Workspace {
         jobs.queue(exports.map {
             let title = (!$0.carouselSplitOutputs.isEmpty ? $0.groupTitle : nil) ?? $0.destination.lastPathComponent
             return BackgroundJob(id: $0.id, title: title,
-                                 kind: .export, state: .queued, detail: $0.preset.title)
+                                 kind: .export, state: .queued, detail: $0.effectivePresetTitle)
         }) { [weak self] id in
             self?.cancelExport(id)
         }
@@ -555,7 +697,8 @@ extension Workspace {
                 return
             }
             let total = exportJobs[index].carouselSplitOutputs.count
-            let stem = exportJobs[index].source.deletingPathExtension().lastPathComponent + "__" + exportJobs[index].preset.rawValue
+            let slug = Self.exportPresetFilenameSlug(exportJobs[index].effectivePresetID)
+            let stem = exportJobs[index].source.deletingPathExtension().lastPathComponent + "__" + slug
             let outputs = (1...total).map { slideIndex in
                 names.allocateNumbered(in: folder, index: slideIndex, total: total, stem: stem, ext: "jpg")
             }

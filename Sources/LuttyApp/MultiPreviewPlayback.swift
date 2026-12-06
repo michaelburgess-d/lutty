@@ -1153,7 +1153,7 @@ final class MultiPreviewModel: ObservableObject {
     private func attachAudioEdits(_ cell: MultiPreviewCellModel) {
         guard let grade = cell.grade, let item = cell.player?.currentItem else { return }
         let edits = grade.audio.resolvingLoudnessTarget(
-            ProductionExport.defaultLoudnessTarget(forPreset: workspace.exportTarget.rawValue))
+            ProductionExport.defaultLoudnessTarget(forPreset: workspace.activeExportPresetID))
         if cell.audioEdits == edits {
             if cell.retimedCarrier != nil, cell.audioSession != nil, item.audioMix != nil, cellShouldBeHeard(cell) {
                 cell.player?.isMuted = false
