@@ -153,6 +153,11 @@ struct PaletteIndexTests {
         #expect(wfSteps?.kind == .control && wfSteps?.isEnabled == true)
         #expect(PaletteDestination.workflowSteps.pageName == "automation")
 
+        let wfGraph = index.search("workflow graph", limit: 1).first
+        #expect(wfGraph?.id == "control:workflowGraph")
+        #expect(wfGraph?.kind == .control && wfGraph?.isEnabled == true)
+        #expect(PaletteDestination.workflowGraph.pageName == "automation")
+
         let wfLastRun = index.search("workflow last run", limit: 1).first
         #expect(wfLastRun?.id == "control:workflowLastRun")
         #expect(wfLastRun?.kind == .control && wfLastRun?.isEnabled == true)
@@ -259,6 +264,10 @@ struct PaletteIndexTests {
         #expect(PaletteDestination.compositeRegions.pageName == "record")
         #expect(index.search("virtual display").first?.id == "control:recordStream")
         #expect(PaletteDestination.recordStream.pageName == "record")
+        #expect(index.search("node editor").first?.id == "control:workflowGraph")
+        #expect(index.search("flowchart").first?.id == "control:workflowGraph")
+        #expect(PaletteDestination.workflowGraph.pageName == "automation")
+        #expect(PaletteDestination.workflowGraph.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == nil)
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {

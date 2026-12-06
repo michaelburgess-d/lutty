@@ -709,6 +709,111 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
         self = copy
     }
 
+    public mutating func spliceExistingNode(
+        _ nodeID: UUID,
+        ontoEdge edgeID: UUID,
+        preferredOutputPort: WorkflowPort? = nil
+    ) throws {
+        guard let node = node(id: nodeID) else {
+            throw LuttyError.message("The node to splice does not exist.")
+        }
+        guard !node.isInput else {
+            throw LuttyError.message("Cannot splice the Input node onto an existing connection.")
+        }
+        guard let targetEdge = edges.first(where: { $0.id == edgeID }) else {
+            throw LuttyError.message("The connection to splice onto does not exist.")
+        }
+        guard targetEdge.fromNode != nodeID && targetEdge.toNode != nodeID else {
+            throw LuttyError.message("Cannot splice a node onto one of its own connections.")
+        }
+
+        let outPort = preferredOutputPort ?? node.primaryOutgoingPort
+        guard node.allowedOutgoingPorts.contains(outPort) else {
+            throw LuttyError.message("Invalid outgoing port '\(outPort.rawToken)' for spliced node.")
+        }
+
+        var copy = self
+        let incoming = copy.edges.filter { $0.toNode == nodeID }
+        let detachedOutgoing = copy.edges.first { $0.fromNode == nodeID && $0.fromPort == outPort }
+
+        // Detach the target edge, all incoming edges to `nodeID`, and the outgoing edge on `outPort`.
+        // Non-`outPort` outgoing branch edges (e.g., an If/Else node's false branch) stay attached
+        // so relocating onto one of its own branch descendants is rejected as a cycle by `validate()`.
+        copy.edges.removeAll { edge in
+            edge.id == edgeID
+                || edge.toNode == nodeID
+                || (edge.fromNode == nodeID && edge.fromPort == outPort)
+        }
+
+        // Splice `nodeID` onto `targetEdge`.
+        copy.edges.append(WorkflowEdge(
+            fromNode: targetEdge.fromNode,
+            fromPort: targetEdge.fromPort,
+            toNode: nodeID,
+            toPort: .in
+        ))
+        copy.edges.append(WorkflowEdge(
+            fromNode: nodeID,
+            fromPort: outPort,
+            toNode: targetEdge.toNode,
+            toPort: .in
+        ))
+
+        // Heal `nodeID`'s previous incoming -> outgoing connection when compatible.
+        if !incoming.isEmpty,
+           let detachedOutgoing,
+           let downstream = copy.nodes.first(where: { $0.id == detachedOutgoing.toNode }) {
+            let existingDownstreamIncoming = copy.edges.count(where: { $0.toNode == downstream.id })
+            let canConnectAll = downstream.allowsMultipleIncomingEdges
+                || (incoming.count == 1 && existingDownstreamIncoming == 0)
+            if canConnectAll {
+                for inc in incoming {
+                    let portAlreadyUsed = copy.edges.contains {
+                        $0.fromNode == inc.fromNode && $0.fromPort == inc.fromPort
+                    }
+                    let duplicate = copy.edges.contains {
+                        $0.fromNode == inc.fromNode && $0.fromPort == inc.fromPort &&
+                        $0.toNode == downstream.id && $0.toPort == .in
+                    }
+                    if !portAlreadyUsed && !duplicate {
+                        copy.edges.append(WorkflowEdge(
+                            fromNode: inc.fromNode,
+                            fromPort: inc.fromPort,
+                            toNode: downstream.id,
+                            toPort: .in
+                        ))
+                    }
+                }
+            }
+        }
+
+        try copy.validate()
+        self = copy
+    }
+
+    public mutating func updateNode(_ updated: WorkflowNode) throws {
+        guard let index = nodes.firstIndex(where: { $0.id == updated.id }) else {
+            throw LuttyError.message("The node to update does not exist.")
+        }
+        var copy = self
+        copy.nodes[index] = updated
+        try copy.validate()
+        self = copy
+    }
+
+    public mutating func moveNode(_ nodeID: UUID, to position: WorkflowPoint) throws {
+        guard let index = nodes.firstIndex(where: { $0.id == nodeID }) else {
+            throw LuttyError.message("The node to move does not exist.")
+        }
+        guard position.isFinite else {
+            throw LuttyError.message("Workflow node coordinates must be finite.")
+        }
+        var copy = self
+        copy.nodes[index].position = position
+        try copy.validate()
+        self = copy
+    }
+
     public mutating func deleteNode(_ nodeID: UUID, healConnections: Bool = true) throws {
         guard let nodeIndex = nodes.firstIndex(where: { $0.id == nodeID }) else {
             throw LuttyError.message("The node to delete does not exist.")

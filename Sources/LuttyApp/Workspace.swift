@@ -1029,6 +1029,10 @@ final class Workspace: ObservableObject {
     /// What Batch's Apply section commits to the selection. Choosing a Batch workflow elsewhere shows Workflow.
     @Published var batchApplyKind = BatchApplyKind.enhance
     var batchWorkflowWatch: AnyCancellable?
+    var workflowGraphWatch: AnyCancellable?
+    var workflowDryRunTask: Task<Void, Never>?
+    var workflowDryRunToken = 0
+    var workflowNodePreviewTask: Task<Void, Never>?
     @Published var batchTarget = ExportTarget.custom
     @Published var batchConformHighFPS = HighFPSConform.BatchOption.off
     @Published var batchCustomExport = CustomExportSettings()
@@ -1595,6 +1599,14 @@ final class Workspace: ObservableObject {
                 guard id != nil else { return }
                 MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
             }
+        workflowGraphWatch = Publishers.Merge3(
+            automation.$viewMode.dropFirst().map { _ in () },
+            automation.$batchViewMode.dropFirst().map { _ in () },
+            automation.$graphUndo.dropFirst().map { _ in () }
+        )
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
         playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in

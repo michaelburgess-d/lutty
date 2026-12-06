@@ -12,6 +12,8 @@ struct HistoryStatusItem: View {
     var composite: CompositeWorkspace? = nil
     /// The Capture Layout Studio when Record › Capture's Undo and Redo are active.
     var recordCapture: RecordWorkspace? = nil
+    /// The workflow graph editor when Workflows › Graph's Undo and Redo are active.
+    var workflowGraph: AutomationWorkspace? = nil
     @Binding var showHistory: Bool
     let apply: (EditDirection, EditScope?, UUID?) -> Void
 
@@ -32,6 +34,8 @@ struct HistoryStatusItem: View {
                 CompositeHistoryTrigger(composite: composite, showHistory: showHistory, toggle: toggle)
             } else if let recordCapture {
                 RecordCaptureHistoryTrigger(record: recordCapture, showHistory: showHistory, toggle: toggle)
+            } else if let workflowGraph {
+                WorkflowGraphHistoryTrigger(automation: workflowGraph, showHistory: showHistory, toggle: toggle)
             } else {
                 StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
                            active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
@@ -92,6 +96,8 @@ struct HistoryStatusItem: View {
                     CompositeHistoryQuickButtons(composite: composite) { apply($0, nil, nil) }
                 } else if let recordCapture {
                     RecordCaptureHistoryQuickButtons(record: recordCapture) { apply($0, nil, nil) }
+                } else if let workflowGraph {
+                    WorkflowGraphHistoryQuickButtons(automation: workflowGraph) { apply($0, nil, nil) }
                 } else {
                     quickButton(.undo, icon: "arrow.uturn.backward")
                     quickButton(.redo, icon: "arrow.uturn.forward")
@@ -327,13 +333,59 @@ private struct RecordCaptureHistoryQuickButtons: View {
     }
 }
 
+/// Observes `AutomationWorkspace` when Workflows › Graph uses its own history so the status bar's History
+/// tooltip stays live.
+private struct WorkflowGraphHistoryTrigger: View {
+    @ObservedObject var automation: AutomationWorkspace
+    @ObservedObject private var settings = LuttySettings.shared
+    let showHistory: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        StatusItem(id: "history", symbol: "clock.arrow.circlepath", title: "History",
+                   active: true, symbolTint: showHistory ? LuttyTheme.accent : nil,
+                   tooltip: "Edit History", detail: detail, shortcut: .showHistory, action: toggle)
+    }
+
+    private var detail: String {
+        let undoKey = HistoryStatusItem.shortcutHint(for: .undo, shortcuts: settings.shortcuts)
+        let redoKey = HistoryStatusItem.shortcutHint(for: .redo, shortcuts: settings.shortcuts)
+        let undo = automation.canUndoGraph ? "\(automation.undoGraphTitle ?? "Undo Graph Change")\(undoKey)" : "Undo\(undoKey)"
+        let redo = automation.canRedoGraph ? "\(automation.redoGraphTitle ?? "Redo Graph Change")\(redoKey)" : "Redo\(redoKey)"
+        return "\(undo) · \(redo). Click to browse media edit history."
+    }
+}
+
+/// Quick Undo/Redo buttons inside the History popover in Workflows › Graph, following the graph's own undo stack.
+private struct WorkflowGraphHistoryQuickButtons: View {
+    @ObservedObject var automation: AutomationWorkspace
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        button(.undo, icon: "arrow.uturn.backward", canApply: automation.canUndoGraph, title: automation.undoGraphTitle)
+        button(.redo, icon: "arrow.uturn.forward", canApply: automation.canRedoGraph, title: automation.redoGraphTitle)
+    }
+
+    private func button(_ direction: EditDirection, icon: String, canApply: Bool, title: String?) -> some View {
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Graph Change")."
+            : "No graph change to \(direction.title.lowercased())."
+        return LuttyIconButton(title: direction.title, systemImage: icon, detail: detail,
+                               shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+        .disabled(!canApply)
+    }
+}
+
 /// Live Undo and Redo controls at the right end of `StatusLine`, following the active `HistoryDocument`
-/// (media edits, Unify reel, Record › Composite, or Record › Capture Layout Studio).
+/// (media edits, Unify reel, Record › Composite, Record › Capture Layout Studio, or Workflows › Graph).
 struct HistoryUndoRedoStatusItems: View {
     let history: EditHistory
     var reel: UnifyWorkspace? = nil
     var composite: CompositeWorkspace? = nil
     var recordCapture: RecordWorkspace? = nil
+    var workflowGraph: AutomationWorkspace? = nil
     var hasPendingAutoFrameUndo: Bool = false
     var showsTitles: Bool = true
     let apply: (EditDirection) -> Void
@@ -345,6 +397,8 @@ struct HistoryUndoRedoStatusItems: View {
             CompositeHistoryUndoRedoStatusItems(composite: composite, showsTitles: showsTitles, apply: apply)
         } else if let recordCapture {
             RecordCaptureHistoryUndoRedoStatusItems(record: recordCapture, showsTitles: showsTitles, apply: apply)
+        } else if let workflowGraph {
+            WorkflowGraphHistoryUndoRedoStatusItems(automation: workflowGraph, showsTitles: showsTitles, apply: apply)
         } else {
             editItems
         }
@@ -393,6 +447,29 @@ private struct ReelHistoryUndoRedoStatusItems: View {
         let detail = canApply
             ? "\(title ?? "\(direction.title) Unify Change"). Grade edits are undone on their own tabs."
             : "No Unify change to \(direction.title.lowercased())."
+        return StatusItem(id: id, symbol: symbol, title: direction.title, showsTitle: showsTitles,
+                          active: canApply, enabled: canApply, tooltip: tooltip, detail: detail,
+                          shortcut: direction == .undo ? .undo : .redo) {
+            apply(direction)
+        }
+    }
+}
+
+private struct WorkflowGraphHistoryUndoRedoStatusItems: View {
+    @ObservedObject var automation: AutomationWorkspace
+    let showsTitles: Bool
+    let apply: (EditDirection) -> Void
+
+    var body: some View {
+        item(.undo, id: "undo", symbol: "arrow.uturn.backward", canApply: automation.canUndoGraph, title: automation.undoGraphTitle)
+        item(.redo, id: "redo", symbol: "arrow.uturn.forward", canApply: automation.canRedoGraph, title: automation.redoGraphTitle)
+    }
+
+    private func item(_ direction: EditDirection, id: String, symbol: String, canApply: Bool, title: String?) -> some View {
+        let tooltip = canApply ? (title ?? "\(direction.title) Graph Change") : direction.title
+        let detail = canApply
+            ? "\(title ?? "\(direction.title) Graph Change")."
+            : "No graph change to \(direction.title.lowercased())."
         return StatusItem(id: id, symbol: symbol, title: direction.title, showsTitle: showsTitles,
                           active: canApply, enabled: canApply, tooltip: tooltip, detail: detail,
                           shortcut: direction == .undo ? .undo : .redo) {

@@ -75,6 +75,8 @@ public enum HistoryDocument: String, Codable, CaseIterable, Sendable {
     case composite
     /// Record › Capture Layout Studio: slot/part moves, resizes, styles, and template switches.
     case recordCapture
+    /// Workflows › Node Graph: node edits, moves, wiring, bypasses, and condition changes.
+    case workflowGraph
 }
 
 /// What the shared tray's transport slot controls.

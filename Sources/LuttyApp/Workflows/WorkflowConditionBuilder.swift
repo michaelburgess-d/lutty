@@ -1,0 +1,1175 @@
+import Foundation
+import LuttyCore
+import SwiftUI
+
+/// Visual recursive editor for `WorkflowCondition` sized for the 378 pt right inspector.
+/// Covers all 5 Plan 63 predicate categories (36 predicates) and displays live evaluation
+/// against the currently focused media item when available.
+struct WorkflowConditionBuilder: View {
+    @Binding var condition: WorkflowCondition
+    let sampleContext: WorkflowMediaContext?
+    var editable: Bool = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorkflowConditionNodeEditor(
+                condition: $condition,
+                depth: 1,
+                totalPredicates: condition.leafPredicateCount,
+                editable: editable,
+                onDelete: nil
+            )
+            if let sampleContext {
+                livePreviewRow(for: sampleContext)
+            }
+        }
+    }
+
+    private func livePreviewRow(for context: WorkflowMediaContext) -> some View {
+        let evaluation = condition.evaluate(against: context)
+        let missingFields = evaluation.missingFieldNames
+        let observed = evaluation.firstObservedSummary
+        let statusIcon: String
+        let statusColor: Color
+        let statusText: String
+        if evaluation.matched {
+            statusIcon = "checkmark.circle.fill"
+            statusColor = .green
+            statusText = "Matches \(context.filename)" + (observed.map { " (\($0))" } ?? "")
+        } else if evaluation.missingValue && !missingFields.isEmpty {
+            statusIcon = "circle.dashed"
+            statusColor = .orange
+            statusText = "Missing metadata (\(missingFields.joined(separator: ", ")) → false)"
+        } else {
+            statusIcon = "xmark.circle.fill"
+            statusColor = .orange
+            statusText = "Does not match \(context.filename)" + (observed.map { " (\($0))" } ?? "")
+        }
+
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: statusIcon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(statusColor)
+            Text(statusText)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .fill(statusColor.opacity(0.08))
+                .overlay {
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                        .strokeBorder(statusColor.opacity(0.28), lineWidth: 1)
+                }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Recursive Condition Node Editor
+
+private enum ConditionCombinator: String, CaseIterable, Identifiable {
+    case all, any, not
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .all: "All of"
+        case .any: "Any of"
+        case .not: "Not"
+        }
+    }
+}
+
+private struct WorkflowConditionNodeEditor: View {
+    @Binding var condition: WorkflowCondition
+    let depth: Int
+    let totalPredicates: Int
+    let editable: Bool
+    let onDelete: (() -> Void)?
+
+    private var canAddPredicate: Bool {
+        editable && totalPredicates < WorkflowCondition.maxPredicates
+    }
+
+    private var canAddGroup: Bool {
+        editable && depth + 1 < WorkflowCondition.maxDepth && totalPredicates < WorkflowCondition.maxPredicates
+    }
+
+    var body: some View {
+        switch condition {
+        case .predicate:
+            VStack(alignment: .leading, spacing: 6) {
+                if depth == 1 && editable {
+                    HStack(spacing: 6) {
+                        Text("Rule")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Spacer(minLength: 0)
+                        Button {
+                            condition = .all([condition, .predicate(.orientation(.equals, .portrait))])
+                        } label: {
+                            Label("Add Rule", systemImage: "plus")
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(LuttyTheme.accent)
+                        .disabled(!canAddPredicate)
+
+                        Button {
+                            condition = .not(condition)
+                        } label: {
+                            Text("Invert")
+                                .font(LuttyTheme.captionFont.weight(.medium))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .disabled(depth >= WorkflowCondition.maxDepth)
+                    }
+                }
+                WorkflowPredicateRow(
+                    predicate: Binding(
+                        get: {
+                            if case .predicate(let p) = condition { return p }
+                            return .mediaKind(.equals, .video)
+                        },
+                        set: { condition = .predicate($0) }
+                    ),
+                    editable: editable,
+                    onDelete: onDelete
+                )
+            }
+
+        case .all(let children):
+            groupView(combinator: .all, children: children)
+
+        case .any(let children):
+            groupView(combinator: .any, children: children)
+
+        case .not(let inner):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    combinatorMenu(current: .not)
+                    Spacer(minLength: 0)
+                    if editable {
+                        Button {
+                            condition = inner
+                        } label: {
+                            Text("Unwrap")
+                                .font(LuttyTheme.captionFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if let onDelete, editable {
+                        Button(action: onDelete) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Delete condition group")
+                    }
+                }
+                WorkflowConditionNodeEditor(
+                    condition: Binding(
+                        get: {
+                            if case .not(let c) = condition { return c }
+                            return inner
+                        },
+                        set: { condition = .not($0) }
+                    ),
+                    depth: depth + 1,
+                    totalPredicates: totalPredicates,
+                    editable: editable,
+                    onDelete: nil
+                )
+                .padding(.leading, 8)
+            }
+            .padding(8)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        }
+    }
+
+    private func groupView(combinator: ConditionCombinator, children: [WorkflowCondition]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                combinatorMenu(current: combinator)
+                Spacer(minLength: 0)
+                if editable {
+                    Button {
+                        var updated = children
+                        updated.append(.predicate(.mediaKind(.equals, .video)))
+                        condition = combinator == .all ? .all(updated) : .any(updated)
+                    } label: {
+                        Label("Rule", systemImage: "plus")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canAddPredicate)
+
+                    Button {
+                        var updated = children
+                        updated.append(.any([.predicate(.orientation(.equals, .portrait))]))
+                        condition = combinator == .all ? .all(updated) : .any(updated)
+                    } label: {
+                        Label("Group", systemImage: "square.stack")
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canAddGroup)
+
+                    if let onDelete {
+                        Button(action: onDelete) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11))
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Delete group")
+                    }
+                }
+            }
+
+            ForEach(Array(children.indices), id: \.self) { idx in
+                WorkflowConditionNodeEditor(
+                    condition: Binding(
+                        get: {
+                            switch condition {
+                            case .all(let list), .any(let list):
+                                return list.indices.contains(idx) ? list[idx] : .predicate(.mediaKind(.equals, .video))
+                            default:
+                                return .predicate(.mediaKind(.equals, .video))
+                            }
+                        },
+                        set: { newValue in
+                            var list = children
+                            guard list.indices.contains(idx) else { return }
+                            list[idx] = newValue
+                            condition = combinator == .all ? .all(list) : .any(list)
+                        }
+                    ),
+                    depth: depth + 1,
+                    totalPredicates: totalPredicates,
+                    editable: editable,
+                    onDelete: children.count > 1 ? {
+                        var list = children
+                        guard list.indices.contains(idx), list.count > 1 else { return }
+                        list.remove(at: idx)
+                        if list.count == 1 && depth > 1 {
+                            condition = list[0]
+                        } else {
+                            condition = combinator == .all ? .all(list) : .any(list)
+                        }
+                    } : nil
+                )
+            }
+        }
+        .padding(8)
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+    }
+
+    private func combinatorMenu(current: ConditionCombinator) -> some View {
+        Menu {
+            ForEach(ConditionCombinator.allCases) { target in
+                Button {
+                    switchCombinator(to: target)
+                } label: {
+                    if target == current {
+                        Label(target.title, systemImage: "checkmark")
+                    } else {
+                        Text(target.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(current.title)
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .foregroundStyle(LuttyTheme.accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background { LuttyTheme.optionSurface(selected: true, cornerRadius: 5) }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .disabled(!editable)
+    }
+
+    private func switchCombinator(to target: ConditionCombinator) {
+        switch (condition, target) {
+        case (.all(let list), .any):
+            condition = .any(list)
+        case (.any(let list), .all):
+            condition = .all(list)
+        case (.all(let list), .not):
+            condition = .not(list.count == 1 ? list[0] : .all(list))
+        case (.any(let list), .not):
+            condition = .not(list.count == 1 ? list[0] : .any(list))
+        case (.not(let inner), .all):
+            if case .all = inner { condition = inner } else { condition = .all([inner]) }
+        case (.not(let inner), .any):
+            if case .any = inner { condition = inner } else { condition = .any([inner]) }
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - Predicate Field Catalog (All 5 Categories / 36 Predicates)
+
+private enum PredicateCategory: String, CaseIterable, Identifiable {
+    case mediaKindAndFormat = "Media Kind & Format"
+    case geometryAndTiming = "Geometry & Timing"
+    case metadataAndFilters = "Metadata & Filters"
+    case audioAndAnalysis = "Audio & Analysis"
+    case editState = "Edit State"
+
+    var id: Self { self }
+
+    var fields: [PredicateField] {
+        PredicateField.allCases.filter { $0.category == self }
+    }
+}
+
+private enum PredicateField: String, CaseIterable, Identifiable {
+    // 1. Media Kind & Format
+    case mediaKind, isRAW, fileExtension, videoCodec, hasAlpha, dynamicRange
+    // 2. Geometry & Timing
+    case orientation, aspectRatio, width, height, longEdge, duration, frameRate
+    // 3. Metadata & Filters
+    case filename, folderName, cameraMake, cameraModel, lens, iso, captureDate, hasGPS, placeName, libraryFilter
+    // 4. Audio & Analysis
+    case hasAudio, hasSpeech, integratedLoudnessLUFS, cullMark, isBestInBurst, cullQualityScore, momentsCount
+    // 5. Edit State
+    case isEdited, hasStyle, hasCrop, hasTimelineEdits, hasRetouch, hasSmartMask
+
+    var id: Self { self }
+
+    var category: PredicateCategory {
+        switch self {
+        case .mediaKind, .isRAW, .fileExtension, .videoCodec, .hasAlpha, .dynamicRange:
+            .mediaKindAndFormat
+        case .orientation, .aspectRatio, .width, .height, .longEdge, .duration, .frameRate:
+            .geometryAndTiming
+        case .filename, .folderName, .cameraMake, .cameraModel, .lens, .iso, .captureDate, .hasGPS, .placeName, .libraryFilter:
+            .metadataAndFilters
+        case .hasAudio, .hasSpeech, .integratedLoudnessLUFS, .cullMark, .isBestInBurst, .cullQualityScore, .momentsCount:
+            .audioAndAnalysis
+        case .isEdited, .hasStyle, .hasCrop, .hasTimelineEdits, .hasRetouch, .hasSmartMask:
+            .editState
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .mediaKind: "Media Kind"
+        case .isRAW: "Is RAW"
+        case .fileExtension: "File Extension"
+        case .videoCodec: "Video Codec"
+        case .hasAlpha: "Has Alpha"
+        case .dynamicRange: "Dynamic Range"
+        case .orientation: "Orientation"
+        case .aspectRatio: "Aspect Ratio"
+        case .width: "Width (px)"
+        case .height: "Height (px)"
+        case .longEdge: "Long Edge (px)"
+        case .duration: "Duration (s)"
+        case .frameRate: "Frame Rate (fps)"
+        case .filename: "Filename"
+        case .folderName: "Folder Name"
+        case .cameraMake: "Camera Make"
+        case .cameraModel: "Camera Model"
+        case .lens: "Lens"
+        case .iso: "ISO"
+        case .captureDate: "Capture Date"
+        case .hasGPS: "Has GPS"
+        case .placeName: "Place Name"
+        case .libraryFilter: "Library Filter"
+        case .hasAudio: "Has Audio"
+        case .hasSpeech: "Has Speech"
+        case .integratedLoudnessLUFS: "Loudness (LUFS)"
+        case .cullMark: "Cull Mark"
+        case .isBestInBurst: "Best in Burst"
+        case .cullQualityScore: "Cull Quality Score"
+        case .momentsCount: "Moments Count"
+        case .isEdited: "Is Edited"
+        case .hasStyle: "Has Style"
+        case .hasCrop: "Has Crop"
+        case .hasTimelineEdits: "Has Timeline Edits"
+        case .hasRetouch: "Has Retouch"
+        case .hasSmartMask: "Has Smart Mask"
+        }
+    }
+
+    init(predicate: WorkflowPredicate) {
+        switch predicate {
+        case .mediaKind: self = .mediaKind
+        case .isRAW: self = .isRAW
+        case .fileExtension: self = .fileExtension
+        case .videoCodec: self = .videoCodec
+        case .hasAlpha: self = .hasAlpha
+        case .dynamicRange: self = .dynamicRange
+        case .orientation: self = .orientation
+        case .aspectRatio: self = .aspectRatio
+        case .width: self = .width
+        case .height: self = .height
+        case .longEdge: self = .longEdge
+        case .duration: self = .duration
+        case .frameRate: self = .frameRate
+        case .filename: self = .filename
+        case .folderName: self = .folderName
+        case .cameraMake: self = .cameraMake
+        case .cameraModel: self = .cameraModel
+        case .lens: self = .lens
+        case .iso: self = .iso
+        case .captureDate: self = .captureDate
+        case .hasGPS: self = .hasGPS
+        case .placeName: self = .placeName
+        case .libraryFilter: self = .libraryFilter
+        case .hasAudio: self = .hasAudio
+        case .hasSpeech: self = .hasSpeech
+        case .integratedLoudnessLUFS: self = .integratedLoudnessLUFS
+        case .cullMark: self = .cullMark
+        case .isBestInBurst: self = .isBestInBurst
+        case .cullQualityScore: self = .cullQualityScore
+        case .momentsCount: self = .momentsCount
+        case .isEdited: self = .isEdited
+        case .hasStyle: self = .hasStyle
+        case .hasCrop: self = .hasCrop
+        case .hasTimelineEdits: self = .hasTimelineEdits
+        case .hasRetouch: self = .hasRetouch
+        case .hasSmartMask: self = .hasSmartMask
+        }
+    }
+
+    var defaultPredicate: WorkflowPredicate {
+        switch self {
+        case .mediaKind: .mediaKind(.equals, .video)
+        case .isRAW: .isRAW(true)
+        case .fileExtension: .fileExtension(.inSet, ["arw", "dng"])
+        case .videoCodec: .videoCodec(.inSet, ["hevc", "prores"])
+        case .hasAlpha: .hasAlpha(true)
+        case .dynamicRange: .dynamicRange(.inSet, [.hdrHLG, .hdrPQ])
+        case .orientation: .orientation(.equals, .portrait)
+        case .aspectRatio: .aspectRatio(.within(target: 1.78, tolerance: 0.05))
+        case .width: .width(.gte(3840))
+        case .height: .height(.gte(2160))
+        case .longEdge: .longEdge(.gte(3840))
+        case .duration: .duration(.lt(60))
+        case .frameRate: .frameRate(.gte(50))
+        case .filename: .filename(.contains(""))
+        case .folderName: .folderName(.contains(""))
+        case .cameraMake: .cameraMake(.contains("Sony"))
+        case .cameraModel: .cameraModel(.contains(""))
+        case .lens: .lens(.contains(""))
+        case .iso: .iso(.gte(3200))
+        case .captureDate: .captureDate(.withinDays(7))
+        case .hasGPS: .hasGPS(true)
+        case .placeName: .placeName(.contains(""))
+        case .libraryFilter: .libraryFilter(WorkflowLibraryFilterSpec(preset: "picks"))
+        case .hasAudio: .hasAudio(true)
+        case .hasSpeech: .hasSpeech(true)
+        case .integratedLoudnessLUFS: .integratedLoudnessLUFS(.lt(-24))
+        case .cullMark: .cullMark(.equals, [.pick])
+        case .isBestInBurst: .isBestInBurst(true)
+        case .cullQualityScore: .cullQualityScore(.gte(0.7))
+        case .momentsCount: .momentsCount(.gt(0))
+        case .isEdited: .isEdited(true)
+        case .hasStyle: .hasStyle(true)
+        case .hasCrop: .hasCrop(true)
+        case .hasTimelineEdits: .hasTimelineEdits(true)
+        case .hasRetouch: .hasRetouch(true)
+        case .hasSmartMask: .hasSmartMask(true)
+        }
+    }
+}
+
+// MARK: - Single Predicate Row
+
+private struct WorkflowPredicateRow: View {
+    @Binding var predicate: WorkflowPredicate
+    let editable: Bool
+    let onDelete: (() -> Void)?
+
+    private var currentField: PredicateField { PredicateField(predicate: predicate) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                fieldPickerMenu
+                Spacer(minLength: 0)
+                if let onDelete, editable {
+                    Button(action: onDelete) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove rule")
+                }
+            }
+            predicateValueEditor
+        }
+        .padding(7)
+        .background {
+            RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                .fill(LuttyTheme.raised.opacity(0.45))
+                .overlay {
+                    RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                        .strokeBorder(LuttyTheme.divider.opacity(0.7), lineWidth: 1)
+                }
+        }
+        .disabled(!editable)
+    }
+
+    private var fieldPickerMenu: some View {
+        Menu {
+            ForEach(PredicateCategory.allCases) { category in
+                Menu(category.rawValue) {
+                    ForEach(category.fields) { field in
+                        Button {
+                            if field != currentField {
+                                predicate = field.defaultPredicate
+                            }
+                        } label: {
+                            if field == currentField {
+                                Label(field.title, systemImage: "checkmark")
+                            } else {
+                                Text(field.title)
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(currentField.title)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+    }
+
+    @ViewBuilder
+    private var predicateValueEditor: some View {
+        switch predicate {
+        case .mediaKind(let op, let value):
+            HStack(spacing: 6) {
+                equalityOperatorPicker(op) { predicate = .mediaKind($0, value) }
+                enumPicker(
+                    selection: value,
+                    choices: WorkflowMediaKind.allCases.map { .init($0, $0 == .photo ? "Photo" : "Video") }
+                ) { predicate = .mediaKind(op, $0) }
+            }
+
+        case .orientation(let op, let value):
+            HStack(spacing: 6) {
+                equalityOperatorPicker(op) { predicate = .orientation($0, value) }
+                enumPicker(
+                    selection: value,
+                    choices: [
+                        .init(.portrait, "Portrait"),
+                        .init(.landscape, "Landscape"),
+                        .init(.square, "Square"),
+                    ]
+                ) { predicate = .orientation(op, $0) }
+            }
+
+        case .isRAW(let flag):
+            boolEditor(flag) { predicate = .isRAW($0) }
+        case .hasAlpha(let flag):
+            boolEditor(flag) { predicate = .hasAlpha($0) }
+        case .hasGPS(let flag):
+            boolEditor(flag) { predicate = .hasGPS($0) }
+        case .hasAudio(let flag):
+            boolEditor(flag) { predicate = .hasAudio($0) }
+        case .hasSpeech(let flag):
+            boolEditor(flag) { predicate = .hasSpeech($0) }
+        case .isBestInBurst(let flag):
+            boolEditor(flag) { predicate = .isBestInBurst($0) }
+        case .isEdited(let flag):
+            boolEditor(flag) { predicate = .isEdited($0) }
+        case .hasStyle(let flag):
+            boolEditor(flag) { predicate = .hasStyle($0) }
+        case .hasCrop(let flag):
+            boolEditor(flag) { predicate = .hasCrop($0) }
+        case .hasTimelineEdits(let flag):
+            boolEditor(flag) { predicate = .hasTimelineEdits($0) }
+        case .hasRetouch(let flag):
+            boolEditor(flag) { predicate = .hasRetouch($0) }
+        case .hasSmartMask(let flag):
+            boolEditor(flag) { predicate = .hasSmartMask($0) }
+
+        case .fileExtension(let op, let values):
+            tokenListEditor(
+                op: op,
+                values: values,
+                placeholder: "arw, dng, mov",
+                onOpChange: { predicate = .fileExtension($0, values) },
+                onValuesChange: { predicate = .fileExtension(op, $0) }
+            )
+
+        case .videoCodec(let op, let values):
+            tokenListEditor(
+                op: op,
+                values: values,
+                placeholder: "hevc, h264, prores",
+                onOpChange: { predicate = .videoCodec($0, values) },
+                onValuesChange: { predicate = .videoCodec(op, $0) }
+            )
+
+        case .dynamicRange(let op, let values):
+            VStack(alignment: .leading, spacing: 5) {
+                setOperatorPicker(op) { predicate = .dynamicRange($0, values) }
+                multiSelectPills(
+                    all: WorkflowDynamicRange.allCases,
+                    selected: values,
+                    label: { $0.displayTitle }
+                ) { next in
+                    if !next.isEmpty { predicate = .dynamicRange(op, next) }
+                }
+            }
+
+        case .cullMark(let op, let values):
+            VStack(alignment: .leading, spacing: 5) {
+                setOperatorPicker(op) { predicate = .cullMark($0, values) }
+                multiSelectPills(
+                    all: MediaMark.allCases,
+                    selected: values,
+                    label: { $0.title }
+                ) { next in
+                    if !next.isEmpty { predicate = .cullMark(op, next) }
+                }
+            }
+
+        case .aspectRatio(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .aspectRatio($0) }
+        case .width(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "px") { predicate = .width($0) }
+        case .height(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "px") { predicate = .height($0) }
+        case .longEdge(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "px") { predicate = .longEdge($0) }
+        case .duration(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "s") { predicate = .duration($0) }
+        case .frameRate(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "fps") { predicate = .frameRate($0) }
+        case .iso(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "ISO") { predicate = .iso($0) }
+        case .integratedLoudnessLUFS(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: "LUFS") { predicate = .integratedLoudnessLUFS($0) }
+        case .cullQualityScore(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .cullQualityScore($0) }
+        case .momentsCount(let cmp):
+            NumericComparisonEditor(comparison: cmp, unit: nil) { predicate = .momentsCount($0) }
+
+        case .filename(let cmp):
+            StringComparisonEditor(comparison: cmp, placeholder: "IMG_* or keyword") { predicate = .filename($0) }
+        case .folderName(let cmp):
+            StringComparisonEditor(comparison: cmp, placeholder: "Folder name") { predicate = .folderName($0) }
+        case .cameraMake(let cmp):
+            StringComparisonEditor(comparison: cmp, placeholder: "Sony, Apple, Canon") { predicate = .cameraMake($0) }
+        case .cameraModel(let cmp):
+            StringComparisonEditor(comparison: cmp, placeholder: "ILCE-7M4, iPhone") { predicate = .cameraModel($0) }
+        case .lens(let cmp):
+            StringComparisonEditor(comparison: cmp, placeholder: "FE 35mm F1.4 GM") { predicate = .lens($0) }
+        case .placeName(let cmp):
+            StringComparisonEditor(comparison: cmp, placeholder: "Saved place name") { predicate = .placeName($0) }
+
+        case .captureDate(let cmp):
+            DateComparisonEditor(comparison: cmp) { predicate = .captureDate($0) }
+
+        case .libraryFilter(let spec):
+            LibraryFilterSpecEditor(spec: spec) { predicate = .libraryFilter($0) }
+        }
+    }
+
+    private func boolEditor(_ value: Bool, onChange: @MainActor @escaping (Bool) -> Void) -> some View {
+        LuttySegments(
+            title: "Value",
+            selection: Binding(get: { value }, set: { onChange($0) }),
+            choices: [.init(true, "Yes"), .init(false, "No")],
+            showsTitle: true
+        )
+    }
+
+    private func equalityOperatorPicker(
+        _ op: WorkflowEqualityOperator,
+        onChange: @MainActor @escaping (WorkflowEqualityOperator) -> Void
+    ) -> some View {
+        enumPicker(
+            selection: op,
+            choices: [.init(.equals, "is"), .init(.notEquals, "is not")],
+            onChange: onChange
+        )
+    }
+
+    private func setOperatorPicker(
+        _ op: WorkflowSetOperator,
+        onChange: @MainActor @escaping (WorkflowSetOperator) -> Void
+    ) -> some View {
+        enumPicker(
+            selection: op,
+            choices: [.init(.equals, "is"), .init(.notEquals, "is not"), .init(.inSet, "in")],
+            onChange: onChange
+        )
+    }
+
+    private func enumPicker<V: Hashable>(
+        selection: V,
+        choices: [LuttyChoice<V>],
+        onChange: @MainActor @escaping (V) -> Void
+    ) -> some View {
+        LuttyPicker("Choice", selection: Binding(get: { selection }, set: { onChange($0) }), choices: choices, showsTitle: false)
+    }
+
+    private func tokenListEditor(
+        op: WorkflowSetOperator,
+        values: [String],
+        placeholder: String,
+        onOpChange: @MainActor @escaping (WorkflowSetOperator) -> Void,
+        onValuesChange: @MainActor @escaping ([String]) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            setOperatorPicker(op, onChange: onOpChange)
+            TextField(
+                placeholder,
+                text: Binding(
+                    get: { values.joined(separator: ", ") },
+                    set: { text in
+                        let parsed = text
+                            .split(separator: ",")
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        if !parsed.isEmpty {
+                            onValuesChange(parsed)
+                        }
+                    }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(LuttyTheme.secondaryFont)
+        }
+    }
+
+    private func multiSelectPills<T: Hashable>(
+        all: [T],
+        selected: [T],
+        label: @escaping (T) -> String,
+        onChange: @escaping ([T]) -> Void
+    ) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 4)], alignment: .leading, spacing: 4) {
+            ForEach(all, id: \.self) { item in
+                let active = selected.contains(item)
+                Button {
+                    var next = selected
+                    if let idx = next.firstIndex(of: item) {
+                        if next.count > 1 { next.remove(at: idx) }
+                    } else {
+                        next.append(item)
+                    }
+                    onChange(next)
+                } label: {
+                    Text(label(item))
+                        .font(LuttyTheme.captionFont.weight(active ? .semibold : .regular))
+                        .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity)
+                        .background { LuttyTheme.optionSurface(selected: active, cornerRadius: 5) }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+// MARK: - Comparison Editors
+
+private enum NumericOperatorKind: String, CaseIterable, Identifiable {
+    case eq, ne, lt, lte, gt, gte, between, within
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .eq: "="
+        case .ne: "≠"
+        case .lt: "<"
+        case .lte: "≤"
+        case .gt: ">"
+        case .gte: "≥"
+        case .between: "between"
+        case .within: "within ±"
+        }
+    }
+
+    init(_ comparison: NumericComparison) {
+        switch comparison {
+        case .eq: self = .eq
+        case .ne: self = .ne
+        case .lt: self = .lt
+        case .lte: self = .lte
+        case .gt: self = .gt
+        case .gte: self = .gte
+        case .between: self = .between
+        case .within: self = .within
+        }
+    }
+}
+
+private struct NumericComparisonEditor: View {
+    let comparison: NumericComparison
+    let unit: String?
+    let onChange: (NumericComparison) -> Void
+
+    private var kind: NumericOperatorKind { NumericOperatorKind(comparison) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                LuttyPicker(
+                    "Operator",
+                    selection: Binding(get: { kind }, set: { switchKind(to: $0) }),
+                    choices: NumericOperatorKind.allCases.map { .init($0, $0.title) },
+                    showsTitle: false
+                )
+                switch comparison {
+                case .eq(let v), .ne(let v), .lt(let v), .lte(let v), .gt(let v), .gte(let v):
+                    numberField(value: v) { newVal in
+                        switch comparison {
+                        case .eq: onChange(.eq(newVal))
+                        case .ne: onChange(.ne(newVal))
+                        case .lt: onChange(.lt(newVal))
+                        case .lte: onChange(.lte(newVal))
+                        case .gt: onChange(.gt(newVal))
+                        case .gte: onChange(.gte(newVal))
+                        default: break
+                        }
+                    }
+                    if let unit {
+                        Text(unit)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                case .between(let minV, let maxV):
+                    numberField(value: minV) { onChange(.between(min: min($0, maxV), max: max($0, maxV))) }
+                    Text("to").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+                    numberField(value: maxV) { onChange(.between(min: min(minV, $0), max: max(minV, $0))) }
+                case .within(let target, let tolerance):
+                    numberField(value: target) { onChange(.within(target: $0, tolerance: max(0, tolerance))) }
+                    Text("±").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+                    numberField(value: tolerance) { onChange(.within(target: target, tolerance: max(0, $0))) }
+                }
+            }
+        }
+    }
+
+    private func numberField(value: Double, onCommit: @escaping (Double) -> Void) -> some View {
+        TextField(
+            "0",
+            value: Binding(
+                get: { value },
+                set: { next in if next.isFinite { onCommit(next) } }
+            ),
+            format: .number
+        )
+        .textFieldStyle(.roundedBorder)
+        .font(LuttyTheme.secondaryFont.monospacedDigit())
+        .frame(minWidth: 54, maxWidth: 96)
+    }
+
+    private func switchKind(to next: NumericOperatorKind) {
+        let base: Double = switch comparison {
+        case .eq(let v), .ne(let v), .lt(let v), .lte(let v), .gt(let v), .gte(let v): v
+        case .between(let minV, _): minV
+        case .within(let target, _): target
+        }
+        switch next {
+        case .eq: onChange(.eq(base))
+        case .ne: onChange(.ne(base))
+        case .lt: onChange(.lt(base))
+        case .lte: onChange(.lte(base))
+        case .gt: onChange(.gt(base))
+        case .gte: onChange(.gte(base))
+        case .between: onChange(.between(min: base, max: max(base, base + 10)))
+        case .within: onChange(.within(target: base, tolerance: 0.05))
+        }
+    }
+}
+
+private struct StringComparisonEditor: View {
+    let comparison: StringComparison
+    let placeholder: String
+    let onChange: (StringComparison) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                LuttyPicker(
+                    "Match",
+                    selection: Binding(
+                        get: { comparison.op },
+                        set: { onChange(StringComparison(op: $0, value: comparison.value, caseSensitive: comparison.caseSensitive)) }
+                    ),
+                    choices: StringComparison.Operator.allCases.map { .init($0, $0.displayTitle) },
+                    showsTitle: false
+                )
+                Spacer(minLength: 0)
+                Toggle(
+                    "Aa",
+                    isOn: Binding(
+                        get: { comparison.caseSensitive },
+                        set: { onChange(StringComparison(op: comparison.op, value: comparison.value, caseSensitive: $0)) }
+                    )
+                )
+                .toggleStyle(.checkbox)
+                .font(LuttyTheme.captionFont)
+                .help("Case-sensitive match")
+            }
+            TextField(
+                placeholder,
+                text: Binding(
+                    get: { comparison.value },
+                    set: { onChange(StringComparison(op: comparison.op, value: $0, caseSensitive: comparison.caseSensitive)) }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(LuttyTheme.secondaryFont)
+        }
+    }
+}
+
+private enum DateOperatorKind: String, CaseIterable, Identifiable {
+    case withinDays, before, after, between
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .withinDays: "Within Days"
+        case .before: "Before"
+        case .after: "After"
+        case .between: "Between"
+        }
+    }
+
+    init(_ comparison: DateComparison) {
+        switch comparison {
+        case .withinDays: self = .withinDays
+        case .before: self = .before
+        case .after: self = .after
+        case .between: self = .between
+        }
+    }
+}
+
+private struct DateComparisonEditor: View {
+    let comparison: DateComparison
+    let onChange: (DateComparison) -> Void
+
+    private var kind: DateOperatorKind { DateOperatorKind(comparison) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            LuttyPicker(
+                "Date",
+                selection: Binding(get: { kind }, set: { switchKind(to: $0) }),
+                choices: DateOperatorKind.allCases.map { .init($0, $0.title) },
+                showsTitle: false
+            )
+            switch comparison {
+            case .withinDays(let days):
+                HStack(spacing: 6) {
+                    TextField(
+                        "7",
+                        value: Binding(
+                            get: { days },
+                            set: { next in if next.isFinite { onChange(.withinDays(max(0, next))) } }
+                        ),
+                        format: .number
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .frame(width: 72)
+                    Text("days")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            case .before(let date):
+                DatePicker(
+                    "Before",
+                    selection: Binding(get: { date }, set: { onChange(.before($0)) }),
+                    displayedComponents: [.date]
+                )
+                .labelsHidden()
+                .datePickerStyle(.compact)
+            case .after(let date):
+                DatePicker(
+                    "After",
+                    selection: Binding(get: { date }, set: { onChange(.after($0)) }),
+                    displayedComponents: [.date]
+                )
+                .labelsHidden()
+                .datePickerStyle(.compact)
+            case .between(let start, let end):
+                HStack(spacing: 6) {
+                    DatePicker(
+                        "Start",
+                        selection: Binding(get: { start }, set: { onChange(.between(start: min($0, end), end: max($0, end))) }),
+                        displayedComponents: [.date]
+                    )
+                    .labelsHidden()
+                    .datePickerStyle(.compact)
+                    Text("–").font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary)
+                    DatePicker(
+                        "End",
+                        selection: Binding(get: { end }, set: { onChange(.between(start: min(start, $0), end: max(start, $0))) }),
+                        displayedComponents: [.date]
+                    )
+                    .labelsHidden()
+                    .datePickerStyle(.compact)
+                }
+            }
+        }
+    }
+
+    private func switchKind(to next: DateOperatorKind) {
+        let now = Date()
+        switch next {
+        case .withinDays: onChange(.withinDays(7))
+        case .before: onChange(.before(now))
+        case .after: onChange(.after(now.addingTimeInterval(-7 * 86_400)))
+        case .between: onChange(.between(start: now.addingTimeInterval(-30 * 86_400), end: now))
+        }
+    }
+}
+
+private struct LibraryFilterSpecEditor: View {
+    let spec: WorkflowLibraryFilterSpec
+    let onChange: (WorkflowLibraryFilterSpec) -> Void
+
+    private static let presetChoices: [LuttyChoice<String>] = {
+        let ordered = WorkflowLibraryFilterSpec.builtInPresets.sorted() + ["Current Filter"]
+        return ordered.map { .init($0, $0.replacingOccurrences(of: "-", with: " ").capitalized) }
+    }()
+
+    var body: some View {
+        let selectedPreset = spec.preset ?? "picks"
+        VStack(alignment: .leading, spacing: 5) {
+            LuttyPicker(
+                "Filter Preset",
+                selection: Binding(
+                    get: { selectedPreset },
+                    set: { next in
+                        var updated = spec
+                        updated.preset = next
+                        onChange(updated)
+                    }
+                ),
+                choices: Self.presetChoices,
+                showsTitle: false
+            )
+            TextField(
+                "Optional search filter",
+                text: Binding(
+                    get: { spec.search ?? "" },
+                    set: { next in
+                        var updated = spec
+                        updated.search = next.isEmpty ? nil : next
+                        if updated.preset == nil && updated.search == nil {
+                            updated.preset = "picks"
+                        }
+                        onChange(updated)
+                    }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .font(LuttyTheme.secondaryFont)
+        }
+    }
+}
+
+// MARK: - Helpers
+
+private extension WorkflowDynamicRange {
+    var displayTitle: String {
+        switch self {
+        case .hdrHLG: "HDR HLG"
+        case .hdrPQ: "HDR PQ"
+        case .log: "Log"
+        case .slog3: "S-Log3"
+        case .appleLog: "Apple Log"
+        case .sdrRec709: "SDR 709"
+        }
+    }
+}
+
+private extension StringComparison.Operator {
+    var displayTitle: String {
+        switch self {
+        case .equals: "equals"
+        case .notEquals: "is not"
+        case .contains: "contains"
+        case .notContains: "not contains"
+        case .prefix: "starts with"
+        case .suffix: "ends with"
+        case .matches: "matches glob"
+        }
+    }
+}
+
+private extension WorkflowCondition {
+    var leafPredicateCount: Int {
+        switch self {
+        case .predicate: 1
+        case .not(let inner): inner.leafPredicateCount
+        case .all(let list), .any(let list): list.reduce(0) { $0 + $1.leafPredicateCount }
+        }
+    }
+}
+
+private extension WorkflowConditionEvaluation {
+    var missingFieldNames: [String] {
+        var found: [String] = []
+        if missingValue, let field { found.append(field) }
+        for child in children {
+            for name in child.missingFieldNames where !found.contains(name) {
+                found.append(name)
+            }
+        }
+        return found
+    }
+
+    var firstObservedSummary: String? {
+        if let field, let observedValue {
+            return "\(field)=\(observedValue)"
+        }
+        for child in children {
+            if let summary = child.firstObservedSummary {
+                return summary
+            }
+        }
+        return nil
+    }
+}

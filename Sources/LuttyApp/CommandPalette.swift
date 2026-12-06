@@ -450,6 +450,9 @@ extension Workspace {
         if destination == .recordStream {
             record.section = .stream
         }
+        if destination == .workflowGraph {
+            automation.viewMode = .graph
+        }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,

@@ -190,6 +190,30 @@ extension Workspace {
                 }
             }
         }
+        // Workflow graph canvas shortcuts: Bypass (B), Duplicate (⌘D), and Delete / Forward Delete with connection healing.
+        if event.type == .keyDown, !event.isARepeat, isWorkflowGraphCanvasEditable,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText, !(window.firstResponder is NSControl), let selectedNodeID = automation.selectedNodeID {
+                let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                if event.keyCode == 11, mods.isEmpty {
+                    automation.toggleGraphNodeEnabled(selectedNodeID)
+                    return true
+                }
+                if event.keyCode == 2, mods == .command {
+                    automation.duplicateGraphNode(selectedNodeID)
+                    return true
+                }
+                if (event.keyCode == 51 || event.keyCode == 117), mods.isEmpty {
+                    automation.deleteGraphNode(selectedNodeID, healConnections: true)
+                    return true
+                }
+            }
+        }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
             if match.phase == .suppressedRepeat { return true }
             if match.phase == .released {
@@ -241,6 +265,7 @@ extension Workspace {
             case .reel: unify.canUndo
             case .composite: record.composite.canUndo
             case .recordCapture: record.canUndoLayout
+            case .workflowGraph: automation.canUndoGraph
             case .edits: editHistory.availability(.undo).canApply || cropDraftChanged || (cropEditing && autoFrameUndo != nil)
             }
         case .redo:
@@ -248,6 +273,7 @@ extension Workspace {
             case .reel: unify.canRedo
             case .composite: record.composite.canRedo
             case .recordCapture: record.canRedoLayout
+            case .workflowGraph: automation.canRedoGraph
             case .edits: editHistory.availability(.redo).canApply
             }
         case .revealOutput: exportJobs.contains { $0.status == .done }
