@@ -391,10 +391,16 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
         if let graph {
             try graph.validate()
-            let hasActionable = graph.nodes.contains(where: { !$0.isInput }) ||
-                !steps.isEmpty || !unify.isEmpty || !audioMatch.isEmpty || !composite.isEmpty
-            guard hasActionable else {
+            guard graph.nodes.contains(where: { !$0.isInput }) else {
                 throw LuttyError.message("A workflow graph needs at least one node after Input.")
+            }
+            guard steps.count <= Self.stepLimit,
+                  Set(steps.map(\.id)).count == steps.count else {
+                throw LuttyError.message("A workflow needs distinct step identifiers and at most \(Self.stepLimit) steps.")
+            }
+            let linearEquivalent = graph.linearEquivalence()
+            guard steps.isEmpty || (linearEquivalent != nil && steps == linearEquivalent) else {
+                throw LuttyError.message("Top-level workflow steps must be empty or match the graph's linear steps.")
             }
             let graphSteps = graph.allSteps
             let count = graphSteps.count + unify.count + audioMatch.count + composite.count
@@ -489,11 +495,17 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                 throw LuttyError.message("Import the missing workflow styles: \(titles(missing)).")
             }
         }
-        return Prepared(steps: activeSteps, graph: graph, styles: resolved, enhanceAnalyzers: enhanceAnalyzers)
+        return Prepared(
+            steps: graph?.linearEquivalence() ?? steps,
+            graph: graph,
+            hasBranchingGraph: hasBranchingGraph,
+            styles: resolved,
+            enhanceAnalyzers: enhanceAnalyzers
+        )
     }
 
     /// The LUT content each recorded preset baked in, by preset fingerprint, across all steps.
-    private func recordedLUTs() throws -> [String: [String: String]] {
+    package func recordedLUTs() throws -> [String: [String: String]] {
         var recorded: [String: [String: String]] = [:]
         for step in allSteps {
             for (key, luts) in step.lutDependencies ?? [:] {
@@ -509,6 +521,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     public struct Prepared: Sendable {
         fileprivate let steps: [AutomationStep]
         fileprivate let graph: WorkflowGraph?
+        public let hasBranchingGraph: Bool
         fileprivate let styles: [String: ResolvedAutomationStyle]
         fileprivate let enhanceAnalyzers: Enhance.Analyzers?
 
@@ -517,7 +530,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             package var moments: ClipMoments
             package var skippedMomentOperations: Int = 0
             fileprivate var sharedEngine: GradeEngine?
-            fileprivate var latestSuggestedMoments: [Moment]?
+            var latestSuggestedMoments: [Moment]?
 
             package init(grade: Grade, moments: ClipMoments) {
                 self.grade = grade
@@ -532,8 +545,8 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             }
         }
 
+        private var allGraphOrLinearSteps: [AutomationStep] { graph?.allSteps ?? steps }
         public var hasGraph: Bool { graph != nil }
-        public var hasBranchingGraph: Bool { graph?.requiresGraphStorage ?? false }
         public var effectiveGraph: WorkflowGraph { graph ?? WorkflowGraph.fromLinear(steps: steps) }
         public var requiresVideo: Bool {
             if graph != nil {
@@ -541,9 +554,9 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             }
             return steps.contains(where: \.requiresVideo)
         }
-        public var requiresSourceDuration: Bool { steps.contains(where: \.requiresSourceDuration) }
-        public var requiresExactSourceDuration: Bool { steps.contains(where: \.requiresExactSourceDuration) }
-        public var hasMomentSteps: Bool { steps.contains(where: \.hasMomentOperations) }
+        public var requiresSourceDuration: Bool { allGraphOrLinearSteps.contains(where: \.requiresSourceDuration) }
+        public var requiresExactSourceDuration: Bool { allGraphOrLinearSteps.contains(where: \.requiresExactSourceDuration) }
+        public var hasMomentSteps: Bool { allGraphOrLinearSteps.contains(where: \.hasMomentOperations) }
 
         public typealias ReplayResult = (grade: Grade, moments: ClipMoments, skippedMomentOperations: Int)
 
@@ -590,6 +603,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         public func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
                           enhanceDeclined: Set<EnhanceStep> = [],
                           referenceGrade: (@Sendable (URL) -> Grade?)? = nil) async throws -> Grade {
+            try requireLinear()
             try requireGradeOnly()
             return try await apply(to: original, moments: ClipMoments(), source: source,
                                    sourceDuration: sourceDuration, exactSourceDuration: nil,
@@ -602,17 +616,19 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         public func apply(to original: Grade, moments: ClipMoments, source: URL,
                           sourceDuration: CMTime? = nil, enhanceDeclined: Set<EnhanceStep> = [],
                           referenceGrade: (@Sendable (URL) -> Grade?)? = nil) async throws -> ReplayResult {
-            try await apply(to: original, moments: moments, source: source,
-                            sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
-                            enhanceDeclined: enhanceDeclined,
-                            referenceGrade: referenceGrade,
-                            shotMatchCache: AnalysisCache.shared)
+            try requireLinear()
+            return try await apply(to: original, moments: moments, source: source,
+                                   sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
+                                   enhanceDeclined: enhanceDeclined,
+                                   referenceGrade: referenceGrade,
+                                   shotMatchCache: AnalysisCache.shared)
         }
 
         package func apply(to original: Grade, source: URL, sourceDuration: Double? = nil,
                            enhanceDeclined: Set<EnhanceStep> = [],
                            referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
                            shotMatchCache: AnalysisCache?) async throws -> Grade {
+            try requireLinear()
             try requireGradeOnly()
             return try await apply(to: original, moments: ClipMoments(), source: source,
                                    sourceDuration: sourceDuration, exactSourceDuration: nil,
@@ -625,11 +641,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                            sourceDuration: CMTime? = nil, enhanceDeclined: Set<EnhanceStep> = [],
                            referenceGrade: (@Sendable (URL) -> Grade?)? = nil,
                            shotMatchCache: AnalysisCache?) async throws -> ReplayResult {
-            try await apply(to: original, moments: moments, source: source,
-                            sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
-                            enhanceDeclined: enhanceDeclined,
-                            referenceGrade: referenceGrade,
-                            shotMatchCache: shotMatchCache)
+            try requireLinear()
+            return try await apply(to: original, moments: moments, source: source,
+                                   sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration,
+                                   enhanceDeclined: enhanceDeclined,
+                                   referenceGrade: referenceGrade,
+                                   shotMatchCache: shotMatchCache)
         }
 
         package func executeStep(
@@ -768,6 +785,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
                            exactSourceDuration: CMTime?, enhanceDeclined: Set<EnhanceStep>,
                            referenceGrade: (@Sendable (URL) -> Grade?)?,
                            shotMatchCache: AnalysisCache?) async throws -> ReplayResult {
+            try requireLinear()
             var state = StepExecutionState(grade: original, moments: moments)
             let isVideo = GradeEngine.isVideo(source)
             for (index, step) in steps.enumerated() {
@@ -796,6 +814,7 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
         }
 
         public func apply(to original: Grade, isVideo: Bool, sourceDuration: Double? = nil) throws -> Grade {
+            try requireLinear()
             try requireGradeOnly()
             return try apply(to: original, moments: ClipMoments(), isVideo: isVideo,
                              sourceDuration: sourceDuration, exactSourceDuration: nil).grade
@@ -803,12 +822,14 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
 
         public func apply(to original: Grade, moments: ClipMoments, isVideo: Bool,
                           sourceDuration: CMTime? = nil) throws -> ReplayResult {
-            try apply(to: original, moments: moments, isVideo: isVideo,
-                      sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration)
+            try requireLinear()
+            return try apply(to: original, moments: moments, isVideo: isVideo,
+                             sourceDuration: sourceDuration?.seconds, exactSourceDuration: sourceDuration)
         }
 
         private func apply(to original: Grade, moments: ClipMoments, isVideo: Bool, sourceDuration: Double?,
                            exactSourceDuration: CMTime?) throws -> ReplayResult {
+            try requireLinear()
             if steps.contains(where: { $0.enhance != nil }) {
                 try Task.checkCancellation()
                 throw LuttyError.message("Enhance requires source media.")
@@ -863,6 +884,12 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
             return result
         }
 
+        private func requireLinear() throws {
+            guard !hasBranchingGraph else {
+                throw LuttyError.message("Branched workflow graphs must be evaluated with applyGraph.")
+            }
+        }
+
         private func requireGradeOnly() throws {
             guard !hasMomentSteps else {
                 try Task.checkCancellation()
@@ -897,22 +924,24 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public let shotMatch: ShotMatchAutomation?
     private let audio: AudioEdits.Change?
     private let reelCover: ReelCoverChange?
-    fileprivate let moments: MomentAutomation?
+    let moments: MomentAutomation?
     /// Automatic Moments action (`findMoments` or `keepOnlyMoments`, version 13).
     public let momentsAction: AutomationWorkflow.MomentsAction?
     /// Estimates Style Controls again on each target, instead of copying the recorded numbers.
     private let styleAuto: StyleAutoRequest?
     /// The analyses to run against the target during replay.
     public let enhance: EnhanceRequest?
-    fileprivate let dependencyNames: [String: String]
+    let dependencyNames: [String: String]
     /// For a recorded preset fingerprint, the LUTs the preset names, with the fingerprint of the content it baked in
     /// or `Cube.unavailableLUT` (version 3). Absent in steps recorded by earlier builds.
-    fileprivate let lutDependencies: [String: [String: String]]?
+    let lutDependencies: [String: [String: String]]?
 
-    fileprivate enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case id, title, picture, depth, crop, stabilisation, auto, autoBias, input, rendering, technical, look, strength
         case styles, text, timeline, shotGrades, shotMatch, audio, reelCover, moments, momentsAction, styleAuto, enhance, retouch, retouchOperations, dependencyNames, lutDependencies
     }
+
+    package static let allowedCodingKeys: Set<String> = Set(CodingKeys.allCases.map(\.rawValue))
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -1858,7 +1887,36 @@ package struct ResolvedAutomationStyle: Sendable {
 
 extension AutomationStep: Equatable {
     public static func == (lhs: AutomationStep, rhs: AutomationStep) -> Bool {
-        guard lhs.id == rhs.id, lhs.title == rhs.title else { return false }
+        guard lhs.id == rhs.id,
+              lhs.title == rhs.title,
+              lhs.picture == rhs.picture,
+              lhs.input == rhs.input,
+              lhs.rendering == rhs.rendering,
+              lhs.strength == rhs.strength,
+              lhs.stabilisation == rhs.stabilisation,
+              lhs.auto == rhs.auto,
+              lhs.shotMatch == rhs.shotMatch,
+              lhs.momentsAction == rhs.momentsAction,
+              lhs.dependencyNames == rhs.dependencyNames,
+              lhs.lutDependencies == rhs.lutDependencies,
+              (lhs.depth == nil) == (rhs.depth == nil),
+              (lhs.retouch == nil) == (rhs.retouch == nil),
+              (lhs.retouchOperations == nil) == (rhs.retouchOperations == nil),
+              (lhs.crop == nil) == (rhs.crop == nil),
+              (lhs.autoBias == nil) == (rhs.autoBias == nil),
+              (lhs.technical == nil) == (rhs.technical == nil),
+              (lhs.look == nil) == (rhs.look == nil),
+              (lhs.styles == nil) == (rhs.styles == nil),
+              (lhs.text == nil) == (rhs.text == nil),
+              (lhs.timeline == nil) == (rhs.timeline == nil),
+              (lhs.shotGrades == nil) == (rhs.shotGrades == nil),
+              (lhs.audio == nil) == (rhs.audio == nil),
+              (lhs.reelCover == nil) == (rhs.reelCover == nil),
+              (lhs.moments == nil) == (rhs.moments == nil),
+              (lhs.styleAuto == nil) == (rhs.styleAuto == nil),
+              (lhs.enhance == nil) == (rhs.enhance == nil) else {
+            return false
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let lhsData = try? encoder.encode(lhs),

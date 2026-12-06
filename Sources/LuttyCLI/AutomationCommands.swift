@@ -271,12 +271,16 @@ enum AutomationCommands {
         var result: [String: WorkflowMediaContext] = [:]
         result.reserveCapacity(files.count)
         for (file, item) in zip(files, items) {
-            result[file] = inspected[item.url] ?? WorkflowMediaContext(
+            var context = inspected[item.url] ?? WorkflowMediaContext(
                 url: item.url,
                 grade: item.grade,
                 moments: item.moments,
                 mark: item.mark
             )
+            let baseline = AdditionalCommands.defaultDecision(file, state: state)
+            context.baselineInput = InputProfile(rawValue: baseline.input)
+            context.baselineAutoMode = AutoMode(rawValue: baseline.auto)
+            result[file] = context
         }
         return result
     }
@@ -315,6 +319,12 @@ enum AutomationCommands {
             let readable = isReadableRegularFile(file)
             readableFlags.append(readable)
             if readable { readableFiles.append(file) }
+        }
+
+        if selectedFiles != nil {
+            let registered = Set(state.files)
+            let outside = readableFiles.filter { !registered.contains($0) }
+            if !outside.isEmpty { await CameraTagIngest.prepare(outside, state: state) }
         }
 
         let contextsByFile = await mediaContexts(for: readableFiles, in: state)
@@ -427,6 +437,12 @@ enum AutomationCommands {
             catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
         }
 
+        struct ScheduledExport {
+            let nodeID: UUID
+            let target: WorkflowExportTarget
+            let decision: Decision
+        }
+
         struct Result {
             let decision: Decision
             let gradeChanged: Bool
@@ -434,6 +450,7 @@ enum AutomationCommands {
             let skippedMomentOperations: Int
             let trace: WorkflowItemTrace?
             let filteredOut: Bool
+            let scheduledExports: [ScheduledExport]
 
             init(
                 decision: Decision,
@@ -441,7 +458,8 @@ enum AutomationCommands {
                 moments: ClipMoments,
                 skippedMomentOperations: Int,
                 trace: WorkflowItemTrace? = nil,
-                filteredOut: Bool = false
+                filteredOut: Bool = false,
+                scheduledExports: [ScheduledExport] = []
             ) {
                 self.decision = decision
                 self.gradeChanged = gradeChanged
@@ -449,6 +467,7 @@ enum AutomationCommands {
                 self.skippedMomentOperations = skippedMomentOperations
                 self.trace = trace
                 self.filteredOut = filteredOut
+                self.scheduledExports = scheduledExports
             }
         }
 
@@ -506,19 +525,28 @@ enum AutomationCommands {
 
             let gradeChanged = EditHistoryChange(media: source, before: originalGrade, after: applied.grade).inferredScope != nil
             let decision = gradeChanged ? try Decision(edited: applied.grade, source: original) : original
+            let scheduledExports: [ScheduledExport] = try applied.scheduledExports.map { scheduled in
+                let scheduledChanged = EditHistoryChange(media: source, before: originalGrade, after: scheduled.grade).inferredScope != nil
+                let scheduledDecision = scheduledChanged ? try Decision(edited: scheduled.grade, source: original) : original
+                return ScheduledExport(nodeID: scheduled.nodeID, target: scheduled.target, decision: scheduledDecision)
+            }
             return Result(
                 decision: decision,
                 gradeChanged: gradeChanged,
                 moments: applied.moments,
                 skippedMomentOperations: applied.skippedMomentOperations,
                 trace: applied.trace,
-                filteredOut: false
+                filteredOut: false,
+                scheduledExports: scheduledExports
             )
         }
 
         func apply(to original: Decision, file: String, moments: ClipMoments,
                    enhanceDeclined: Set<EnhanceStep> = []) async throws -> Result {
             try Task.checkCancellation()
+            guard !workflow.hasBranchingGraph else {
+                throw LuttyError.message("Branched workflow graphs must be evaluated with applyGraph.")
+            }
             let source = URL(fileURLWithPath: file)
             guard try source.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
                   FileManager.default.isReadableFile(atPath: file) else {
@@ -526,7 +554,8 @@ enum AutomationCommands {
             }
             let video = GradeEngine.isVideo(source)
             guard video || !workflow.requiresVideo else { throw LuttyError.message("This workflow requires video.") }
-            if workflow.steps.isEmpty {
+            let replaySteps = workflow.graph?.linearEquivalence() ?? workflow.steps
+            if replaySteps.isEmpty {
                 return Result(decision: original, gradeChanged: false, moments: moments, skippedMomentOperations: 0)
             }
             let originalGrade = try original.grade(library: library)
@@ -545,7 +574,7 @@ enum AutomationCommands {
                                                  enhanceDeclined: enhanceDeclined,
                                                  referenceGrade: referenceGrade)
             let needsChangeCheck = workflow.hasRetouchSteps
-                || workflow.steps.contains { $0.enhance != nil || $0.changesReelCover }
+                || replaySteps.contains { $0.enhance != nil || $0.changesReelCover }
             let changed = !needsChangeCheck ||
                 EditHistoryChange(media: source, before: originalGrade, after: grade).inferredScope != nil
             return Result(decision: changed ? try Decision(edited: grade, source: original) : original, gradeChanged: changed,
@@ -582,7 +611,7 @@ enum AutomationCommands {
             [:]
         }
         var rows: [[String: Any]] = []
-        var compatibleTargets: [(rowIndex: Int, file: String, url: URL, decision: Decision)] = []
+        var compatibleTargets: [(rowIndex: Int, file: String, url: URL, decision: Decision, ranAudioMatch: Bool)] = []
         var next = state
         var changed = false
         var sourceRevisions: [String: UnifyFileFingerprint] = [:]
@@ -648,11 +677,13 @@ enum AutomationCommands {
                 }
                 let rowIndex = rows.count
                 rows.append(row)
+                let ranAudioMatch = !workflow.hasGraph || (result.trace?.ranEnabledAudioMatch == true)
                 compatibleTargets.append((
                     rowIndex: rowIndex,
                     file: file,
                     url: URL(fileURLWithPath: file).standardizedFileURL,
-                    decision: result.decision
+                    decision: result.decision,
+                    ranAudioMatch: ranAudioMatch
                 ))
                 if !preview {
                     if result.gradeChanged {
@@ -675,16 +706,22 @@ enum AutomationCommands {
         }
         var audioMatchSummary: [String: Any]?
         var audioMatchError: String?
-        if workflow.hasAudioMatchSteps, !compatibleTargets.isEmpty || files.isEmpty {
-            let targetURLs = compatibleTargets.map(\.url)
+        let audioMatchTargets = compatibleTargets.filter(\.ranAudioMatch)
+        let shouldRunAudioMatch: Bool = if workflow.hasGraph {
+            workflow.hasAudioMatchSteps && !audioMatchTargets.isEmpty
+        } else {
+            workflow.hasAudioMatchSteps && (!audioMatchTargets.isEmpty || files.isEmpty)
+        }
+        if shouldRunAudioMatch {
+            let targetURLs = audioMatchTargets.map(\.url)
             var audioMap: [URL: AudioEdits] = [:]
-            audioMap.reserveCapacity(compatibleTargets.count)
-            for item in compatibleTargets {
+            audioMap.reserveCapacity(audioMatchTargets.count)
+            for item in audioMatchTargets {
                 audioMap[item.url] = item.decision.audio ?? AudioEdits()
             }
             do {
                 let outcome = try workflow.applyingAudioMatch(to: audioMap, orderedTargets: targetURLs)
-                for item in compatibleTargets {
+                for item in audioMatchTargets {
                     let beforeAudio = item.decision.audio ?? AudioEdits()
                     guard let updatedAudio = outcome.updatedAudioEdits[item.url], updatedAudio != beforeAudio else {
                         continue
@@ -710,7 +747,7 @@ enum AutomationCommands {
                     throw CLIError.failed("E_AUTOMATION", error.localizedDescription)
                 }
                 audioMatchError = error.localizedDescription
-                for item in compatibleTargets {
+                for item in audioMatchTargets {
                     rows[item.rowIndex] = ["file": item.file, "compatible": false, "error": error.localizedDescription]
                 }
             }

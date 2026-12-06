@@ -531,21 +531,23 @@ extension WorkspaceOperation {
             let formats: [String]
             let settings: [String: String]
             let planningError: String?
+            var decision: Decision? = nil
         }
         struct PreparedExportItem {
             let file: String
             let input: URL
             let destination: URL
-            let outputs: [PreparedOutput]
+            var outputs: [PreparedOutput]
             var decision: Decision
+            let ranAudioMatch: Bool
         }
         let libraryPaths = library.map(\.path)
-        let isGraphAutomation = automationRun && (automation?.workflow.hasGraph == true)
+        let isGraphAutomation = automation?.workflow.hasGraph == true
         let hasExplicitExportNodes = isGraphAutomation && (automation?.workflow.graph?.nodes.contains(where: {
             if case .exportPreset = $0.kind, $0.enabled { return true }
             return false
         }) == true)
-        let useGraphExportTargets = hasExplicitExportNodes && requestedSet == nil && requestedPresets.isEmpty
+        let useGraphExportTargets = automationRun && hasExplicitExportNodes && requestedSet == nil && requestedPresets.isEmpty
         let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation {
             await AutomationCommands.mediaContexts(for: files, in: state)
         } else {
@@ -574,6 +576,7 @@ extension WorkspaceOperation {
             var compatibleOutputs: [PreparedOutput] = []
             let original = state.decision(file)
             let decision: Decision
+            var ranAudioMatch = true
             if isGraphAutomation, let automation {
                 let context = graphMediaContexts[file] ?? WorkflowMediaContext(
                     url: input,
@@ -603,12 +606,14 @@ extension WorkspaceOperation {
                     continue
                 }
                 decision = applied.decision
+                ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
                 skippedMoments += applied.skippedMomentOperations
                 if useGraphExportTargets {
-                    let targets = applied.trace?.exportTargets ?? []
+                    let scheduled = applied.scheduledExports
                     let inputIsVideo = GradeEngine.isVideo(input)
                     var targetError: String?
-                    for target in targets {
+                    for scheduledExport in scheduled {
+                        let target = scheduledExport.target
                         guard target.applies(toIsVideo: inputIsVideo) else { continue }
                         let targetPreset: Preset
                         do {
@@ -628,9 +633,16 @@ extension WorkspaceOperation {
                             ?? command["location"]
                             ?? targetPreset.location
                         let targetSettings = stringSettings.merging(target.settings ?? [:]) { _, override in override }
-                        let formats = targetPreset.id == "prototype"
-                            ? (inputIsVideo ? targetPreset.video : targetPreset.still)
-                            : try ProductionExport.outputExtensions(source: input, preset: targetPreset.id, settings: targetSettings)
+                        let formats: [String]
+                        do {
+                            formats = targetPreset.id == "prototype"
+                                ? (inputIsVideo ? targetPreset.video : targetPreset.still)
+                                : try ProductionExport.outputExtensions(source: input, preset: targetPreset.id, settings: targetSettings)
+                        } catch {
+                            targetError = error.localizedDescription
+                            compatibleOutputs = []
+                            break
+                        }
                         if !formats.isEmpty {
                             let member = ExportSetMember(
                                 preset: targetPreset.id,
@@ -649,15 +661,16 @@ extension WorkspaceOperation {
                                 entry: entry,
                                 formats: formats,
                                 settings: targetSettings,
-                                planningError: nil
+                                planningError: nil,
+                                decision: scheduledExport.decision
                             ))
                         }
                     }
                     guard targetError == nil, !compatibleOutputs.isEmpty else {
                         skipped.append(file)
                         let message = targetError
-                            ?? (targets.isEmpty
-                                ? "No export preset node was reached for this asset."
+                            ?? (scheduled.isEmpty
+                                ? (applied.trace?.warnings.first ?? "No export preset node was reached for this asset.")
                                 : "The workflow export target does not support this asset.")
                         workflowSkipped.append(["file": file, "error": message])
                         continue
@@ -781,7 +794,8 @@ extension WorkspaceOperation {
                 input: input,
                 destination: destination,
                 outputs: compatibleOutputs,
-                decision: preparedDecision
+                decision: preparedDecision,
+                ranAudioMatch: ranAudioMatch
             ))
         }
         if command["export-cover"] != nil {
@@ -793,12 +807,18 @@ extension WorkspaceOperation {
             }
         }
         var audioMatchSummary: [String: Any]?
-        if let automation, automation.workflow.hasAudioMatchSteps, !preparedItems.isEmpty || files.isEmpty {
-            let eligibleURLs = preparedItems.map { $0.input.standardizedFileURL }
+        let audioMatchIndices = preparedItems.indices.filter { preparedItems[$0].ranAudioMatch }
+        let shouldRunAudioMatch: Bool = if isGraphAutomation {
+            (automation?.workflow.hasAudioMatchSteps == true) && !audioMatchIndices.isEmpty
+        } else {
+            (automation?.workflow.hasAudioMatchSteps == true) && (!audioMatchIndices.isEmpty || files.isEmpty)
+        }
+        if let automation, shouldRunAudioMatch {
+            let eligibleURLs = audioMatchIndices.map { preparedItems[$0].input.standardizedFileURL }
             var audioMap: [URL: AudioEdits] = [:]
-            audioMap.reserveCapacity(preparedItems.count)
-            for item in preparedItems {
-                audioMap[item.input.standardizedFileURL] = item.decision.audio ?? AudioEdits()
+            audioMap.reserveCapacity(audioMatchIndices.count)
+            for index in audioMatchIndices {
+                audioMap[preparedItems[index].input.standardizedFileURL] = preparedItems[index].decision.audio ?? AudioEdits()
             }
             let outcome: AutomationAudioMatchStep.ReplayOutcome
             do {
@@ -808,11 +828,16 @@ extension WorkspaceOperation {
             } catch {
                 throw CLIError.failed("E_AUTOMATION", error.localizedDescription)
             }
-            for index in preparedItems.indices {
+            for index in audioMatchIndices {
                 let url = preparedItems[index].input.standardizedFileURL
                 let beforeAudio = preparedItems[index].decision.audio ?? AudioEdits()
                 if let updatedAudio = outcome.updatedAudioEdits[url], updatedAudio != beforeAudio {
                     preparedItems[index].decision.audio = updatedAudio
+                    for outIndex in preparedItems[index].outputs.indices {
+                        if preparedItems[index].outputs[outIndex].decision != nil {
+                            preparedItems[index].outputs[outIndex].decision?.audio = updatedAudio
+                        }
+                    }
                 }
             }
             audioMatchSummary = [
@@ -823,8 +848,11 @@ extension WorkspaceOperation {
             ]
         }
         let tokenFiles = preparedItems.compactMap { item -> String? in
-            let overlays = item.decision.textOverlays ?? []
-            return overlays.contains(where: { TextTokens.containsTokens($0.content) }) ? item.file : nil
+            let hasItemTokens = (item.decision.textOverlays ?? []).contains(where: { TextTokens.containsTokens($0.content) })
+            let hasOutputTokens = item.outputs.contains { output in
+                (output.decision?.textOverlays ?? []).contains(where: { TextTokens.containsTokens($0.content) })
+            }
+            return (hasItemTokens || hasOutputTokens) ? item.file : nil
         }
         let tokenContexts = await TextCommands.tokenContexts(
             for: tokenFiles, in: state, fallbackOrder: manifestFiles, readOnly: planning
@@ -832,6 +860,7 @@ extension WorkspaceOperation {
         let groupID = isSetExport ? UUID().uuidString : nil
         for item in preparedItems {
             for outputSpec in item.outputs {
+                let outputDecision = outputSpec.decision ?? item.decision
                 if let planningError = outputSpec.planningError {
                     let fallbackExt = (GradeEngine.isVideo(item.input)
                         ? outputSpec.entry.preset.video.first
@@ -848,7 +877,7 @@ extension WorkspaceOperation {
                             aspect: outputSpec.entry.aspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
-                            decision: item.decision,
+                            decision: outputDecision,
                             library: libraryPaths,
                             tokenContext: tokenContexts[item.file]
                         ),
@@ -874,7 +903,7 @@ extension WorkspaceOperation {
                             aspect: outputSpec.entry.aspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
-                            decision: item.decision,
+                            decision: outputDecision,
                             library: libraryPaths,
                             tokenContext: tokenContexts[item.file]
                         ),
@@ -896,7 +925,7 @@ extension WorkspaceOperation {
                             aspect: outputSpec.entry.aspect,
                             location: outputSpec.entry.location,
                             settings: outputSpec.settings,
-                            decision: item.decision,
+                            decision: outputDecision,
                             library: libraryPaths,
                             tokenContext: tokenContexts[item.file]
                         ),
@@ -1311,8 +1340,17 @@ extension WorkspaceOperation {
             let file: String
             let input: URL
             var decision: Decision
+            let ranAudioMatch: Bool
         }
 
+        let isGraphAutomation = automation?.workflow.hasGraph == true
+        let graphMediaContexts: [String: WorkflowMediaContext] = if isGraphAutomation {
+            await AutomationCommands.mediaContexts(for: files, in: state)
+        } else {
+            [:]
+        }
+        var workflowFiltered: [String] = []
+        var graphTraces: [[String: Any]] = []
         var prepared: [PreparedCarouselSource] = []
         var skippedEntries: [[String: String]] = []
         var workflowSkipped: [[String: String]] = []
@@ -1330,7 +1368,39 @@ extension WorkspaceOperation {
             }
             let original = state.decision(file)
             let decision: Decision
-            if let automation {
+            var ranAudioMatch = true
+            if isGraphAutomation, let automation {
+                let context = graphMediaContexts[file] ?? WorkflowMediaContext(
+                    url: input,
+                    moments: state.moments(for: file),
+                    mark: state.mark(for: file)
+                )
+                let applied: AutomationCommands.Replay.Result
+                do {
+                    applied = try await automation.applyGraph(
+                        to: original,
+                        file: file,
+                        context: context,
+                        enhanceDeclined: state.enhanceRecord(for: file).declined
+                    )
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    skippedEntries.append(["file": file, "reason": error.localizedDescription])
+                    workflowSkipped.append(["file": file, "error": error.localizedDescription])
+                    continue
+                }
+                if let trace = applied.trace {
+                    graphTraces.append((try json(trace) as? [String: Any]) ?? ["file": file])
+                }
+                if applied.filteredOut {
+                    workflowFiltered.append(file)
+                    skippedEntries.append(["file": file, "reason": "Filtered out by workflow."])
+                    continue
+                }
+                decision = applied.decision
+                ranAudioMatch = applied.trace?.ranEnabledAudioMatch == true
+                skippedMoments += applied.skippedMomentOperations
+            } else if let automation {
                 do {
                     let applied = try await automation.apply(to: original, file: file, moments: state.moments(for: file),
                                                              enhanceDeclined: state.enhanceRecord(for: file).declined)
@@ -1345,23 +1415,29 @@ extension WorkspaceOperation {
             } else {
                 decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
             }
-            prepared.append(PreparedCarouselSource(file: file, input: input, decision: decision))
+            prepared.append(PreparedCarouselSource(file: file, input: input, decision: decision, ranAudioMatch: ranAudioMatch))
         }
 
         var audioMatchSummary: [String: Any]?
-        if let automation, automation.workflow.hasAudioMatchSteps, !prepared.isEmpty || files.isEmpty {
-            let eligibleURLs = prepared.map { $0.input.standardizedFileURL }
+        let audioMatchIndices = prepared.indices.filter { prepared[$0].ranAudioMatch }
+        let shouldRunAudioMatch: Bool = if isGraphAutomation {
+            (automation?.workflow.hasAudioMatchSteps == true) && !audioMatchIndices.isEmpty
+        } else {
+            (automation?.workflow.hasAudioMatchSteps == true) && (!audioMatchIndices.isEmpty || files.isEmpty)
+        }
+        if let automation, shouldRunAudioMatch {
+            let eligibleURLs = audioMatchIndices.map { prepared[$0].input.standardizedFileURL }
             var audioMap: [URL: AudioEdits] = [:]
-            audioMap.reserveCapacity(prepared.count)
-            for item in prepared {
-                audioMap[item.input.standardizedFileURL] = item.decision.audio ?? AudioEdits()
+            audioMap.reserveCapacity(audioMatchIndices.count)
+            for index in audioMatchIndices {
+                audioMap[prepared[index].input.standardizedFileURL] = prepared[index].decision.audio ?? AudioEdits()
             }
             let outcome: AutomationAudioMatchStep.ReplayOutcome
             do {
                 outcome = try automation.workflow.applyingAudioMatch(to: audioMap, orderedTargets: eligibleURLs)
             } catch is CancellationError { throw CancellationError() }
             catch { throw CLIError.failed("E_AUTOMATION", error.localizedDescription) }
-            for index in prepared.indices {
+            for index in audioMatchIndices {
                 let url = prepared[index].input.standardizedFileURL
                 let beforeAudio = prepared[index].decision.audio ?? AudioEdits()
                 if let updatedAudio = outcome.updatedAudioEdits[url], updatedAudio != beforeAudio {
@@ -1440,6 +1516,15 @@ extension WorkspaceOperation {
         if let automation {
             result["workflow"] = AutomationCommands.describe(automation.workflow)
             result["workflowSkipped"] = workflowSkipped
+            if isGraphAutomation {
+                result["graphSummary"] = [
+                    "visitedItems": graphTraces.count,
+                    "routedItems": graphTraces.count - workflowFiltered.count,
+                    "filteredOutItems": workflowFiltered.count,
+                    "workflowFiltered": workflowFiltered,
+                    "itemTraces": graphTraces,
+                ] as [String: Any]
+            }
             if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
             if automation.workflow.hasMomentSteps {
                 result["unsavedMomentSteps"] = automation.workflow.momentStepCount

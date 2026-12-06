@@ -26,6 +26,16 @@ public struct WorkflowMediaContext: Sendable {
     public var clipInterest: ClipInterest?
     public var namedLibraryFilters: [String: LibraryFilter]
     public var referenceDate: Date
+    public var baselineInput: InputProfile?
+    public var baselineAutoMode: AutoMode?
+
+    public var effectiveBaselineInput: InputProfile {
+        baselineInput ?? PreviewMedia.defaultInput(for: url, inherited: nil)
+    }
+
+    public var effectiveBaselineAutoMode: AutoMode {
+        baselineAutoMode ?? .folderDefault
+    }
 
     public init(
         url: URL,
@@ -45,7 +55,9 @@ public struct WorkflowMediaContext: Sendable {
         momentsCount: Int? = nil,
         clipInterest: ClipInterest? = nil,
         namedLibraryFilters: [String: LibraryFilter] = [:],
-        referenceDate: Date = Date()
+        referenceDate: Date = Date(),
+        baselineInput: InputProfile? = nil,
+        baselineAutoMode: AutoMode? = nil
     ) {
         self.url = url
         self.grade = grade
@@ -65,6 +77,8 @@ public struct WorkflowMediaContext: Sendable {
         self.clipInterest = clipInterest
         self.namedLibraryFilters = namedLibraryFilters
         self.referenceDate = referenceDate
+        self.baselineInput = baselineInput
+        self.baselineAutoMode = baselineAutoMode
     }
 
     public var isVideo: Bool { MediaFormats.isVideo(url) }
@@ -148,8 +162,18 @@ public struct WorkflowMediaContext: Sendable {
         guard !items.isEmpty else { return [:] }
         let urls = items.map(\.url)
 
-        // 1. Read cached/header MediaMetadata without pixel or PCM decoding.
-        let metadataByURL: [URL: MediaMetadata] = (try? await MediaMetadataReader.readCatalog(urls, cache: cache)) ?? [:]
+        // 1. Read cached/header MediaMetadata without pixel or PCM decoding, chunked to bound per-batch deadline impact.
+        var metadataByURL: [URL: MediaMetadata] = [:]
+        metadataByURL.reserveCapacity(urls.count)
+        for start in stride(from: 0, to: urls.count, by: 64) {
+            if Task.isCancelled { break }
+            let chunk = Array(urls[start..<min(start + 64, urls.count)])
+            if let chunkMetadata = try? await MediaMetadataReader.readCatalog(chunk, cache: cache) {
+                for (url, metadata) in chunkMetadata {
+                    metadataByURL[url] = metadata
+                }
+            }
+        }
 
         // 2. Read header-only EXIF / codec / alpha properties in bounded parallel workers.
         let headersByURL: [URL: HeaderInfo] = await withTaskGroup(of: (URL, HeaderInfo).self) { group in
@@ -286,9 +310,18 @@ public struct WorkflowMediaContext: Sendable {
             }
             let hasAlpha = (properties[kCGImagePropertyHasAlpha as String] as? Bool) ?? false
             let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
-            let lensRaw = (exif?[kCGImagePropertyExifLensModel as String] as? String)?
+            let exifAux = properties[kCGImagePropertyExifAuxDictionary as String] as? [String: Any]
+            let primaryLens = (exif?[kCGImagePropertyExifLensModel as String] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let lens = (lensRaw?.isEmpty == false) ? lensRaw : nil
+            let auxLens = (exifAux?[kCGImagePropertyExifAuxLensModel as String] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let lens: String? = if let primaryLens, !primaryLens.isEmpty {
+                primaryLens
+            } else if let auxLens, !auxLens.isEmpty {
+                auxLens
+            } else {
+                nil
+            }
             let iso = Self.parseEXIFISO(exif?[kCGImagePropertyExifISOSpeedRatings as String])
             return HeaderInfo(hasAlpha: hasAlpha, lens: lens, iso: iso)
         }
@@ -598,6 +631,22 @@ public struct WorkflowItemTrace: Codable, Equatable, Sendable {
         self.warnings = warnings
         self.error = error
     }
+
+    public var ranEnabledAudioMatch: Bool {
+        nodeTraces.contains { $0.nodeKind == "audioMatch" && !$0.bypassed }
+    }
+}
+
+public struct WorkflowScheduledExport: Sendable {
+    public let nodeID: UUID
+    public let target: WorkflowExportTarget
+    public let grade: Grade
+
+    public init(nodeID: UUID, target: WorkflowExportTarget, grade: Grade) {
+        self.nodeID = nodeID
+        self.target = target
+        self.grade = grade
+    }
 }
 
 public struct WorkflowDryRunReport: Codable, Equatable, Sendable {
@@ -642,6 +691,7 @@ public enum WorkflowGraphEvaluator {
         public let moments: ClipMoments
         public let skippedMomentOperations: Int
         public let filteredOut: Bool
+        public let scheduledExports: [WorkflowScheduledExport]
         public let trace: WorkflowItemTrace
 
         public init(
@@ -649,12 +699,14 @@ public enum WorkflowGraphEvaluator {
             moments: ClipMoments,
             skippedMomentOperations: Int,
             filteredOut: Bool,
+            scheduledExports: [WorkflowScheduledExport] = [],
             trace: WorkflowItemTrace
         ) {
             self.grade = grade
             self.moments = moments
             self.skippedMomentOperations = skippedMomentOperations
             self.filteredOut = filteredOut
+            self.scheduledExports = scheduledExports
             self.trace = trace
         }
     }
@@ -699,7 +751,7 @@ public enum WorkflowGraphEvaluator {
         try workflow.validate()
         let graph = workflow.effectiveGraph
         let index = try GraphIndex(graph: graph)
-        let resolvedStyles = resolveDryRunStyles(for: workflow, availableStyles: availableStyles)
+        let styleResolution = try resolveDryRunStyles(for: workflow, availableStyles: availableStyles)
 
         var completedItems = 0
         var filteredOutItems = 0
@@ -739,7 +791,7 @@ public enum WorkflowGraphEvaluator {
                     node,
                     context: &currentContext,
                     index: index,
-                    resolvedStyles: resolvedStyles,
+                    styleResolution: styleResolution,
                     exportTargets: &exportTargets,
                     warnings: &warnings
                 )
@@ -849,6 +901,7 @@ public enum WorkflowGraphEvaluator {
         var traversedEdgeIDs: [UUID] = []
         var nodeTraces: [WorkflowNodeTrace] = []
         var exportTargets: [WorkflowExportTarget] = []
+        var scheduledExports: [WorkflowScheduledExport] = []
         var warnings: [String] = []
         var droppedByFilterNodeID: UUID? = nil
 
@@ -909,6 +962,21 @@ public enum WorkflowGraphEvaluator {
                 appliedGradeChange = gradesDiffer(beforeGrade, state.grade)
                 currentContext.grade = state.grade
                 currentContext.moments = state.moments
+                if step.hasMomentOperations {
+                    if let suggested = state.latestSuggestedMoments {
+                        currentContext.momentsCount = ClipMoments.resolve(committed: state.moments, suggested: suggested).count
+                    } else if isVideo, let cached = MomentAnalyzer.cachedResult(
+                        for: context.url,
+                        committed: state.moments,
+                        timeline: state.grade.timeline,
+                        inputProfile: state.grade.input == .display ? nil : state.grade.input,
+                        cache: shotMatchCache
+                    ) {
+                        currentContext.momentsCount = ClipMoments.resolve(committed: state.moments, suggested: cached.suggested).count
+                    } else {
+                        currentContext.momentsCount = state.moments.moments.count(where: { $0.state == .kept })
+                    }
+                }
                 chosenPort = .out
 
             case .ifElse(let condition):
@@ -935,6 +1003,7 @@ public enum WorkflowGraphEvaluator {
             case .exportPreset(let target):
                 if target.applies(toIsVideo: isVideo) {
                     exportTargets.append(target)
+                    scheduledExports.append(WorkflowScheduledExport(nodeID: node.id, target: target, grade: state.grade))
                     matchedExportTarget = target
                 } else {
                     let mediaLabel = isVideo ? "video" : "photo"
@@ -970,26 +1039,36 @@ public enum WorkflowGraphEvaluator {
             }
         }
 
-        if droppedByFilterNodeID == nil {
-            try prepared.validateRetouchDonorsIfChanged(original: originalGrade, state: &state, source: context.url)
-        }
-
         let trace = WorkflowItemTrace(
             file: context.url.path,
             visitedNodeIDs: visitedNodeIDs,
             traversedEdgeIDs: traversedEdgeIDs,
             droppedByFilterNodeID: droppedByFilterNodeID,
-            exportTargets: exportTargets,
+            exportTargets: droppedByFilterNodeID == nil ? exportTargets : [],
             nodeTraces: nodeTraces,
             warnings: warnings,
             error: nil
         )
 
+        if droppedByFilterNodeID != nil {
+            return ExecutionResult(
+                grade: originalGrade,
+                moments: context.moments,
+                skippedMomentOperations: 0,
+                filteredOut: true,
+                scheduledExports: [],
+                trace: trace
+            )
+        }
+
+        try prepared.validateRetouchDonorsIfChanged(original: originalGrade, state: &state, source: context.url)
+
         return ExecutionResult(
             grade: state.grade,
             moments: state.moments,
             skippedMomentOperations: state.skippedMomentOperations,
-            filteredOut: droppedByFilterNodeID != nil,
+            filteredOut: false,
+            scheduledExports: scheduledExports,
             trace: trace
         )
     }
@@ -1003,11 +1082,31 @@ public enum WorkflowGraphEvaluator {
         let error: String?
     }
 
+    private struct DryRunStyleResolution {
+        let resolved: [String: ResolvedAutomationStyle]
+        let differing: Set<String>
+
+        func error(for step: AutomationStep) -> String? {
+            let required = Set(step.styleDependenciesList)
+            guard !required.isEmpty else { return nil }
+            let missing = required.subtracting(resolved.keys)
+            guard !missing.isEmpty else { return nil }
+            func titles(_ keys: Set<String>) -> String {
+                Set(keys.compactMap { step.dependencyNames[$0] }).sorted().joined(separator: ", ")
+            }
+            let changed = missing.intersection(differing)
+            if !changed.isEmpty {
+                return "The library's LUTs for the workflow styles differ from those it was recorded with: \(titles(changed))."
+            }
+            return "Import the missing workflow styles: \(titles(missing))."
+        }
+    }
+
     private static func evaluateDryRunNode(
         _ node: WorkflowNode,
         context: inout WorkflowMediaContext,
         index: GraphIndex,
-        resolvedStyles: [String: ResolvedAutomationStyle],
+        styleResolution: DryRunStyleResolution,
         exportTargets: inout [WorkflowExportTarget],
         warnings: inout [String]
     ) -> DryRunNodeDecision {
@@ -1057,22 +1156,73 @@ public enum WorkflowGraphEvaluator {
                     error: nil
                 )
             }
+            if let styleError = styleResolution.error(for: step) {
+                return DryRunNodeDecision(
+                    trace: WorkflowNodeTrace(
+                        nodeID: node.id,
+                        nodeKind: node.kind.tagName,
+                        title: node.displayTitle,
+                        chosenPort: nil,
+                        skippedReason: styleError
+                    ),
+                    chosenPort: nil,
+                    filteredOut: false,
+                    error: styleError
+                )
+            }
             let beforeGrade = context.grade
             var simulatedGrade = beforeGrade
             do {
                 try step.apply(
                     to: &simulatedGrade,
-                    styles: resolvedStyles,
+                    styles: styleResolution.resolved,
                     isVideo: context.isVideo,
                     sourceDuration: context.metadata?.duration
                 )
+                var momentSkippedReason: String? = nil
+                var simulatedMoments = context.moments
+                if let momentChange = step.moments {
+                    if momentChange.requiresSourceDuration {
+                        if let duration = context.metadata?.duration, duration.isFinite, duration > 0 {
+                            let approxDuration = CMTime(seconds: duration, preferredTimescale: 600)
+                            do {
+                                _ = try momentChange.apply(
+                                    to: &simulatedMoments,
+                                    timeline: simulatedGrade.timeline,
+                                    sourceDuration: approxDuration
+                                )
+                            } catch {
+                                momentSkippedReason = error.localizedDescription
+                            }
+                        } else {
+                            momentSkippedReason = "Source duration unavailable during dry run; moment range update skipped."
+                        }
+                    } else {
+                        do {
+                            _ = try momentChange.apply(
+                                to: &simulatedMoments,
+                                timeline: simulatedGrade.timeline,
+                                sourceDuration: nil
+                            )
+                        } catch {
+                            momentSkippedReason = error.localizedDescription
+                        }
+                    }
+                }
                 context.grade = simulatedGrade
+                if simulatedMoments != context.moments {
+                    let previousKept = context.moments.moments.count(where: { $0.state == .kept })
+                    let nextKept = simulatedMoments.moments.count(where: { $0.state == .kept })
+                    context.moments = simulatedMoments
+                    context.momentsCount = max(nextKept, context.momentsCount + (nextKept - previousKept))
+                }
                 return DryRunNodeDecision(
                     trace: WorkflowNodeTrace(
                         nodeID: node.id,
                         nodeKind: node.kind.tagName,
                         title: node.displayTitle,
                         chosenPort: .out,
+                        skippedReason: momentSkippedReason,
                         appliedGradeChange: gradesDiffer(beforeGrade, simulatedGrade)
                     ),
                     chosenPort: .out,
@@ -1237,12 +1387,15 @@ public enum WorkflowGraphEvaluator {
                 return .falseBranch
             }
             return nil
-        case .switchRoute:
+        case .switchRoute(let cases):
             if index.edge(from: node.id, port: .elseBranch) != nil {
                 return .elseBranch
             }
-            if index.edge(from: node.id, port: .route(0)) != nil {
-                return .route(0)
+            for routeIndex in 0..<cases.count {
+                let port = WorkflowPort.route(routeIndex)
+                if index.edge(from: node.id, port: port) != nil {
+                    return port
+                }
             }
             return nil
         default:
@@ -1253,20 +1406,26 @@ public enum WorkflowGraphEvaluator {
     private static func resolveDryRunStyles(
         for workflow: AutomationWorkflow,
         availableStyles: [String: Cube]
-    ) -> [String: ResolvedAutomationStyle] {
+    ) throws -> DryRunStyleResolution {
         let required = Set(workflow.allSteps.flatMap(\.styleDependenciesList))
-        guard !required.isEmpty else { return [:] }
+        guard !required.isEmpty else { return DryRunStyleResolution(resolved: [:], differing: []) }
+        let recorded = try workflow.recordedLUTs()
         var resolved: [String: ResolvedAutomationStyle] = [:]
+        var differing: Set<String> = []
         for path in availableStyles.keys.sorted() {
             let url = URL(fileURLWithPath: path)
             guard let key = try? PortableEditRecipe.styleFingerprint(of: url),
                   required.contains(key),
                   resolved[key] == nil,
                   let cube = availableStyles[path] else { continue }
+            if let expected = recorded[key], cube.lutDependencies != expected {
+                differing.insert(key)
+                continue
+            }
             resolved[key] = ResolvedAutomationStyle(path: url.path, cube: cube)
             if resolved.count == required.count { break }
         }
-        return resolved
+        return DryRunStyleResolution(resolved: resolved, differing: differing)
     }
 
     private static func gradesDiffer(_ lhs: Grade, _ rhs: Grade) -> Bool {
@@ -1288,6 +1447,7 @@ public enum WorkflowGraphEvaluator {
             lhs.stabilisation != rhs.stabilisation ||
             lhs.picture != rhs.picture ||
             lhs.retouch != rhs.retouch ||
+            lhs.retouchOperations != rhs.retouchOperations ||
             lhs.styleLayers != rhs.styleLayers ||
             lhs.textOverlays != rhs.textOverlays ||
             lhs.timeline != rhs.timeline ||

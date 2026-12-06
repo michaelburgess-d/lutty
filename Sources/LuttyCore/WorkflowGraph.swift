@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct WorkflowPoint: Codable, Equatable, Hashable, Sendable {
@@ -234,7 +235,10 @@ public struct WorkflowNode: Codable, Identifiable, Equatable, Sendable {
 
             switch tag {
             case .input: self = .input
-            case .step: self = .step(try container.decode(AutomationStep.self, forKey: .step))
+            case .step:
+                let rawStep = try container.nestedContainer(keyedBy: WorkflowCodingKey.self, forKey: .step)
+                try rejectUnknownWorkflowKeys(in: rawStep, allowed: AutomationStep.allowedCodingKeys, context: "workflow step")
+                self = .step(try container.decode(AutomationStep.self, forKey: .step))
             case .ifElse: self = .ifElse(try container.decode(WorkflowCondition.self, forKey: .condition))
             case .switchRoute: self = .switchRoute(try container.decode([WorkflowRouteCase].self, forKey: .cases))
             case .filter: self = .filter(try container.decode(WorkflowCondition.self, forKey: .condition))
@@ -879,6 +883,20 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
 
     // MARK: - Linear Interoperability
 
+    private static func deterministicUUID(_ seed: String) -> UUID {
+        let digest = Array(SHA256.hash(data: Data("lutty.workflow.linear:\(seed)".utf8)))
+        var bytes: uuid_t = (
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]
+        )
+        // Set RFC-4122 version 5 and variant 1 bits.
+        bytes.6 = (bytes.6 & 0x0F) | 0x50
+        bytes.8 = (bytes.8 & 0x3F) | 0x80
+        return UUID(uuid: bytes)
+    }
+
     public static func fromLinear(
         steps: [AutomationStep],
         unify: [AutomationUnifyStep] = [],
@@ -889,29 +907,30 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
         var nodes: [WorkflowNode] = []
         var edges: [WorkflowEdge] = []
 
-        let input = WorkflowNode(kind: .input, position: WorkflowPoint(x: 0, y: 0))
+        let input = WorkflowNode(id: deterministicUUID("input"), kind: .input, position: WorkflowPoint(x: 0, y: 0))
         nodes.append(input)
         var previousID = input.id
 
-        func appendNode(_ kind: WorkflowNode.Kind, title: String? = nil) {
+        func appendNode(id: UUID, _ kind: WorkflowNode.Kind, title: String? = nil) {
             let x = Double(nodes.count) * horizontalSpacing
-            let node = WorkflowNode(kind: kind, title: title, enabled: true, position: WorkflowPoint(x: x, y: 0))
+            let node = WorkflowNode(id: id, kind: kind, title: title, enabled: true, position: WorkflowPoint(x: x, y: 0))
             nodes.append(node)
-            edges.append(WorkflowEdge(fromNode: previousID, fromPort: .out, toNode: node.id, toPort: .in))
+            let edgeID = deterministicUUID("edge:\(previousID.uuidString):\(WorkflowPort.out.rawToken):\(node.id.uuidString)")
+            edges.append(WorkflowEdge(id: edgeID, fromNode: previousID, fromPort: .out, toNode: node.id, toPort: .in))
             previousID = node.id
         }
 
         for step in steps {
-            appendNode(.step(step))
+            appendNode(id: deterministicUUID("step:\(step.id.uuidString)"), .step(step))
         }
         if !audioMatch.isEmpty {
-            appendNode(.audioMatch)
+            appendNode(id: deterministicUUID("audioMatch"), .audioMatch)
         }
         if !unify.isEmpty {
-            appendNode(.unify)
+            appendNode(id: deterministicUUID("unify"), .unify)
         }
         if !composite.isEmpty {
-            appendNode(.composite)
+            appendNode(id: deterministicUUID("composite"), .composite)
         }
 
         return WorkflowGraph(nodes: nodes, edges: edges)

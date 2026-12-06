@@ -1285,7 +1285,7 @@ public enum WorkflowPredicate: Codable, Equatable, Sendable {
             return .leaf(matched: observed == expected, summary: summary, field: fieldName, observedValue: String(observed))
 
         case .isEdited(let expected):
-            let observed = Self.gradeIsEdited(context.grade)
+            let observed = Self.gradeIsEdited(context.grade, context: context)
             return .leaf(matched: observed == expected, summary: summary, field: fieldName, observedValue: String(observed))
         }
     }
@@ -1320,8 +1320,14 @@ public enum WorkflowPredicate: Codable, Equatable, Sendable {
             case "too-short":
                 presetMatched = context.metadata?.flags.contains(.tooShort) == true
             default:
-                let named = context.namedLibraryFilters[trimmed]
-                    ?? context.namedLibraryFilters.first(where: { $0.key.lowercased() == normalized })?.value
+                let named: LibraryFilter?
+                if let exact = context.namedLibraryFilters[trimmed] {
+                    named = exact
+                } else if let matchedKey = context.namedLibraryFilters.keys.sorted().first(where: { $0.lowercased() == normalized }) {
+                    named = context.namedLibraryFilters[matchedKey]
+                } else {
+                    named = nil
+                }
                 guard let named else {
                     return .missing(summary: summary, field: fieldName)
                 }
@@ -1466,21 +1472,21 @@ public enum WorkflowPredicate: Codable, Equatable, Sendable {
         grade.styleLayers.contains(where: { $0.mask == .smart || $0.smartMask != nil })
     }
 
-    package static func gradeIsEdited(_ grade: Grade) -> Bool {
+    package static func gradeIsEdited(_ grade: Grade, context: WorkflowMediaContext) -> Bool {
         gradeHasStyle(grade) ||
             gradeHasCrop(grade) ||
             grade.timeline.hasEdits ||
             !grade.retouch.isEmpty ||
             !grade.retouchOperations.isEmpty ||
             gradeHasSmartMask(grade) ||
-            grade.input != .display ||
+            grade.input != context.effectiveBaselineInput ||
             grade.rendering != .standard ||
             grade.strength != 1 ||
             grade.customCropRatio != nil ||
             !grade.cropVariants.isEmpty ||
             grade.picture != PictureAdjustments() ||
             grade.audio != AudioEdits() ||
-            grade.autoMode != .folderDefault ||
+            grade.autoMode != context.effectiveBaselineAutoMode ||
             grade.autoBias != nil ||
             grade.shotMatch != nil ||
             !grade.styleLayers.isEmpty ||
@@ -1689,10 +1695,7 @@ public indirect enum WorkflowCondition: Codable, Equatable, Sendable {
             }
             return parts.joined(separator: " OR ")
         case .not(let inner):
-            switch inner {
-            case .predicate: return "NOT (\(inner.summary))"
-            default: return "NOT (\(inner.summary))"
-            }
+            return "NOT (\(inner.summary))"
         case .predicate(let predicate):
             return predicate.summary
         }

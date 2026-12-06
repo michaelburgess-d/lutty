@@ -9179,6 +9179,20 @@ def automation_workflow_graph(cli, root):
     assert "hasGraph" not in linear_inspected["workflow"], linear_inspected["workflow"]
     assert len(linear_inspected["topologicalOrder"]) == 2, linear_inspected
 
+    # 2b. Deterministic UUIDs across repeated linear graph inspect calls + graph set round-trip using inspected node ID.
+    linear_inspected_2 = cli.call("automation", "graph", "inspect", linear_file, without_workspace=True)
+    assert linear_inspected["topologicalOrder"] == linear_inspected_2["topologicalOrder"], (linear_inspected, linear_inspected_2)
+    assert linear_inspected["graph"] == linear_inspected_2["graph"]
+    linear_step_node_id = next(n["id"] for n in linear_inspected["graph"]["nodes"] if n["kind"]["kind"] == "step")
+    linear_disabled_out = root / "linear-disabled.json"
+    cli.call("automation", "graph", "set", linear_file, linear_disabled_out,
+             "--node-id", linear_step_node_id, "--enabled", "false",
+             without_workspace=True)
+    linear_disabled_inspected = cli.call("automation", "graph", "inspect", linear_disabled_out, without_workspace=True)
+    assert linear_disabled_inspected["hasExplicitGraph"] is True and linear_disabled_inspected["hasBranchingGraph"] is True, linear_disabled_inspected
+    disabled_node = next(n for n in linear_disabled_inspected["graph"]["nodes"] if n["id"] == linear_step_node_id)
+    assert disabled_node["enabled"] is False, disabled_node
+
     # 3. Branched v18 workflow (Filter: reject cullMark == reject; If/Else: orientation == portrait).
     input_id = uid()
     filter_id = uid()
@@ -9469,6 +9483,172 @@ def automation_workflow_graph(cli, root):
     for output_path in run_real["outputs"]:
         assert Path(output_path).is_file() and Path(output_path).stat().st_size > 0, output_path
     assert not any("c-reject-portrait" in p.name for p in out_dir.iterdir()), list(out_dir.iterdir())
+
+    # 10. export batch --workflow-file and export carousel --workflow-file on branched v18 graph; unify plan fails closed.
+    batch_dir = root / "batch-branched"
+    batch_dry = cli.call("export", "batch", batch_dir, "--scope", "all", "--workflow-file", branched_file, "--dry-run")
+    assert batch_dry["graphSummary"]["visitedItems"] == 3, batch_dry["graphSummary"]
+    assert batch_dry["graphSummary"]["filteredOutItems"] == 1, batch_dry["graphSummary"]
+    assert batch_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], batch_dry["graphSummary"]
+    batch_jobs = {job["file"]: job for job in batch_dry["jobs"]}
+    assert set(batch_jobs.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, batch_jobs
+    assert batch_jobs[str(portrait.resolve())]["recipe"]["decision"]["picture"]["exposure"] == 0.6, batch_jobs
+    assert batch_jobs[str(landscape.resolve())]["recipe"]["decision"]["picture"]["contrast"] == 0.35, batch_jobs
+
+    carousel_dir = root / "carousel-branched"
+    carousel_dry = cli.call("export", "carousel", carousel_dir, "--scope", "all", "--workflow-file", branched_file, "--dry-run")
+    assert carousel_dry["graphSummary"]["visitedItems"] == 3, carousel_dry["graphSummary"]
+    assert carousel_dry["graphSummary"]["filteredOutItems"] == 1, carousel_dry["graphSummary"]
+    assert carousel_dry["graphSummary"]["workflowFiltered"] == [str(rejected.resolve())], carousel_dry["graphSummary"]
+    carousel_jobs = {job["file"]: job for job in carousel_dry["jobs"]}
+    assert set(carousel_jobs.keys()) == {str(portrait.resolve()), str(landscape.resolve())}, carousel_jobs
+    assert carousel_jobs[str(portrait.resolve())]["recipe"]["decision"]["picture"]["exposure"] == 0.6, carousel_jobs
+    assert carousel_jobs[str(landscape.resolve())]["recipe"]["decision"]["picture"]["contrast"] == 0.35, carousel_jobs
+
+    cli.call("unify", "plan", "--scope", "all", "--workflow", branched_file, expected=("E_AUTOMATION", 1))
+
+    # 11. Mid-chain .exportPreset grade isolation on automation run --dry-run.
+    mc_in, mc_s1, mc_e1, mc_s2, mc_e2 = uid(), uid(), uid(), uid(), uid()
+    midchain_file = root / "midchain-exports.json"
+    midchain_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Mid-Chain Exports",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": mc_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {
+                    "id": mc_s1,
+                    "kind": {
+                        "kind": "step",
+                        "step": {
+                            "id": uid(),
+                            "title": "Exposure Lift",
+                            "dependencyNames": {},
+                            "picture": {"exposure": 0.5},
+                        },
+                    },
+                    "enabled": True,
+                    "position": {"x": 200, "y": 0},
+                },
+                {
+                    "id": mc_e1,
+                    "kind": {"kind": "exportPreset", "target": {"presetID": "instagram-feed", "kind": "photo"}},
+                    "enabled": True,
+                    "position": {"x": 400, "y": 0},
+                },
+                {
+                    "id": mc_s2,
+                    "kind": {
+                        "kind": "step",
+                        "step": {
+                            "id": uid(),
+                            "title": "Contrast Boost",
+                            "dependencyNames": {},
+                            "picture": {"contrast": 0.4},
+                        },
+                    },
+                    "enabled": True,
+                    "position": {"x": 600, "y": 0},
+                },
+                {
+                    "id": mc_e2,
+                    "kind": {"kind": "exportPreset", "target": {"presetID": "instagram-story", "kind": "photo"}},
+                    "enabled": True,
+                    "position": {"x": 800, "y": 0},
+                },
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": mc_in, "fromPort": "out", "toNode": mc_s1, "toPort": "in"},
+                {"id": uid(), "fromNode": mc_s1, "fromPort": "out", "toNode": mc_e1, "toPort": "in"},
+                {"id": uid(), "fromNode": mc_e1, "fromPort": "out", "toNode": mc_s2, "toPort": "in"},
+                {"id": uid(), "fromNode": mc_s2, "fromPort": "out", "toNode": mc_e2, "toPort": "in"},
+            ],
+        },
+    }))
+    mc_dry = cli.call("automation", "run", midchain_file, root / "midchain-out", "--file", portrait, "--dry-run")
+    assert len(mc_dry["jobs"]) == 2, mc_dry["jobs"]
+    mc_by_preset = {job["recipe"]["preset"]: job["recipe"]["decision"]["picture"] for job in mc_dry["jobs"]}
+    assert mc_by_preset["instagram-feed"].get("exposure") == 0.5, mc_by_preset
+    assert mc_by_preset["instagram-feed"].get("contrast", 0) == 0, mc_by_preset
+    assert mc_by_preset["instagram-story"].get("exposure") == 0.5, mc_by_preset
+    assert mc_by_preset["instagram-story"].get("contrast") == 0.4, mc_by_preset
+
+    # 12. automation dry-run with an unreadable/missing path in --files-from isolates error per item.
+    missing_path = root / "does-not-exist.png"
+    mixed_manifest = root / "mixed-manifest.txt"
+    mixed_manifest.write_text(f"{portrait}\n{missing_path}\n{landscape}\n")
+    dry_mixed = cli.call("automation", "dry-run", branched_file, "--files-from", mixed_manifest)
+    assert dry_mixed["totalItems"] == 3 and dry_mixed["completedItems"] == 2 and dry_mixed["failedItems"] == 1, dry_mixed
+    missing_trace = next(t for t in dry_mixed["itemTraces"] if t["file"] == str(missing_path.resolve()))
+    assert missing_trace["error"] and missing_trace["visitedNodeIDs"] == [], missing_trace
+
+    # 13. automation run: --preset prototype override, invalid presetID isolation, media-scope mismatch warning, --saved --library.
+    proto_dry = cli.call("automation", "run", branched_file, root / "proto-out", "--scope", "all", "--preset", "prototype", "--dry-run")
+    assert len(proto_dry["jobs"]) == 2, proto_dry["jobs"]
+    assert all(job["recipe"]["preset"] == "prototype" for job in proto_dry["jobs"]), proto_dry["jobs"]
+
+    bad_in, bad_br, bad_ok, bad_err = uid(), uid(), uid(), uid()
+    bad_preset_file = root / "bad-preset.json"
+    bad_preset_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Invalid Preset Branch",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": bad_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {
+                    "id": bad_br,
+                    "kind": {
+                        "kind": "ifElse",
+                        "condition": {"kind": "predicate", "predicate": {"kind": "orientation", "op": "equals", "value": "portrait"}},
+                    },
+                    "enabled": True,
+                    "position": {"x": 200, "y": 0},
+                },
+                {"id": bad_ok, "kind": {"kind": "exportPreset", "target": {"presetID": "instagram-feed", "kind": "photo"}}, "enabled": True, "position": {"x": 400, "y": -80}},
+                {"id": bad_err, "kind": {"kind": "exportPreset", "target": {"presetID": "nonexistent-preset-xyz", "kind": "photo"}}, "enabled": True, "position": {"x": 400, "y": 80}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": bad_in, "fromPort": "out", "toNode": bad_br, "toPort": "in"},
+                {"id": uid(), "fromNode": bad_br, "fromPort": "true", "toNode": bad_ok, "toPort": "in"},
+                {"id": uid(), "fromNode": bad_br, "fromPort": "false", "toNode": bad_err, "toPort": "in"},
+            ],
+        },
+    }))
+    bad_dry = cli.call("automation", "run", bad_preset_file, root / "bad-preset-out", "--files-from", manifest_path, "--dry-run")
+    assert len(bad_dry["jobs"]) == 1 and bad_dry["jobs"][0]["file"] == str(portrait.resolve()), bad_dry
+    assert any(entry["file"] == str(landscape.resolve()) for entry in bad_dry["workflowSkipped"]), bad_dry["workflowSkipped"]
+
+    vid_in, vid_exp = uid(), uid()
+    video_only_export_file = root / "video-only-export.json"
+    video_only_export_file.write_text(json.dumps({
+        "id": uid(),
+        "version": 18,
+        "name": "Video Only Export",
+        "steps": [],
+        "graph": {
+            "nodes": [
+                {"id": vid_in, "kind": {"kind": "input"}, "enabled": True, "position": {"x": 0, "y": 0}},
+                {"id": vid_exp, "kind": {"kind": "exportPreset", "target": {"presetID": "youtube-4k", "kind": "video"}}, "enabled": True, "position": {"x": 200, "y": 0}},
+            ],
+            "edges": [
+                {"id": uid(), "fromNode": vid_in, "fromPort": "out", "toNode": vid_exp, "toPort": "in"},
+            ],
+        },
+    }))
+    mismatch_dry = cli.call("automation", "run", video_only_export_file, root / "mismatch-out", "--file", portrait, "--dry-run")
+    assert len(mismatch_dry["jobs"]) == 0, mismatch_dry
+    assert len(mismatch_dry["workflowSkipped"]) == 1, mismatch_dry["workflowSkipped"]
+    assert "Skipped video export preset 'youtube-4k' for photo." in mismatch_dry["workflowSkipped"][0]["error"], mismatch_dry["workflowSkipped"]
+
+    saved_library = root / "saved-workflows.json"
+    saved_library.write_text(json.dumps([json.loads(branched_file.read_text())]))
+    saved_run_dry = cli.call("automation", "run", "Orientation Branch", root / "saved-run-out",
+                             "--saved", "--library", saved_library, "--scope", "all", "--dry-run")
+    assert saved_run_dry["graphSummary"]["visitedItems"] == 3 and len(saved_run_dry["jobs"]) == 2, saved_run_dry
 
 
 PROTOTYPE = [contract, media, concurrent, grade_and_view, batch_apply, transport, exports, bundled_examples,

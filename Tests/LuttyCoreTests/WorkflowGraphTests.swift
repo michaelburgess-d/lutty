@@ -1,7 +1,8 @@
-import AVFoundation
+import AudioToolbox
+@preconcurrency import AVFoundation
 import CoreGraphics
 import CoreImage
-import CoreMedia
+@preconcurrency import CoreMedia
 import Foundation
 import ImageIO
 import Testing
@@ -769,6 +770,398 @@ struct WorkflowGraphTests {
         #expect(r3.itemTraces[1].nodeTraces.contains(where: { $0.appliedGradeChange }))
         #expect(!r3.itemTraces[2].nodeTraces.contains(where: { $0.appliedGradeChange }))
     }
+
+    // MARK: - 8. Stage 5 Regression & Edge-Case Coverage
+
+    @Test func v17RetouchOperationsBackwardCompatAndGraphGradeDiff() async throws {
+        let spot = try RetouchSpot(center: .init(x: 0.4, y: 0.6), radius: 0.04, sourceOffset: .init(x: 0.1, y: 0.1))
+        var after = Grade()
+        after.retouchOperations = [.spot(spot)]
+        let retouchOpStep = try #require(try AutomationStep.capture(before: Grade(), after: after, title: "Retouch Op"))
+
+        // Linear workflow with retouchOperations stays version 17 and round-trips cleanly.
+        let linearV17 = AutomationWorkflow(name: "Retouch Ops Linear", steps: [retouchOpStep])
+        #expect(linearV17.version == 17)
+        let encoded = try JSONEncoder().encode(linearV17)
+        let decoded = try JSONDecoder().decode(AutomationWorkflow.self, from: encoded)
+        try decoded.validate()
+        #expect(decoded.version == 17)
+        #expect(decoded.steps == [retouchOpStep])
+
+        // Same v17 step inside a v18 graph marks appliedGradeChange == true in both dryRun and execute.
+        let graph = WorkflowGraph.fromLinear(steps: [retouchOpStep])
+        let v18 = AutomationWorkflow(name: "Retouch Ops Graph", graph: graph)
+        #expect(v18.version == AutomationWorkflow.graphVersion)
+
+        let still = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/retouch.jpg"))
+        let dryReport = try WorkflowGraphEvaluator.dryRun(workflow: v18, items: [still])
+        let dryStepTrace = try #require(dryReport.itemTraces.first?.nodeTraces.first(where: { $0.nodeKind == "step" }))
+        #expect(dryStepTrace.appliedGradeChange)
+
+        let prepared = try v18.prepared(availableStyles: [:])
+        let execResult = try await prepared.applyGraph(to: still)
+        let execStepTrace = try #require(execResult.trace.nodeTraces.first(where: { $0.nodeKind == "step" }))
+        #expect(execStepTrace.appliedGradeChange)
+        #expect(execResult.grade.retouchOperations == [.spot(spot)])
+    }
+
+    @Test func preparedApplyGuardsBranchedGraphWhileAllowingLinearEquivalentV18() async throws {
+        let step1 = try Self.exposureStep(title: "Lift", value: 0.45)
+        let step2 = try Self.saturationStep(title: "Pop", value: 0.25)
+
+        // Branched v18 graph: linear Prepared.apply (both async and sync) must throw LuttyError.
+        let input = WorkflowNode(kind: .input)
+        let branch = WorkflowNode(kind: .ifElse(.predicate(.isRAW(true))))
+        let left = WorkflowNode(kind: .step(step1))
+        let right = WorkflowNode(kind: .step(step2))
+        let branchedGraph = WorkflowGraph(
+            nodes: [input, branch, left, right],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: branch.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .trueBranch, toNode: left.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .falseBranch, toNode: right.id),
+            ]
+        )
+        let branchedWorkflow = AutomationWorkflow(name: "Branched Guard", graph: branchedGraph)
+        let branchedPrepared = try branchedWorkflow.prepared(availableStyles: [:])
+        let sourceURL = URL(fileURLWithPath: "/tmp/sample.jpg")
+
+        #expect(throws: LuttyError.self) {
+            _ = try branchedPrepared.apply(to: Grade(), isVideo: false)
+        }
+        #expect(throws: LuttyError.self) {
+            _ = try branchedPrepared.apply(to: Grade(), moments: ClipMoments(), isVideo: false)
+        }
+        await #expect(throws: LuttyError.self) {
+            _ = try await branchedPrepared.apply(to: Grade(), source: sourceURL)
+        }
+        await #expect(throws: LuttyError.self) {
+            _ = try await branchedPrepared.apply(to: Grade(), moments: ClipMoments(), source: sourceURL)
+        }
+
+        // Linear-equivalent v18 graph (with top-level steps empty) succeeds via Prepared.apply.
+        let linearGraph = WorkflowGraph.fromLinear(steps: [step1, step2])
+        let linearV18 = AutomationWorkflow(name: "Linear V18", graph: linearGraph)
+        #expect(linearV18.hasGraph)
+        #expect(!linearV18.hasBranchingGraph)
+        let linearPrepared = try linearV18.prepared(availableStyles: [:])
+        let syncGrade = try linearPrepared.apply(to: Grade(), isVideo: false)
+        #expect(syncGrade.picture.exposure == 0.45)
+        #expect(syncGrade.picture.saturation == 0.25)
+        let asyncGrade = try await linearPrepared.apply(to: Grade(), source: sourceURL)
+        #expect(asyncGrade.picture.exposure == 0.45)
+        #expect(asyncGrade.picture.saturation == 0.25)
+    }
+
+    @Test func fromLinearGeneratesDeterministicUUIDs() throws {
+        let step1 = try Self.exposureStep(title: "Lift", value: 0.3)
+        let step2 = try Self.saturationStep(title: "Pop", value: 0.2)
+        let unifyStep = AutomationUnifyStep(title: "Style", change: .style(.noir))
+
+        let g1 = WorkflowGraph.fromLinear(steps: [step1, step2], unify: [unifyStep])
+        let g2 = WorkflowGraph.fromLinear(steps: [step1, step2], unify: [unifyStep])
+        #expect(g1 == g2)
+        #expect(g1.nodes.map(\.id) == g2.nodes.map(\.id))
+        #expect(g1.edges.map(\.id) == g2.edges.map(\.id))
+        #expect(Set(g1.nodes.map(\.id)).count == g1.nodes.count)
+        #expect(Set(g1.edges.map(\.id)).count == g1.edges.count)
+    }
+
+    @Test func midChainExportPresetSnapshotsDistinctGrades() async throws {
+        let expStep = try Self.exposureStep(title: "Exposure", value: 0.5)
+        var contrastAfter = Grade()
+        contrastAfter.picture.contrast = 0.4
+        let contrastStep = try #require(try AutomationStep.capture(before: Grade(), after: contrastAfter, title: "Contrast"))
+
+        let input = WorkflowNode(kind: .input)
+        let step1Node = WorkflowNode(kind: .step(expStep))
+        let archivalExport = WorkflowNode(kind: .exportPreset(.init(presetID: "high-def-image", kind: .photo)), title: "Archival")
+        let step2Node = WorkflowNode(kind: .step(contrastStep))
+        let webExport = WorkflowNode(kind: .exportPreset(.init(presetID: "whatsapp", kind: .photo)), title: "Web")
+
+        let graph = WorkflowGraph(
+            nodes: [input, step1Node, archivalExport, step2Node, webExport],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: step1Node.id),
+                WorkflowEdge(fromNode: step1Node.id, fromPort: .out, toNode: archivalExport.id),
+                WorkflowEdge(fromNode: archivalExport.id, fromPort: .out, toNode: step2Node.id),
+                WorkflowEdge(fromNode: step2Node.id, fromPort: .out, toNode: webExport.id),
+            ]
+        )
+        let workflow = AutomationWorkflow(name: "Mid-Chain Exports", graph: graph)
+        let prepared = try workflow.prepared(availableStyles: [:])
+        let result = try await prepared.applyGraph(to: WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/photo.jpg")))
+
+        #expect(result.scheduledExports.count == 2)
+        #expect(result.scheduledExports[0].nodeID == archivalExport.id)
+        #expect(result.scheduledExports[0].target.presetID == "high-def-image")
+        #expect(result.scheduledExports[0].grade.picture.exposure == 0.5)
+        #expect(result.scheduledExports[0].grade.picture.contrast == 0)
+
+        #expect(result.scheduledExports[1].nodeID == webExport.id)
+        #expect(result.scheduledExports[1].target.presetID == "whatsapp")
+        #expect(result.scheduledExports[1].grade.picture.exposure == 0.5)
+        #expect(result.scheduledExports[1].grade.picture.contrast == 0.4)
+    }
+
+    @Test func ranEnabledAudioMatchReflectsBypassAndUntakenBranches() async throws {
+        let input = WorkflowNode(kind: .input)
+        let branch = WorkflowNode(kind: .ifElse(.predicate(.mediaKind(.equals, .video))))
+        let audioMatchNode = WorkflowNode(kind: .audioMatch, title: "Match Audio")
+        let stepNode = WorkflowNode(kind: .step(try Self.exposureStep()))
+
+        var graph = WorkflowGraph(
+            nodes: [input, branch, audioMatchNode, stepNode],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: branch.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .trueBranch, toNode: audioMatchNode.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .falseBranch, toNode: stepNode.id),
+            ]
+        )
+
+        let video = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/clip.mov"))
+        let photo = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/still.jpg"))
+
+        let workflow = AutomationWorkflow(name: "AudioMatch Routing", graph: graph)
+        let prepared = try workflow.prepared(availableStyles: [:])
+
+        let videoExec = try await prepared.applyGraph(to: video)
+        #expect(videoExec.trace.ranEnabledAudioMatch)
+
+        let photoExec = try await prepared.applyGraph(to: photo)
+        #expect(!photoExec.trace.ranEnabledAudioMatch)
+
+        // Bypassing the audioMatch node sets ranEnabledAudioMatch == false even on the video branch.
+        try graph.setEnabled(false, forNode: audioMatchNode.id)
+        let bypassedWorkflow = AutomationWorkflow(name: "AudioMatch Bypassed", graph: graph)
+        let bypassedExec = try await bypassedWorkflow.prepared(availableStyles: [:]).applyGraph(to: video)
+        #expect(!bypassedExec.trace.ranEnabledAudioMatch)
+    }
+
+    @Test func unknownStepKeysAndMismatchedTopLevelStepsRejected() throws {
+        // Unknown key inside WorkflowNode.Kind.step rejected on decode.
+        let step = try Self.exposureStep()
+        let node = WorkflowNode(kind: .step(step))
+        let encodedNode = try JSONEncoder().encode(node)
+        var rawNode = try #require(try JSONSerialization.jsonObject(with: encodedNode) as? [String: Any])
+        var rawKind = try #require(rawNode["kind"] as? [String: Any])
+        var rawStep = try #require(rawKind["step"] as? [String: Any])
+        rawStep["unexpectedExtraField"] = 123
+        rawKind["step"] = rawStep
+        rawNode["kind"] = rawKind
+        let tamperedNodeData = try JSONSerialization.data(withJSONObject: rawNode)
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(WorkflowNode.self, from: tamperedNodeData)
+        }
+
+        // Input-only graph with non-empty top-level steps rejected by validate().
+        let inputOnlyGraph = WorkflowGraph(nodes: [WorkflowNode(kind: .input)], edges: [])
+        let inputOnlyWorkflow = AutomationWorkflow(name: "Input Only", steps: [step], graph: inputOnlyGraph)
+        #expect(throws: LuttyError.self) {
+            try inputOnlyWorkflow.validate()
+        }
+
+        // Mismatched top-level steps on a graph workflow rejected by validate().
+        let otherStep = try Self.saturationStep()
+        let linearGraph = WorkflowGraph.fromLinear(steps: [step])
+        let mismatched = AutomationWorkflow(name: "Mismatched Steps", steps: [otherStep], graph: linearGraph)
+        #expect(throws: LuttyError.self) {
+            try mismatched.validate()
+        }
+    }
+
+    @Test func momentsCountPropagationAndPostStepFilterDiscard() async throws {
+        let moment = try Moment(
+            sourceTime: CMTime(seconds: 2, preferredTimescale: 600),
+            sourceStart: CMTime(seconds: 1, preferredTimescale: 600),
+            sourceEnd: CMTime(seconds: 3, preferredTimescale: 600),
+            origin: .user,
+            score: 1.0,
+            reasons: [],
+            state: .kept
+        )
+        var afterMoments = ClipMoments()
+        try afterMoments.upsert(moment)
+        let addMomentStep = try #require(try AutomationStep.capture(
+            before: Grade(),
+            after: Grade(),
+            title: "Add Moment",
+            moments: (before: ClipMoments(), after: afterMoments)
+        ))
+
+        let input = WorkflowNode(kind: .input)
+        let addMomentNode = WorkflowNode(kind: .step(addMomentStep))
+        let checkMoments = WorkflowNode(kind: .ifElse(.predicate(.momentsCount(.gt(0)))), title: "Has Moments?")
+        let trueExport = WorkflowNode(kind: .exportPreset(.init(presetID: "youtube-4k", kind: .video)))
+        let falseExport = WorkflowNode(kind: .exportPreset(.init(presetID: "instagram-reel", kind: .video)))
+
+        let momentsGraph = WorkflowGraph(
+            nodes: [input, addMomentNode, checkMoments, trueExport, falseExport],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: addMomentNode.id),
+                WorkflowEdge(fromNode: addMomentNode.id, fromPort: .out, toNode: checkMoments.id),
+                WorkflowEdge(fromNode: checkMoments.id, fromPort: .trueBranch, toNode: trueExport.id),
+                WorkflowEdge(fromNode: checkMoments.id, fromPort: .falseBranch, toNode: falseExport.id),
+            ]
+        )
+        let momentsWorkflow = AutomationWorkflow(name: "Moment Propagation", graph: momentsGraph)
+        let videoCtx = WorkflowMediaContext(
+            url: URL(fileURLWithPath: "/tmp/clip.mov"),
+            metadata: Self.makeMetadata(width: 1920, height: 1080, duration: 10)
+        )
+
+        // Dry-run sees the added moment and routes to trueBranch.
+        let dryReport = try WorkflowGraphEvaluator.dryRun(workflow: momentsWorkflow, items: [videoCtx])
+        #expect(dryReport.itemTraces.first?.exportTargets.map(\.presetID) == ["youtube-4k"])
+
+        // Execute also sees the added moment and routes to trueBranch.
+        let execResult = try await momentsWorkflow.prepared(availableStyles: [:]).applyGraph(
+            to: videoCtx,
+            exactSourceDuration: CMTime(seconds: 10, preferredTimescale: 600),
+            shotMatchCache: nil
+        )
+        #expect(execResult.moments.moments.count == 1)
+        #expect(execResult.trace.exportTargets.map(\.presetID) == ["youtube-4k"])
+
+        // Input -> Step(Exposure) -> Export -> Filter(false) discards mutations and returns originalGrade.
+        let expStep = try Self.exposureStep(title: "Pre-Filter Lift", value: 0.75)
+        let fInput = WorkflowNode(kind: .input)
+        let fStep = WorkflowNode(kind: .step(expStep))
+        let fExport = WorkflowNode(kind: .exportPreset(.init(presetID: "whatsapp", kind: .photo)))
+        let fDrop = WorkflowNode(kind: .filter(.predicate(.isRAW(true))))
+        let filterGraph = WorkflowGraph(
+            nodes: [fInput, fStep, fExport, fDrop],
+            edges: [
+                WorkflowEdge(fromNode: fInput.id, fromPort: .out, toNode: fStep.id),
+                WorkflowEdge(fromNode: fStep.id, fromPort: .out, toNode: fExport.id),
+                WorkflowEdge(fromNode: fExport.id, fromPort: .out, toNode: fDrop.id),
+            ]
+        )
+        let filterWorkflow = AutomationWorkflow(name: "Post-Step Filter", graph: filterGraph)
+        var initialGrade = Grade()
+        initialGrade.picture.warmth = 0.1
+        let stillCtx = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/plain.jpg"), grade: initialGrade)
+        let dropped = try await filterWorkflow.prepared(availableStyles: [:]).applyGraph(to: stillCtx)
+        #expect(dropped.filteredOut)
+        #expect(dropped.grade.picture.exposure == 0)
+        #expect(dropped.grade.picture.warmth == 0.1)
+        #expect(dropped.scheduledExports.isEmpty)
+        #expect(dropped.trace.droppedByFilterNodeID == fDrop.id)
+    }
+
+    @Test func baselineIsEditedSwitchBypassDeleteHealAndSchemaRoundTrips() throws {
+        // 1. Unedited Apple Log clip reports isEdited(false) == true when baselineInput == .appleLog.
+        var appleLogGrade = Grade()
+        appleLogGrade.input = .appleLog
+        let uneditedAppleLog = WorkflowMediaContext(
+            url: URL(fileURLWithPath: "/tmp/iphone_log.mov"),
+            grade: appleLogGrade,
+            baselineInput: .appleLog,
+            baselineAutoMode: .folderDefault
+        )
+        #expect(WorkflowPredicate.isEdited(false).evaluate(against: uneditedAppleLog).matched)
+        #expect(!WorkflowPredicate.isEdited(true).evaluate(against: uneditedAppleLog).matched)
+
+        // 2. Bypassed switchRoute falls through to .route(1) when .elseBranch and .route(0) are unwired.
+        let sInput = WorkflowNode(kind: .input)
+        let sSwitch = WorkflowNode(
+            kind: .switchRoute([
+                WorkflowRouteCase(label: "Case 0", condition: .predicate(.isRAW(true))),
+                WorkflowRouteCase(label: "Case 1", condition: .predicate(.isRAW(false))),
+            ]),
+            enabled: false
+        )
+        let route1Export = WorkflowNode(kind: .exportPreset(.init(presetID: "whatsapp", kind: .photo)))
+        let switchBypassGraph = WorkflowGraph(
+            nodes: [sInput, sSwitch, route1Export],
+            edges: [
+                WorkflowEdge(fromNode: sInput.id, fromPort: .out, toNode: sSwitch.id),
+                WorkflowEdge(fromNode: sSwitch.id, fromPort: .route(1), toNode: route1Export.id),
+            ]
+        )
+        let switchWorkflow = AutomationWorkflow(name: "Switch Bypass", graph: switchBypassGraph)
+        let switchReport = try WorkflowGraphEvaluator.dryRun(
+            workflow: switchWorkflow,
+            items: [WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/img.jpg"))]
+        )
+        #expect(switchReport.itemTraces.first?.exportTargets.map(\.presetID) == ["whatsapp"])
+
+        // 3. deleteNode healing onto .merge downstream vs non-merge downstream.
+        let mInput = WorkflowNode(kind: .input)
+        let mIf = WorkflowNode(kind: .ifElse(.predicate(.isRAW(true))))
+        let mMidMerge = WorkflowNode(kind: .merge, title: "Mid Merge")
+        let mEndMerge = WorkflowNode(kind: .merge, title: "End Merge")
+        var mergeHealGraph = WorkflowGraph(
+            nodes: [mInput, mIf, mMidMerge, mEndMerge],
+            edges: [
+                WorkflowEdge(fromNode: mInput.id, fromPort: .out, toNode: mIf.id),
+                WorkflowEdge(fromNode: mIf.id, fromPort: .trueBranch, toNode: mMidMerge.id),
+                WorkflowEdge(fromNode: mIf.id, fromPort: .falseBranch, toNode: mMidMerge.id),
+                WorkflowEdge(fromNode: mMidMerge.id, fromPort: .out, toNode: mEndMerge.id),
+            ]
+        )
+        try mergeHealGraph.deleteNode(mMidMerge.id, healConnections: true)
+        #expect(mergeHealGraph.edges.filter { $0.toNode == mEndMerge.id }.count == 2)
+
+        let nmInput = WorkflowNode(kind: .input)
+        let nmIf = WorkflowNode(kind: .ifElse(.predicate(.isRAW(true))))
+        let nmMidMerge = WorkflowNode(kind: .merge)
+        let nmNonMerge = WorkflowNode(kind: .step(try Self.exposureStep()))
+        var nonMergeHealGraph = WorkflowGraph(
+            nodes: [nmInput, nmIf, nmMidMerge, nmNonMerge],
+            edges: [
+                WorkflowEdge(fromNode: nmInput.id, fromPort: .out, toNode: nmIf.id),
+                WorkflowEdge(fromNode: nmIf.id, fromPort: .trueBranch, toNode: nmMidMerge.id),
+                WorkflowEdge(fromNode: nmIf.id, fromPort: .falseBranch, toNode: nmMidMerge.id),
+                WorkflowEdge(fromNode: nmMidMerge.id, fromPort: .out, toNode: nmNonMerge.id),
+            ]
+        )
+        // Downstream is non-merge with 2 incoming wires on deleted merge: must stay valid and NOT fan-in onto non-merge.
+        try nonMergeHealGraph.deleteNode(nmMidMerge.id, healConnections: true)
+        try nonMergeHealGraph.validate()
+        #expect(nonMergeHealGraph.edges.filter { $0.toNode == nmNonMerge.id }.isEmpty)
+
+        // 4. Full JSON round-trip for DateComparison, WorkflowLibraryFilterSpec, WorkflowRouteCase,
+        // WorkflowExportTarget, and StringComparison(caseSensitive: true).
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let d1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let d2 = Date(timeIntervalSince1970: 1_750_000_000)
+        for cmp in [DateComparison.before(d1), .after(d1), .between(start: d1, end: d2), .withinDays(14)] {
+            let data = try encoder.encode(cmp)
+            #expect(try decoder.decode(DateComparison.self, from: data) == cmp)
+        }
+        let libSpec = WorkflowLibraryFilterSpec(
+            preset: "picks",
+            search: "kyoto",
+            kind: .video,
+            mark: .pick,
+            orientation: .landscape,
+            minSeconds: 2,
+            maxSeconds: 60,
+            hasAudio: true,
+            hdr: false,
+            hasLocation: true,
+            flag: .tooShort,
+            moments: .hasMoments
+        )
+        #expect(try decoder.decode(WorkflowLibraryFilterSpec.self, from: try encoder.encode(libSpec)) == libSpec)
+
+        let routeCase = WorkflowRouteCase(label: "Sony RAW", condition: .predicate(.cameraMake(.equals("Sony", caseSensitive: true))))
+        #expect(try decoder.decode(WorkflowRouteCase.self, from: try encoder.encode(routeCase)) == routeCase)
+
+        let exportTarget = WorkflowExportTarget(
+            presetID: "instagram-feed",
+            kind: .photo,
+            aspect: "keep",
+            includeLocation: true,
+            settings: ["quality": "92"]
+        )
+        #expect(try decoder.decode(WorkflowExportTarget.self, from: try encoder.encode(exportTarget)) == exportTarget)
+
+        let strCmp = StringComparison(op: .matches, value: "IMG_*.ARW", caseSensitive: true)
+        #expect(try decoder.decode(StringComparison.self, from: try encoder.encode(strCmp)) == strCmp)
+    }
 }
 
 // MARK: - Media Inspection & End-to-End Branched Execution Test
@@ -999,5 +1392,78 @@ struct WorkflowGraphTestsMedia {
         #expect(resVideo.grade.picture.warmth == 0.25)
         #expect(resVideo.grade.picture.noiseReduction == 0)
         #expect(resVideo.trace.exportTargets.map(\.presetID) == ["youtube-4k"])
+    }
+
+    @Test func inspectBatchPopulatesCachedIntegratedLUFSWithoutPCMDecode() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "LuttyWorkflowGraphLUFS-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cache = AnalysisCache(directory: dir.appending(path: "cache", directoryHint: .isDirectory))
+        let sampleRate: Double = 48_000
+        let seconds: Double = 1.0
+        let frames = Int((seconds * sampleRate).rounded())
+        let duration = CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(sampleRate))
+
+        let videoOnlyURL = dir.appending(path: "video.mp4")
+        try await writeTestVideo(to: videoOnlyURL, width: 64, height: 36, frameRate: .rate30, frameCount: 30)
+
+        let audioCAF = dir.appending(path: "tone.caf")
+        let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Stereo))
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+        buffer.frameLength = buffer.frameCapacity
+        let channels = try #require(buffer.floatChannelData)
+        for ch in 0..<2 {
+            for frame in 0..<frames {
+                channels[ch][frame] = Float(0.15 * sin(2.0 * .pi * 997.0 * Double(frame) / sampleRate))
+            }
+        }
+        do {
+            let file = try AVAudioFile(forWriting: audioCAF, settings: format.settings)
+            try file.write(from: buffer)
+        }
+
+        let composition = AVMutableComposition()
+        let vAsset = AVURLAsset(url: videoOnlyURL)
+        let vIn = try #require(try await vAsset.loadTracks(withMediaType: .video).first)
+        let vOut = try #require(composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
+        let vDur = try await vAsset.load(.duration)
+        try vOut.insertTimeRange(CMTimeRange(start: .zero, duration: min(duration, vDur)), of: vIn, at: .zero)
+
+        let aAsset = AVURLAsset(url: audioCAF)
+        let aIn = try #require(try await aAsset.loadTracks(withMediaType: .audio).first)
+        let aOut = try #require(composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+        let aDur = try await aAsset.load(.duration)
+        try aOut.insertTimeRange(CMTimeRange(start: .zero, duration: min(duration, aDur)), of: aIn, at: .zero)
+
+        let movURL = dir.appending(path: "tone_clip.mov")
+        let exportSession = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        exportSession.outputURL = movURL
+        exportSession.outputFileType = .mov
+        await exportSession.export()
+        guard exportSession.status == .completed else {
+            throw exportSession.error ?? LuttyError.message("Failed to export synthetic audio-video MOV.")
+        }
+
+        // Before profiling (cache cold), inspectBatch must NOT decode PCM (integratedLUFS stays nil).
+        let cold = await WorkflowMediaContext.inspectBatch(
+            [(url: movURL, grade: Grade(), moments: ClipMoments(), mark: .unmarked)],
+            cache: cache
+        )
+        #expect(cold[movURL]?.integratedLUFS == nil)
+
+        // Seed the AudioMatchProfiler cache on the synthetic clip.
+        let profiled = try await AudioMatchProfiler.profile(url: movURL, cache: cache)
+        let expectedLUFS = try #require(profiled.profile.integratedLUFS)
+        #expect(expectedLUFS.isFinite)
+
+        // Now inspectBatch reads cached integratedLUFS with zero PCM decode.
+        let warm = await WorkflowMediaContext.inspectBatch(
+            [(url: movURL, grade: Grade(), moments: ClipMoments(), mark: .unmarked)],
+            cache: cache
+        )
+        let observedLUFS = try #require(warm[movURL]?.integratedLUFS)
+        #expect(abs(observedLUFS - expectedLUFS) < 0.01)
     }
 }
