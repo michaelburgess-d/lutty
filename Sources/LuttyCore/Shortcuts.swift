@@ -428,7 +428,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
-        case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab: .record
+        case .startRecording, .recordCaptureTab, .recordStreamTab: .record
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene:
@@ -436,7 +436,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
              .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .helpTab, .updatesTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
-             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .toggleSafeZoneGuide,
+             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,
              .addSelectionToComposite, .returnToComposite, .switchTrayToTakes:
             .global

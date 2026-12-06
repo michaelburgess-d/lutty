@@ -40,7 +40,9 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
             "media"
         case .exportPresets, .exportSets, .exportSettings, .exportQueue:
             "export"
-        case .compositeRegions, .recordStream:
+        case .compositeRegions:
+            "unify"
+        case .recordStream:
             "record"
         case .batchApply, .batchExport:
             "batch"

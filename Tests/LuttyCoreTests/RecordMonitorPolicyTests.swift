@@ -169,4 +169,81 @@ struct RecordMonitorPolicyTests {
         #expect(unauthorizedScreen.microphone == .run)
         #expect(unauthorizedScreen.screen == .stop)
     }
+
+    @Test("Audio meter ballistics holds peak for 1.5s, decays smoothly, and latches clip timestamp (UX-291)")
+    func audioMeterBallisticsAndClipLatch() {
+        var meter = RecordAudioMeterBallistics()
+        let t0: Int64 = 1_000_000_000
+
+        // Fast attack on strong stereo signal
+        meter.ingest(
+            RecordAudioMeterReading(
+                peakLinear: 0.8,
+                rmsLinear: 0.5,
+                peakDBFS: -2.0,
+                rmsDBFS: -6.0,
+                hostNanoseconds: t0,
+                leftPeakDBFS: -2.0,
+                leftRMSDBFS: -6.0,
+                rightPeakDBFS: -12.0,
+                rightRMSDBFS: -18.0,
+                channelCount: 2
+            ),
+            elapsedSeconds: 10
+        )
+        let initialRMS = meter.primary.displayRMSFraction
+        let initialPeak = meter.primary.peakHoldFraction
+        #expect(initialRMS > 0.85)
+        #expect(initialPeak > 0.95)
+        #expect(meter.left.displayRMSFraction > meter.right.displayRMSFraction)
+        #expect(meter.isClipped == false)
+
+        // After 300ms of silence: RMS releases smoothly (not instant 0), peak-hold stays latched (< 1.5s)
+        meter.ingest(
+            RecordAudioMeterReading(
+                peakLinear: 0,
+                rmsLinear: 0,
+                peakDBFS: -96,
+                rmsDBFS: -96,
+                hostNanoseconds: t0 + 300_000_000
+            ),
+            elapsedSeconds: 10.3
+        )
+        #expect(meter.primary.displayRMSFraction < initialRMS)
+        #expect(meter.primary.displayRMSFraction > 0.1)
+        #expect(meter.primary.peakHoldFraction == initialPeak)
+
+        // After 2.0s total silence (> 1.5s hold): peak-hold begins releasing
+        for step in 1...4 {
+            meter.ingest(
+                RecordAudioMeterReading(
+                    peakLinear: 0,
+                    rmsLinear: 0,
+                    peakDBFS: -96,
+                    rmsDBFS: -96,
+                    hostNanoseconds: t0 + Int64(300 + step * 450) * 1_000_000
+                ),
+                elapsedSeconds: 10.3 + Double(step) * 0.45
+            )
+        }
+        #expect(meter.primary.peakHoldFraction < initialPeak)
+
+        // Clipping at 0:42 latches red clip indicator with formatted tooltip until cleared
+        meter.ingest(
+            RecordAudioMeterReading(
+                peakLinear: 1.0,
+                rmsLinear: 0.8,
+                peakDBFS: 0.0,
+                rmsDBFS: -2.0,
+                hostNanoseconds: t0 + 3_000_000_000
+            ),
+            elapsedSeconds: 42.0
+        )
+        #expect(meter.isClipped == true)
+        #expect(meter.clipTooltipText == "Clipped at 0:42 — lower the input level.")
+
+        meter.clearClip()
+        #expect(meter.isClipped == false)
+        #expect(meter.clippedAtElapsedSeconds == nil)
+    }
 }

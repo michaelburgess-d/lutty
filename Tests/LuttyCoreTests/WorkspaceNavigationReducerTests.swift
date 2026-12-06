@@ -234,7 +234,7 @@ struct WorkspaceNavigationReducerTests {
         #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .returnToComposite) == "Open a Composite source in the editor first")
         #expect(noSelectionMedia.canPerformAppShortcut(.switchTrayToTakes) == false)
         #expect(noSelectionMedia.canPerformHeadlessShortcut(.switchTrayToTakes) == false)
-        #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == "Only on the Record tab")
+        #expect(noSelectionMedia.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == "Only on Compose › Composite")
 
         let readyEditor = ShortcutContext(page: "looks", hasBatchSelection: true, hasCompositeReturnTarget: true)
         #expect(readyEditor.canPerformAppShortcut(.addSelectionToComposite) == true)
@@ -245,13 +245,18 @@ struct WorkspaceNavigationReducerTests {
         #expect(readyEditor.headlessPaletteUnavailableReason(for: .returnToComposite) == nil)
         #expect(readyEditor.canPerformAppShortcut(.switchTrayToTakes) == false)
 
-        let onRecord = ShortcutContext(page: "record", hasBatchSelection: true, hasCompositeReturnTarget: true)
-        #expect(onRecord.canPerformAppShortcut(.returnToComposite) == false)
-        #expect(onRecord.canPerformHeadlessShortcut(.returnToComposite) == false)
-        #expect(onRecord.headlessPaletteUnavailableReason(for: .returnToComposite) == "Open a Composite source in the editor first")
-        #expect(onRecord.canPerformAppShortcut(.switchTrayToTakes) == true)
-        #expect(onRecord.canPerformHeadlessShortcut(.switchTrayToTakes) == true)
-        #expect(onRecord.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == nil)
+        let onComposite = ShortcutContext(
+            page: "unify",
+            recordCompositeActive: true,
+            hasBatchSelection: true,
+            hasCompositeReturnTarget: true
+        )
+        #expect(onComposite.canPerformAppShortcut(.returnToComposite) == false)
+        #expect(onComposite.canPerformHeadlessShortcut(.returnToComposite) == false)
+        #expect(onComposite.headlessPaletteUnavailableReason(for: .returnToComposite) == "Open a Composite source in the editor first")
+        #expect(onComposite.canPerformAppShortcut(.switchTrayToTakes) == true)
+        #expect(onComposite.canPerformHeadlessShortcut(.switchTrayToTakes) == true)
+        #expect(onComposite.headlessPaletteUnavailableReason(for: .switchTrayToTakes) == nil)
     }
 
     // MARK: - UX-289: Settings inspector auto-reveal & explicit hide recovery

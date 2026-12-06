@@ -1150,4 +1150,35 @@ struct LayoutPreferencesTests {
         #expect(regions.effectiveInspectorWidth(in: 1200) == 500 && measured.effectiveInspectorWidth(in: 1200) == 500)
         #expect(regions.effectiveInspectorWidth(in: 820) == 368 && measured.effectiveInspectorWidth(in: 820) == 368)
     }
+
+    // MARK: - UX-037: App selector migration (rows -> strip)
+
+    @Test func selectorSizeAppMigrationMapsRowsToStripWhileKeepingCodableCompatibility() throws {
+        #expect(SelectorSize.appCases == [.hidden, .strip, .grid])
+        #expect(!SelectorSize.appCases.contains(.rows))
+        #expect(SelectorSize.rows.resolvedAppSize == .strip)
+        #expect(SelectorSize.hidden.resolvedAppSize == .hidden)
+        #expect(SelectorSize.strip.resolvedAppSize == .strip)
+        #expect(SelectorSize.grid.resolvedAppSize == .grid)
+
+        // Codable / CLI round-trip continues to preserve `.rows`.
+        let persistedRows = try decode(#"{"selector":"rows","gridFraction":0.6}"#)
+        #expect(persistedRows.selector == .rows)
+        let encoded = try JSONEncoder().encode(persistedRows)
+        let roundTripped = try JSONDecoder().decode(LayoutPreferences.self, from: encoded)
+        #expect(roundTripped.selector == .rows)
+
+        // App normalisation migrates `.rows` -> `.strip` alongside standard clamping and overlay defaults.
+        let migrated = LayoutPreferences(selector: .rows, gridFraction: 2, multiPerPage: 5, overlays: [:]).appNormalized()
+        #expect(migrated.selector == .strip)
+        #expect(migrated.gridFraction == 0.8)
+        #expect(migrated.multiPerPage == 4)
+        #expect(migrated.overlays == LayoutPreferences.defaultOverlays)
+        #expect(persistedRows.appNormalized().selector == .strip)
+
+        // Active app sizes stay unchanged through `appNormalized()`.
+        for size in SelectorSize.appCases {
+            #expect(LayoutPreferences(selector: size).appNormalized().selector == size)
+        }
+    }
 }

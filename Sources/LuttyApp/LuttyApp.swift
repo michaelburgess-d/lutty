@@ -47,6 +47,9 @@ struct LuttyApp: App {
                     }
                 }
                 await workspace.loadStartup()
+                if workspace.layout.selector == .rows {
+                    workspace.changeLayout { $0 = $0.appNormalized() }
+                }
                 appDelegate.workspace = workspace
                 await workspace.automation.load()
             }
@@ -72,8 +75,8 @@ struct LuttyApp: App {
             CommandGroup(after: .toolbar) {
                 ViewingTransformMenu()
                 Divider()
-                // View ▸ Media Selector (Hidden, Strip, Rows, Grid; pruned items removed per UX-019).
-                MediaSelectorCommands(workspace: workspace)
+                // View ▸ Media Selector (Hidden, Strip, Grid; retired Rows omitted per UX-037).
+                AppMediaSelectorCommands(workspace: workspace)
                 Divider()
                 SafeZoneGuideCommands(workspace: workspace)
                 Divider()
@@ -251,8 +254,8 @@ private struct FileMenuCommands: View {
             loaded,
             .when(workspace.selection != nil, item: "Quick Export", requirement: "select media first"),
         ])
-        let quickExportEnabledDetail: String = if let last = workspace.workflow.lastExport {
-            "Export using \(quickExportPresetName) · \(last.destination?.path ?? "Beside source")."
+        let quickExportEnabledDetail: String = if workspace.workflow.lastExport != nil {
+            "Export using \(quickExportPresetName) · \(workspace.quickExportDestinationLabel)."
         } else {
             "Open Export to confirm \(quickExportPresetName) and destination before exporting."
         }
@@ -332,6 +335,23 @@ private struct LoadedRecordingMenuCommand: View {
                     ? "Stop the active recording."
                     : "Start recording the configured sources in Record."
             ))
+    }
+}
+
+/// View ▸ Media Selector (`UX-019`, `UX-023`, `UX-037`): checkmarked selector size choices (`Hidden`, `Strip`,
+/// `Grid`). Retired `Rows` is omitted from the menu and migrates to `Strip`.
+private struct AppMediaSelectorCommands: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Picker("Media Selector", selection: Binding(
+            get: { workspace.layout.selector.resolvedAppSize },
+            set: { workspace.setSelectorSize($0) }
+        )) {
+            ForEach(SelectorSize.appCases, id: \.self) { size in
+                Text(MediaSelector.title(size)).tag(size)
+            }
+        }
     }
 }
 

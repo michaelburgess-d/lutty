@@ -555,8 +555,9 @@ struct MatchLayerCard: View {
             }
             .accessibilityValue(stale ? "Reference grade changed" : "")
             .disabled(!hasReferenceFile || workspace.shotMatchState.isRunning)
-            LuttyIconButton(title: "Remove Shot Match", systemImage: "xmark",
-                            detail: "Remove the Match Layer. Undo restores it.") {
+            LuttyIconButton(title: "Remove Shot Match", systemImage: "trash",
+                            detail: "Remove the Match Layer. Undo restores it.",
+                            role: .destructive) {
                 workspace.removeShotMatch(shotSectionID: shotID)
             }
         }

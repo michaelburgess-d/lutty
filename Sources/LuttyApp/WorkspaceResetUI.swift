@@ -56,12 +56,7 @@ extension Workspace {
     /// The live facts behind the stateful starting sections (plan 65 UX-014): read without loading a tab that has
     /// not been visited, so an unloaded Record simply defers to its own reveals until it is open.
     var startingSectionState: LuttyStartingSectionState {
-        LuttyStartingSectionState(
-            recordNeedsPermission: loadedRecord?.needsPermission,
-            recordHasAnySource: loadedRecord?.hasAnySource ?? false,
-            batchSelectionIsEmpty: batchSelection.isEmpty,
-            hasSavedWorkflow: !automation.saved.isEmpty
-        )
+        LuttyStartingSectionState.forWorkspace(self)
     }
 
     func resetUI() {

@@ -916,8 +916,8 @@ final class StreamWorkspace: ObservableObject {
 
     private static func roleTitle(_ role: CompositeSlotRole) -> String {
         switch role {
-        case .focus: "Focus"
-        case .secondary: "Secondary"
+        case .focus: "Screen"
+        case .secondary: "Content"
         case .camera: "Camera"
         case .background: "Background"
         case .card: "Title Card"

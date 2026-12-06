@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+@preconcurrency import CoreImage
 import CoreMedia
 import CoreVideo
 import LuttyCore
@@ -14,18 +15,29 @@ final class RecordCameraPreview: ObservableObject {
     /// Thread-safe holder for an optional live frame tap (used by Stream's `LiveCompositor`).
     final class FrameTapBox: @unchecked Sendable {
         private let lock = OSAllocatedUnfairLock<(@Sendable (CVPixelBuffer) -> Void)?>(initialState: nil)
+        private let snapshotLock = OSAllocatedUnfairLock<(@Sendable (CVPixelBuffer) -> Void)?>(initialState: nil)
 
         var isActive: Bool {
-            lock.withLock { $0 != nil }
+            lock.withLock { $0 != nil } || snapshotLock.withLock { $0 != nil }
         }
 
         func set(_ tap: (@Sendable (CVPixelBuffer) -> Void)?) {
             lock.withLock { $0 = tap }
         }
 
+        func setOneShotSnapshot(_ handler: (@Sendable (CVPixelBuffer) -> Void)?) {
+            snapshotLock.withLock { $0 = handler }
+        }
+
         func deliver(_ pixelBuffer: CVPixelBuffer) {
             let tap = lock.withLock { $0 }
             tap?(pixelBuffer)
+            let oneShot = snapshotLock.withLock { current -> (@Sendable (CVPixelBuffer) -> Void)? in
+                let existing = current
+                current = nil
+                return existing
+            }
+            oneShot?(pixelBuffer)
         }
     }
 
@@ -139,6 +151,60 @@ final class RecordCameraPreview: ObservableObject {
                 self.failure = failure
             }
         }
+    }
+
+    /// Captures the last live camera preview frame as an `NSImage` before teardown so the 3-2-1 countdown
+    /// freezes on the exact framing instead of dropping to black (UX-291).
+    func captureLastFrameSnapshot(timeoutMilliseconds: Int = 220) async -> NSImage? {
+        guard deviceID != nil, failure == nil else { return nil }
+        let box = box
+        let capturedCG: CGImage? = await withCheckedContinuation { continuation in
+            final class ResumeGuard: @unchecked Sendable {
+                private let lock = OSAllocatedUnfairLock(initialState: false)
+                func claim() -> Bool {
+                    lock.withLock { done in
+                        if done { return false }
+                        done = true
+                        return true
+                    }
+                }
+            }
+            let guardBox = ResumeGuard()
+            let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+            box.tapBox.setOneShotSnapshot { pixelBuffer in
+                guard guardBox.claim() else { return }
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent)
+                continuation.resume(returning: cgImage)
+            }
+            queue.async {
+                let session = box.session
+                guard session.isRunning else {
+                    box.tapBox.setOneShotSnapshot(nil)
+                    if guardBox.claim() { continuation.resume(returning: nil) }
+                    return
+                }
+                session.beginConfiguration()
+                box.syncVideoOutputOnSessionQueue()
+                session.commitConfiguration()
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                deadline: .now() + .milliseconds(max(50, timeoutMilliseconds))
+            ) {
+                box.tapBox.setOneShotSnapshot(nil)
+                if guardBox.claim() {
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+        queue.async {
+            let session = box.session
+            session.beginConfiguration()
+            box.syncVideoOutputOnSessionQueue()
+            session.commitConfiguration()
+        }
+        guard let capturedCG else { return nil }
+        return NSImage(cgImage: capturedCG, size: NSSize(width: capturedCG.width, height: capturedCG.height))
     }
 
     /// Stops the preview and releases the camera; returns once it is released, including after a stop that was

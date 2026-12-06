@@ -51,6 +51,7 @@ final class CanvasPlaybackGlyphNotifier: ObservableObject {
 /// None of these overlays ever render into Save Frame or Export.
 struct PreviewOverlays: ViewModifier {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var fullscreenHint = FullscreenHintState()
     @ObservedObject private var playbackGlyph = CanvasPlaybackGlyphNotifier.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -201,15 +202,16 @@ struct PreviewOverlays: ViewModifier {
             let count = workspace.multiPreviewFiles.count
             return .passive("Multi · \(count) file\(count == 1 ? "" : "s")", systemImage: "square.grid.2x2")
         }
-        if workspace.page == .export, let plan = workspace.exportPreviewPlan,
-           workspace.selection != nil, workspace.exportPreviewSource == workspace.selection {
-            var parts = ["Export preview", workspace.activeExportPresetTitle, "\(plan.width) × \(plan.height)"]
-            switch plan.fill {
-            case .color, .blur: parts.append("padded")
-            case .matte: parts.append("framed")
-            case nil: break
-            }
-            return .passive(parts.joined(separator: " · "))
+        if workspace.page == .export,
+           workspace.selection != nil,
+           workspace.exportPreviewSource == workspace.selection,
+           let label = workspace.exportPreviewStageLabel {
+            return .passive(label)
+        }
+        _ = settings.expandedSections
+        if workspace.batchExportPreviewActive,
+           let label = workspace.batchExportPreviewStageLabel {
+            return .passive(label)
         }
         return activeModeBar
     }
@@ -412,42 +414,35 @@ private struct PreviewOverlayFrame<Content: View>: View {
     }
 }
 
-// MARK: - Grouped Preview & File-Acting Controls (UX-025, UX-026, UX-029, UX-030, UX-032, UX-252)
+// MARK: - View-Only Preview Controls (UX-025, UX-026, UX-029, UX-030, UX-032)
 
-/// Preview (view-only) and Act-on-file controls below the preview canvas, grouped left-to-right by consequence:
-/// 1. **Preview (view-only):** `Compare`, `Single | Multi`, optional Multi paging (`Side by Side | Profile Grid` +
-///    pages + per-page menu), `Viewer Zoom`, `Expand Preview`, `Full Screen Preview`, and `Show Viewer On…`.
-/// 2. **Divider**
-/// 3. **Act on file (labelled, mode-locked under UXP-4):** `Moments`, `Save Frame`, `Enhance`, `AI Clean Up`
-///    (folding `Moments`, `Save Frame` and `AI Clean Up` into `Actions ▾` at compact widths while keeping
-///    `Enhance` labelled).
+/// View-only preview controls below the preview canvas:
+/// `Compare`, `Single | Multi`, optional Multi paging (`Side by Side | Profile Grid` + pages + per-page menu),
+/// `Viewer Zoom` (`Fit`), `Expand Preview`, and `Full Screen Preview`.
+///
+/// File-acting controls (`Moments`, `Save Frame`, `Enhance`, `AI Clean Up`) and External Display
+/// (`Show Viewer On…`) live in the global `StagePreviewTopStrip` above the preview so the bottom bar stays
+/// clean and uncluttered.
 @MainActor
 struct PreviewControls: View {
     @ObservedObject var workspace: Workspace
-    /// Retained for compatibility; Enhance always keeps its label (`UX-025`, `O-9`).
+    /// Retained for call-site compatibility.
     var compact = false
-    /// Compact tier (`UX-025`): folds Moments, Save Frame and AI Clean Up into `Actions ▾`, keeping Enhance labelled.
+    /// Retained for call-site compatibility; secondary file actions now live in `StagePreviewTopStrip`.
     var foldSecondaryActions = false
-    /// Narrow-column tier (`< ~520 pt` column / `820 pt` window, `B-B2`, `UX-025`): also folds secondary Preview-group
-    /// chrome (Compare, Single/Multi, Zoom, Expand/Fullscreen, Show Viewer On) into `Actions ▾` so `Enhance` keeps its
-    /// label and the scrubber remains `>= TimelineControl.comfortableWidth` (`120 pt`) with zero clipping.
+    /// Narrow-column tier (`< ~520 pt` column): folds view-only Preview controls into `Preview ▾` so the
+    /// scrubber keeps `>= TimelineControl.comfortableWidth` (`120 pt`) with zero clipping.
     var foldPreviewChrome = false
     /// Multi's paging cluster shows here for video clips; stills show it at the leading end of `PreviewControlsRow`.
     var showsPaging = true
-    /// Include video-only file-acting menus (`Moments`, `Save Frame`) in group (3).
+    /// Retained for call-site compatibility; video file actions now live in `StagePreviewTopStrip`.
     var showsVideoFileActions = false
-    @ObservedObject private var settings = LuttySettings.shared
 
     var body: some View {
         let regions = workspace.columnRegions
-        let lockReason = workspace.activeCanvasModeLockReason
-        let showsEnhance = Workspace.enhanceTabs.contains(workspace.page)
-        let showsCleanup = regions.showsRail && workspace.page != .settings
-        let hasFileActions = showsVideoFileActions || showsEnhance || showsCleanup
 
         HStack(spacing: 4) {
             if !foldPreviewChrome {
-                // Group (2): Preview (view-only)
                 HStack(spacing: 2) {
                     CompareControl(workspace: workspace)
                     arrangementControl
@@ -463,54 +458,15 @@ struct PreviewControls: View {
                             if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
                                 fullscreenButton
                             }
-                            if !foldSecondaryActions {
-                                ExternalDisplayTransportMenu(workspace: workspace)
-                            }
                         }
                         .padding(.leading, 4)
                     }
                 }
-            } else if workspace.previewFullscreen, WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                fullscreenButton
-            }
-
-            // Divider separating view-only Preview controls from Act-on-file controls (`UX-025`)
-            if hasFileActions || foldPreviewChrome {
-                if !foldPreviewChrome {
-                    Divider().frame(height: 16).padding(.horizontal, 2)
+            } else {
+                if workspace.previewFullscreen, WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
+                    fullscreenButton
                 }
-
-                // Group (3): Act on file (labelled, mode-locked under UXP-4)
-                HStack(spacing: 3) {
-                    if foldSecondaryActions || foldPreviewChrome {
-                        if showsVideoFileActions || showsCleanup || foldPreviewChrome {
-                            foldedActionsMenu(
-                                showsVideoActions: showsVideoFileActions,
-                                showsCleanup: showsCleanup,
-                                includesPreviewChrome: foldPreviewChrome,
-                                regions: regions,
-                                lockReason: lockReason
-                            )
-                        }
-                    } else {
-                        if showsVideoFileActions {
-                            TransportMomentsControl(workspace: workspace, modeLockReason: lockReason)
-                            VideoFrameActions(workspace: workspace, modeLockReason: lockReason)
-                        }
-                    }
-
-                    if showsEnhance {
-                        EnhanceControl(model: workspace.enhancePresentation(
-                            stillSteps: EnhancePreferences.encode(Set(settings.enhanceStillSteps)),
-                            videoSteps: EnhancePreferences.encode(Set(settings.enhanceVideoSteps)),
-                            modeLockReason: lockReason
-                        ), compact: false)
-                    }
-
-                    if !foldSecondaryActions && !foldPreviewChrome && showsCleanup {
-                        aiCleanupButton(lockReason: lockReason)
-                    }
-                }
+                foldedPreviewMenu(regions: regions)
             }
         }
         .fixedSize()
@@ -519,41 +475,7 @@ struct PreviewControls: View {
         .accessibilityIdentifier("lutty.stage.controls")
     }
 
-    private func aiCleanupButton(lockReason: String?) -> some View {
-        let reason = lockReason ?? (workspace.selection == nil ? "Select a photo or video first." : nil)
-        return Button(action: workspace.openCleanup) {
-            HStack(spacing: 4) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: LuttyTheme.trayGlyphSize, weight: .regular))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .accessibilityHidden(true)
-                Text("AI Clean Up")
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: TrayIconButton.rowSize.height)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(reason != nil)
-        .opacity(reason != nil ? 0.42 : 1)
-        .accessibilityLabel("AI Clean Up")
-        .optionTooltip(
-            "AI Clean Up",
-            detail: reason ?? "Remove or replace objects with generative AI. Opens in AI with the selected media."
-        )
-    }
-
-    private func foldedActionsMenu(
-        showsVideoActions: Bool,
-        showsCleanup: Bool,
-        includesPreviewChrome: Bool,
-        regions: LuttyCore.PreviewLayout.Regions,
-        lockReason: String?
-    ) -> some View {
-        let disableWholeMenu = !includesPreviewChrome && lockReason != nil
+    private func foldedPreviewMenu(regions: LuttyCore.PreviewLayout.Regions) -> some View {
         let compareDisabled = workspace.cropEditing || workspace.selection == nil
         let isFit = abs(workspace.zoom - 1.0) < 0.01
         let actualZoom = workspace.actualPixelsZoomFactor
@@ -562,131 +484,112 @@ struct PreviewControls: View {
             && WorkspaceSurface.stagePages.contains(workspace.page.automationName)
 
         return Menu {
-            if showsVideoActions {
-                Menu("Moments") {
-                    TransportMomentsMenuItems(workspace: workspace, moments: workspace.moments)
+            Menu("Compare") {
+                Button {
+                    workspace.compareMode = workspace.compareMode == "normalized" ? nil : "normalized"
+                } label: {
+                    if workspace.compareMode == "normalized" {
+                        Label("Original (hold `)", systemImage: "checkmark")
+                    } else {
+                        Text("Original (hold `)")
+                    }
                 }
-                .disabled(lockReason != nil)
-                Menu("Save Frame") {
-                    SaveFrameMenuItems(workspace: workspace)
+                .disabled(compareDisabled)
+                Button {
+                    workspace.compareMode = workspace.compareMode == "creative" ? nil : "creative"
+                } label: {
+                    if workspace.compareMode == "creative" {
+                        Label("Before Styles (hold ⇧`)", systemImage: "checkmark")
+                    } else {
+                        Text("Before Styles (hold ⇧`)")
+                    }
                 }
-                .disabled(lockReason != nil || workspace.duration <= 0)
+                .disabled(compareDisabled)
+                if workspace.compareMode != nil {
+                    Divider()
+                    Button("Return to Edited") {
+                        workspace.compareMode = nil
+                    }
+                }
             }
-            if showsCleanup {
-                if showsVideoActions { Divider() }
-                Button("AI Clean Up", systemImage: "sparkles", action: workspace.openCleanup)
-                    .disabled(lockReason != nil || workspace.selection == nil)
+            Menu("Preview Arrangement") {
+                ForEach(PreviewArrangement.allCases, id: \.self) { choice in
+                    Button {
+                        workspace.setPreviewArrangement(choice)
+                    } label: {
+                        let label = choice == .multi ? "Multi Preview" : "Single Preview"
+                        if workspace.layout.arrangement == choice {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+                if workspace.multiPreviewEffective {
+                    Divider()
+                    Button {
+                        workspace.setMultiStyle(.compare)
+                    } label: {
+                        if workspace.layout.multiStyle == .compare {
+                            Label("Side by Side", systemImage: "checkmark")
+                        } else {
+                            Text("Side by Side")
+                        }
+                    }
+                    Button {
+                        workspace.setMultiStyle(.profileGrid)
+                    } label: {
+                        if workspace.layout.multiStyle == .profileGrid {
+                            Label("Profile Grid", systemImage: "checkmark")
+                        } else {
+                            Text("Profile Grid")
+                        }
+                    }
+                }
             }
-            if includesPreviewChrome {
-                if showsVideoActions || showsCleanup { Divider() }
-                Menu("Compare") {
+            if workspace.selection != nil, !workspace.multiPreviewEffective {
+                Menu("Viewer Zoom (\(workspace.viewerZoomReadout))") {
                     Button {
-                        workspace.compareMode = workspace.compareMode == "normalized" ? nil : "normalized"
+                        workspace.fit()
                     } label: {
-                        if workspace.compareMode == "normalized" {
-                            Label("Original (hold `)", systemImage: "checkmark")
-                        } else {
-                            Text("Original (hold `)")
-                        }
+                        if isFit { Label("Zoom to Fit", systemImage: "checkmark") } else { Text("Zoom to Fit") }
                     }
-                    .disabled(compareDisabled)
                     Button {
-                        workspace.compareMode = workspace.compareMode == "creative" ? nil : "creative"
+                        workspace.zoomViewerToActualPixels()
                     } label: {
-                        if workspace.compareMode == "creative" {
-                            Label("Before Styles (hold ⇧`)", systemImage: "checkmark")
-                        } else {
-                            Text("Before Styles (hold ⇧`)")
-                        }
+                        if isActual { Label("Actual Size (100% pixels)", systemImage: "checkmark") }
+                        else { Text("Actual Size (100% pixels)") }
                     }
-                    .disabled(compareDisabled)
-                    if workspace.compareMode != nil {
-                        Divider()
-                        Button("Return to Edited") {
-                            workspace.compareMode = nil
+                    .disabled(actualZoom == nil)
+                    Divider()
+                    ForEach([2.0, 4.0], id: \.self) { factor in
+                        Button("\(Int(factor * 100))% of fit") {
+                            workspace.zoom = factor
+                            workspace.requestViewerRedraw()
                         }
                     }
                 }
-                Menu("Preview Arrangement") {
-                    ForEach(PreviewArrangement.allCases, id: \.self) { choice in
-                        Button {
-                            workspace.setPreviewArrangement(choice)
-                        } label: {
-                            let label = choice == .multi ? "Multi Preview" : "Single Preview"
-                            if workspace.layout.arrangement == choice {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-                    if workspace.multiPreviewEffective {
-                        Divider()
-                        Button {
-                            workspace.setMultiStyle(.compare)
-                        } label: {
-                            if workspace.layout.multiStyle == .compare {
-                                Label("Side by Side", systemImage: "checkmark")
-                            } else {
-                                Text("Side by Side")
-                            }
-                        }
-                        Button {
-                            workspace.setMultiStyle(.profileGrid)
-                        } label: {
-                            if workspace.layout.multiStyle == .profileGrid {
-                                Label("Profile Grid", systemImage: "checkmark")
-                            } else {
-                                Text("Profile Grid")
-                            }
-                        }
+            }
+            if regions.showsRail {
+                Button {
+                    workspace.toggleLayoutRegion(.inspector)
+                } label: {
+                    if !regions.showsInspector {
+                        Label("Expand Preview", systemImage: "checkmark")
+                    } else {
+                        Text("Expand Preview")
                     }
                 }
-                if workspace.selection != nil, !workspace.multiPreviewEffective {
-                    Menu("Viewer Zoom (\(workspace.viewerZoomReadout))") {
-                        Button {
-                            workspace.fit()
-                        } label: {
-                            if isFit { Label("Zoom to Fit", systemImage: "checkmark") } else { Text("Zoom to Fit") }
-                        }
-                        Button {
-                            workspace.zoomViewerToActualPixels()
-                        } label: {
-                            if isActual { Label("Actual Size (100% pixels)", systemImage: "checkmark") }
-                            else { Text("Actual Size (100% pixels)") }
-                        }
-                        .disabled(actualZoom == nil)
-                        Divider()
-                        ForEach([2.0, 4.0], id: \.self) { factor in
-                            Button("\(Int(factor * 100))% of fit") {
-                                workspace.zoom = factor
-                                workspace.requestViewerRedraw()
-                            }
-                        }
-                    }
+            }
+            if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
+                Button(workspace.previewFullscreen ? "Exit Full Screen" : "Full Screen Preview") {
+                    workspace.togglePreviewFullscreen()
                 }
-                if regions.showsRail {
-                    Button {
-                        workspace.toggleLayoutRegion(.inspector)
-                    } label: {
-                        if !regions.showsInspector {
-                            Label("Expand Preview", systemImage: "checkmark")
-                        } else {
-                            Text("Expand Preview")
-                        }
-                    }
-                }
-                if WorkspaceSurface.stagePages.contains(workspace.page.automationName) {
-                    Button(workspace.previewFullscreen ? "Exit Full Screen" : "Full Screen Preview") {
-                        workspace.togglePreviewFullscreen()
-                    }
-                    .disabled(!canFullscreen && !workspace.previewFullscreen)
-                }
-                ShowViewerOnMenu(workspace: workspace)
+                .disabled(!canFullscreen && !workspace.previewFullscreen)
             }
         } label: {
             HStack(spacing: 4) {
-                Text("Actions")
+                Text("Preview")
                     .font(LuttyTheme.secondaryFont.weight(.medium))
                     .foregroundStyle(LuttyTheme.primary)
                     .lineLimit(1)
@@ -704,16 +607,10 @@ struct PreviewControls: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
-        .disabled(disableWholeMenu)
-        .opacity(disableWholeMenu ? 0.42 : 1)
-        .accessibilityLabel("Actions")
+        .accessibilityLabel("Preview Controls")
         .optionTooltip(
-            "Actions",
-            detail: disableWholeMenu
-                ? (lockReason ?? "Moments, Save Frame, and AI Clean Up for the current file.")
-                : (includesPreviewChrome
-                    ? "Preview controls (Compare, Single/Multi, Zoom, Expand, Full Screen) and file actions."
-                    : "Moments, Save Frame, and AI Clean Up for the current file.")
+            "Preview Controls",
+            detail: "Compare, Single/Multi arrangement, Viewer Zoom, Expand Preview, and Full Screen."
         )
     }
 
@@ -1067,65 +964,6 @@ private struct ViewerZoomControl: View {
     }
 }
 
-/// Compact **Show Viewer On…** menu inside the transport's Preview group (`UX-252`, `O-17`).
-@MainActor
-private struct ExternalDisplayTransportMenu: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject private var controller: ExternalViewerController
-
-    init(workspace: Workspace) {
-        self.workspace = workspace
-        _controller = ObservedObject(wrappedValue: workspace.externalViewer)
-    }
-
-    var body: some View {
-        let displays = controller.availableSecondaryDisplays
-        let active = controller.isActive
-        Menu {
-            if displays.isEmpty {
-                Text(ExternalViewerController.noDisplayDisabledReason)
-            } else {
-                Button {
-                    workspace.setExternalViewerDisplay(nil)
-                } label: {
-                    if !active { Label("Main Window Only", systemImage: "checkmark") }
-                    else { Text("Main Window Only") }
-                }
-                Divider()
-                ForEach(displays) { display in
-                    Button {
-                        workspace.setExternalViewerDisplay(display.id)
-                    } label: {
-                        if controller.activeDisplayID == display.id {
-                            Label(display.name, systemImage: "checkmark")
-                        } else {
-                            Text(display.name)
-                        }
-                    }
-                }
-            }
-        } label: {
-            TrayIconGlyph(systemImage: active ? "display.2" : "display", active: active, size: TrayIconButton.rowSize)
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(displays.isEmpty)
-        .opacity(displays.isEmpty ? 0.42 : 1)
-        .accessibilityLabel("Show Viewer On")
-        .accessibilityValue(controller.activeDisplayName ?? "Main Window Only")
-        .accessibilityIdentifier("lutty.stage.externalDisplay")
-        .optionTooltip(
-            "Show Viewer On…",
-            detail: displays.isEmpty
-                ? ExternalViewerController.noDisplayDisabledReason
-                : (controller.activeDisplayName.map { "Showing clean Zoom-to-Fit viewer on \($0)." }
-                   ?? "Show a clean Zoom-to-Fit picture on another display or AirPlay TV.")
-        )
-    }
-}
-
 // MARK: - Multi Entry Offer Banner (UX-032)
 
 /// Per-workspace dismissal tracking for `MultiEntryOfferBanner` so both the banner and
@@ -1238,9 +1076,8 @@ struct PreviewControlsRow: View {
             }
             Spacer(minLength: 4)
             ViewThatFits(in: .horizontal) {
-                PreviewControls(workspace: workspace, foldSecondaryActions: false, foldPreviewChrome: false, showsPaging: false)
-                PreviewControls(workspace: workspace, foldSecondaryActions: true, foldPreviewChrome: false, showsPaging: false)
-                PreviewControls(workspace: workspace, foldSecondaryActions: true, foldPreviewChrome: true, showsPaging: false)
+                PreviewControls(workspace: workspace, foldPreviewChrome: false, showsPaging: false)
+                PreviewControls(workspace: workspace, foldPreviewChrome: true, showsPaging: false)
             }
         }
         .padding(.leading, 10)

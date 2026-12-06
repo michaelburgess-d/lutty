@@ -245,6 +245,25 @@ final class CullController: ObservableObject {
 
     var issuesCount: Int { summary.issuesCount }
 
+    /// Shared dry-run preview counts for `Auto-Pick Best in Groups` (`UX-094`), using the exact same
+    /// `CullActions` logic as execution and `lutty-cli media cull auto-pick --dry-run`.
+    func autoPickPreview() -> CullActions.AutoPickPreview {
+        guard let workspace else { return CullActions.AutoPickPreview(picks: 0, rejects: 0) }
+        return CullActions.autoPickPreview(groups: groups, existingMarks: { workspace.workflow.mark(for: $0) })
+    }
+
+    /// Shared dry-run count for `Reject Blurry & Utility` / `Reject Flagged` (`UX-094`), using the exact same
+    /// `CullActions` logic as execution and `lutty-cli media cull reject-flagged --dry-run`.
+    func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues) -> Int {
+        guard let workspace else { return 0 }
+        return CullActions.rejectFlaggedCount(
+            urls: workspace.media,
+            analyses: analyses,
+            issues: issues,
+            existingMarks: { workspace.workflow.mark(for: $0) }
+        )
+    }
+
     /// Whether a file passes the current filter. The file in the preview always does, so it stays in view
     /// after it is marked until the person moves on.
     func includes(_ url: URL) -> Bool {
@@ -289,16 +308,16 @@ final class CullController: ObservableObject {
         if expandedGroups.contains(key) { expandedGroups.remove(key) } else { expandedGroups.insert(key) }
     }
 
-    /// One line for the inspector header, such as "Analyzing 64/192 · 14 groups".
+    /// One line for the inspector header, such as "Analysing 64/192 · 14 groups".
     var statusLine: String {
         let groupText = groups.isEmpty ? "no burst groups" : "\(groups.count) group\(groups.count == 1 ? "" : "s")"
-        if progress.total == 0 { return "No media to analyze" }
+        if progress.total == 0 { return "No media to analyse" }
         if progress.running {
             let paused = progress.paused ? " · paused while playing or exporting" : ""
-            return "Analyzing \(progress.completed)/\(progress.total) · \(groupText)\(paused)"
+            return "Analysing \(progress.completed)/\(progress.total) · \(groupText)\(paused)"
         }
         let flagged = flaggedCount
-        return "Analyzed \(progress.completed)/\(progress.total) · \(groupText)"
+        return "Analysed \(progress.completed)/\(progress.total) · \(groupText)"
             + (flagged > 0 ? " · \(flagged) flagged" : "")
     }
 
@@ -661,7 +680,10 @@ final class CullController: ObservableObject {
             lastFlush = Date()
             analysesDirtyForGrouping = true
             markDataChanged()
-            if workspace?.mediaFilter.flag == .accidental {
+            if workspace?.mediaFilter.flag == .accidental
+                || workspace?.mediaSort == .interest
+                || workspace?.mediaSort == .burst
+                || workspace?.mediaGroup == .stacks {
                 workspace?.invalidateMediaLists()
             }
         }
@@ -693,7 +715,7 @@ final class CullController: ObservableObject {
         if let jobID, let workspace {
             let failed = progress.failed
             workspace.jobs.finish(jobID, state: .completed,
-                                  detail: "\(progress.completed - failed) analyzed" + (failed > 0 ? " · \(failed) failed" : ""))
+                                  detail: "\(progress.completed - failed) analysed" + (failed > 0 ? " · \(failed) failed" : ""))
         }
         jobID = nil
     }
@@ -837,6 +859,9 @@ final class CullController: ObservableObject {
         if groupsChanged { groups = result }
         if expandedChanged { expandedGroups = kept }
         markDataChanged()
+        if workspace?.mediaSort == .burst || workspace?.mediaGroup == .stacks {
+            workspace?.invalidateMediaLists()
+        }
     }
 
     // MARK: - Previews

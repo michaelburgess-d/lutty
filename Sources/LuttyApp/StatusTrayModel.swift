@@ -416,12 +416,21 @@ struct StatusTrayModel: Equatable, Sendable {
 // MARK: Building it
 
 extension Workspace {
-    /// Clears a transient tool hint the moment its tab is left (the UX-006 quick win), falling back to the idle
-    /// identity the status setters themselves restore elsewhere: the current file's name. Only tool instructions
-    /// are cleared; an error or result the tool reported through the same string is left for its own replacement.
+    /// Clears a transient tool hint the moment its tab is left (UX-006, UX-115), falling back to the idle
+    /// identity for the destination tab. Only tool instructions are cleared; an error or result the tool reported
+    /// through the same string is left for its own replacement.
     func clearTransientToolHintForTabSwitch() {
+        if let notice = lastCommandNotice, StatusTrayModel.isTransientToolHint(notice) {
+            lastCommandNotice = nil
+        }
         guard StatusTrayModel.isTransientToolHint(status) else { return }
-        status = selection?.lastPathComponent ?? ""
+        if page == .record, let idle = loadedRecord?.statusTrayIdleIdentity {
+            status = idle
+        } else if cullActive {
+            status = cullReviewProgressSummary
+        } else {
+            status = selection?.lastPathComponent ?? ""
+        }
     }
 
     /// The one place both split trays' inputs are gathered, called by the shell on every render.
@@ -444,8 +453,9 @@ extension Workspace {
         model.preview.resetUIDetail = Self.resetUIDetail(for: regions)
         model.preview.selectedFileName = selection?.lastPathComponent
         model.preview.canRevertEdits = selection.map { isEdited($0) } ?? false
-        model.preview.compositeReturnLabel = (page != .record && compositeReturn.isActive)
-            ? (compositeReturn.returnLabel ?? "Composite") : nil
+        let hasCompositeReturn = compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
+        model.preview.compositeReturnLabel = (!isCompositeActive && hasCompositeReturn)
+            ? (compositeReturn.returnLabel ?? loadedRecord?.composite.activeEditorReturnContext?.sourceURL.lastPathComponent ?? "Composite") : nil
 
         // Left zone (`OA-1`, `OA-2`): strip file-count note from Media and always offer Show Inspector when hidden.
         var leftToggles = statusToggles(for: regions).map { toggle -> TrayToggleState in
@@ -499,7 +509,28 @@ extension Workspace {
         model.info.recordingMode = currentRecordingInfoMode
 
         let isReferenceTab = page == .settings || page == .help || page == .updates
-        if let url = selection {
+        if cullActive {
+            model.info.identity = InfoIdentity(
+                fileName: cullReviewProgressSummary,
+                detail: nil,
+                isEdited: false,
+                muted: false
+            )
+        } else if isCompositeActive {
+            model.info.identity = InfoIdentity(
+                fileName: "Compose · Composite · \(loadedRecord?.composite.project.name ?? "Untitled")",
+                detail: nil,
+                isEdited: false,
+                muted: false
+            )
+        } else if page == .record {
+            model.info.identity = InfoIdentity(
+                fileName: loadedRecord?.statusTrayIdleIdentity ?? "Record · Capture · Take 1",
+                detail: nil,
+                isEdited: false,
+                muted: false
+            )
+        } else if let url = selection {
             model.info.identity = InfoIdentity(
                 fileName: url.lastPathComponent,
                 detail: isReferenceTab ? nil : currentIdentityDetail(for: url),
@@ -546,7 +577,8 @@ extension Workspace {
     // MARK: Private builders
 
     private var currentLastCommandState: LastCommandState {
-        switch historyDocument {
+        let activeDoc: HistoryDocument = isCompositeActive ? .composite : historyDocument
+        switch activeDoc {
         case .reel:
             let undoTitle = unify.canUndo ? (unify.undoTitle ?? "Undo Unify Change") : nil
             let redoTitle = unify.canRedo ? (unify.redoTitle ?? "Redo Unify Change") : nil
@@ -716,36 +748,41 @@ extension Workspace {
                 tooltipDetail: "Comparing against the Shot Match reference. Press Esc to return to the edited view."
             )
         }
+        if isWorkflowGraphCanvasActive {
+            return InfoMode(
+                name: automation.workflowGraphModeSummary,
+                detail: nil,
+                kind: .tool,
+                tooltipDetail: "Workflow Graph mode is active. Click or press Esc to return to List view."
+            )
+        }
         return nil
     }
 
     private var currentRecordingInfoMode: InfoMode? {
-        let stepCount = automation.draft.allSteps.count
-            + automation.draft.unify.count
-            + automation.draft.audioMatch.count
-            + automation.draft.composite.count
-        if let asset = automation.recordingAsset {
+        if let activeCapture = loadedRecord?.statusTrayActiveRecordingStatus {
             return InfoMode(
-                name: "Recording",
-                detail: "Recording steps for \(asset.lastPathComponent). Click to pause recording.",
+                name: activeCapture,
+                detail: nil,
                 kind: .recording,
-                recordedStepCount: stepCount
+                recordedStepCount: nil,
+                tooltipDetail: "Recording in progress. Click to open Record › Capture."
             )
         }
-        if automation.recordingUnify {
+        if automation.isRecording, let summary = automation.recordingInfoSummary {
+            let detail: String = if let asset = automation.recordingAsset {
+                "Recording steps for \(asset.lastPathComponent). Click to pause recording."
+            } else if automation.recordingUnify {
+                "Recording Unify steps. Click to pause recording."
+            } else {
+                "Recording Composite steps. Click to pause recording."
+            }
             return InfoMode(
-                name: "Recording",
-                detail: "Recording Unify steps. Click to pause recording.",
+                name: summary,
+                detail: nil,
                 kind: .recording,
-                recordedStepCount: stepCount
-            )
-        }
-        if automation.recordingComposite {
-            return InfoMode(
-                name: "Recording",
-                detail: "Recording Composite steps. Click to pause recording.",
-                kind: .recording,
-                recordedStepCount: stepCount
+                recordedStepCount: nil,
+                tooltipDetail: detail
             )
         }
         return nil

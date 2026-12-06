@@ -33,6 +33,7 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
     case textEdit
     case pickFocus
     case layoutStudio
+    case compositeReturn
 
     /// Tie-break when broken state reports two modes at once: the mode with the most to lose wins the one pill.
     /// Existing workspace invariants keep modes mutually exclusive, so this order should never decide in practice.
@@ -44,6 +45,7 @@ enum CanvasModeKind: String, CaseIterable, Sendable {
         case .brush: 3
         case .pickFocus: 4
         case .layoutStudio: 5
+        case .compositeReturn: 6
         }
     }
 }
@@ -55,15 +57,17 @@ struct CanvasModeBarModel {
     /// One button in the pill. `hint` feeds VoiceOver; keep it a plain-language outcome ("Discard this crop edit.").
     struct Action {
         let title: String
+        var accessibilityTitle: String? = nil
         var systemImage: String?
         var hint: String?
         var isEnabled = true
         var isProminent = true
         let handler: () -> Void
 
-        init(_ title: String, systemImage: String? = nil, hint: String? = nil, isEnabled: Bool = true,
-             isProminent: Bool = true, handler: @escaping () -> Void) {
+        init(_ title: String, accessibilityTitle: String? = nil, systemImage: String? = nil, hint: String? = nil,
+             isEnabled: Bool = true, isProminent: Bool = true, handler: @escaping () -> Void) {
             self.title = title
+            self.accessibilityTitle = accessibilityTitle
             self.systemImage = systemImage
             self.hint = hint
             self.isEnabled = isEnabled
@@ -88,6 +92,8 @@ struct CanvasModeBarModel {
     var cancelAction: Action?
     /// Applies the draft (or simply leaves a per-stroke mode) through the existing transaction.
     var doneAction: Action?
+    /// Optional trailing dismiss button (e.g. `×` on the persistent Composite return pill, `UX-247`).
+    var dismissAction: Action? = nil
     /// Trailing key hint as the spec writes it, such as `"Esc"` or `"⏎ · Esc"`. Display only; the shortcut
     /// router owns the keys, and users can rebind them in Settings.
     var keyHint: String?
@@ -226,7 +232,8 @@ struct CanvasModeBar: View {
     }
 
     private func pill(_ model: CanvasModeBarModel) -> some View {
-        let hasActions = model.secondaryAction != nil || model.cancelAction != nil || model.doneAction != nil
+        let hasActions = model.secondaryAction != nil || model.cancelAction != nil
+            || model.doneAction != nil || model.dismissAction != nil
         let content = HStack(spacing: 8) {
             if let systemImage = model.systemImage {
                 Image(systemName: systemImage)
@@ -266,6 +273,9 @@ struct CanvasModeBar: View {
                         .font(LuttyTheme.captionFont.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.65))
                         .accessibilityHidden(true)
+                }
+                if let dismiss = model.dismissAction {
+                    actionButton(dismiss, prominent: false, identifier: "lutty.stage.modeBar.dismiss")
                 }
             }
         }
@@ -312,7 +322,7 @@ struct CanvasModeBar: View {
         }
         .buttonStyle(CanvasModeBarButtonStyle())
         .disabled(!action.isEnabled)
-        .accessibilityLabel(action.title)
+        .accessibilityLabel(action.accessibilityTitle ?? action.title)
         .accessibilityHint(action.hint ?? "")
         .accessibilityIdentifier(identifier)
     }
@@ -345,6 +355,7 @@ extension Workspace {
             cropModeBarModel,
             retouchModeBarModel,
             brushModeBarModel,
+            compositeReturnModeBarModel,
             stageLabelModel,
         ])
     }
@@ -428,6 +439,36 @@ extension Workspace {
                 self.endBrushing()
             },
             keyHint: "Esc"
+        )
+    }
+
+    /// Persistent UXP-4 round-trip return pill while editing a Composite source on Styles/Picture/Audio (`UX-247`).
+    /// Lower precedence than pointer-owning modes (Crop, Retouch, Brush) and survives tab switches until returned or dismissed.
+    private var compositeReturnModeBarModel: CanvasModeBarModel? {
+        guard !isCompositeActive,
+              let ctx = loadedRecord?.composite.activeEditorReturnContext else { return nil }
+        return CanvasModeBarModel(
+            kind: .compositeReturn,
+            title: ctx.modeBarHeadline,
+            systemImage: "rectangle.on.rectangle",
+            doneAction: .init(
+                "Back to Composite",
+                systemImage: "arrow.left",
+                hint: "Return to Compose › Composite with updated edits.",
+                isProminent: true
+            ) {
+                self.completeReturnToCompositeFromEditor()
+            },
+            dismissAction: .init(
+                "×",
+                accessibilityTitle: "Dismiss Back to Composite",
+                hint: "Dismiss the Back to Composite reminder without switching tabs.",
+                isProminent: false
+            ) {
+                self.dismissCompositeEditorReturnContext()
+            },
+            keyHint: "⌘[",
+            onEscape: {}
         )
     }
 

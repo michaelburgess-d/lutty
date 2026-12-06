@@ -160,6 +160,9 @@ extension Workspace {
         }
         let changed = exportTarget != target
         exportTarget = target
+        if target.isPrintPreset, let printSize = ExportPrintSize(presetID: target.rawValue) {
+            ExportRecentPresetsStore.shared.lastPrintSize = printSize
+        }
         if !changed || wasUserPreset {
             exportLocation = target.defaultIncludeLocation
             exportDPI = nil
@@ -382,17 +385,146 @@ extension Workspace {
         }
     }
 
+    // MARK: Compact Print Size (`UX-099`)
+
+    /// Maps the compact `Print Size` segmented picker (`4×6 | 5×7 | 8×10 | A4`) 1:1 onto the four `print-*` preset IDs.
+    var activePrintSize: ExportPrintSize {
+        ExportPrintSize(presetID: activeExportBaseTarget.rawValue) ?? ExportRecentPresetsStore.shared.lastPrintSize
+    }
+
+    func selectPrintSize(_ size: ExportPrintSize) {
+        ExportRecentPresetsStore.shared.lastPrintSize = size
+        guard let target = ExportTarget(rawValue: size.presetID) else { return }
+        selectBuiltInExportTarget(target)
+    }
+
+    /// Selects the single `Print (300 DPI)` tile using the last chosen print size (defaults to `4×6`).
+    func selectCompactPrintTile() {
+        selectPrintSize(ExportRecentPresetsStore.shared.lastPrintSize)
+    }
+
     // MARK: Mixed Batch Export (Photo + Video)
 
-    func batchExportSelectionChanged() {
-        guard !batchSelection.isEmpty else { return }
-        let hasPhotos = batchSelection.contains(where: GradeEngine.isStill)
-        let hasVideos = batchSelection.contains(where: GradeEngine.isVideo)
-        if hasPhotos && !hasVideos, batchExportMediaMode != .photo {
-            batchExportMediaMode = .photo
-        } else if hasVideos && !hasPhotos, batchExportMediaMode != .video {
-            batchExportMediaMode = .video
+    func setBatchExportMediaModeManually(_ kind: ExportMediaKind) {
+        BatchApplySessionStore.shared.batchExportMediaModePinned = true
+        if batchExportMediaMode != kind {
+            batchExportMediaMode = kind
         }
+    }
+
+    /// Smart default segment for `Batch › Export` (`UX-100`):
+    /// - 0 selected: defaults to the current file's media kind;
+    /// - single-kind selection: auto-follows that kind;
+    /// - mixed selection: defaults to the majority kind (unless explicitly pinned by click).
+    func batchExportSelectionChanged() {
+        if batchSelection.isEmpty {
+            guard !BatchApplySessionStore.shared.batchExportMediaModePinned else { return }
+            if let selection {
+                let kind: ExportMediaKind = GradeEngine.isVideo(selection) ? .video : .photo
+                if batchExportMediaMode != kind { batchExportMediaMode = kind }
+            }
+            return
+        }
+        let photoCount = batchSelection.count(where: GradeEngine.isStill)
+        let videoCount = batchSelection.count(where: GradeEngine.isVideo)
+        if photoCount > 0 && videoCount == 0 {
+            if batchExportMediaMode != .photo { batchExportMediaMode = .photo }
+        } else if videoCount > 0 && photoCount == 0 {
+            if batchExportMediaMode != .video { batchExportMediaMode = .video }
+        } else if !BatchApplySessionStore.shared.batchExportMediaModePinned {
+            let majority: ExportMediaKind = videoCount > photoCount ? .video : .photo
+            if batchExportMediaMode != majority { batchExportMediaMode = majority }
+        }
+    }
+
+    /// Evaluates aggregated `InstagramPreflight` warnings and compatibility skips across Batch targets (`UX-250`).
+    func batchPreflightSummary(for targets: [URL]) -> InstagramPreflight.BatchSummary {
+        guard !targets.isEmpty else { return .empty }
+        let autoFit8MB = BatchApplySessionStore.shared.batchStillAutoFit8MB
+        let inputs: [InstagramPreflight.BatchInput] = targets.map { url in
+            let isVideo = GradeEngine.isVideo(url)
+            let presetID: String
+            if batchExportMode == .carousel {
+                presetID = batchCarouselOptions.frame.presetID
+            } else {
+                presetID = isVideo ? effectiveBatchVideoPresetID : effectiveBatchPhotoPresetID
+            }
+            let presetTitle = exportPresetTitle(for: presetID)
+            let compatible: Bool
+            if batchExportMode == .carousel {
+                compatible = !isVideo || batchCarouselOptions.frame.supportsVideo
+            } else {
+                compatible = ExportPresetCatalog.supports(presetID: presetID, isVideo: isVideo)
+            }
+            guard compatible else {
+                return InstagramPreflight.BatchInput(
+                    url: url,
+                    isVideo: isVideo,
+                    presetID: presetID,
+                    presetTitle: presetTitle,
+                    compatible: false,
+                    notices: []
+                )
+            }
+            let effectiveBaseID: String
+            if presetID.hasPrefix(UserExportPreset.idPrefix),
+               let saved = userExportPresets.first(where: { $0.id == presetID }) {
+                effectiveBaseID = saved.basePreset
+            } else {
+                effectiveBaseID = presetID
+            }
+            guard InstagramPreflight.isInstagramPreset(effectiveBaseID) else {
+                return InstagramPreflight.BatchInput(
+                    url: url,
+                    isVideo: isVideo,
+                    presetID: presetID,
+                    presetTitle: presetTitle,
+                    compatible: true,
+                    notices: []
+                )
+            }
+            let decision = resolvedGrade(for: url)
+            let def = ExportPresetCatalog.definition(for: effectiveBaseID)
+            let width = def?.dimensions.width ?? 1080
+            let height = def?.dimensions.height ?? 1350
+            let duration: Double? = (url == selection && isVideo && sourceDuration > 0) ? sourceDuration : nil
+            let metadataBytes = (!isVideo && batchPhotoIncludeMetadata)
+                ? InstagramPreflight.retainedStillMetadataBytes(at: url)
+                : 0
+            let estStillBytes: Int64? = isVideo ? nil : InstagramPreflight.estimateStillBytes(
+                width: width,
+                height: height,
+                jpegQuality: 0.85,
+                metadataBytes: metadataBytes
+            )
+            let targetBytes: Int64? = (!isVideo && autoFit8MB) ? InstagramPreflight.stillAutoFitTargetBytes : nil
+            let notices = InstagramPreflight.evaluate(
+                preset: effectiveBaseID,
+                isVideo: isVideo,
+                width: width,
+                height: height,
+                crop: CGRect(x: 0, y: 0, width: width, height: height),
+                aspect: batchExportMode == .carousel ? batchCarouselOptions.aspect : ExportAspect.keep.rawValue,
+                fill: batchExportMode == .carousel ? batchCarouselOptions.fill : nil,
+                duration: duration,
+                dynamicRange: .sdr,
+                sourceIsHDR: false,
+                hasAudio: isVideo,
+                loudnessNormalized: decision.audio.normalizeLoudness,
+                audioSilenced: decision.audio.silencesTrack,
+                estimatedStillBytes: estStillBytes,
+                targetBytes: targetBytes
+            )
+            return InstagramPreflight.BatchInput(
+                url: url,
+                isVideo: isVideo,
+                presetID: presetID,
+                presetTitle: presetTitle,
+                compatible: true,
+                notices: notices
+            )
+        }
+        return InstagramPreflight.aggregateBatch(inputs)
     }
 
     var effectiveBatchPhotoPresetID: String {
@@ -491,6 +623,10 @@ extension Workspace {
                         if let dpi = batchPhotoDPI {
                             settings["dpi"] = String(dpi)
                         }
+                        if BatchApplySessionStore.shared.batchStillAutoFit8MB
+                            && InstagramPreflight.isInstagramPreset(presetID) {
+                            settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
+                        }
                     }
                     includeLocation = !batchPhotoStripGPS
                     if !batchPhotoIncludeMetadata {
@@ -554,7 +690,9 @@ extension Workspace {
         } else {
             let summary = batchMixedSummary(for: sources)
             if summary.photoCount > 0 && summary.videoCount > 0 {
-                status = "Queued \(pending.count) exports (\(summary.photoCount) photos → \(summary.photoPresetTitle), \(summary.videoCount) videos → \(summary.videoPresetTitle))."
+                let photoWord = summary.photoCount == 1 ? "photo" : "photos"
+                let videoWord = summary.videoCount == 1 ? "video" : "videos"
+                status = "Queued \(pending.count) exports (\(summary.photoCount) \(photoWord) → \(summary.photoPresetTitle), \(summary.videoCount) \(videoWord) → \(summary.videoPresetTitle))."
             } else {
                 status = "Queued \(pending.count) \(pending.count == 1 ? "export" : "exports")."
             }

@@ -95,6 +95,10 @@ enum PaletteCommand: Sendable {
     case shellLayout(ShellLayoutCommand)
     /// Routes the clean external viewer to a secondary display (`nil` returns to Main Window Only, `UX-252`).
     case externalViewerDisplay(CGDirectDisplayID?)
+    /// Starts or pauses Workflows step recording (`O-19`: Record Steps, with "Record Workflow" search synonym).
+    case recordSteps
+    /// Selects every file marked Pick across the library (`UX-104`).
+    case selectPicks
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -411,7 +415,7 @@ extension Workspace {
             return true
         case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
             return cropDraftNeedsConfirmation
-        case .style, .recipe, .nleTimeline, .shellLayout, .externalViewerDisplay:
+        case .style, .recipe, .nleTimeline, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
             return false
         }
     }
@@ -473,7 +477,7 @@ extension Workspace {
         case .unifyStyle(let style):
             leaveCropOrConfirm { [weak self] in
                 guard let self else { return }
-                self.page = .unify
+                self.openUnifyTab()
                 self.unify.choose(style)
             }
         case .media(let url):
@@ -504,6 +508,10 @@ extension Workspace {
             }
         case .externalViewerDisplay(let displayID):
             setExternalViewerDisplay(displayID)
+        case .recordSteps:
+            performWorkflowRecordingCommand()
+        case .selectPicks:
+            selectPicks()
         }
         return nil
     }
@@ -555,27 +563,29 @@ extension Workspace {
         if destination == .tonalRGB && isEditingShotPicture {
             pictureEditScope = .clip
         }
-        if destination == .compositeRegions {
-            record.section = .composite
-        }
-        if destination == .recordStream {
-            record.section = .stream
-        }
-        if destination == .workflowGraph {
-            automation.viewMode = .graph
-        }
+        let resolvedTarget: Page = destination == .compositeRegions ? .unify : target
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
-            targetPage: target.automationName,
+            targetPage: resolvedTarget.automationName,
             isFullscreen: previewFullscreen,
             inspectorShown: layout.isShown(.inspector),
             inspectorAutoRevealed: inspectorAutoRevealed
         )
-        if plan.shouldSwitchPage { page = target }
+        if destination == .compositeRegions {
+            openCompositeTab()
+        } else {
+            if destination == .recordStream {
+                record.section = .stream
+            }
+            if destination == .workflowGraph {
+                automation.viewMode = .graph
+            }
+            if plan.shouldSwitchPage { page = resolvedTarget }
+        }
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
         // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
         if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
-        paletteJump.begin(destination, page: target, selection: selection)
+        paletteJump.begin(destination, page: resolvedTarget, selection: selection)
     }
 
     /// The shared availability rule, plus controls this window only draws for some media.
@@ -712,6 +722,10 @@ extension Workspace {
                 }
                 return externalViewer.activeDisplayID == nil ? "Active now" : nil
             }
+        case .recordSteps:
+            return workflowRecordingUnavailableReason
+        case .selectPicks:
+            return fileScopeCounts.picked == 0 ? "Mark files as Pick in Media › Cull first" : nil
         }
     }
 
@@ -792,6 +806,12 @@ extension Workspace {
             (entry.title, ["hide media selector", "show media selector"])
         case .toggleInspector:
             (entry.title, ["expand preview", "hide inspector", "show inspector"])
+        case .addSelectionToComposite:
+            (entry.title, ["add selected media to composite", "add selected files to composite", "compose selected"])
+        case .returnToComposite:
+            (entry.title, ["back to composite", "fix in editor", "composite"])
+        case .switchTrayToTakes:
+            (entry.title, ["show session takes", "takes", "record tray", "media tray"])
         default:
             nil
         }
@@ -839,6 +859,29 @@ extension Workspace {
             )
             entries.append((entry, .shellLayout(shellCmd)))
         }
+
+        let recordStepsEntry = PaletteEntry(
+            id: "action.recordSteps",
+            kind: .action,
+            title: workflowRecordingCommand.menuTitle,
+            keywords: [
+                "record workflow", "record steps", "pause recording", "pause recording steps",
+                "workflows", "automation", "macro", "capture steps",
+            ],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.recordSteps)
+        )
+        entries.append((recordStepsEntry, .recordSteps))
+
+        let selectPicksEntry = PaletteEntry(
+            id: "action.selectPicks",
+            kind: .action,
+            title: "Select Picks",
+            keywords: ["select picks", "picks", "picked", "cull", "batch", "selection", "flag"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.selectPicks)
+        )
+        entries.append((selectPicksEntry, .selectPicks))
 
         externalViewer.refreshDisplays()
         let secondaryDisplays = externalViewer.availableSecondaryDisplays
@@ -905,6 +948,15 @@ extension Workspace {
             disabledReason: paletteUnavailableReason(.inspectorSection("audio.cleanup"))
         )
         entries.append((reduceRumbleEntry, .inspectorSection("audio.cleanup")))
+        let exportDeliverEntry = PaletteEntry(
+            id: "control:export.deliver",
+            kind: .control,
+            title: "Export Header",
+            keywords: ["export.deliver", "deliver", "export", "quick export", "export primary action"],
+            suggestedAction: "Open Control",
+            disabledReason: nil
+        )
+        entries.append((exportDeliverEntry, .inspectorSection("export.deliver")))
 
         let validStyles: [(look: Cube, token: String)] = (stockStyles + looks).compactMap { look in
             styleToken(look).map { (look, $0) }

@@ -28,9 +28,14 @@ enum MediaStackBadge: Equatable {
     }
 }
 
+/// Distinguishes Cull burst stacks (`⧉ N · ★ Best`) from Plan 53 version stacks (`Versions N`) (`UX-039`).
+enum MediaStackKind: Equatable {
+    case burst
+    case version
+}
+
 /// A stack of media shown as one tile: any tile view with stacked-card edges behind it while collapsed, and a pill
-/// with the keeper's badge, the member count and an expand or collapse chevron. Cull mode uses it for burst
-/// groups; plan 53's version stacks (duplicates and trimmed copies) can use it with their own badge.
+/// with a distinct burst or version treatment, the member count and an expand or collapse chevron (`UX-039`).
 struct MediaStackTile<Content: View>: View {
     /// Members the stack holds.
     let count: Int
@@ -38,8 +43,21 @@ struct MediaStackTile<Content: View>: View {
     let expanded: Bool
     /// What VoiceOver says for the stack, such as "Burst of 5, best shot, picked".
     let summary: String
+    /// Explicit stack kind, or inferred from `badge`/`summary` for callers that omit it.
+    var kind: MediaStackKind? = nil
     let toggle: () -> Void
     @ViewBuilder let content: () -> Content
+
+    private var resolvedKind: MediaStackKind {
+        if let kind { return kind }
+        if case .custom(let title, let symbol, _) = badge, title == "Keeper" || symbol == "film.stack" {
+            return .version
+        }
+        if summary.localizedCaseInsensitiveContains("version") || summary.localizedCaseInsensitiveContains("keeper") {
+            return .version
+        }
+        return .burst
+    }
 
     var body: some View {
         content()
@@ -71,28 +89,49 @@ struct MediaStackTile<Content: View>: View {
     }
 
     private var pill: some View {
-        Button(action: toggle) {
+        let isVersion = resolvedKind == .version
+        let isBest = !isVersion && badge == .best
+        return Button(action: toggle) {
             HStack(spacing: 3) {
-                if let badge {
-                    Image(systemName: badge.systemImage).foregroundStyle(badge.color)
+                if isVersion {
+                    Image(systemName: "film.stack")
+                        .foregroundStyle(LuttyTheme.accent)
+                    Text("Versions \(count)").monospacedDigit().lineLimit(1)
+                } else {
+                    Text("⧉ \(count)").monospacedDigit().lineLimit(1)
+                    if isBest {
+                        Text("·").foregroundStyle(LuttyTheme.secondary)
+                        Image(systemName: "star.fill").foregroundStyle(.yellow)
+                        Text("Best").lineLimit(1)
+                    }
                 }
-                Text("\(count)").monospacedDigit()
                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8, weight: .bold))
             }
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.white)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(LuttyTheme.primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .background(.black.opacity(0.72), in: Capsule())
+            .background(
+                isVersion ? LuttyTheme.raised.opacity(0.92) : Color.black.opacity(0.76),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    isVersion ? LuttyTheme.accent.opacity(0.7) : (isBest ? Color.yellow.opacity(0.45) : LuttyTheme.divider),
+                    lineWidth: 1
+                )
+            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(expanded ? "Collapse stack" : "Expand stack")
+        .accessibilityLabel(expanded
+                            ? (isVersion ? "Collapse version stack" : "Collapse burst stack")
+                            : (isVersion ? "Expand version stack" : "Expand burst stack"))
         .accessibilityValue("\(count) items" + (badge.map { ", top: \($0.title)" } ?? ""))
         .optionTooltip(expanded ? "Collapse Stack" : "Expand Stack",
                        detail: expanded ? "Show this stack as one tile again."
-                           : "Show all \(count) shots in this stack.")
+                           : (isVersion ? "Show all \(count) versions in this stack." : "Show all \(count) shots in this burst."))
     }
 }
 
@@ -111,7 +150,7 @@ struct CullQualityBadges: View {
                 }
                 if analysis.analysisFailed {
                     badge(symbol: "exclamationmark.triangle", text: nil, color: LuttyTheme.secondary)
-                        .help(analysis.failureReason ?? "This file couldn't be analyzed.")
+                        .help(analysis.failureReason ?? "This file couldn't be analysed.")
                 } else if let first = analysis.issues.first {
                     let extra = analysis.issues.count - 1
                     badge(symbol: "exclamationmark.triangle.fill",
@@ -137,7 +176,7 @@ struct CullQualityBadges: View {
     }
 
     static func description(_ analysis: CullAnalysis, isBest: Bool) -> String {
-        if analysis.analysisFailed { return "Couldn't be analyzed" }
+        if analysis.analysisFailed { return "Couldn't be analysed" }
         var parts = ["Score \(CullBrowsing.displayScore(analysis))"]
         if isBest { parts.append("best in group") }
         parts += analysis.issues.map(\.title)

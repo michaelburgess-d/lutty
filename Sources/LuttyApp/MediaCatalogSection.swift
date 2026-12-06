@@ -3,9 +3,10 @@ import LuttyCore
 import SwiftUI
 
 enum MediaGroup: String, CaseIterable {
-    case none = "None", day = "Day", event = "Event", place = "Place", camera = "Camera", orientation = "Orientation"
+    case none = "None", day = "Day", event = "Event", place = "Place", camera = "Camera", orientation = "Orientation",
+         stacks = "Stacks"
 
-    /// The core grouping mode, or nil for None and for Place, which groups by `MediaGrouping.placeGroups`.
+    /// The core grouping mode, or nil for None, Place (`placeGroups`), and Stacks (`stackGroups`).
     var mode: MediaGrouping.Mode? {
         switch self {
         case .none: nil
@@ -14,6 +15,7 @@ enum MediaGroup: String, CaseIterable {
         case .place: nil
         case .camera: .camera
         case .orientation: .orientation
+        case .stacks: nil
         }
     }
 }
@@ -108,19 +110,39 @@ extension MediaSort {
         case .captured: .captured
         case .duration: .duration
         case .size: .size
-        case .interest: .interest
+        case .interest: .score
+        case .burst: .burst
         case .moments: .moments
         }
     }
 
-    /// Name, Modified, Interest and Moments use facts already on hand. The other keys need the metadata catalog.
-    var needsCatalog: Bool { self != .name && self != .modified && self != .interest && self != .moments }
+    /// Name, Modified, Score, Burst and Moments use facts already on hand. The other keys need the metadata catalog.
+    var needsCatalog: Bool {
+        self != .name && self != .modified && self != .interest && self != .burst && self != .moments
+    }
+
+    var isDateSort: Bool { self == .captured || self == .modified }
+
+    func displayTitle(hasCullAnalyses: Bool, hasMomentAnalyses: Bool) -> String {
+        switch self {
+        case .interest:
+            (hasCullAnalyses || hasMomentAnalyses) ? "Score" : "Score (needs analysis)"
+        case .burst:
+            hasCullAnalyses ? "Burst" : "Burst (needs analysis)"
+        case .moments:
+            hasMomentAnalyses ? "Moments" : "Moments (needs analysis)"
+        default:
+            rawValue
+        }
+    }
 }
 
-/// Identifies a Media grid section: a core group, or a Place group, whose keys are separate in `MediaGrouping`.
+/// Identifies a Media grid section: a core group, a Place group, a Burst stack group, or Info Pending.
 enum MediaSectionKey: Hashable, Sendable {
     case standard(MediaGrouping.Group.Key)
     case place(MediaGrouping.PlaceGroup.Key)
+    case stack(MediaGrouping.StackGroup.Key)
+    case infoPending
 }
 
 /// One heading and its items in the Media inspector grid.
@@ -183,16 +205,27 @@ final class MediaCatalog: ObservableObject {
         let revision: Int
         let group: MediaGroup
         let sort: MediaSort
+        let direction: MediaGrouping.SortDirection
         let filter: MediaFilterState
         /// Saved place names change Place, Day and Event titles without changing the catalog.
         let placeNamesRevision: Int
-        /// Automatic moments updates change Interest/Moments sort and Moments filter without changing the catalog.
+        /// Automatic moments updates change Score/Moments sort and Moments filter without changing the catalog.
         let momentsRevision: Int
+        /// Cull analysis/group counts change Score/Burst sort and Stacks grouping without changing the catalog.
+        let cullAnalysesCount: Int
+        let cullGroupsCount: Int
+        /// Whether capture info is still streaming (surfaces trailing `Info Pending` section).
+        let isReading: Bool
     }
 
     @Published private(set) var phase = Phase.idle
     /// Files whose metadata could not be read or timed out. They stay listed and sort or group as undated.
     @Published private(set) var unreadable: Set<URL> = []
+    /// Per-sort direction overrides toggled by the user (`UX-095`).
+    @Published private(set) var sortDirectionOverrides: [MediaSort: MediaGrouping.SortDirection] = [:]
+    /// Per-folder remembered sort/group/direction preferences (`UX-095` / O-16).
+    private(set) var folderOrderMemory: [URL: (sort: MediaSort, group: MediaGroup, direction: MediaGrouping.SortDirection?)] = [:]
+    private(set) var folderDefaultApplied: Set<URL> = []
     private(set) var entries: [URL: MediaMetadata] = [:]
     /// Bumped whenever `entries` changes, so cached orders and sections are rebuilt.
     private(set) var revision = 0
@@ -215,6 +248,8 @@ final class MediaCatalog: ObservableObject {
     private var lastPublish = ContinuousClock.now
     /// Files from the last refresh. Visible-tile reads apply only to files still listed.
     private var listed: Set<URL> = []
+    /// Standardized folder URL from the last refresh, to skip redundant full rescans when already `.finished`.
+    private var lastRefreshedFolder: URL?
     /// Video tiles on screen that asked for a duration badge, counted because the tray and the inspector can show
     /// the same file at once.
     private var visible: [URL: Int] = [:]
@@ -225,6 +260,52 @@ final class MediaCatalog: ObservableObject {
     private var visibleTask: Task<Void, Never>?
 
     func metadata(for url: URL) -> MediaMetadata? { entries[url] }
+
+    func sortDirection(for sort: MediaSort) -> MediaGrouping.SortDirection {
+        sortDirectionOverrides[sort] ?? MediaGrouping.defaultDirection(for: sort.order)
+    }
+
+    func isSortDirectionOverridden(for sort: MediaSort) -> Bool {
+        sortDirectionOverrides[sort] != nil
+    }
+
+    func setSortDirection(_ direction: MediaGrouping.SortDirection, for sort: MediaSort) {
+        let defaultDir = MediaGrouping.defaultDirection(for: sort.order)
+        let next: MediaGrouping.SortDirection? = (direction == defaultDir) ? nil : direction
+        guard sortDirectionOverrides[sort] != next else { return }
+        sortDirectionOverrides[sort] = next
+        changed(force: true)
+    }
+
+    func toggleSortDirection(for sort: MediaSort) {
+        let current = sortDirection(for: sort)
+        setSortDirection(current == .ascending ? .descending : .ascending, for: sort)
+    }
+
+    func resetSortDirections() {
+        guard !sortDirectionOverrides.isEmpty else { return }
+        sortDirectionOverrides.removeAll()
+        changed(force: true)
+    }
+
+    func clearSortDirectionOverride(for sort: MediaSort) {
+        guard sortDirectionOverrides.removeValue(forKey: sort) != nil else { return }
+        changed(force: true)
+    }
+
+    func rememberFolderOrder(folder: URL, sort: MediaSort, group: MediaGroup) {
+        let key = folder.standardizedFileURL
+        folderOrderMemory[key] = (sort, group, sortDirectionOverrides[sort])
+        folderDefaultApplied.insert(key)
+    }
+
+    func markFolderDefaultApplied(_ folder: URL) {
+        folderDefaultApplied.insert(folder.standardizedFileURL)
+    }
+
+    func hasAppliedFolderDefault(_ folder: URL) -> Bool {
+        folderDefaultApplied.contains(folder.standardizedFileURL)
+    }
 
     /// Adopts capture metadata populated by background analysis (such as Analyse on Open) so badges,
     /// tooltips, sorts and groups update without redundant SQLite reads, preserving the 400 ms publish throttle.
@@ -256,13 +337,19 @@ final class MediaCatalog: ObservableObject {
     /// Prunes entries to `files`. When `needed`, revalidates what is stored and reads anything new or changed.
     /// `retryFailed` reads unreadable files again, as on a folder open or add.
     func refresh(_ files: [URL], needed: Bool, retryFailed: Bool, folder: URL? = nil) {
+        let normalizedFolder = folder?.standardizedFileURL
+        let wanted = Set(files)
+        if needed, !retryFailed, !files.isEmpty, phase == .finished,
+           listed == wanted, lastRefreshedFolder == normalizedFolder {
+            return
+        }
+        lastRefreshedFolder = normalizedFolder
         generation += 1
         task?.cancel()
         task = nil
         visibleTask?.cancel()
         visibleTask = nil
         visibleFailed = []
-        let wanted = Set(files)
         listed = wanted
         let removed = entries.keys.filter { !wanted.contains($0) || (retryFailed && !needed) }
         for url in removed {
@@ -531,12 +618,88 @@ extension Workspace {
         return false
     }
 
-    /// Search needs the catalog too once any place name is saved, because it also matches saved place names.
-    /// Multi-video folders always read metadata so clip-version stacks stay discoverable even when displayed flat.
-    var mediaCatalogNeeded: Bool {
-        mediaSort.needsCatalog || mediaGroup != .none || !mediaFilter.isEmpty
+    /// Whether capture metadata reads from disk are needed for the active sort, group, filter, search, or version stacks.
+    var mediaCatalogMetadataNeeded: Bool {
+        mediaSort.needsCatalog || (mediaGroup != .none && mediaGroup != .stacks) || !mediaFilter.isEmpty
             || (!mediaSearch.isEmpty && !placeNames.savedNames.isEmpty)
             || hasVersionableVideoPair
+    }
+
+    /// True when `Workspace.filteredMedia` should route through `catalogOrdered(_:)` — either because metadata is
+    /// needed or because Score/Burst/Moments/Stacks/reversed-direction ordering is handled by `MediaGrouping`.
+    var mediaCatalogNeeded: Bool {
+        mediaCatalogMetadataNeeded || mediaSort == .interest || mediaSort == .burst || mediaSort == .moments
+            || mediaGroup == .stacks || mediaCatalog.isSortDirectionOverridden(for: mediaSort)
+    }
+
+    /// Active sort direction (`ascending` or `descending`) for the current `mediaSort` (`UX-095`).
+    var mediaSortDirection: MediaGrouping.SortDirection {
+        mediaCatalog.sortDirection(for: mediaSort)
+    }
+
+    var mediaSortNewestFirst: Bool {
+        mediaSortDirection == .descending
+    }
+
+    func setMediaSortDirection(_ direction: MediaGrouping.SortDirection) {
+        mediaCatalog.setSortDirection(direction, for: mediaSort)
+        recordExplicitFolderOrder()
+    }
+
+    func toggleMediaSortDirection() {
+        mediaCatalog.toggleSortDirection(for: mediaSort)
+        recordExplicitFolderOrder()
+    }
+
+    func recordExplicitFolderOrder() {
+        guard let folder = currentFolder else { return }
+        mediaCatalog.rememberFolderOrder(folder: folder, sort: mediaSort, group: mediaGroup)
+    }
+
+    /// Applies O-16 capture-date folder defaults (Captured / Day for dated folders, Name / None for undated)
+    /// or restores the user's remembered per-folder choice (`UX-095`). Exposed for Batch 2 wiring in `WorkspaceLoading`.
+    func applyFolderDefaultOrderIfNeeded() {
+        guard let folder = currentFolder else { return }
+        let key = folder.standardizedFileURL
+        if let remembered = mediaCatalog.folderOrderMemory[key] {
+            mediaSort = remembered.sort
+            mediaGroup = remembered.group
+            if let dir = remembered.direction {
+                mediaCatalog.setSortDirection(dir, for: remembered.sort)
+            } else {
+                mediaCatalog.clearSortDirectionOverride(for: remembered.sort)
+            }
+            return
+        }
+        guard !mediaCatalog.hasAppliedFolderDefault(key) else { return }
+        let exampleSet = Set(examples)
+        let folderFiles = media.filter { !exampleSet.contains($0) }
+        guard !folderFiles.isEmpty else { return }
+        let defaults = MediaGrouping.defaultOrder(for: mediaGroupingItems(folderFiles))
+        mediaCatalog.markFolderDefaultApplied(key)
+        mediaSort = defaults.sort == .captured ? .captured : .name
+        mediaGroup = defaults.mode == .day ? .day : .none
+    }
+
+    /// Active human-readable filter recipe parts for empty-state readouts (`UX-092`, `UX-036`).
+    var activeMediaFilterRecipe: [String] {
+        var parts: [String] = []
+        let query = mediaSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty { parts.append("Search: \"\(query)\"") }
+        if mediaKind != .all { parts.append("Kind: \(mediaKind.rawValue)") }
+        if cullActive && cull.filter != .all {
+            parts.append("Cull: \(cull.filter.title)")
+        } else if let mark = workflow.mediaMarkFilter {
+            parts.append("Mark: \(mark.title)")
+        }
+        if mediaFilter.orientation != .any { parts.append("Orientation: \(mediaFilter.orientation.rawValue)") }
+        if mediaFilter.length != .any { parts.append("Length: \(mediaFilter.length.rawValue)") }
+        if mediaFilter.flag != .any { parts.append("Issue: \(mediaFilter.flag.rawValue)") }
+        if mediaFilter.moments != .any { parts.append("Moments: \(mediaFilter.moments.rawValue)") }
+        if mediaFilter.hasAudio { parts.append("Has Audio") }
+        if mediaFilter.hdr { parts.append("HDR") }
+        if mediaFilter.hasLocation { parts.append("Has Location") }
+        return parts
     }
 
     /// Called when the media list, examples, sort, group or filter change.
@@ -557,7 +720,7 @@ extension Workspace {
         }
         var seen = Set<URL>()
         let files = (media + examples).filter { seen.insert($0).inserted }
-        mediaCatalog.refresh(files, needed: mediaCatalogNeeded, retryFailed: retryFailed, folder: currentFolder)
+        mediaCatalog.refresh(files, needed: mediaCatalogMetadataNeeded, retryFailed: retryFailed, folder: currentFolder)
     }
 
     private func mediaCatalogChanged() {
@@ -585,12 +748,20 @@ extension Workspace {
     }
 
     func mediaGroupingItems(_ urls: [URL]) -> [MediaGrouping.Item] {
-        urls.map {
-            MediaGrouping.Item(
-                url: $0,
-                modificationDate: mediaDates[$0],
-                metadata: mediaCatalog.metadata(for: $0),
-                interest: moments.interest(for: $0, committed: clipMoments(for: $0))
+        urls.map { url in
+            let analysis = cull.analyses[url]
+            let score: Double? = analysis.flatMap { $0.analysisFailed ? nil : Double($0.compositeScore) }
+            let group = cull.group(for: url)
+            let groupID = group.map(CullBrowsing.groupKey)
+            let rank = group.flatMap { $0.members.firstIndex(of: url) }
+            return MediaGrouping.Item(
+                url: url,
+                modificationDate: mediaDates[url],
+                metadata: mediaCatalog.metadata(for: url),
+                interest: moments.interest(for: url, committed: clipMoments(for: url)),
+                cullScore: score,
+                burstGroupID: groupID,
+                burstRank: rank
             )
         }
     }
@@ -612,37 +783,89 @@ extension Workspace {
             ).map(MediaVersions.normalizedPath))
             items = items.filter { allowed.contains(MediaVersions.normalizedPath($0.url)) }
         }
-        if mediaGroup == .place {
-            return MediaGrouping.placeGroups(items, sortedBy: mediaSort.order).flatMap { $0.items.map(\.url) }
+        let direction = mediaSortDirection
+        if mediaGroup == .stacks {
+            return MediaGrouping.stackGroups(items, groups: cull.groups, sortedBy: mediaSort.order, direction: direction)
+                .flatMap { $0.items.map(\.url) }
         }
-        guard let mode = mediaGroup.mode else { return MediaGrouping.sort(items, by: mediaSort.order).map(\.url) }
-        return MediaGrouping.group(items, by: mode, sortedBy: mediaSort.order, fallbackTimeZone: .current)
+        let isReading: Bool = {
+            if case .reading = mediaCatalog.phase { return true }
+            return false
+        }()
+        if mediaGroup == .place {
+            let (ready, pending) = MediaGrouping.partitionPendingInfo(items, isReading: isReading, unreadable: mediaCatalog.unreadable)
+            let orderedReady = MediaGrouping.placeGroups(ready, sortedBy: mediaSort.order, direction: direction)
+                .flatMap { $0.items.map(\.url) }
+            return orderedReady + pending.map(\.url)
+        }
+        guard let mode = mediaGroup.mode else {
+            return MediaGrouping.sort(items, by: mediaSort.order, direction: direction).map(\.url)
+        }
+        let (ready, pending) = MediaGrouping.partitionPendingInfo(items, isReading: isReading, unreadable: mediaCatalog.unreadable)
+        let orderedReady = MediaGrouping.group(ready, by: mode, sortedBy: mediaSort.order,
+                                               direction: direction, fallbackTimeZone: .current)
             .flatMap { $0.items.map(\.url) }
+        return orderedReady + pending.map(\.url)
     }
 
     /// Sections for the grid, or nil when Group is None.
     /// Reads saved place names only; it never starts a lookup (`resolvePlaceNamesIfNeeded` does, outside views).
     func mediaSections(_ urls: [URL]) -> [MediaSection]? {
         guard mediaGroup != .none else { return nil }
+        let direction = mediaSortDirection
+        let isReading: Bool = {
+            if case .reading = mediaCatalog.phase { return true }
+            return false
+        }()
         let key = MediaCatalog.SectionKey(urls: urls, revision: mediaCatalog.revision, group: mediaGroup,
-                                          sort: mediaSort, filter: mediaFilter,
+                                          sort: mediaSort, direction: direction, filter: mediaFilter,
                                           placeNamesRevision: placeNames.revision,
-                                          momentsRevision: moments.revision)
+                                          momentsRevision: moments.revision,
+                                          cullAnalysesCount: cull.analyses.count,
+                                          cullGroupsCount: cull.groups.count,
+                                          isReading: isReading)
         if let cached = mediaCatalog.sectionCache, cached.key == key { return cached.sections }
-        let sections: [MediaSection]
-        if mediaGroup == .place {
-            sections = MediaGrouping.placeGroups(mediaGroupingItems(urls), sortedBy: mediaSort.order).map { group in
+        var sections: [MediaSection]
+        if mediaGroup == .stacks {
+            sections = MediaGrouping.stackGroups(mediaGroupingItems(urls), groups: cull.groups,
+                                                 sortedBy: mediaSort.order, direction: direction).map { group in
+                let title: String
+                switch group.key {
+                case .burst(_, let bestURL):
+                    title = "Burst · ★ \(mediaTitle(bestURL))"
+                case .singles:
+                    title = "Single Shots"
+                }
+                return MediaSection(id: .stack(group.key), title: title, urls: group.items.map(\.url),
+                                    seconds: group.seconds)
+            }
+        } else if mediaGroup == .place {
+            let (ready, pending) = MediaGrouping.partitionPendingInfo(mediaGroupingItems(urls),
+                                                                      isReading: isReading,
+                                                                      unreadable: mediaCatalog.unreadable)
+            sections = MediaGrouping.placeGroups(ready, sortedBy: mediaSort.order, direction: direction).map { group in
                 let title = group.center.map { placeNames.displayName(for: $0) } ?? MediaPlaces.noLocationTitle
                 return MediaSection(id: .place(group.key), title: title, urls: group.items.map(\.url),
                                     seconds: group.seconds)
             }
+            if !pending.isEmpty {
+                sections.append(MediaSection(id: .infoPending, title: "Info Pending",
+                                             urls: pending.map(\.url), seconds: 0))
+            }
         } else if let mode = mediaGroup.mode {
             let savedNames = placeNames.savedNames
-            sections = MediaGrouping.group(mediaGroupingItems(urls), by: mode, sortedBy: mediaSort.order,
-                                           fallbackTimeZone: .current).map { group in
+            let (ready, pending) = MediaGrouping.partitionPendingInfo(mediaGroupingItems(urls),
+                                                                      isReading: isReading,
+                                                                      unreadable: mediaCatalog.unreadable)
+            sections = MediaGrouping.group(ready, by: mode, sortedBy: mediaSort.order,
+                                           direction: direction, fallbackTimeZone: .current).map { group in
                 let parts = MediaSectionTitle.parts(group, savedNames: savedNames)
                 return MediaSection(id: .standard(group.key), title: parts.title, urls: group.items.map(\.url),
                                     seconds: group.seconds, placeSubtitle: parts.place)
+            }
+            if !pending.isEmpty {
+                sections.append(MediaSection(id: .infoPending, title: "Info Pending",
+                                             urls: pending.map(\.url), seconds: 0))
             }
         } else {
             return nil
@@ -830,11 +1053,15 @@ struct MediaSectionHeader: View {
             guard let current, collapse.contains(section.id), section.urls.contains(current) else { return }
             collapse.expand(section.id)
         }
-        .contextMenu {
-            Button(selected == .full ? "Deselect Group" : "Select Group") {
+        .luttyContextMenu {
+            let menu = LuttyNativeMenu.menu(title: section.title)
+            LuttyNativeMenu.addItem(to: menu, title: selected == .full ? "Deselect Group" : "Select Group") {
                 workspace.toggleMediaSectionSelection(section.urls)
             }
-            Button(collapsed ? "Expand Group" : "Collapse Group") { collapse.toggle(section.id) }
+            LuttyNativeMenu.addItem(to: menu, title: collapsed ? "Expand Group" : "Collapse Group") {
+                collapse.toggle(section.id)
+            }
+            return menu
         }
     }
 
@@ -1037,68 +1264,321 @@ struct MediaCatalogStatus: View {
     }
 }
 
-/// The Media inspector's orientation, length and metadata filters.
-struct MediaFilterControls: View {
+/// Shared Sort picker with direction toggle (`Newest First`, `↑`/`↓`) and `"(needs analysis)"` annotations (`UX-095`, `UX-210`, `UX-282`).
+struct MediaSortPicker: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var cull: CullController
+    @ObservedObject private var moments: MomentsController
+    @ObservedObject private var catalog: MediaCatalog
+    var showsTitle = true
+
+    init(workspace: Workspace, showsTitle: Bool = true) {
+        self.workspace = workspace
+        _cull = ObservedObject(wrappedValue: workspace.cull)
+        _moments = ObservedObject(wrappedValue: workspace.moments)
+        _catalog = ObservedObject(wrappedValue: workspace.mediaCatalog)
+        self.showsTitle = showsTitle
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LuttyPicker("Orientation", selection: $workspace.mediaFilter.orientation,
-                        choices: MediaOrientationFilter.allCases.map { .init($0, $0.rawValue) })
-            LuttyPicker("Length", selection: $workspace.mediaFilter.length,
-                        choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) })
-                .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
-            LuttyPicker("Flag", selection: $workspace.mediaFilter.flag,
-                        choices: MediaFlagFilter.allCases.map { .init($0, $0.rawValue) })
-                .optionTooltip("Flag", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
-            LuttyPicker("Moments", selection: $workspace.mediaFilter.moments,
-                        choices: MediaMomentsFilter.allCases.map { .init($0, $0.rawValue) })
-                .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
-            HStack(spacing: 4) {
-                Toggle("Has audio", isOn: $workspace.mediaFilter.hasAudio)
-                Toggle("HDR", isOn: $workspace.mediaFilter.hdr)
-                Toggle("Has location", isOn: $workspace.mediaFilter.hasLocation)
-                if !workspace.mediaFilter.isEmpty {
-                    Button("Clear") { workspace.mediaFilter = MediaFilterState() }
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                        .accessibilityLabel("Clear Media Filters")
-                        .optionTooltip("Clear Media Filters", detail: "Search, kind and Mark filters stay active.")
+        let direction = catalog.sortDirection(for: workspace.mediaSort)
+        let arrow = direction == .ascending ? "↑" : "↓"
+        let buttonTitle = "\(workspace.mediaSort.rawValue) \(arrow)"
+        let hasCull = !cull.analyses.isEmpty
+        let hasMoments = !moments.analyzed.isEmpty
+        let directionLabel: String = workspace.mediaSort.isDateSort
+            ? "Newest First"
+            : (workspace.mediaSort == .name ? "Reverse Order (Z–A)" : "Highest First")
+        let directionChecked = direction == .descending
+
+        let menu = Menu {
+            ForEach(MediaSort.allCases, id: \.self) { choice in
+                let label = choice.displayTitle(hasCullAnalyses: hasCull, hasMomentAnalyses: hasMoments)
+                Button {
+                    workspace.mediaSort = choice
+                    workspace.recordExplicitFolderOrder()
+                } label: {
+                    if workspace.mediaSort == choice {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
                 }
             }
-            .toggleStyle(MediaFilterChipStyle())
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Media filters")
+            Divider()
+            Button {
+                workspace.toggleMediaSortDirection()
+            } label: {
+                if directionChecked {
+                    Label(directionLabel, systemImage: "checkmark")
+                } else {
+                    Text(directionLabel)
+                }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Text(buttonTitle).lineLimit(1).truncationMode(.tail)
+                if showsTitle { Spacer(minLength: 0) }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .foregroundStyle(LuttyTheme.primary)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: showsTitle ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sort")
+        .accessibilityValue("\(workspace.mediaSort.rawValue), \(direction == .ascending ? "ascending" : "descending")")
+        .optionTooltip("Sort", detail: "Order files in the catalogue and media tray. Toggle direction in the menu.")
+
+        if showsTitle {
+            LuttyFormRow("Sort", field: true) { menu }
+        } else {
+            menu
         }
     }
 }
 
-/// Shown in place of the grid when the filters hide every folder item. While info is still being read, the
-/// wording says matches may yet appear.
+/// Shared Group by picker (`UX-092`, `UX-282`) with `Stacks (needs analysis)` annotation until Cull groups exist.
+struct MediaGroupPicker: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var cull: CullController
+    var showsTitle = true
+
+    init(workspace: Workspace, showsTitle: Bool = true) {
+        self.workspace = workspace
+        _cull = ObservedObject(wrappedValue: workspace.cull)
+        self.showsTitle = showsTitle
+    }
+
+    var body: some View {
+        let hasCull = !cull.analyses.isEmpty || !cull.groups.isEmpty
+        let choices = MediaGroup.allCases.map { choice in
+            let label = (choice == .stacks && !hasCull) ? "Stacks (needs analysis)" : choice.rawValue
+            return LuttyChoice(choice, label)
+        }
+        MediaHighlightedPicker(
+            title: "Group by",
+            selection: Binding(
+                get: { workspace.mediaGroup },
+                set: {
+                    workspace.mediaGroup = $0
+                    workspace.recordExplicitFolderOrder()
+                }
+            ),
+            choices: choices,
+            isActive: workspace.mediaGroup != .none,
+            showsTitle: showsTitle
+        )
+        .optionTooltip("Group by", detail: "Organise files into collapsible sections by day, event, place, camera, orientation or burst stacks.")
+    }
+}
+
+/// A flat form-row picker whose surface highlights with `LuttyTheme.optionSurface(selected: true)` when active (`UX-036`).
+struct MediaHighlightedPicker<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let choices: [LuttyChoice<Value>]
+    let isActive: Bool
+    var showsTitle: Bool = true
+    var accessibilityTitle: String? = nil
+
+    var body: some View {
+        if showsTitle {
+            LuttyFormRow(title, field: true) { menu(fills: true) }
+        } else {
+            menu(fills: false)
+        }
+    }
+
+    private func menu(fills: Bool) -> some View {
+        let current = choices.first { $0.id == selection }?.title ?? "Choose"
+        return Menu {
+            ForEach(choices) { choice in
+                Button {
+                    selection = choice.id
+                } label: {
+                    if selection == choice.id {
+                        Label(choice.title, systemImage: "checkmark")
+                    } else {
+                        Text(choice.title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Text(current).lineLimit(1).truncationMode(.tail)
+                if fills { Spacer(minLength: 0) }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.secondary)
+            }
+            .foregroundStyle(isActive ? LuttyTheme.accent : LuttyTheme.primary)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: fills ? .infinity : nil, minHeight: LuttyTheme.formControlHeight)
+            .background { LuttyTheme.optionSurface(selected: isActive, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityTitle ?? title)
+        .accessibilityValue(current)
+        .disabled(choices.isEmpty)
+    }
+}
+
+/// The Media inspector's orientation, length and metadata filters (`UX-036`, `UX-095`).
+struct MediaFilterControls: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var cull: CullController
+    @ObservedObject private var moments: MomentsController
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _cull = ObservedObject(wrappedValue: workspace.cull)
+        _moments = ObservedObject(wrappedValue: workspace.moments)
+    }
+
+    private var hasStills: Bool {
+        workspace.media.contains { !GradeEngine.isVideo($0) }
+    }
+
+    var body: some View {
+        let hasCull = !cull.analyses.isEmpty
+        let hasMoments = !moments.analyzed.isEmpty
+        let stillsPresent = hasStills
+
+        VStack(alignment: .leading, spacing: 10) {
+            MediaHighlightedPicker(
+                title: "Orientation",
+                selection: $workspace.mediaFilter.orientation,
+                choices: MediaOrientationFilter.allCases.map { .init($0, $0.rawValue) },
+                isActive: workspace.mediaFilter.orientation != .any
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                MediaHighlightedPicker(
+                    title: "Length",
+                    selection: $workspace.mediaFilter.length,
+                    choices: MediaLengthFilter.allCases.map { .init($0, $0.rawValue) },
+                    isActive: workspace.mediaFilter.length != .any
+                )
+                .optionTooltip("Length", detail: "Each band includes its lower edge and stops just before its upper edge. Stills and files without a known duration don’t match.")
+                if stillsPresent {
+                    Text("Videos only — stills hidden while set")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+
+            MediaHighlightedPicker(
+                title: "Issue",
+                selection: $workspace.mediaFilter.flag,
+                choices: MediaFlagFilter.allCases.map { choice in
+                    let label = (choice == .accidental && !hasCull) ? "Accidental (needs analysis)" : choice.rawValue
+                    return .init(choice, label)
+                },
+                isActive: workspace.mediaFilter.flag != .any
+            )
+            .optionTooltip("Issue", detail: "Filter to sub-second clips, version duplicates, or blurry/utility shots.")
+
+            VStack(alignment: .leading, spacing: 3) {
+                MediaHighlightedPicker(
+                    title: "Moments",
+                    selection: $workspace.mediaFilter.moments,
+                    choices: MediaMomentsFilter.allCases.map { choice in
+                        let needsAnalysis = !hasMoments && (choice == .hasMoments || choice == .noMoments)
+                        return .init(choice, needsAnalysis ? "\(choice.rawValue) (needs analysis)" : choice.rawValue)
+                    },
+                    isActive: workspace.mediaFilter.moments != .any
+                )
+                .optionTooltip("Moments", detail: "Filter videos by whether moments were found or analysis has run.")
+                if stillsPresent {
+                    Text("Videos only — stills hidden while set")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Toggle("Has Audio", isOn: $workspace.mediaFilter.hasAudio)
+                    Toggle("HDR", isOn: $workspace.mediaFilter.hdr)
+                    Toggle("Has Location", isOn: $workspace.mediaFilter.hasLocation)
+                }
+                .toggleStyle(MediaFilterChipStyle())
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Media filters")
+                if stillsPresent {
+                    Text("Has Audio: videos only — stills hidden while set")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// Shown in place of the grid when filters hide every folder item (`UX-092`, `UX-095`, `UX-036`).
+/// Displays live progress while reading capture info, or the active filter recipe with a one-click `Clear Filters` button.
 struct MediaFilterEmptyStatus: View {
+    @ObservedObject var workspace: Workspace
     @ObservedObject var catalog: MediaCatalog
     @ObservedObject var cull: CullController
     var flagFilter: MediaFlagFilter = .any
 
     var body: some View {
-        let reading: Bool = {
-            if case .reading = catalog.phase { return true }
-            return false
-        }()
         if flagFilter == .accidental && cull.progress.running {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Analyzing for accidental/blurry clips…")
-                    .foregroundStyle(.secondary)
+                Text("Analysing for accidental/blurry clips…")
+                    .foregroundStyle(LuttyTheme.secondary)
             }
             .font(LuttyTheme.secondaryFont)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Analyzing for accidental or blurry clips. Matching items appear as analysis finishes.")
+            .accessibilityLabel("Analysing for accidental or blurry clips. Matching items appear as analysis finishes.")
+        } else if case .reading(let done, let total) = catalog.phase, total > 0 {
+            let percent = Int((Double(done) / Double(total) * 100).rounded())
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Reading capture info \(percent)% — matches appear as it finishes")
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(LuttyTheme.secondaryFont)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Reading capture info \(percent) percent. Matches appear as it finishes.")
         } else {
-            Text(reading ? "No matching items yet." : "No matching items.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(reading ? "No matching items yet. Items appear as capture info is read."
-                                    : "No matching items.")
+            let recipe = workspace.activeMediaFilterRecipe
+            let summary = recipe.isEmpty
+                ? "0 shown"
+                : "0 shown · \(recipe.joined(separator: " · "))"
+            VStack(alignment: .leading, spacing: 6) {
+                Text(summary)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if workspace.activeFiltersIncludeCull {
+                    LuttyIconButton(
+                        title: "Clear Filters",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        detail: "Show every file in the library. The selection does not change.",
+                        showsTitle: true,
+                        action: workspace.clearAllMediaFilters
+                    )
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: false) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(summary)
         }
     }
 }

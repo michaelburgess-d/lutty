@@ -24,15 +24,17 @@ import SwiftUI
 //   Disclosures bound to a view's or a model's state (`expanded:`) apply `LuttySectionCommand` while mounted;
 //   state that outlives its view is written by `Workspace.setAllSections` and Reset UI.
 
-/// What Collapse All acts on: a tab's inspector, or one Settings subsection.
+/// What Collapse All acts on: a tab's inspector, Compose › Composite, or one Settings subsection.
 enum LuttySectionScope: Hashable, Sendable {
     case page(Page)
+    case composite
     case settings(SettingsSection)
 
     /// What VoiceOver and the chevron's tooltip call the scope.
     var name: String {
         switch self {
         case .page(let page): "on \(page.rawValue)"
+        case .composite: "in Compose › Composite"
         case .settings(let section): "in Settings › \(section.title)"
         }
     }
@@ -87,10 +89,37 @@ struct LuttyStartingSectionState: Hashable, Sendable {
     var recordHasAnySource: Bool
     var batchSelectionIsEmpty: Bool
     var hasSavedWorkflow: Bool
+    var mediaHasUserFolder: Bool = false
+    var mediaCullActive: Bool = false
+    var recordHasCompletedTake: Bool = false
+    var workflowsPreferredSectionID: String? = nil
 
     /// A fresh install before anything has loaded: every stateful ladder condition is in its empty state.
-    static let initial = LuttyStartingSectionState(recordNeedsPermission: true, recordHasAnySource: false,
-                                                   batchSelectionIsEmpty: true, hasSavedWorkflow: false)
+    static let initial = LuttyStartingSectionState(
+        recordNeedsPermission: true,
+        recordHasAnySource: false,
+        batchSelectionIsEmpty: true,
+        hasSavedWorkflow: false,
+        mediaHasUserFolder: false,
+        mediaCullActive: false,
+        recordHasCompletedTake: false,
+        workflowsPreferredSectionID: nil
+    )
+
+    /// Builds the live starting-section state from a workspace (`O-1`, `UX-034`, `UX-108`, `UX-114`).
+    @MainActor
+    static func forWorkspace(_ workspace: Workspace) -> LuttyStartingSectionState {
+        LuttyStartingSectionState(
+            recordNeedsPermission: workspace.loadedRecord?.needsPermission,
+            recordHasAnySource: workspace.loadedRecord?.hasAnySource ?? false,
+            batchSelectionIsEmpty: workspace.batchSelection.isEmpty,
+            hasSavedWorkflow: !workspace.automation.saved.isEmpty,
+            mediaHasUserFolder: workspace.currentFolder != nil,
+            mediaCullActive: workspace.cull.isCullMode,
+            recordHasCompletedTake: workspace.loadedRecord?.hasCompletedTake ?? false,
+            workflowsPreferredSectionID: workspace.automation.preferredStartingSectionID
+        )
+    }
 }
 
 enum LuttySectionRegistry {
@@ -102,19 +131,19 @@ enum LuttySectionRegistry {
     /// Every disclosure in an inspector, in panel order within each scope. A new `LuttyDisclosure` in an inspector
     /// is added here with the same id and level.
     static let entries: [LuttySectionEntry] = Array([
-        media, styles, picture, audio, text, export, record, unify, batch, generation, workflows, help, updates, settings,
+        media, styles, picture, audio, text, export, record, composite, unify, batch, generation, workflows, help, updates, settings,
     ].joined())
 
     private static let media: [LuttySectionEntry] = [
+        .section("media.missing", .page(.media)),
         .section("media.cull", .page(.media)),
         .section("media.library", .page(.media)),
         .section("media.filter", .page(.media)),
+        .section("media.folder", .page(.media)),
         .section("media.selection", .page(.media)),
         .section("media.info", .page(.media)),
         .section("media.moments", .page(.media)),
         .section("media.examples", .page(.media)),
-        .section("media.folder", .page(.media)),
-        .section("media.missing", .page(.media)),
     ]
 
     private static let styles: [LuttySectionEntry] = [
@@ -164,26 +193,35 @@ enum LuttySectionRegistry {
 
     private static let export: [LuttySectionEntry] = [
         .section("export.presets", .page(.export)),
-        .section("export.sets", .page(.export)),
         .section("export.settings", .page(.export)),
+        .section("export.sets", .page(.export)),
         .section("export.notes", .page(.export)),
-        .section("export.deliver", .page(.export)),
         .section("export.queue", .page(.export)),
     ]
 
-    /// Record (plan 82). The inspector shows Capture's sections, or the take's Review after a recording, or the
-    /// Composite or Stream subtab's one section.
+    /// Record (plan 82). The inspector shows Capture's sections, the take's Review after a recording, or Stream's sections.
     private static let record: [LuttySectionEntry] = [
         .section("record.recording", .page(.record)),
         .section("record.sources", .page(.record)),
-        .section("record.attachments", .page(.record)),
+        .section("record.save", .page(.record)),
         .section("record.layout", .page(.record)),
         .section("record.layoutParts", .page(.record)),
         .section("record.styles", .page(.record)),
-        .section("record.save", .page(.record)),
+        .section("record.attachments", .page(.record)),
         .section("record.formats", .page(.record)),
         .section("record.permissions", .page(.record)),
         .section("record.review", .page(.record)),
+        .section("record.stream", .page(.record)),
+        .section("record.stream.sources", .page(.record)),
+        .section("record.stream.display", .page(.record)),
+        .section("record.stream.sound", .page(.record)),
+        .section("record.stream.connect", .page(.record)),
+    ]
+
+    /// Compose › Composite sections (plan 80). Runtime scope is `.composite` so Collapse All / Expand All
+    /// acts only on Composite; entries keep `"record.composite.*"` IDs for saved settings and
+    /// `Scripts/test_section_inventory.py` compatibility.
+    private static let compositeRaw: [LuttySectionEntry] = [
         .section("record.composite.layouts", .page(.record)),
         .section("record.composite.regions", .page(.record)),
         .section("record.composite.layoutParts", .page(.record)),
@@ -193,11 +231,11 @@ enum LuttySectionRegistry {
         .section("record.composite.titles", .page(.record)),
         .section("record.composite.audio", .page(.record)),
         .section("record.composite.output", .page(.record)),
-        .section("record.stream", .page(.record)),
-        .section("record.stream.display", .page(.record)),
-        .section("record.stream.sound", .page(.record)),
-        .section("record.stream.connect", .page(.record)),
     ]
+
+    private static let composite: [LuttySectionEntry] = compositeRaw.map {
+        LuttySectionEntry(id: $0.id, scope: .composite, level: $0.level, storage: $0.storage, isPrefix: $0.isPrefix)
+    }
 
     private static let unify: [LuttySectionEntry] = [
         .section("unify.reel", .page(.unify)),
@@ -234,11 +272,11 @@ enum LuttySectionRegistry {
         .section("workflows.workflow", .page(.automation)),
         .section("workflows.nodeInspector", .page(.automation)),
         .section("workflows.nodePalette", .page(.automation)),
-        .section("workflows.lastRun", .page(.automation)),
-        .section("workflows.library", .page(.automation)),
         .section("workflows.record", .page(.automation)),
         .section("workflows.save", .page(.automation)),
         .section("workflows.run", .page(.automation)),
+        .section("workflows.library", .page(.automation)),
+        .section("workflows.lastRun", .page(.automation)),
         // Shown in Batch's Apply section when it applies a workflow.
         .group("workflows.results", .page(.automation)),
     ]
@@ -293,10 +331,13 @@ enum LuttySectionRegistry {
     }
 
     /// Returns the tab owning a registered inspector section ID, or `.settings` for Settings subsections.
+    /// `record.composite.*` sections live under Compose (`Page.unify › Composite`) while keeping their
+    /// `"record."` ID prefix for saved settings compatibility.
     static func page(for sectionID: String) -> Page? {
         guard let entry = entry(sectionID) else { return nil }
         switch entry.scope {
         case .page(let page): return page
+        case .composite: return .unify
         case .settings: return .settings
         }
     }
@@ -315,41 +356,57 @@ enum LuttySectionRegistry {
 
     // MARK: Starting sections (plan 65 UX-014, UXP-1 Level 0)
 
-    /// The one section open on a scope's first visit and after Reset UI, from plan 65's disclosure ladder table.
-    /// Nil starts the scope fully collapsed (AI Generation, Updates, and the Settings subsections other than
-    /// Interface have no starting section yet, and a stateful scope whose condition has passed falls back to the
-    /// person's remembered state). Audio's Loudness uses `"audio.level"`, Text's Add Text uses `"text.presets"`,
-    /// Workflows' Record Steps uses `"workflows.record"`, and Unify's Template uses `"unify.style"`.
-    static func startingSectionID(
+    /// The section(s) open on a scope's first visit and after Reset UI (`O-1`, plan 65 UX-014, UXP-1 Level 0).
+    /// An empty array starts the scope fully collapsed. Media opens `media.cull` when Cull is active or
+    /// `media.folder` when a user folder is open; AI Generation opens both `generation.task` and
+    /// `generation.prompt`; Batch opens `batch.selection` when empty; Export opens `export.presets`; Workflows
+    /// follows `automation.preferredStartingSectionID`; Record opens `record.permissions` when needed,
+    /// `record.sources` when allowed with no sources, or `record.recording` before the first take.
+    static func startingSectionIDs(
         for scope: LuttySectionScope, state: LuttyStartingSectionState = .initial
-    ) -> String? {
+    ) -> [String] {
         switch scope {
-        case .page(.media): return "media.library"
-        case .page(.looks): return "styles.library"
-        case .page(.picture): return "picture.crop"
-        case .page(.audio): return "audio.level"
-        case .page(.text): return "text.presets"
-        case .page(.export): return "export.presets"
+        case .page(.media):
+            if state.mediaCullActive { return ["media.cull"] }
+            return [state.mediaHasUserFolder ? "media.folder" : "media.library"]
+        case .page(.looks): return ["styles.library"]
+        case .page(.picture): return ["picture.crop"]
+        case .page(.audio): return ["audio.level"]
+        case .page(.text): return ["text.presets"]
+        case .page(.export): return ["export.presets"]
         case .page(.record):
-            guard let needsPermission = state.recordNeedsPermission else { return nil }
-            if needsPermission { return "record.permissions" }
-            return state.recordHasAnySource ? nil : "record.sources"
-        case .page(.unify): return "unify.style"
-        case .page(.batch): return state.batchSelectionIsEmpty ? "batch.selection" : nil
-        case .page(.automation): return state.hasSavedWorkflow ? nil : "workflows.record"
-        case .page(.help): return "help.tutorials"
-        case .settings(.interface): return "settings.ui.appearance"
-        case .page(.generation), .page(.updates), .page(.settings),
+            guard let needsPermission = state.recordNeedsPermission else { return [] }
+            if needsPermission { return ["record.permissions"] }
+            if !state.recordHasAnySource { return ["record.sources"] }
+            return state.recordHasCompletedTake ? [] : ["record.recording"]
+        case .page(.unify): return ["unify.style"]
+        case .page(.batch): return state.batchSelectionIsEmpty ? ["batch.selection"] : []
+        case .page(.generation): return ["generation.task", "generation.prompt"]
+        case .page(.automation):
+            if let preferred = state.workflowsPreferredSectionID {
+                return [preferred]
+            }
+            return state.hasSavedWorkflow ? ["workflows.run"] : ["workflows.record"]
+        case .page(.help): return ["help.tutorials"]
+        case .settings(.interface): return ["settings.ui.appearance"]
+        case .composite, .page(.updates), .page(.settings),
              .settings(.shortcuts), .settings(.editing), .settings(.models), .settings(.ai):
-            return nil
+            return []
         }
     }
 
-    /// Whether `id` is its scope's starting section under `state`. Tool sections never qualify, so seeding one can
-    /// never enter a mode.
+    /// The primary section open on a scope's first visit and after Reset UI (`startingSectionIDs(for:state:).first`).
+    static func startingSectionID(
+        for scope: LuttySectionScope, state: LuttyStartingSectionState = .initial
+    ) -> String? {
+        startingSectionIDs(for: scope, state: state).first
+    }
+
+    /// Whether `id` is among its scope's starting sections under `state`. Tool sections never qualify, so seeding one
+    /// can never enter a mode.
     static func isStartingSection(_ id: String, state: LuttyStartingSectionState = .initial) -> Bool {
         guard let entry = entry(id), entry.level == .section, entry.storage == .settings else { return false }
-        return startingSectionID(for: entry.scope, state: state) == id
+        return startingSectionIDs(for: entry.scope, state: state).contains(id)
     }
 
     /// Whether any section or group in `scope` has a saved open or closed choice. This is the visited test: it
@@ -378,7 +435,10 @@ enum LuttySectionRegistry {
         let settings = settings ?? .shared
         guard isStartingSection(id, state: state), let entry = entry(id),
               !hasSavedChoice(in: entry.scope, settings: settings) else { return false }
-        settings.setSections([id], expanded: true)
+        let starting = startingSectionIDs(for: entry.scope, state: state)
+            .filter { self.entry($0)?.storage == .settings }
+        guard !starting.isEmpty else { return false }
+        settings.setSections(starting, expanded: true)
         return true
     }
 
@@ -429,7 +489,7 @@ enum LuttySectionRegistry {
         for entry in entries {
             if case .defaults(let key) = entry.storage { (defaults ?? .standard).set(false, forKey: key) }
         }
-        let starting = scopes.compactMap { startingSectionID(for: $0, state: state) }
+        let starting = scopes.flatMap { startingSectionIDs(for: $0, state: state) }
             .filter { entry($0)?.storage == .settings }
         if !starting.isEmpty { settings.setSections(starting, expanded: true) }
         settings.sendSectionCommand(.reset, scope: nil)
@@ -502,8 +562,10 @@ final class LuttySectionTracker: ObservableObject {
         if reports[token] != nil { reports[token] = nil }
     }
 
-    func scope(for page: Page) -> LuttySectionScope {
-        page == .settings ? .settings(settingsSection ?? .interface) : .page(page)
+    func scope(for page: Page, isComposite: Bool = false) -> LuttySectionScope {
+        if page == .settings { return .settings(settingsSection ?? .interface) }
+        if page == .unify && isComposite { return .composite }
+        return .page(page)
     }
 
     /// Collapse All while any mounted section in `scope` is open by choice, Expand All otherwise. Reveals do not

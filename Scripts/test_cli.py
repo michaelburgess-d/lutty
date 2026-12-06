@@ -2545,10 +2545,15 @@ def history_compound(cli, root):
     cli.call("history", "undo")
     before_dry_copy = cli.call("history", "list")
     assert len(before_dry_copy["redo"]) == 1
-    cli.call("edit", "copy-from", first, "--scope", "current", "--dry-run")
+    dry_copy = cli.call("edit", "copy-from", first, "--scope", "current", "--dry-run")
+    assert dry_copy["skipped"] == 0, dry_copy
     assert cli.call("history", "list") == before_dry_copy
 
-    cli.call("edit", "copy-from", first, "--scope", "current")
+    live_copy = cli.call("edit", "copy-from", first, "--scope", "current")
+    assert live_copy["skipped"] == 0, live_copy
+    # Copying from first onto scope=all skips first (source) itself
+    all_dry_copy = cli.call("edit", "copy-from", first, "--scope", "all", "--dry-run")
+    assert all_dry_copy["skipped"] == 1, all_dry_copy
     after_copy = cli.call("grade", "show", "--file", second)
     assert after_copy["picture"]["exposure"] == 0.4
     top = cli.call("history", "list")["undo"][0]
@@ -3810,6 +3815,10 @@ def record_cli(cli, root):
     assert isinstance(devices["cameras"], list), devices
     assert isinstance(devices["microphones"], list), devices
     assert isinstance(devices["screen"], dict) and "available" in devices["screen"], devices
+    for cam in devices["cameras"]:
+        assert isinstance(cam.get("supportsHDR"), bool), cam
+    for mic in devices["microphones"]:
+        assert "inputChannelCount" in mic and (mic["inputChannelCount"] is None or isinstance(mic["inputChannelCount"], int)), mic
 
     # 3. record plan writes nothing to disk, reports files, estimate, and missing-attachment warnings
     sessions_root = root / "record-sessions"
@@ -3863,6 +3872,38 @@ def record_cli(cli, root):
     assert stage4_plan["settings"]["screen"]["kind"] == "application", stage4_plan["settings"]["screen"]
     assert stage4_plan["settings"]["screen"]["bundleIdentifier"] == "com.apple.Keynote", stage4_plan["settings"]["screen"]
     assert stage4_plan["settings"]["screen"]["displayID"] == 1, stage4_plan["settings"]["screen"]
+    assert stage4_plan["microphoneChannelMode"] == "mono" and stage4_plan["cameraHDR"] is False, stage4_plan
+
+    # record plan with --mic-channels and --hdr flags (Plan 64, UX-290)
+    pro_plan = cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--microphone", "mic-test",
+        "--mic-channels", "stereo",
+        "--hdr", "on",
+        "--folder", sessions_root,
+        "--name", "Pro Audio HDR",
+        without_workspace=True,
+    )
+    assert pro_plan["microphoneChannelMode"] == "stereo" and pro_plan["cameraHDR"] is True, pro_plan
+    assert pro_plan["settings"]["microphoneChannelMode"] == "stereo", pro_plan["settings"]
+    assert pro_plan["settings"]["cameraHDR"] is True, pro_plan["settings"]
+    cli.call(
+        "record", "plan",
+        "--microphone", "mic-test",
+        "--mic-channels", "quad",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--hdr", "maybe",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
 
     # Reject --window combined with --display or --app
     cli.call(
@@ -4247,6 +4288,37 @@ def composite_cli(cli, root):
         without_workspace=True,
     )
     assert focus_res["project"]["scenes"][1]["focusSourceID"] == "slides", focus_res["project"]["scenes"]
+
+    # composite scene --focus-region (set/update/clear/validate) and --content alias for --secondary (Plan 64)
+    second_scene_id = focus_res["project"]["scenes"][1]["id"]
+    region_res = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "set",
+        "--id", second_scene_id,
+        "--focus-region", "0.1,0.1,0.5,0.5",
+        "--content", "screen",
+        without_workspace=True,
+    )
+    updated_scene = next(s for s in region_res["project"]["scenes"] if s["id"] == second_scene_id)
+    assert updated_scene["secondarySourceID"] == "screen", updated_scene
+    assert abs(updated_scene["focusRegion"]["x"] - 0.1) < 1e-6 and abs(updated_scene["focusRegion"]["width"] - 0.5) < 1e-6, updated_scene
+    cli.call(
+        "composite", "scene", proj_path,
+        "--action", "update",
+        "--id", second_scene_id,
+        "--focus-region", "0.8,0.0,0.5,0.5",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cleared_region = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "update",
+        "--id", second_scene_id,
+        "--focus-region", "clear",
+        without_workspace=True,
+    )
+    cleared_scene = next(s for s in cleared_region["project"]["scenes"] if s["id"] == second_scene_id)
+    assert "focusRegion" not in cleared_scene, cleared_scene
 
     card_res = cli.call(
         "composite", "scene", proj_path,
@@ -4894,7 +4966,7 @@ def composite_regions_cli(cli, root):
     assert "\n" not in helper_mod.region_caption(apostrophe_stretch["regions"][0])
     assert r"\[" not in helper_mod.escape_drawtext("Camera · O'Brien [Presenter]")
 
-    # 12. Verify Palette destination `.compositeRegions` jumps cleanly to Record > Composite with inspector open
+    # 12. Verify Palette destination `.compositeRegions` jumps cleanly to Compose > Composite with inspector open
     pal_hits = cli.call("palette", "search", "composite regions", "--limit", "1", without_workspace=True)
     assert pal_hits and pal_hits[0]["id"] == "control:compositeRegions" and pal_hits[0]["enabled"], pal_hits
     pal_state = cli.call(
@@ -4902,7 +4974,7 @@ def composite_regions_cli(cli, root):
         "--value", '{"query":"composite regions","run":0}',
         without_workspace=True,
     )["state"]
-    assert pal_state["page"] == "record" and pal_state["recordSection"] == "composite", pal_state
+    assert pal_state["page"] == "unify" and pal_state["recordSection"] == "composite", pal_state
     assert pal_state["paletteDestination"] == "control:compositeRegions" and pal_state["inspector"], pal_state
 
 
@@ -5042,9 +5114,19 @@ def cull(cli, root):
     listed = cli.call("media", "cull", "list", "--filter", "issues", "--sort", "quality")
     assert str(blurred) in {item["file"] for item in listed["items"]}, listed
 
-    # Dry-run auto-pick writes nothing to the workspace
+    # media list --sort score|burst (Plan 67, UX-282) and backwards-compatible interest alias
+    score_sorted = cli.call("media", "list", "--sort", "score")
+    assert score_sorted["count"] == 4, score_sorted
+    burst_sorted = cli.call("media", "list", "--sort", "burst")
+    assert burst_sorted["count"] == 4, burst_sorted
+    interest_sorted = cli.call("media", "list", "--sort", "interest")
+    assert interest_sorted["count"] == 4, interest_sorted
+
+    # Dry-run auto-pick writes nothing to the workspace and matches CullActions.autoPickPreview counts
     dry_pick = cli.call("media", "cull", "auto-pick", "--dry-run")
     assert dry_pick["dryRun"] is True and dry_pick["changedCount"] >= 2, dry_pick
+    assert dry_pick["pickCount"] + dry_pick["rejectCount"] == dry_pick["changedCount"], dry_pick
+    assert dry_pick["pickCount"] >= 1 and dry_pick["rejectCount"] >= 1, dry_pick
     assert digest(cli.workspace) == before_analyze
 
     # Real auto-pick applies marks as one undoable media history entry
@@ -9200,6 +9282,26 @@ guard CGImageDestinationFinalize(dest) else { exit(1) }
     sel_state = cli.call("ui", "action", "key", "--value", json.dumps({"key": "d", "file": str(still)}))["state"]
     assert sel_state["pickingFocusPoint"] is False, sel_state
 
+    # ModelPreflight structured model-missing failure on export batch when depth model is absent (Plan 74, UX-215)
+    cli.call("media", "select", str(aux_jpg))
+    empty_models_env = {
+        **os.environ,
+        "LUTTY_MODELS_DIR": str(root / "empty-models"),
+        "LUTTY_BUNDLED_MODELS_DIR": "none",
+    }
+    preflight_proc = subprocess.run(
+        [cli.binary, "--json", "--workspace", str(cli.workspace),
+         "export", "batch", str(root / "preflight-out"), "--scope", "current", "--preset", "prototype", "--dry-run"],
+        capture_output=True, text=True, timeout=30, env=empty_models_env,
+    )
+    assert preflight_proc.returncode == 1, (preflight_proc.returncode, preflight_proc.stdout, preflight_proc.stderr)
+    preflight_env = json.loads(preflight_proc.stdout)
+    assert preflight_env["ok"] is False, preflight_env
+    assert preflight_env["error"]["code"] == "model-missing", preflight_env
+    assert "depth-anything-v2-small" in preflight_env["error"]["missingModels"], preflight_env
+    assert "lutty-cli models fetch depth-anything-v2-small" in preflight_env["error"]["fetchCommand"], preflight_env
+    assert "lutty-cli models fetch" in preflight_env["error"]["message"], preflight_env
+
 
 def retouch_brushes(cli, root):
     import struct
@@ -9746,6 +9848,13 @@ def automation_workflow_graph(cli, root):
     assert branched_inspected["workflow"]["graphEdgeCount"] == 6, branched_inspected["workflow"]
     assert branched_inspected["workflow"]["branchNodeCount"] == 2, branched_inspected["workflow"]
     assert branched_inspected["topologicalOrder"][0] == input_id, branched_inspected
+    # Plan 63 (UX-241): additive nodeSentences and per-port display labels
+    assert isinstance(branched_inspected.get("nodeSentences"), dict), branched_inspected
+    assert branch_id in branched_inspected["nodeSentences"] and branched_inspected["nodeSentences"][branch_id], branched_inspected["nodeSentences"]
+    assert filter_id in branched_inspected["nodeSentences"] and branched_inspected["nodeSentences"][filter_id].startswith("Keep if "), branched_inspected["nodeSentences"]
+    assert isinstance(branched_inspected.get("portLabels"), dict), branched_inspected
+    assert branched_inspected["portLabels"][branch_id].get("true") == "True", branched_inspected["portLabels"]
+    assert branched_inspected["portLabels"][branch_id].get("false") == "False", branched_inspected["portLabels"]
 
     # 4. Reject cyclic graph and mislabelled v17 workflow with graph present.
     cyc_in, cyc_a, cyc_b = uid(), uid(), uid()
@@ -9876,6 +9985,7 @@ def automation_workflow_graph(cli, root):
     assert all("trace" in item for item in preview["items"]), preview["items"]
 
     applied = cli.call("automation", "apply", branched_file, "--scope", "all")
+    assert applied["skipped"] == 1, applied
     applied_by_file = {item["file"]: item for item in applied["items"]}
     assert applied_by_file[str(rejected.resolve())].get("filteredOut") is True, applied_by_file
     status_after_apply = cli.call("workspace", "status")
@@ -11174,9 +11284,10 @@ def record_tray_integration(cli, root):
     assert att_bg["slot"] == "background" and att_bg["historyRecorded"] is True, att_bg
     assert att_bg["attachments"]["background"] == str(bg_png.resolve()), att_bg
 
-    # Fallback to selected current media when --file omitted
+    # Fallback to selected current media when --file omitted, plus secondary->content alias (Plan 64, UX-112)
     cli.call("media", "select", screen_clip)
-    att_c1 = cli.call("record", "attach", "--slot", "content")
+    att_c1 = cli.call("record", "attach", "--slot", "secondary")
+    assert att_c1["slot"] == "content", att_c1
     assert att_c1["file"] == str(screen_clip.resolve()) and att_c1["historyRecorded"] is True, att_c1
     assert att_c1["attachments"]["content1"] == str(screen_clip.resolve()), att_c1
     assert att_c1["attachments"]["content2"] is None, att_c1

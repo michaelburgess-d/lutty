@@ -25,19 +25,18 @@ struct UnifyBrowser: View {
 
     var body: some View {
         let visible = workspace.unifyVisibleMedia
+        let hasAnyMedia = !workspace.media.isEmpty || (!workspace.examples.isEmpty && workspace.showExamples)
         VStack(spacing: 0) {
             toolbar(visible)
-            if workspace.media.isEmpty && (workspace.examples.isEmpty || !workspace.showExamples) && unify.selection.isEmpty {
-                emptyLibrary
+            if unify.selection.isEmpty {
+                emptyStoryboard(visible: visible, hasAnyMedia: hasAnyMedia)
             } else {
                 // Sources are added and removed in the shared media selector below; its transport plays the
                 // storyboard. The preview takes the room the storyboard does not need.
                 GeometryReader { geometry in
                     VStack(spacing: 0) {
                         UnifyPreview(unify: unify)
-                            .frame(height: unify.selection.isEmpty
-                                ? min(max(120, geometry.size.height * 0.4), 260)
-                                : max(140, geometry.size.height - UnifyStoryboard.preferredHeight))
+                            .frame(height: max(140, geometry.size.height - UnifyStoryboard.preferredHeight))
                         UnifyStoryboard(workspace: workspace, unify: unify)
                             .frame(maxHeight: .infinity, alignment: .top)
                     }
@@ -51,29 +50,38 @@ struct UnifyBrowser: View {
         .background { UnifyTutorialSamples(workspace: workspace, unify: unify, tutorials: workspace.tutorials) }
     }
 
-    /// The reel's summary and commands. The search, kind and mark filter is the one library filter, on the media
-    /// selector below, where Focus Search goes.
+    /// The reel's summary and commands in the flat preview top strip. The search, kind and mark filter is the
+    /// one library filter, on the media selector below, where Focus Search goes.
     private func toolbar(_ visible: [URL]) -> some View {
-        HStack(spacing: 10) {
+        PreviewTopStripBar {
             Text(selectionSummary)
-                .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
+                .layoutPriority(-1)
                 .help(selectionSummary)
             otherFolders
-            Spacer(minLength: 0)
-            LuttyIconButton(title: "Add Visible in Order", systemImage: "checklist",
-                            detail: "Add every file shown below that is not already in the video, in the order shown.",
-                            shortcut: .selectVisible) {
+        } trailing: {
+            PreviewTopStripButton("Add Visible in Order", systemImage: "checklist") {
                 unify.add(visible)
             }
-                .disabled(visible.allSatisfy(unify.contains))
-            LuttyIconButton(title: "Clear Selection", systemImage: "xmark",
-                            detail: "Remove every photo and video from the video, including any from other folders.",
-                            shortcut: .clearSelection, action: unify.clear)
+            .fixedSize()
+            .disabled(visible.allSatisfy(unify.contains))
+            .optionTooltip(
+                "Add Visible in Order",
+                detail: "Add every file shown below that is not already in the video, in the order shown.",
+                action: .selectVisible
+            )
+
+            PreviewTopStripButton("Clear Selection", systemImage: "xmark", action: unify.clear)
+                .fixedSize()
                 .disabled(unify.selection.isEmpty)
+                .optionTooltip(
+                    "Clear Selection",
+                    detail: "Remove every photo and video from the video, including any from other folders.",
+                    action: .clearSelection
+                )
         }
-        .padding(12)
-        .background(LuttyTheme.rail)
     }
 
     /// Files kept from folders opened earlier are not in the grid, so list them here where they can be removed.
@@ -91,10 +99,14 @@ struct UnifyBrowser: View {
                 Divider()
                 Button(outside.count == 1 ? "Remove It" : "Remove All \(outside.count)") { unify.remove(outside) }
             } label: {
-                Label("\(outside.count) from other folders", systemImage: "folder.badge.questionmark")
-                    .font(LuttyTheme.secondaryFont)
+                PreviewTopStripMenuLabel(
+                    title: "\(outside.count) from other folders",
+                    systemImage: "folder.badge.questionmark"
+                )
             }
-            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .fixedSize()
             .help(outside.count == 1
                   ? "1 selected file is from another folder. It still plays in the video. Choose it to remove it."
@@ -113,20 +125,89 @@ struct UnifyBrowser: View {
         return parts.joined(separator: " and ") + " selected"
     }
 
-    private var emptyLibrary: some View {
-        VStack(spacing: 14) {
-            Image(systemName: Page.unify.icon).font(.system(size: 34)).accessibilityHidden(true)
-            Text("Open a folder of photos and videos to make a Unify video.")
+    private func emptyStoryboard(visible: [URL], hasAnyMedia: Bool) -> some View {
+        let filteredOut = hasAnyMedia && visible.isEmpty
+        return VStack(spacing: 14) {
+            Image(systemName: filteredOut ? "line.3.horizontal.decrease.circle" : "film.stack")
+                .font(.system(size: 36))
                 .foregroundStyle(LuttyTheme.secondary)
-            HStack(spacing: 8) {
-                LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder, showsTitle: true,
-                                action: workspace.openFolder)
-                LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
-                    workspace.page = .media
+                .accessibilityHidden(true)
+
+            Text(filteredOut ? "No Matching Media" : "Build a Storyboard")
+                .font(LuttyTheme.titleFont)
+                .accessibilityAddTraits(.isHeader)
+
+            Text(filteredOut
+                 ? "Active library filters hide every file in this folder. Clear filters to choose photos and videos from the media strip below — or drop files here."
+                 : hasAnyMedia
+                 ? "Click photos and videos in the media strip below — or drop files here — in the order you want them to play."
+                 : "Open a folder of photos and videos — or drop files here — to build a Unify reel.")
+                .font(LuttyTheme.bodyFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 420)
+
+            HStack(spacing: 10) {
+                if filteredOut {
+                    LuttyIconButton(
+                        title: "Clear Filters",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        detail: "Clear active library filters so files appear in the media strip below.",
+                        prominent: true,
+                        showsTitle: true,
+                        action: workspace.clearLibraryFilters
+                    )
+                    LuttyIconButton(
+                        title: "Open Folder…",
+                        systemImage: "folder",
+                        shortcut: .openFolder,
+                        showsTitle: true,
+                        action: workspace.openFolder
+                    )
+                } else if hasAnyMedia {
+                    LuttyIconButton(
+                        title: "Add Visible in Order",
+                        systemImage: "checklist",
+                        detail: "Add every file shown below into the storyboard in order.",
+                        shortcut: .selectVisible,
+                        prominent: true,
+                        showsTitle: true
+                    ) {
+                        unify.add(visible)
+                    }
+                    LuttyIconButton(
+                        title: "Open Folder…",
+                        systemImage: "folder",
+                        shortcut: .openFolder,
+                        showsTitle: true,
+                        action: workspace.openFolder
+                    )
+                } else {
+                    LuttyIconButton(
+                        title: "Open Folder…",
+                        systemImage: "folder",
+                        shortcut: .openFolder,
+                        prominent: true,
+                        showsTitle: true,
+                        action: workspace.openFolder
+                    )
+                    LuttyIconButton(
+                        title: "Go to Media",
+                        systemImage: Page.media.icon,
+                        shortcut: .mediaTab,
+                        showsTitle: true
+                    ) {
+                        workspace.page = .media
+                    }
                 }
             }
+            .padding(.top, 2)
         }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.unify.emptyState")
     }
 }
 
@@ -195,7 +276,7 @@ private struct UnifyPreview: View {
                     .accessibilityLabel("Preview")
             case let .analyzing(done, total):
                 ProgressView(value: Double(done), total: Double(max(1, total))).frame(width: 220)
-                Text("Analyzing \(min(done + 1, total)) of \(total)…").foregroundStyle(LuttyTheme.secondary)
+                Text("Analysing \(min(done + 1, total)) of \(total)…").foregroundStyle(LuttyTheme.secondary)
             case .planning:
                 ProgressView().controlSize(.small)
                 Text("Planning…").foregroundStyle(LuttyTheme.secondary)

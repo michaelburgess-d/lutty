@@ -76,6 +76,14 @@ struct LuttyCLI {
                     "error": ["code": code, "message": message],
                     "result": resultObject,
                 ])
+            } else if case .structuredFailure(let code, let message, let errorData) = cliError,
+                      var errorObject = (try? JSONSerialization.jsonObject(with: errorData)) as? [String: Any] {
+                errorObject["code"] = errorObject["code"] ?? code
+                errorObject["message"] = errorObject["message"] ?? message
+                try? emit([
+                    "ok": false,
+                    "error": errorObject,
+                ])
             } else {
                 try? emit(["ok": false, "error": ["code": details.0, "message": details.1]])
             }

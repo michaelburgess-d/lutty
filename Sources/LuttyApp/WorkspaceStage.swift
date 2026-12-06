@@ -66,6 +66,13 @@ struct WorkspaceStage: View {
                workspace.viewerReferenceComparison == nil, workspace.exportPreviewPlan?.carouselSplit != nil {
                 CarouselSplitOverlay(workspace: workspace)
             }
+            if !hideSingleOverlays, generationJob == nil,
+               (workspace.page == .export || workspace.batchExportPreviewActive),
+               workspace.selection != nil, !workspace.cropEditing,
+               workspace.viewerReferenceComparison == nil,
+               !(workspace.page == .export && (workspace.isCarouselSplitActive || workspace.exportPreviewPlan?.carouselSplit != nil)) {
+                ExportFramingLegendOverlay(workspace: workspace)
+            }
             if !hideSingleOverlays, workspace.cropEditing { CropOverlay(workspace: workspace) }
             if !hideSingleOverlays, workspace.retouchEditing, !workspace.cropEditing, workspace.page == .picture, workspace.selection != nil {
                 RetouchCanvas(workspace: workspace)

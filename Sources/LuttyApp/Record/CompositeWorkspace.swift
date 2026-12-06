@@ -18,8 +18,8 @@ enum CompositeRegionApplyScope: String, CaseIterable, Identifiable {
 
 /// Manual focus-region presets for `CompositeScene.focusRegion` (Plan 80 Stage 1).
 enum CompositeFocusRegionPreset: String, CaseIterable, Identifiable {
-    case full = "Full Frame"
-    case center = "Center Zoom (60%)"
+    case full = "Whole"
+    case center = "Centre Zoom (60%)"
     case topLeft = "Top Left"
     case topRight = "Top Right"
     case bottomLeft = "Bottom Left"
@@ -74,6 +74,51 @@ enum CompositeCanvasPreset: String, CaseIterable, Identifiable {
     static func matching(width: Int, height: Int) -> Self {
         allCases.first { $0.size.width == width && $0.size.height == height } ?? .landscape1080
     }
+}
+
+/// Active round-trip context when jumping from Composite into Styles/Picture/Audio (UX-247).
+/// Exposed for Batch 2's UXP-4 `CanvasModeBar` `"Editing Camera source for 'Talk' — [Back to Composite] [×]"` pill.
+struct CompositeEditorReturnContext: Equatable, Sendable {
+    let sourceURL: URL
+    let sourceRoleTitle: String
+    let projectName: String
+
+    var modeBarHeadline: String {
+        "Editing \(sourceRoleTitle) source for ‘\(projectName)’"
+    }
+}
+
+/// Request emitted by Composite canvas/inspector to jump to an editor tab (`UX-247`).
+struct CompositeFixInEditorRequest: Identifiable, Equatable {
+    let id = UUID()
+    let sourceURL: URL
+    let targetPage: Page
+}
+
+/// Factual outcome reported per source after running Audio Sync (`UX-248`).
+enum CompositeAudioSyncOutcome: Equatable, Sendable {
+    case synced(offsetSeconds: Double)
+    case noSharedSound
+
+    var displayText: String {
+        switch self {
+        case let .synced(offset):
+            let sign = offset >= 0 ? "+" : "-"
+            return String(format: "Synced by sound · %@%.2f s", sign, abs(offset))
+        case .noSharedSound:
+            return "Couldn’t sync — no shared sound. Nudge against the waveforms."
+        }
+    }
+}
+
+/// Ephemeral scene cut proposal rendered as a dashed block on `CompositeTimeline` until accepted or cleared (`UX-248`).
+struct CompositeSuggestedScene: Identifiable, Equatable, Sendable {
+    let id: String
+    let startSeconds: Double
+    let endSeconds: Double
+    let layoutID: String
+    let layoutName: String
+    let reason: String
 }
 
 /// Output format & codec delivery preset for Composite.
@@ -162,6 +207,25 @@ final class CompositeWorkspace: ObservableObject {
     @Published private(set) var canRedo = false
     @Published private(set) var undoTitle: String?
     @Published private(set) var redoTitle: String?
+
+    // UX-247: Fix in Editor round-trip context (Batch 2 CanvasModeBar return pill hook)
+    @Published var activeEditorReturnContext: CompositeEditorReturnContext?
+    @Published var pendingFixInEditorRequest: CompositeFixInEditorRequest?
+
+    // UX-248: Reviewed-before-committed suggestions (ephemeral until accepted)
+    @Published private(set) var suggestedRoleSourceIDs: Set<String> = []
+    @Published private(set) var audioSyncOutcomes: [String: CompositeAudioSyncOutcome] = [:]
+    @Published private(set) var isSyncingAudio = false
+    @Published private(set) var sourceWaveforms: [String: [Float]] = [:]
+    @Published private(set) var suggestedScenes: [CompositeSuggestedScene] = []
+
+    // UX-249: Direct Focus Region drawing mode
+    @Published private(set) var isEditingFocusRegion = false
+    @Published var focusRegionDraft = CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70)
+    private var focusRegionOriginal: CompositeRect?
+    private var offsetDragBaselineProject: CompositeProject?
+    private var waveformLoadTask: Task<Void, Never>?
+    private var audioSyncTask: Task<Void, Never>?
 
     private var undoStack: [HistorySnapshot] = []
     private var redoStack: [HistorySnapshot] = []
@@ -1398,6 +1462,9 @@ final class CompositeWorkspace: ObservableObject {
             }
         }
         selectedSourceID = createdSources.last?.id
+        for src in createdSources {
+            suggestedRoleSourceIDs.insert(src.id)
+        }
         probeAllSources()
     }
 
@@ -1410,9 +1477,29 @@ final class CompositeWorkspace: ObservableObject {
         return project.sources.filter { resolvedURL(for: $0).path == targetPath }
     }
 
+    /// Full-word glossary role badge for `MediaSelector` tiles (`UX-246`):
+    /// `Camera`, `Screen`, `Content`, `Background`, `Voice`, `Music`, or `Region`.
     func primaryRoleBadge(for url: URL) -> String? {
         guard let first = sources(matching: url).first else { return nil }
-        return CompositeProject.badgeTitle(for: first.role, hasRegion: first.region != nil)
+        if first.region != nil { return "Region" }
+        return Self.roleTitle(first.role)
+    }
+
+    /// True if any source matching `url` currently has an unaccepted suggested role (`UX-248`).
+    func hasSuggestedRole(for url: URL) -> Bool {
+        sources(matching: url).contains { suggestedRoleSourceIDs.contains($0.id) }
+    }
+
+    /// Inferred role for an unadded media tile (`UX-246` Batch 2 hook for `MediaSelector` anchored role menu).
+    func suggestedRoleForNewURL(_ url: URL) -> CompositeSourceRole {
+        CompositeProject.inferSourceRole(for: url.standardizedFileURL, existingSources: project.sources)
+    }
+
+    /// Role choices ordered with the inferred role first and tagged `isSuggested = true` (`UX-246` Batch 2 hook).
+    func orderedRolesForMenu(for url: URL) -> [(role: CompositeSourceRole, title: String, isSuggested: Bool)] {
+        let inferred = suggestedRoleForNewURL(url)
+        let ordered = [inferred] + CompositeSourceRole.allCases.filter { $0 != inferred }
+        return ordered.map { ($0, Self.roleTitle($0), $0 == inferred) }
     }
 
     func removeSources(matching url: URL) {
@@ -1423,6 +1510,11 @@ final class CompositeWorkspace: ObservableObject {
             for id in matchingIDs {
                 proj = proj.removingSourceRebalancingSingleRecordingAudio(id: id, baseDirectory: baseDir)
             }
+        }
+        for id in matchingIDs {
+            suggestedRoleSourceIDs.remove(id)
+            audioSyncOutcomes.removeValue(forKey: id)
+            sourceWaveforms.removeValue(forKey: id)
         }
     }
 
@@ -1438,16 +1530,438 @@ final class CompositeWorkspace: ObservableObject {
         playback.invalidateSourceCaches()
     }
 
+    // MARK: - Fix in Editor Round-Trip (UX-247)
+
+    func requestFixSourceInEditor(source: CompositeSource, targetPage: Page = .looks) {
+        let url = resolvedURL(for: source)
+        activeEditorReturnContext = CompositeEditorReturnContext(
+            sourceURL: url,
+            sourceRoleTitle: source.region != nil ? "Region" : Self.roleTitle(source.role),
+            projectName: project.name
+        )
+        pendingFixInEditorRequest = CompositeFixInEditorRequest(sourceURL: url, targetPage: targetPage)
+    }
+
+    func requestFixSlotSourceInEditor(slotRole: CompositeSlotRole, targetPage: Page = .looks) {
+        let scene = selectedScene
+        let source: CompositeSource? = {
+            switch slotRole {
+            case .camera:
+                if let id = scene?.cameraSourceID, let found = project.source(forID: id) { return found }
+                return project.sources.first(where: { $0.role == .camera })
+            case .focus:
+                if let id = scene?.focusSourceID, let found = project.source(forID: id) { return found }
+                return project.sources.first(where: { $0.role == .screen }) ?? project.sources.first(where: { $0.role == .content })
+            case .secondary:
+                if let id = scene?.secondarySourceID, let found = project.source(forID: id) { return found }
+                return project.sources.first(where: { $0.role == .content })
+            case .background:
+                return project.sources.first(where: { $0.role == .background })
+            case .card:
+                return nil
+            }
+        }()
+        guard let source else { return }
+        requestFixSourceInEditor(source: source, targetPage: targetPage)
+    }
+
+    func clearEditorReturnContext() {
+        activeEditorReturnContext = nil
+        pendingFixInEditorRequest = nil
+    }
+
+    // MARK: - Reviewed-Before-Committed Suggestions (UX-248)
+
+    func isRoleSuggested(for sourceID: String) -> Bool {
+        suggestedRoleSourceIDs.contains(sourceID)
+    }
+
+    func acceptSuggestedRole(for sourceID: String) {
+        guard suggestedRoleSourceIDs.contains(sourceID),
+              let source = project.source(forID: sourceID) else { return }
+        suggestedRoleSourceIDs.remove(sourceID)
+        let roleName = Self.roleTitle(source.role)
+        commit("Accept Role · \(roleName)") { _ in }
+    }
+
+    func acceptAllSuggestedRoles() {
+        let count = suggestedRoleSourceIDs.count
+        guard count > 0 else { return }
+        suggestedRoleSourceIDs.removeAll()
+        commit(count == 1 ? "Accept 1 Suggested Role" : "Accept \(count) Suggested Roles") { _ in }
+    }
+
+    /// Updates a source's `offsetSeconds` live while dragging its waveform in `CompositeTimeline` without
+    /// pushing an undo step per frame (`UX-248`).
+    func previewSourceOffset(id sourceID: String, offsetSeconds: Double) {
+        guard offsetSeconds.isFinite,
+              let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+        if offsetDragBaselineProject == nil {
+            offsetDragBaselineProject = project
+        }
+        let rounded = (offsetSeconds * 1000.0).rounded() / 1000.0
+        guard abs(project.sources[idx].offsetSeconds - rounded) > 0.0004 else { return }
+        project.sources[idx].offsetSeconds = rounded
+        replan(notifyPersistence: false)
+    }
+
+    /// Commits a live waveform drag as ONE undoable step in `HistoryDocument.composite` (`UX-248`).
+    func commitPreviewedSourceOffset(id sourceID: String) {
+        guard let baseline = offsetDragBaselineProject else { return }
+        offsetDragBaselineProject = nil
+        guard project != baseline else { return }
+        let current = project
+        project = baseline
+        commit("Nudge Source Offset") { proj in
+            proj = current
+        }
+    }
+
+    /// Runs cross-correlation audio sync against the primary audio source.
+    /// Reports factual outcomes per source; never guesses or moves a source when no shared sound is found (`UX-248`).
+    func runAudioSync() {
+        audioSyncTask?.cancel()
+        let audioSources = project.sources.filter { ($0.hasAudio || $0.role.isAudioOnly) && !$0.isStillImage && $0.region == nil }
+        guard audioSources.count >= 2 else {
+            notice = "Add at least two sources with audio to sync by sound."
+            return
+        }
+        let refSource = audioSources.first(where: { $0.id == project.audio.primaryVoiceSourceID })
+            ?? audioSources.first(where: { $0.role == .voice })
+            ?? audioSources.first(where: { $0.role == .camera })
+            ?? audioSources[0]
+        let refURL = resolvedURL(for: refSource)
+        let targets = audioSources.filter { $0.id != refSource.id }.map { (id: $0.id, url: resolvedURL(for: $0)) }
+        isSyncingAudio = true
+
+        audioSyncTask = Task { [weak self] in
+            let computed: [String: CompositeAudioSyncOutcome] = await Task.detached(priority: .userInitiated) {
+                let binsPerSecond = 20.0
+                guard let refEnv = await Self.extractEnvelope(url: refURL, binsPerSecond: binsPerSecond),
+                      refEnv.count >= 10 else {
+                    var failed: [String: CompositeAudioSyncOutcome] = [:]
+                    for target in targets { failed[target.id] = .noSharedSound }
+                    return failed
+                }
+                var results: [String: CompositeAudioSyncOutcome] = [:]
+                for target in targets {
+                    guard let targetEnv = await Self.extractEnvelope(url: target.url, binsPerSecond: binsPerSecond),
+                          targetEnv.count >= 10 else {
+                        results[target.id] = .noSharedSound
+                        continue
+                    }
+                    if let lagSeconds = Self.bestEnvelopeLagSeconds(
+                        reference: refEnv,
+                        candidate: targetEnv,
+                        binsPerSecond: binsPerSecond,
+                        maxLagSeconds: 15.0
+                    ) {
+                        results[target.id] = .synced(offsetSeconds: lagSeconds)
+                    } else {
+                        results[target.id] = .noSharedSound
+                    }
+                }
+                return results
+            }.value
+
+            guard !Task.isCancelled, let self else { return }
+            self.isSyncingAudio = false
+            self.audioSyncOutcomes = computed
+
+            let syncedOffsets: [(String, Double)] = computed.compactMap { id, outcome in
+                if case let .synced(offset) = outcome { return (id, offset) }
+                return nil
+            }
+            if !syncedOffsets.isEmpty {
+                self.commit("Sync Sources by Sound") { proj in
+                    for (id, offset) in syncedOffsets {
+                        if let idx = proj.sources.firstIndex(where: { $0.id == id }) {
+                            proj.sources[idx].offsetSeconds = (offset * 1000.0).rounded() / 1000.0
+                        }
+                    }
+                }
+                self.notice = "Synced \(syncedOffsets.count) \(syncedOffsets.count == 1 ? "source" : "sources") by sound."
+            } else {
+                self.notice = "Couldn’t sync — no shared sound found."
+            }
+        }
+    }
+
+    private nonisolated static func extractEnvelope(url: URL, binsPerSecond: Double) async -> [Float]? {
+        let asset = AVURLAsset(url: url)
+        guard let dur = try? await asset.load(.duration), dur.isNumeric, dur.seconds.isFinite, dur.seconds > 0.25 else {
+            return nil
+        }
+        let bins = min(2400, max(20, Int((dur.seconds * binsPerSecond).rounded())))
+        guard let wf = try? await AudioEditing.waveform(for: asset, bins: bins), !wf.left.isEmpty else {
+            return nil
+        }
+        return wf.left
+    }
+
+    private nonisolated static func bestEnvelopeLagSeconds(
+        reference: [Float],
+        candidate: [Float],
+        binsPerSecond: Double,
+        maxLagSeconds: Double
+    ) -> Double? {
+        let maxLag = min(Int((maxLagSeconds * binsPerSecond).rounded()), min(reference.count, candidate.count) - 5)
+        guard maxLag >= 0 else { return nil }
+        let refMean = reference.reduce(0, +) / Float(reference.count)
+        let candMean = candidate.reduce(0, +) / Float(candidate.count)
+        let refCentered = reference.map { $0 - refMean }
+        let candCentered = candidate.map { $0 - candMean }
+        let refEnergy = refCentered.reduce(Float(0)) { $0 + $1 * $1 }
+        let candEnergy = candCentered.reduce(Float(0)) { $0 + $1 * $1 }
+        guard refEnergy > 1e-6, candEnergy > 1e-6 else { return nil }
+
+        var bestScore: Float = -1
+        var bestLag = 0
+        for lag in (-maxLag)...maxLag {
+            var dot: Float = 0
+            var rSq: Float = 0
+            var cSq: Float = 0
+            var overlap = 0
+            for i in 0..<candCentered.count {
+                let rIdx = i + lag
+                guard rIdx >= 0 && rIdx < refCentered.count else { continue }
+                let rv = refCentered[rIdx]
+                let cv = candCentered[i]
+                dot += rv * cv
+                rSq += rv * rv
+                cSq += cv * cv
+                overlap += 1
+            }
+            guard overlap >= 10, rSq > 1e-6, cSq > 1e-6 else { continue }
+            let corr = dot / sqrt(rSq * cSq)
+            if corr > bestScore {
+                bestScore = corr
+                bestLag = lag
+            }
+        }
+        guard bestScore >= 0.30 else { return nil }
+        return Double(bestLag) / binsPerSecond
+    }
+
+    /// Generates ephemeral suggested scene blocks without pushing an undo step (`UX-248`).
+    func runSuggestScenes() {
+        let total = max(duration, project.sources.compactMap(\.durationSeconds).max() ?? 0)
+        guard total > 1.0 else {
+            suggestedScenes = []
+            notice = "Add video or audio sources before suggesting scenes."
+            return
+        }
+        let hasCam = project.sources.contains { $0.role == .camera }
+        let hasScreen = project.sources.contains { $0.role == .screen || $0.role == .content }
+
+        var boundaries: [Double] = [0]
+        for mark in project.marks where mark.timeSeconds > 0.5 && mark.timeSeconds < total - 0.5 {
+            boundaries.append(mark.timeSeconds)
+        }
+        if boundaries.count < 2 {
+            let segmentCount = min(7, max(2, Int((total / 8.0).rounded(.up))))
+            let step = total / Double(segmentCount)
+            for idx in 1..<segmentCount {
+                boundaries.append(step * Double(idx))
+            }
+        }
+        boundaries.sort()
+        var deduped: [Double] = []
+        for t in boundaries {
+            if deduped.last == nil || (t - deduped.last!) >= 1.0 {
+                deduped.append(t)
+            }
+        }
+
+        let cycle: [(id: String, name: String, reason: String)] = {
+            if hasCam && hasScreen {
+                return [
+                    ("presenter", "Presenter", "Camera + screen"),
+                    ("screen", "Screen", "Focus on screen"),
+                    ("side-by-side", "Side by Side", "Balanced view"),
+                    ("camera", "Camera", "Speaker emphasis"),
+                ]
+            } else if hasScreen {
+                return [("screen", "Screen", "Screen focus")]
+            } else {
+                return [("camera", "Camera", "Camera focus")]
+            }
+        }()
+
+        var proposals: [CompositeSuggestedScene] = []
+        for (idx, start) in deduped.enumerated() {
+            let end = (idx + 1 < deduped.count) ? deduped[idx + 1] : total
+            let chosen = cycle[idx % cycle.count]
+            proposals.append(CompositeSuggestedScene(
+                id: "suggested-scene-\(idx + 1)",
+                startSeconds: start,
+                endSeconds: end,
+                layoutID: chosen.id,
+                layoutName: chosen.name,
+                reason: chosen.reason
+            ))
+        }
+        suggestedScenes = proposals
+    }
+
+    func acceptSuggestedScene(id: String) {
+        guard let item = suggestedScenes.first(where: { $0.id == id }) else { return }
+        suggestedScenes.removeAll { $0.id == id }
+        commit("Accept Scene") { proj in
+            let newScene = CompositeScene(
+                id: "scene-\(UUID().uuidString.prefix(8))",
+                name: item.layoutName,
+                startSeconds: item.startSeconds,
+                layoutID: item.layoutID
+            )
+            proj.scenes.removeAll { abs($0.startSeconds - item.startSeconds) < 0.2 }
+            proj.scenes.append(newScene)
+            proj.scenes.sort { $0.startSeconds < $1.startSeconds }
+        }
+    }
+
+    func removeSuggestedScene(id: String) {
+        suggestedScenes.removeAll { $0.id == id }
+    }
+
+    /// Commits all suggested scenes in ONE named undo step (`"Accept N Scenes"`; `UX-248`).
+    func acceptAllSuggestedScenes() {
+        let items = suggestedScenes
+        guard !items.isEmpty else { return }
+        suggestedScenes = []
+        let label = items.count == 1 ? "Accept 1 Scene" : "Accept \(items.count) Scenes"
+        commit(label) { proj in
+            proj.scenes = items.enumerated().map { idx, item in
+                CompositeScene(
+                    id: "scene-\(idx + 1)",
+                    name: item.layoutName,
+                    startSeconds: item.startSeconds,
+                    layoutID: item.layoutID
+                )
+            }
+        }
+        selectedSceneID = project.scenes.first?.id
+    }
+
+    /// Clears all ephemeral suggested scenes without touching edit history (`UX-248`).
+    func clearSuggestedScenes() {
+        suggestedScenes = []
+    }
+
+    // MARK: - Direct Focus Region Drawing Mode (UX-249)
+
+    var selectedSceneIndexNumber: Int {
+        guard let id = selectedScene?.id,
+              let idx = project.scenes.firstIndex(where: { $0.id == id }) else {
+            return 1
+        }
+        return idx + 1
+    }
+
+    var focusRegionEnlargementFactor: Double {
+        let w = max(0.05, focusRegionDraft.width)
+        let h = max(0.05, focusRegionDraft.height)
+        return max(1.0, max(1.0 / w, 1.0 / h))
+    }
+
+    var focusRegionIsSoft: Bool {
+        focusRegionEnlargementFactor > 1.5
+    }
+
+    var focusRegionEnlargementReadout: String {
+        let factor = focusRegionEnlargementFactor
+        if factor > 1.5 {
+            return String(format: "Enlarges %.1f× — may look soft", factor)
+        }
+        return String(format: "%.1f×", factor)
+    }
+
+    /// Normalized (`0...1`) frame of the Focus/Screen slot in the active scene's layout, or full canvas fallback.
+    var focusSlotNormalizedFrame: CompositeRect {
+        let slots = activeEditableLayout.slots(
+            for: Double(max(2, project.output.width)),
+            canvasHeight: Double(max(2, project.output.height))
+        )
+        if let focusSlot = slots.first(where: { $0.role == .focus && !$0.isHidden }) {
+            return focusSlot.frame
+        }
+        return CompositeRect(x: 0, y: 0, width: 1, height: 1)
+    }
+
+    func enterFocusRegionEditing() {
+        guard selectedScene != nil else { return }
+        pause()
+        focusRegionOriginal = selectedScene?.focusRegion
+        focusRegionDraft = selectedScene?.focusRegion ?? CompositeRect(x: 0.15, y: 0.15, width: 0.70, height: 0.70)
+        isEditingFocusRegion = true
+        replan(notifyPersistence: false)
+    }
+
+    func applyFocusRegionPresetToDraft(_ preset: CompositeFocusRegionPreset) {
+        focusRegionDraft = preset.rect ?? CompositeRect(x: 0, y: 0, width: 1, height: 1)
+    }
+
+    func applyFocusRegionDraft() {
+        guard isEditingFocusRegion else { return }
+        let draft = focusRegionDraft
+        let isWhole = draft.x <= 0.005 && draft.y <= 0.005 && draft.width >= 0.99 && draft.height >= 0.99
+        let finalRect: CompositeRect? = isWhole ? nil : draft
+        let previousProject = project
+        isEditingFocusRegion = false
+        focusRegionOriginal = nil
+        updateSelectedScene("Set Focus Region") { scene in
+            scene.focusRegion = finalRect
+        }
+        // When `finalRect` matched the scene's existing focus region, `commit` returned early without
+        // replanning; re-apply the scene's focus zoom to the Metal preview now that editing ended.
+        if project == previousProject {
+            replan(notifyPersistence: false)
+        }
+    }
+
+    func cancelFocusRegionEditing() {
+        guard isEditingFocusRegion else { return }
+        isEditingFocusRegion = false
+        focusRegionOriginal = nil
+        replan(notifyPersistence: false)
+    }
+
+    private func loadSourceWaveformsIfNeeded() {
+        let audioSources = project.sources.filter { ($0.hasAudio || $0.role.isAudioOnly) && !$0.isStillImage }
+        let missing = audioSources.filter { sourceWaveforms[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        let pairs = missing.map { ($0.id, resolvedURL(for: $0)) }
+        waveformLoadTask?.cancel()
+        waveformLoadTask = Task { [weak self] in
+            var loaded: [String: [Float]] = [:]
+            for (id, url) in pairs {
+                if Task.isCancelled { return }
+                let asset = AVURLAsset(url: url)
+                if let wf = try? await AudioEditing.waveform(for: asset, bins: 140), !wf.left.isEmpty {
+                    loaded[id] = wf.left
+                }
+            }
+            guard !Task.isCancelled, let self, !loaded.isEmpty else { return }
+            for (id, samples) in loaded {
+                self.sourceWaveforms[id] = samples
+            }
+        }
+    }
+
     func removeSource(id sourceID: String) {
         let baseDir = baseDirectory
         commit("Remove Source") { proj in
             proj = proj.removingSourceRebalancingSingleRecordingAudio(id: sourceID, baseDirectory: baseDir)
         }
+        suggestedRoleSourceIDs.remove(sourceID)
+        audioSyncOutcomes.removeValue(forKey: sourceID)
+        sourceWaveforms.removeValue(forKey: sourceID)
     }
 
     func setSourceRole(id sourceID: String, role: CompositeSourceRole) {
-        guard let idx = project.sources.firstIndex(where: { $0.id == sourceID }),
-              project.sources[idx].role != role else { return }
+        guard let idx = project.sources.firstIndex(where: { $0.id == sourceID }) else { return }
+        suggestedRoleSourceIDs.remove(sourceID)
+        guard project.sources[idx].role != role else { return }
         commit("Change Source Role") { proj in
             proj.sources[idx].role = role
             if role == .background {
@@ -1848,9 +2362,16 @@ final class CompositeWorkspace: ObservableObject {
 
     func replan(notifyPersistence: Bool = false) {
         let edits = sourceEditsProvider?(project.sources) ?? [:]
+        var planProject = project
+        // While Focus Region drawing mode is active, display the whole source in the slot so the user
+        // can draw/resize the focus rectangle directly over the full frame (UX-249).
+        if isEditingFocusRegion, let selectedID = selectedScene?.id,
+           let idx = planProject.scenes.firstIndex(where: { $0.id == selectedID }) {
+            planProject.scenes[idx].focusRegion = nil
+        }
         do {
             let compiled = try CompositePlanner.plan(
-                project,
+                planProject,
                 sourceDurations: sourceDurations,
                 sourceEdits: edits
             )
@@ -1935,6 +2456,7 @@ final class CompositeWorkspace: ObservableObject {
                 self.project = updated
             }
             self.replan(notifyPersistence: projectChanged)
+            self.loadSourceWaveformsIfNeeded()
         }
     }
 

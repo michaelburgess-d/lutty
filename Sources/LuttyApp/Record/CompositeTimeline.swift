@@ -105,6 +105,29 @@ struct CompositeTransportBar: View {
                     .help("Half-scale live preview active during playback.")
             }
 
+            if !composite.suggestedScenes.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10))
+                        .foregroundStyle(LuttyTheme.accent)
+                    Text("\(composite.suggestedScenes.count) suggested \(composite.suggestedScenes.count == 1 ? "scene" : "scenes")")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(LuttyTheme.accent)
+                    Button("Accept All") {
+                        composite.acceptAllSuggestedScenes()
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .buttonStyle(LuttyButtonStyle(prominent: true))
+                    Button("Clear Suggestions") {
+                        composite.clearSuggestedScenes()
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .buttonStyle(LuttyButtonStyle())
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("lutty.composite.timeline.suggestedScenesBar")
+            }
+
             Spacer(minLength: 0)
 
             Button {
@@ -148,12 +171,17 @@ struct CompositeTimeline: View {
     @ObservedObject var nleState: NLETimelineViewState
 
     @StateObject private var pinchState = NLEPinchGestureState()
+    @StateObject private var waveformDrag = SourceWaveformDragState()
 
-    private static let leadingColumnWidth: CGFloat = 94
-    private static let headerHeight: CGFloat = 22
-    private static let rulerHeight: CGFloat = 16
-    private static let scenesRowHeight: CGFloat = 30
-    private static let sourcesAreaHeight: CGFloat = 43
+    @MainActor private final class SourceWaveformDragState: ObservableObject {
+        @Published var draggingSourceID: String?
+        @Published var startOffsetSeconds: Double = 0
+    }
+
+    private static let leadingColumnWidth: CGFloat = 54
+    private static let rulerHeight: CGFloat = 20
+    private static let scenesRowHeight: CGFloat = 34
+    private static let sourcesAreaHeight: CGFloat = 60
 
     var body: some View {
         let durationsByID: [String: Double] = Dictionary(
@@ -170,154 +198,125 @@ struct CompositeTimeline: View {
             selectedSourceID: composite.selectedSource?.id,
             sourceDurations: durationsByID,
             baseDirectory: composite.baseDirectory,
-            heightClass: .compact
+            heightClass: .standard
         ))
         let totalDuration = max(snapshot.totalDuration, composite.duration)
         let effectiveDuration = max(totalDuration, 1.0)
         let snapTargets = NLETimelineGeometry.snapTargets(from: snapshot, includePlayhead: false)
         let totalTracksHeight = Self.rulerHeight + Self.scenesRowHeight + Self.sourcesAreaHeight
 
-        VStack(alignment: .leading, spacing: 3) {
-            headerBar(snapshot: snapshot, totalDuration: totalDuration)
-                .frame(height: Self.headerHeight)
+        HStack(alignment: .top, spacing: 6) {
+            // Sleek vertical LHS icon rail (~54 pt, matching WorkspaceTray & MediaSelector's left edge)
+            verticalLeadingRail(snapshot: snapshot, totalDuration: totalDuration, height: totalTracksHeight)
 
-            HStack(alignment: .top, spacing: 8) {
-                // Fixed leading track labels
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text("Time")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: Self.leadingColumnWidth, height: Self.rulerHeight, alignment: .trailing)
+            // Synchronized horizontal ScrollView with ruler, scenes track, source tracks, and continuous playhead
+            GeometryReader { proxy in
+                let viewportWidth = max(120, proxy.size.width)
+                let pps = nleState.effectivePixelsPerSecond(
+                    duration: effectiveDuration,
+                    viewportWidth: viewportWidth,
+                    frameRate: snapshot.frameRate
+                )
+                let contentWidth = nleState.contentWidth(
+                    duration: effectiveDuration,
+                    viewportWidth: viewportWidth,
+                    frameRate: snapshot.frameRate
+                )
 
-                    Text("Scenes")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: Self.leadingColumnWidth, height: Self.scenesRowHeight, alignment: .trailing)
+                ScrollView(.horizontal, showsIndicators: !nleState.isFitted) {
+                    ZStack(alignment: .topLeading) {
+                        NLEHorizontalScrollBridge(
+                            state: nleState,
+                            pendingScrollOffset: nleState.pendingScrollOffset
+                        )
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
 
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(composite.project.sources.isEmpty ? "Sources" : "Sources (\(composite.project.sources.count))")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(LuttyTheme.secondary)
-                        if let selected = composite.selectedSource {
-                            Text(CompositeWorkspace.displayLabel(for: selected))
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(LuttyTheme.accent)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-                    .frame(width: Self.leadingColumnWidth, height: Self.sourcesAreaHeight, alignment: .trailing)
-                }
-
-                // Synchronized horizontal ScrollView with ruler, scenes track, source tracks, and continuous playhead
-                GeometryReader { proxy in
-                    let viewportWidth = max(120, proxy.size.width)
-                    let pps = nleState.effectivePixelsPerSecond(
-                        duration: effectiveDuration,
-                        viewportWidth: viewportWidth,
-                        frameRate: snapshot.frameRate
-                    )
-                    let contentWidth = nleState.contentWidth(
-                        duration: effectiveDuration,
-                        viewportWidth: viewportWidth,
-                        frameRate: snapshot.frameRate
-                    )
-
-                    ScrollView(.horizontal, showsIndicators: !nleState.isFitted) {
-                        ZStack(alignment: .topLeading) {
-                            NLEHorizontalScrollBridge(
-                                state: nleState,
-                                pendingScrollOffset: nleState.pendingScrollOffset
-                            )
-                            .frame(width: 0, height: 0)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-
-                            VStack(alignment: .leading, spacing: 0) {
-                                CompositeTimelineRulerRow(
-                                    composite: composite,
-                                    playback: composite.playback,
-                                    duration: effectiveDuration,
-                                    frameRate: snapshot.frameRate,
-                                    pixelsPerSecond: pps,
-                                    contentWidth: contentWidth,
-                                    viewportWidth: viewportWidth,
-                                    height: Self.rulerHeight,
-                                    snapTargets: snapTargets,
-                                    snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
-                                    canScrub: totalDuration > 0,
-                                    nleState: nleState
-                                )
-
-                                scenesTrack(
-                                    contentWidth: contentWidth,
-                                    pixelsPerSecond: pps,
-                                    totalDuration: effectiveDuration
-                                )
-                                .frame(width: contentWidth, height: Self.scenesRowHeight)
-
-                                sourceTracksArea(
-                                    contentWidth: contentWidth,
-                                    pixelsPerSecond: pps,
-                                    totalDuration: effectiveDuration
-                                )
-                                .frame(width: contentWidth, height: Self.sourcesAreaHeight)
-                            }
-
-                            CompositeNLEPlayheadLayer(
+                        VStack(alignment: .leading, spacing: 0) {
+                            CompositeTimelineRulerRow(
+                                composite: composite,
                                 playback: composite.playback,
-                                nleState: nleState,
                                 duration: effectiveDuration,
+                                frameRate: snapshot.frameRate,
                                 pixelsPerSecond: pps,
                                 contentWidth: contentWidth,
                                 viewportWidth: viewportWidth,
-                                frameRate: snapshot.frameRate,
-                                height: totalTracksHeight
+                                height: Self.rulerHeight,
+                                snapTargets: snapTargets,
+                                snappingEnabled: nleState.snappingEnabled && snapshot.capabilities.canSnap,
+                                canScrub: totalDuration > 0,
+                                nleState: nleState
                             )
+
+                            scenesTrack(
+                                contentWidth: contentWidth,
+                                pixelsPerSecond: pps,
+                                totalDuration: effectiveDuration
+                            )
+                            .frame(width: contentWidth, height: Self.scenesRowHeight)
+
+                            sourceTracksArea(
+                                contentWidth: contentWidth,
+                                pixelsPerSecond: pps,
+                                totalDuration: effectiveDuration
+                            )
+                            .frame(width: contentWidth, height: Self.sourcesAreaHeight)
                         }
-                        .frame(width: contentWidth, height: totalTracksHeight, alignment: .topLeading)
+
+                        CompositeNLEPlayheadLayer(
+                            playback: composite.playback,
+                            nleState: nleState,
+                            duration: effectiveDuration,
+                            pixelsPerSecond: pps,
+                            contentWidth: contentWidth,
+                            viewportWidth: viewportWidth,
+                            frameRate: snapshot.frameRate,
+                            height: totalTracksHeight
+                        )
                     }
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                guard snapshot.capabilities.canZoom, totalDuration > 0 else { return }
-                                if pinchState.basePPS == nil {
-                                    pinchState.basePPS = nleState.effectivePixelsPerSecond(
-                                        duration: effectiveDuration,
-                                        viewportWidth: viewportWidth,
-                                        frameRate: snapshot.frameRate
-                                    )
-                                }
-                                if let base = pinchState.basePPS {
-                                    nleState.setZoom(
-                                        scaleFactor: Double(value),
-                                        basePPS: base,
-                                        duration: effectiveDuration,
-                                        viewportWidth: viewportWidth,
-                                        frameRate: snapshot.frameRate,
-                                        anchorTime: nleState.hoveredTime ?? composite.currentTime
-                                    )
-                                }
+                    .frame(width: contentWidth, height: totalTracksHeight, alignment: .topLeading)
+                }
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { value in
+                            guard snapshot.capabilities.canZoom, totalDuration > 0 else { return }
+                            if pinchState.basePPS == nil {
+                                pinchState.basePPS = nleState.effectivePixelsPerSecond(
+                                    duration: effectiveDuration,
+                                    viewportWidth: viewportWidth,
+                                    frameRate: snapshot.frameRate
+                                )
                             }
-                            .onEnded { _ in
-                                pinchState.basePPS = nil
+                            if let base = pinchState.basePPS {
+                                nleState.setZoom(
+                                    scaleFactor: Double(value),
+                                    basePPS: base,
+                                    duration: effectiveDuration,
+                                    viewportWidth: viewportWidth,
+                                    frameRate: snapshot.frameRate,
+                                    anchorTime: nleState.hoveredTime ?? composite.currentTime
+                                )
                             }
-                    )
-                    .onAppear {
-                        if abs(nleState.lastViewportWidth - viewportWidth) > 0.5 {
-                            nleState.lastViewportWidth = viewportWidth
                         }
-                    }
-                    .onChange(of: viewportWidth) { _, nextWidth in
-                        if abs(nleState.lastViewportWidth - nextWidth) > 0.5 {
-                            nleState.lastViewportWidth = nextWidth
+                        .onEnded { _ in
+                            pinchState.basePPS = nil
                         }
+                )
+                .onAppear {
+                    if abs(nleState.lastViewportWidth - viewportWidth) > 0.5 {
+                        nleState.lastViewportWidth = viewportWidth
                     }
                 }
-                .frame(height: totalTracksHeight)
+                .onChange(of: viewportWidth) { _, nextWidth in
+                    if abs(nleState.lastViewportWidth - nextWidth) > 0.5 {
+                        nleState.lastViewportWidth = nextWidth
+                    }
+                }
             }
+            .frame(height: totalTracksHeight)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LuttyTheme.rail)
@@ -328,10 +327,20 @@ struct CompositeTimeline: View {
         .accessibilityIdentifier("lutty.composite.timeline")
     }
 
-    // MARK: - Header & NLE Zoom Controls
+    // MARK: - Vertical LHS Icon Rail
 
-    private func headerBar(snapshot: NLETimelineSnapshot, totalDuration: Double) -> some View {
-        HStack(spacing: 8) {
+    private func verticalLeadingRail(
+        snapshot: NLETimelineSnapshot,
+        totalDuration: Double,
+        height: CGFloat
+    ) -> some View {
+        let canCut = composite.duration > 0
+        let canDelete = composite.selectedScene != nil && composite.project.scenes.count > 1
+        let redoCount = composite.project.redoMarkers.count
+        let markCount = composite.project.marks.count
+        let summaryTooltip = "\(composite.project.scenes.count) \(composite.project.scenes.count == 1 ? "scene" : "scenes") · \(composite.project.sources.count) \(composite.project.sources.count == 1 ? "source" : "sources")"
+
+        return VStack(alignment: .center, spacing: 0) {
             NLEZoomToolbarControls(
                 state: nleState,
                 duration: totalDuration,
@@ -339,55 +348,82 @@ struct CompositeTimeline: View {
                 canZoom: snapshot.capabilities.canZoom,
                 canSnap: snapshot.capabilities.canSnap,
                 compact: true,
+                verticalGrid: true,
                 anchorTimeProvider: { composite.currentTime }
             )
 
-            Text("\(composite.project.scenes.count) \(composite.project.scenes.count == 1 ? "scene" : "scenes")")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(LuttyTheme.secondary)
+            Rectangle()
+                .fill(LuttyTheme.divider)
+                .frame(width: 28, height: 1)
+                .padding(.vertical, 2)
+                .accessibilityHidden(true)
 
-            if !composite.project.marks.isEmpty {
-                Label("\(composite.project.marks.count)", systemImage: "bookmark.fill")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.yellow)
-            }
-
-            if !composite.project.redoMarkers.isEmpty {
-                Button {
-                    composite.cutBackToRedoMarker(nil)
-                } label: {
-                    Label("Cut Back to Redo (\(composite.project.redoMarkers.count))", systemImage: "scissors")
-                        .font(.system(size: 10.5, weight: .medium))
+            HStack(spacing: 2) {
+                CompositeRailIconButton(
+                    title: "Cut Scene at Playhead",
+                    systemImage: "scissors",
+                    detail: "Insert a scene cut at the playhead (B)."
+                ) {
+                    composite.cutSceneAtPlayhead()
                 }
-                .buttonStyle(LuttyButtonStyle())
-                .help("Discard everything before the latest Redo marker while keeping all sources in sync.")
+                .disabled(!canCut)
+
+                CompositeRailIconButton(
+                    title: "Delete Selected Scene",
+                    systemImage: "trash",
+                    detail: canDelete ? "Delete the selected scene." : "Select a scene when multiple scenes exist to delete it.",
+                    isDestructive: true
+                ) {
+                    if let selected = composite.selectedScene {
+                        composite.deleteScene(id: selected.id)
+                    }
+                }
+                .disabled(!canDelete)
+            }
+            .frame(width: 52, height: 18)
+
+            if redoCount > 0 || markCount > 0 {
+                HStack(spacing: 2) {
+                    if redoCount > 0 {
+                        CompositeRailIconButton(
+                            title: "Cut Back to Redo",
+                            systemImage: "arrow.uturn.backward.circle",
+                            detail: "Discard everything before the latest Redo marker (\(redoCount)) while keeping all sources in sync.",
+                            tint: .orange
+                        ) {
+                            composite.cutBackToRedoMarker(nil)
+                        }
+                    }
+                    if markCount > 0 {
+                        HStack(spacing: 2) {
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.yellow)
+                                .accessibilityHidden(true)
+                            Text("\(markCount)")
+                                .font(.system(size: 9, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.yellow)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(width: 25, height: 18)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(markCount) \(markCount == 1 ? "mark" : "marks")")
+                        .help("\(markCount) \(markCount == 1 ? "mark" : "marks") on timeline.")
+                    }
+                }
+                .padding(.top, 2)
+                .frame(width: 52, height: 20)
             }
 
             Spacer(minLength: 0)
 
             CompositeTimelineReadout(playback: composite.playback, nleState: nleState)
-
-            Button {
-                composite.cutSceneAtPlayhead()
-            } label: {
-                Label("Cut", systemImage: "scissors")
-                    .font(.system(size: 10.5, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .disabled(composite.duration <= 0)
-            .help("Insert a scene cut at the playhead (B).")
-
-            if let selected = composite.selectedScene, composite.project.scenes.count > 1 {
-                Button(role: .destructive) {
-                    composite.deleteScene(id: selected.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10.5))
-                }
-                .buttonStyle(LuttyButtonStyle())
-                .help("Delete the selected scene.")
-            }
+                .frame(width: Self.leadingColumnWidth, height: 16, alignment: .center)
+                .help(summaryTooltip)
         }
+        .frame(width: Self.leadingColumnWidth, height: height, alignment: .top)
+        .clipped()
     }
 
     // MARK: - Scenes Track
@@ -443,6 +479,48 @@ struct CompositeTimeline: View {
                 .buttonStyle(.plain)
                 .offset(x: x + 1)
                 .help("\(planned.name ?? planned.layout.name) (\(CompositeWorkspace.timecode(planned.startTime.seconds)) – \(CompositeWorkspace.timecode(planned.endTime.seconds)))")
+            }
+
+            // Ephemeral dashed Suggest Scenes preview blocks (UX-248)
+            ForEach(composite.suggestedScenes) { suggested in
+                let startSec = max(0, min(totalDuration, suggested.startSeconds))
+                let endSec = max(startSec, min(totalDuration, suggested.endSeconds))
+                let x = CGFloat(NLETimelineGeometry.x(forTime: startSec, pixelsPerSecond: pixelsPerSecond))
+                let endX = CGFloat(NLETimelineGeometry.x(forTime: endSec, pixelsPerSecond: pixelsPerSecond))
+                let w = max(24, endX - x)
+
+                HStack(spacing: 3) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 8))
+                        .foregroundStyle(LuttyTheme.accent)
+                    Text(suggested.layoutName)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(LuttyTheme.accent)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 5)
+                .frame(width: max(20, w - 2), height: 24, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(LuttyTheme.accent.opacity(0.10))
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(LuttyTheme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                }
+                .offset(x: x + 1)
+                .help("Suggested scene: \(suggested.layoutName) (\(suggested.reason)). Right-click to Accept or Remove.")
+                .luttyContextMenu(isEnabled: true) {
+                    let menu = LuttyNativeMenu.menu(title: suggested.layoutName)
+                    LuttyNativeMenu.addItem(to: menu, title: "Accept") {
+                        composite.acceptSuggestedScene(id: suggested.id)
+                    }
+                    LuttyNativeMenu.addItem(to: menu, title: "Remove") {
+                        composite.removeSuggestedScene(id: suggested.id)
+                    }
+                    return menu
+                }
             }
 
             // Stretch transition markers for multi-stretch single-recording regions (Plan 81)
@@ -579,42 +657,83 @@ struct CompositeTimeline: View {
         let barEndX = CGFloat(NLETimelineGeometry.x(forTime: endSec, pixelsPerSecond: pixelsPerSecond))
         let barW = max(16, min(max(16, contentWidth - barX), barEndX - barX))
 
+        let waveformSamples = composite.sourceWaveforms[source.id] ?? []
+
         return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 3)
                 .fill(LuttyTheme.canvas.opacity(0.65))
 
-            RoundedRectangle(cornerRadius: 3)
-                .fill(isSelected ? LuttyTheme.accent.opacity(0.32) : LuttyTheme.raised)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 3)
-                        .strokeBorder(isSelected ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: 1)
-                }
-                .overlay(alignment: .leading) {
-                    HStack(spacing: 4) {
-                        Image(systemName: CompositeWorkspace.roleSymbol(source.role))
-                            .font(.system(size: 8.5))
-                            .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
-                        Text(CompositeWorkspace.displayLabel(for: source))
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? LuttyTheme.primary : LuttyTheme.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if isPrimaryVoice {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 8.5))
-                                .foregroundStyle(LuttyTheme.accent)
-                                .help("Primary voice")
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(isSelected ? LuttyTheme.accent.opacity(0.32) : LuttyTheme.raised)
+
+                if !waveformSamples.isEmpty {
+                    Canvas { context, size in
+                        let midY = size.height * 0.5
+                        let step = size.width / CGFloat(max(1, waveformSamples.count))
+                        let barW = max(1, step - 0.5)
+                        var path = Path()
+                        for (index, amp) in waveformSamples.enumerated() {
+                            let bh = max(1.5, CGFloat(min(1, max(0, amp))) * (size.height * 0.8))
+                            let rect = CGRect(x: CGFloat(index) * step, y: midY - bh * 0.5, width: barW, height: bh)
+                            path.addRect(rect)
                         }
-                        if abs(source.offsetSeconds) > 0.0005 {
-                            Text(CompositeWorkspace.offsetText(source.offsetSeconds))
-                                .font(.system(size: 8.5).monospacedDigit())
-                                .foregroundStyle(LuttyTheme.secondary)
-                        }
+                        context.fill(path, with: .color((isSelected ? LuttyTheme.accent : LuttyTheme.secondary).opacity(0.35)))
                     }
-                    .padding(.horizontal, 4)
+                    .allowsHitTesting(false)
                 }
-                .frame(width: barW, height: 17)
-                .offset(x: barX)
+
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(isSelected ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: 1)
+
+                HStack(spacing: 4) {
+                    Image(systemName: CompositeWorkspace.roleSymbol(source.role))
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(isSelected ? LuttyTheme.accent : LuttyTheme.secondary)
+                    Text(CompositeWorkspace.displayLabel(for: source))
+                        .font(.system(size: 9.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? LuttyTheme.primary : LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if isPrimaryVoice {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .help("Primary voice")
+                    }
+                    if abs(source.offsetSeconds) > 0.0005 {
+                        Text(CompositeWorkspace.offsetText(source.offsetSeconds))
+                            .font(.system(size: 8.5).monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+            .frame(width: barW, height: 17)
+            .offset(x: barX)
+            .contentShape(Rectangle())
+            .help("Drag horizontally to nudge \(CompositeWorkspace.displayLabel(for: source)) sync offset.")
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { value in
+                        guard pixelsPerSecond > 0, source.region == nil else { return }
+                        if waveformDrag.draggingSourceID != source.id {
+                            composite.selectedSourceID = source.id
+                            waveformDrag.draggingSourceID = source.id
+                            waveformDrag.startOffsetSeconds = source.offsetSeconds
+                        }
+                        let deltaSec = Double(value.translation.width) / pixelsPerSecond
+                        composite.previewSourceOffset(
+                            id: source.id,
+                            offsetSeconds: waveformDrag.startOffsetSeconds + deltaSec
+                        )
+                    }
+                    .onEnded { _ in
+                        guard waveformDrag.draggingSourceID == source.id else { return }
+                        waveformDrag.draggingSourceID = nil
+                        composite.commitPreviewedSourceOffset(id: source.id)
+                    }
+            )
         }
         .frame(width: contentWidth, height: 18)
         .contentShape(Rectangle())
@@ -701,6 +820,62 @@ private struct CompositeTimelineRulerRow: View {
     }
 }
 
+/// File-scope hover state for compact vertical-rail Composite timeline buttons (avoids `@State` under CLT).
+@MainActor
+private final class CompositeRailHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+/// Compact borderless icon button (`25 × 18 pt`) for Composite's vertical LHS icon rail.
+@MainActor
+private struct CompositeRailIconButton: View {
+    let title: String
+    let systemImage: String
+    let detail: String
+    let isDestructive: Bool
+    let tint: Color?
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @StateObject private var hover = CompositeRailHoverState()
+
+    init(
+        title: String,
+        systemImage: String,
+        detail: String,
+        isDestructive: Bool = false,
+        tint: Color? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.detail = detail
+        self.isDestructive = isDestructive
+        self.tint = tint
+        self.action = action
+    }
+
+    var body: some View {
+        Button(role: isDestructive ? .destructive : nil, action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(tint ?? (isDestructive ? Color.red : LuttyTheme.primary))
+                .frame(width: 25, height: 18)
+                .background {
+                    if hover.isHovered && enabled {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.38)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: detail)
+    }
+}
+
 /// Isolates 60 Hz `CompositePlaybackEngine.currentTime` observation to the compact timecode readout.
 private struct CompositeTimelineReadout: View {
     @ObservedObject var playback: CompositePlaybackEngine
@@ -709,10 +884,11 @@ private struct CompositeTimelineReadout: View {
     var body: some View {
         let shown = nleState.hoveredTime ?? playback.currentTime
         Text(NLETimelineView.formatTimecode(shown))
-            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
             .monospacedDigit()
             .foregroundStyle(nleState.hoveredTime != nil ? LuttyTheme.accent : LuttyTheme.secondary)
             .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 }
 

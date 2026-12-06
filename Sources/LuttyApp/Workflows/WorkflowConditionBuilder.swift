@@ -80,14 +80,18 @@ struct CommitTextField: View {
     }
 }
 
-/// Visual recursive editor for `WorkflowCondition` sized for the 378 pt right inspector.
-/// Covers all 5 Plan 63 predicate categories (36 predicates) and displays live evaluation
-/// against the currently focused media item when available.
+/// Visual recursive sentence builder for `WorkflowCondition` sized for the 378 pt right inspector (`UX-241`).
+/// Covers all 5 Plan 63 predicate categories (36 predicates), renders plain-English sentence rows under
+/// "Match all/any/none of these", shows per-row `✓`/`✕` indicators with explicit VoiceOver labels,
+/// flags analysis-dependent fields ("Needs analysis"), and displays a live current-file evaluation readout.
 struct WorkflowConditionBuilder: View {
     @Binding var condition: WorkflowCondition
     let sampleContext: WorkflowMediaContext?
     var currentLibraryFilter: LibraryFilter? = nil
     var editable: Bool = true
+    var trueOutcome: String = "True (goes to the True branch)"
+    var falseOutcome: String = "False (goes to the False branch)"
+    var scanProgressNotice: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -95,6 +99,7 @@ struct WorkflowConditionBuilder: View {
                 condition: $condition,
                 depth: 1,
                 totalPredicates: condition.leafPredicateCount,
+                sampleContext: sampleContext,
                 currentLibraryFilter: currentLibraryFilter,
                 editable: editable,
                 onDelete: nil
@@ -102,35 +107,52 @@ struct WorkflowConditionBuilder: View {
             if let sampleContext {
                 livePreviewRow(for: sampleContext)
             }
+            if let scanProgressNotice {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(scanProgressNotice)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
+                .accessibilityIdentifier("lutty.workflows.conditionScanProgress")
+            }
         }
     }
 
     private func livePreviewRow(for context: WorkflowMediaContext) -> some View {
         let evaluation = condition.evaluate(against: context)
-        let missingFields = evaluation.missingFieldNames
-        let observed = evaluation.firstObservedSummary
+        let summaryLine = condition.liveEvaluationSummary(
+            for: context,
+            trueOutcome: trueOutcome,
+            falseOutcome: falseOutcome
+        )
         let statusIcon: String
         let statusColor: Color
-        let statusText: String
+        let statusSymbolText: String
+        let accessibilityResult: String
         if evaluation.matched {
             statusIcon = "checkmark.circle.fill"
             statusColor = .green
-            statusText = "Matches \(context.filename)" + (observed.map { " (\($0))" } ?? "")
-        } else if evaluation.missingValue && !missingFields.isEmpty {
+            statusSymbolText = "✓"
+            accessibilityResult = "True"
+        } else if evaluation.missingValue {
             statusIcon = "circle.dashed"
             statusColor = .orange
-            statusText = "Missing metadata (\(missingFields.joined(separator: ", ")) → false)"
+            statusSymbolText = "✕"
+            accessibilityResult = "Unavailable, evaluates to False"
         } else {
             statusIcon = "xmark.circle.fill"
             statusColor = .orange
-            statusText = "Does not match \(context.filename)" + (observed.map { " (\($0))" } ?? "")
+            statusSymbolText = "✕"
+            accessibilityResult = "False"
         }
 
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: statusIcon)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(statusColor)
-            Text(statusText)
+                .accessibilityHidden(true)
+            Text(summaryLine)
                 .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -147,6 +169,9 @@ struct WorkflowConditionBuilder: View {
                 }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityLabel("Current file evaluation (\(statusSymbolText), \(accessibilityResult))")
+        .accessibilityValue(summaryLine)
+        .accessibilityIdentifier("lutty.workflows.conditionLiveEval")
     }
 }
 
@@ -157,9 +182,9 @@ private enum ConditionCombinator: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .all: "All of"
-        case .any: "Any of"
-        case .not: "Not"
+        case .all: WorkflowCondition.allGroupHeader
+        case .any: WorkflowCondition.anyGroupHeader
+        case .not: WorkflowCondition.noneGroupHeader
         }
     }
 }
@@ -168,6 +193,7 @@ private struct WorkflowConditionNodeEditor: View {
     @Binding var condition: WorkflowCondition
     let depth: Int
     let totalPredicates: Int
+    let sampleContext: WorkflowMediaContext?
     let currentLibraryFilter: LibraryFilter?
     let editable: Bool
     let onDelete: (() -> Void)?
@@ -204,7 +230,7 @@ private struct WorkflowConditionNodeEditor: View {
             VStack(alignment: .leading, spacing: 6) {
                 if depth == 1 && editable {
                     HStack(spacing: 6) {
-                        Text("Rule")
+                        Text(WorkflowCondition.allGroupHeader)
                             .font(LuttyTheme.captionFont.weight(.semibold))
                             .foregroundStyle(LuttyTheme.secondary)
                         Spacer(minLength: 0)
@@ -222,7 +248,7 @@ private struct WorkflowConditionNodeEditor: View {
                             guard condition.canWrapInNot(atDepth: depth) else { return }
                             condition = .not(condition)
                         } label: {
-                            Text("Invert")
+                            Text("Match none")
                                 .font(LuttyTheme.captionFont.weight(.medium))
                         }
                         .buttonStyle(.plain)
@@ -238,6 +264,7 @@ private struct WorkflowConditionNodeEditor: View {
                         },
                         set: { condition = .predicate($0) }
                     ),
+                    sampleContext: sampleContext,
                     currentLibraryFilter: currentLibraryFilter,
                     editable: editable,
                     onDelete: onDelete
@@ -285,6 +312,7 @@ private struct WorkflowConditionNodeEditor: View {
                     ),
                     depth: depth + 1,
                     totalPredicates: totalPredicates,
+                    sampleContext: sampleContext,
                     currentLibraryFilter: currentLibraryFilter,
                     editable: editable,
                     onDelete: nil
@@ -354,6 +382,7 @@ private struct WorkflowConditionNodeEditor: View {
                     ),
                     depth: depth + 1,
                     totalPredicates: totalPredicates,
+                    sampleContext: sampleContext,
                     currentLibraryFilter: currentLibraryFilter,
                     editable: editable,
                     onDelete: children.count > 1 ? {
@@ -439,7 +468,7 @@ private struct WorkflowConditionNodeEditor: View {
 private enum PredicateCategory: String, CaseIterable, Identifiable {
     case mediaKindAndFormat = "Media Kind & Format"
     case geometryAndTiming = "Geometry & Timing"
-    case metadataAndFilters = "Metadata & Filters"
+    case metadataAndFilters = "Metadata"
     case audioAndAnalysis = "Audio & Analysis"
     case editState = "Edit State"
 
@@ -486,14 +515,14 @@ private enum PredicateField: String, CaseIterable, Identifiable {
         case .fileExtension: "File Extension"
         case .videoCodec: "Video Codec"
         case .hasAlpha: "Has Alpha"
-        case .dynamicRange: "Dynamic Range"
+        case .dynamicRange: "Input Profile"
         case .orientation: "Orientation"
         case .aspectRatio: "Aspect Ratio"
-        case .width: "Width (px)"
-        case .height: "Height (px)"
-        case .longEdge: "Long Edge (px)"
-        case .duration: "Duration (s)"
-        case .frameRate: "Frame Rate (fps)"
+        case .width: "Width"
+        case .height: "Height"
+        case .longEdge: "Long Edge"
+        case .duration: "Duration"
+        case .frameRate: "Frame Rate"
         case .filename: "Filename"
         case .folderName: "Folder Name"
         case .cameraMake: "Camera Make"
@@ -506,10 +535,10 @@ private enum PredicateField: String, CaseIterable, Identifiable {
         case .libraryFilter: "Library Filter"
         case .hasAudio: "Has Audio"
         case .hasSpeech: "Has Speech"
-        case .integratedLoudnessLUFS: "Loudness (LUFS)"
+        case .integratedLoudnessLUFS: "Audio Loudness"
         case .cullMark: "Cull Mark"
         case .isBestInBurst: "Best in Burst"
-        case .cullQualityScore: "Cull Quality Score"
+        case .cullQualityScore: "Score"
         case .momentsCount: "Moments Count"
         case .isEdited: "Is Edited"
         case .hasStyle: "Has Style"
@@ -607,6 +636,7 @@ private enum PredicateField: String, CaseIterable, Identifiable {
 
 private struct WorkflowPredicateRow: View {
     @Binding var predicate: WorkflowPredicate
+    let sampleContext: WorkflowMediaContext?
     let currentLibraryFilter: LibraryFilter?
     let editable: Bool
     let onDelete: (() -> Void)?
@@ -614,9 +644,25 @@ private struct WorkflowPredicateRow: View {
     private var currentField: PredicateField { PredicateField(predicate: predicate) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let rowEval = sampleContext.map { predicate.evaluate(against: $0) }
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
+                if let rowEval {
+                    rowMatchIndicator(rowEval)
+                }
                 fieldPickerMenu
+                if predicate.needsAnalysis {
+                    Text("Needs analysis")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background {
+                            Capsule().fill(LuttyTheme.raised.opacity(0.75))
+                                .overlay { Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 0.75) }
+                        }
+                        .accessibilityLabel("Needs analysis")
+                }
                 Spacer(minLength: 0)
                 if let onDelete, editable {
                     Button(action: onDelete) {
@@ -630,6 +676,12 @@ private struct WorkflowPredicateRow: View {
                 }
             }
             predicateValueEditor
+            if let rowEval, rowEval.missingValue {
+                Text(predicate.missingExplanation)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(7)
         .background {
@@ -641,6 +693,36 @@ private struct WorkflowPredicateRow: View {
                 }
         }
         .disabled(!editable)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(predicate.sentence)
+    }
+
+    private func rowMatchIndicator(_ eval: WorkflowConditionEvaluation) -> some View {
+        let symbol: String
+        let textMark: String
+        let tint: Color
+        let voiceOverLabel: String
+        if eval.matched {
+            symbol = "checkmark.circle.fill"
+            textMark = "✓"
+            tint = .green
+            voiceOverLabel = "Matches current file"
+        } else if eval.missingValue {
+            symbol = "circle.dashed"
+            textMark = "✕"
+            tint = .orange
+            voiceOverLabel = "Unavailable on current file, evaluates to False"
+        } else {
+            symbol = "xmark.circle.fill"
+            textMark = "✕"
+            tint = .orange
+            voiceOverLabel = "Does not match current file"
+        }
+        return Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(tint)
+            .accessibilityLabel("\(textMark) \(voiceOverLabel)")
+            .help(voiceOverLabel)
     }
 
     private var fieldPickerMenu: some View {
@@ -847,7 +929,7 @@ private struct WorkflowPredicateRow: View {
     ) -> some View {
         enumPicker(
             selection: op,
-            choices: [.init(.equals, "is"), .init(.notEquals, "is not"), .init(.inSet, "in")],
+            choices: [.init(.equals, "is"), .init(.notEquals, "is not"), .init(.inSet, "is one of")],
             onChange: onChange
         )
     }
@@ -924,14 +1006,14 @@ private enum NumericOperatorKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .eq: "="
-        case .ne: "≠"
-        case .lt: "<"
-        case .lte: "≤"
-        case .gt: ">"
-        case .gte: "≥"
-        case .between: "between"
-        case .within: "within ±"
+        case .eq: "is"
+        case .ne: "is not"
+        case .lt: "is under"
+        case .lte: "is at most"
+        case .gt: "is over"
+        case .gte: "is at least"
+        case .between: "is between"
+        case .within: "is within ±"
         }
     }
 
@@ -1087,10 +1169,10 @@ private enum DateOperatorKind: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .withinDays: "Within Days"
-        case .before: "Before"
-        case .after: "After"
-        case .between: "Between"
+        case .withinDays: "is within"
+        case .before: "is before"
+        case .after: "is after"
+        case .between: "is between"
         }
     }
 
@@ -1312,13 +1394,13 @@ private struct LibraryFilterSpecEditor: View {
                     }
                     onChange(snapshot)
                 } label: {
-                    Label("Snapshot Current Media Filter", systemImage: "line.3.horizontal.decrease.circle")
+                    Label("Use Active Library Filter", systemImage: "line.3.horizontal.decrease.circle")
                         .font(LuttyTheme.captionFont.weight(.medium))
                         .foregroundStyle(LuttyTheme.accent)
                 }
                 .buttonStyle(.plain)
                 .disabled(!editable)
-                .help("Copy the active Media filter's search, kind, and mark into a portable inline condition.")
+                .help("Copy the active library filter’s search, kind, and mark into a portable inline condition.")
             }
         }
     }
@@ -1326,29 +1408,16 @@ private struct LibraryFilterSpecEditor: View {
 
 // MARK: - Helpers
 
-private extension WorkflowDynamicRange {
-    var displayTitle: String {
-        switch self {
-        case .hdrHLG: "HDR HLG"
-        case .hdrPQ: "HDR PQ"
-        case .log: "Log"
-        case .slog3: "S-Log3"
-        case .appleLog: "Apple Log"
-        case .sdrRec709: "SDR 709"
-        }
-    }
-}
-
 private extension StringComparison.Operator {
     var displayTitle: String {
         switch self {
-        case .equals: "equals"
+        case .equals: "is"
         case .notEquals: "is not"
         case .contains: "contains"
-        case .notContains: "not contains"
+        case .notContains: "does not contain"
         case .prefix: "starts with"
         case .suffix: "ends with"
-        case .matches: "matches glob"
+        case .matches: "matches"
         }
     }
 }

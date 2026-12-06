@@ -1,6 +1,31 @@
 import Foundation
 
-/// High-level delivery kind used to organize export presets between Photo and Video workflows.
+/// Compact print sizes surfaced in Photo Output Settings (`UX-099`), mapping 1:1 to existing `print-*` preset IDs.
+public enum ExportPrintSize: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case size4x6 = "print-4x6"
+    case size5x7 = "print-5x7"
+    case size8x10 = "print-8x10"
+    case sizeA4 = "print-a4"
+
+    public var id: Self { self }
+
+    public var presetID: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .size4x6: "4×6"
+        case .size5x7: "5×7"
+        case .size8x10: "8×10"
+        case .sizeA4: "A4"
+        }
+    }
+
+    public init?(presetID: String) {
+        self.init(rawValue: presetID)
+    }
+}
+
+/// High-level delivery kind used to organise export presets between Photo and Video workflows.
 public enum ExportMediaKind: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case photo
     case video
@@ -156,6 +181,72 @@ public struct ExportPresetDefinition: Codable, Equatable, Hashable, Identifiable
 
     public var supportsPhoto: Bool { supportedKinds.contains(.photo) }
     public var supportsVideo: Bool { supportedKinds.contains(.video) }
+    public var isDualMedia: Bool { supportsPhoto && supportsVideo }
+    public var isSocialPreset: Bool { category == .social }
+    public var isPrintPreset: Bool { category == .print }
+
+    /// Numeric target aspect ratio (`width / height`) when the preset fixes both dimensions.
+    public var targetAspectRatio: Double? {
+        guard let w = dimensions.width, let h = dimensions.height, w > 0, h > 0 else { return nil }
+        return Double(w) / Double(h)
+    }
+
+    /// Deciding-attribute 2-line tile subtitle distinguishing neighbouring presets without hovering (`UX-099`).
+    /// Full pixel dimensions remain in `summary` for tooltips.
+    public func tileSubtitle(for kind: ExportMediaKind) -> String {
+        switch id {
+        case "instagram-feed":
+            return kind == .photo ? "4:5 · JPEG" : "4:5 · 30 fps · MP4"
+        case "instagram-portrait":
+            return "3:4 · portrait grid"
+        case "instagram-square":
+            return "1:1 · classic square"
+        case "instagram-reel":
+            return "9:16 · up to 60 fps · HDR option"
+        case "instagram-story":
+            return "9:16 · 30 fps · photo or video"
+        case "vertical-hd":
+            return "9:16 · high bitrate"
+        case "whatsapp":
+            return kind == .photo ? "1600 px · JPEG" : "720p · ≤16 MB"
+        case "whatsapp-480p":
+            return "480p · longer clips · ≤16 MB"
+        case "social-wide":
+            return "2048 px · JPEG"
+        case "web-2048":
+            return "2048 px · 72 DPI"
+        case "web-email":
+            return "≤500 KB"
+        case "portfolio-4k":
+            return "3840 px · Display P3"
+        case "png-alpha":
+            return "PNG · Alpha"
+        case "print-4x6", "print-5x7", "print-8x10", "print-a4":
+            return "300 DPI · auto orientation"
+        case "high-def-image":
+            return "16-bit TIFF + JPEG"
+        case "archival-tiff":
+            return "16-bit TIFF · P3"
+        case "hdr-heif":
+            return "10-bit HDR HEIF"
+        case "youtube-1080p":
+            return "16:9 · 1080p · MP4"
+        case "youtube-4k":
+            return "16:9 · 4K · up to 60 fps"
+        case "high-def-video":
+            return "ProRes / HEVC"
+        case "poster-frame":
+            return "JPEG / PNG still"
+        case "custom-photo":
+            return "JPEG / HEIF / PNG / TIFF"
+        case "custom-video":
+            return "MP4 / MOV / MKV"
+        case "custom":
+            return "Format and size"
+        default:
+            return summary
+        }
+    }
 
     public func supports(isVideo: Bool) -> Bool {
         supportedKinds.contains(isVideo ? .video : .photo)

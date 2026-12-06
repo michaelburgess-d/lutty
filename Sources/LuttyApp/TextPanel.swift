@@ -14,22 +14,22 @@ private extension TextPreset {
     /// Purpose-first subtitles in British English (`UX-077`, `UX-079`, `O-12`).
     var tileSubtitle: String {
         switch self {
-        case .openingTitle: "Headline over picture"
-        case .blackCard: "Title on black"
-        case .colorCard: "Title on violet"
-        case .editorialTitle: "Serif magazine headline"
-        case .chapterTitle: "Section divider on teal"
-        case .endCard: "Closing credit on black"
-        case .lowerThird: "Name and role, bottom left"
-        case .centeredCaption: "One line, bottom centre"
-        case .subtitle: "Dialogue, bottom centre"
-        case .cornerNote: "Place or label, top left"
-        case .dateStamp: "Capture date · {date}, top right"
-        case .signature: "Your name, bottom right"
-        case .copyright: "© line, bottom right"
-        case .stamp: "Translucent centre mark"
-        case .proofMark: "Large translucent marker"
-        case .studioMark: "Brand label, bottom left"
+        case .openingTitle: "Headline"
+        case .blackCard: "On black"
+        case .colorCard: "On violet"
+        case .editorialTitle: "Serif headline"
+        case .chapterTitle: "Section divider"
+        case .endCard: "Closing credit"
+        case .lowerThird: "Bottom left"
+        case .centeredCaption: "Bottom centre"
+        case .subtitle: "Dialogue line"
+        case .cornerNote: "Top left label"
+        case .dateStamp: "{date}, top right"
+        case .signature: "Name, lower right"
+        case .copyright: "© lower right"
+        case .stamp: "Centre mark"
+        case .proofMark: "Proof overlay"
+        case .studioMark: "Brand, lower left"
         }
     }
 }
@@ -53,17 +53,11 @@ struct TextPanel: View {
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
         LuttyDisclosure("Add Text", id: "text.presets", systemImage: "textformat") {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(TextOverlay.Kind.allCases, id: \.self) { kind in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(rowTitle(kind))
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], spacing: 6) {
-                            ForEach(TextPreset.allCases.filter { $0.kind == kind }) { preset in
-                                presetTile(preset)
-                            }
+                    LargeIconMenu(rowTitle(kind), columns: 3, spacing: 5) {
+                        ForEach(TextPreset.allCases.filter { $0.kind == kind }) { preset in
+                            presetTile(preset)
                         }
                     }
                 }
@@ -107,7 +101,7 @@ struct TextPanel: View {
                 if !safeZoneOverlaps.isEmpty {
                     safeZoneOverlapCallout(overlaps: safeZoneOverlaps)
                 }
-                LuttyRowNote("Drag text in the preview to move it; drag a corner to resize. Right-click for more.",
+                LuttyRowNote("Drag text in the preview to move it; drag a corner to resize. Double-click to adjust; right-click for more.",
                              font: LuttyTheme.captionFont)
             }
         }
@@ -453,7 +447,7 @@ struct TextPanel: View {
         .accessibilityAction(named: "Adjust Text") { menu.adjust() }
         .accessibilityAction(named: "Delete Text") { workspace.deleteTextOverlay(overlay.id) }
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 4) {
             // Not a SwiftUI Button: a plain Button under the pointer kept a secondary click from reaching the row
             // menu. The primary click goes through the style tile's AppKit surface, which passes secondary and
             // Control-clicks on to the menu attached here. Keyboard focus, Return and Space, and the VoiceOver
@@ -464,6 +458,15 @@ struct TextPanel: View {
                 rowButton.optionTooltip(name, detail: "Still uses default placeholder text. Edit the words above before exporting.")
             } else {
                 rowButton
+            }
+
+            LuttyIconButton(
+                title: "Delete \(name)",
+                systemImage: "trash",
+                detail: "Removes this text layer. ⌘Z brings it back.",
+                role: .destructive
+            ) {
+                workspace.deleteTextOverlay(overlay.id)
             }
 
             LuttyIconMenu(title: "Text Actions for \(name)", systemImage: "ellipsis.circle",
@@ -538,26 +541,19 @@ struct TextPanel: View {
 
     private func presetTile(_ preset: TextPreset) -> some View {
         let isPreviewing = hoverHost.activePreset == preset
-        return Button {
+        return LargeIconButton(
+            title: preset.tileTitle,
+            subtitle: preset.tileSubtitle,
+            systemImage: preset.icon,
+            isSelected: isPreviewing,
+            size: .compact
+        ) {
             hoverHost.cancel()
             workspace.addTextOverlay(preset)
             if workspace.selectedTextOverlay != nil {
                 LuttySectionRegistry.open("text.layers")
             }
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: preset.icon)
-                    .font(LuttyTheme.bodyFont.weight(.medium))
-                    .foregroundStyle(isPreviewing ? LuttyTheme.accent : LuttyTheme.secondary)
-                LuttyOptionLabel(title: preset.tileTitle, subtitle: preset.tileSubtitle)
-            }
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity)
-            .frame(height: 78)
-            .background { LuttyTheme.optionSurface(selected: isPreviewing) }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .focused($focusedPreset, equals: preset)
         .hoverPreview(hoverHost.scheduler, item: preset) {
             workspace.page == .text && workspace.selection != nil

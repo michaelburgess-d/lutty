@@ -3,16 +3,54 @@ import AVKit
 import LuttyCore
 import SwiftUI
 
-/// After Stop (plan 82): the take's camera or screen file playing on the stage. The composed review, with the layout
-/// and cues as scenes, comes with Composite (plan 80).
+/// After Stop (Plan 82 & UX-116 / UX-291): the take's camera or screen file playing on the stage,
+/// or an interactive waveform with recorded marks for audio-only takes, driven by the shared `.recordReview` tray transport.
 struct RecordReviewStage: View {
     @ObservedObject var record: RecordWorkspace
     let review: RecordTakeSummary
 
+    private var headingText: String {
+        let savedStreams = Self.savedStreamsDescription(for: review)
+        let playingName = record.reviewFile.map { RecordWorkspace.streamName($0.kind) }
+        if review.files.isEmpty {
+            return "\(review.title) — nothing was saved."
+        }
+        if let playingName {
+            return "\(review.title) saved — \(savedStreams). Playing: \(playingName)."
+        }
+        return "\(review.title) saved — \(savedStreams)."
+    }
+
+    private static func savedStreamsDescription(for review: RecordTakeSummary) -> String {
+        let hasCam = review.files.contains { $0.kind == .camera }
+        let hasScreen = review.files.contains { $0.kind == .screen }
+        let hasMic = review.files.contains { $0.kind == .microphone }
+        if hasCam && hasScreen {
+            return "camera and screen as separate synced files"
+        }
+        if hasCam && hasMic {
+            return "camera and microphone as separate synced files"
+        }
+        if hasScreen && hasMic {
+            return "screen and microphone as separate synced files"
+        }
+        if hasCam { return "camera file" }
+        if hasScreen { return "screen file" }
+        if hasMic { return "audio file" }
+        return "\(review.files.count) files"
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
-                Text("\(review.name) · \(review.title)").font(LuttyTheme.sectionFont).accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headingText)
+                        .font(LuttyTheme.sectionFont)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(review.name)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
                 Spacer(minLength: 0)
                 let videos = review.files.filter(\.hasVideo)
                 if videos.count > 1 {
@@ -25,16 +63,24 @@ struct RecordReviewStage: View {
                 }
             }
             if let player = record.reviewPlayer {
-                RecordReviewPlayer(player: player)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("\(record.reviewFile.map { RecordWorkspace.streamName($0.kind) } ?? "Take") playback")
+                if record.reviewFile?.hasVideo == true {
+                    RecordReviewPlayer(player: player)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .accessibilityLabel("\(record.reviewFile.map { RecordWorkspace.streamName($0.kind) } ?? "Take") playback")
+                } else {
+                    RecordReviewAudioWaveformStage(
+                        record: record,
+                        controller: record.reviewPlayback,
+                        review: review
+                    )
+                }
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: review.files.isEmpty ? "exclamationmark.triangle" : "waveform")
                         .font(.system(size: 30))
                         .foregroundStyle(LuttyTheme.secondary)
                     Text(review.files.isEmpty ? "Nothing was saved for this take."
-                         : "This take has sound only. Its files are listed in the inspector.")
+                         : "Audio-only take. Use the transport below to play.")
                         .font(LuttyTheme.bodyFont)
                         .foregroundStyle(LuttyTheme.secondary)
                 }
@@ -43,6 +89,124 @@ struct RecordReviewStage: View {
             }
         }
         .padding(22)
+    }
+}
+
+/// Interactive waveform stage for audio-only takes with recorded marks and direct scrub driven by `.recordReview` transport (UX-291).
+private struct RecordReviewAudioWaveformStage: View {
+    @ObservedObject var record: RecordWorkspace
+    @ObservedObject var controller: RecordReviewPlaybackController
+    let review: RecordTakeSummary
+
+    private var effectiveDuration: Double {
+        if controller.duration > 0 { return controller.duration }
+        return max(review.duration, 0.01)
+    }
+
+    var body: some View {
+        let dur = max(effectiveDuration, 0.01)
+        let samples = record.reviewAudioWaveform?.left ?? []
+        let marks = review.marks
+
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(LuttyTheme.accent)
+                Text(record.reviewFile?.fileName ?? "voice.wav")
+                    .font(LuttyTheme.bodyFont.weight(.medium))
+                Spacer(minLength: 0)
+                Text("\(RecordWorkspace.timeText(controller.currentTime)) / \(RecordWorkspace.timeText(dur))")
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let height = max(1, geo.size.height)
+                let playheadX = CGFloat(min(1, max(0, controller.currentTime / dur))) * width
+
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(LuttyTheme.inspector)
+                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(LuttyTheme.divider) }
+
+                    if samples.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading waveform…")
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Canvas { context, size in
+                            let midY = size.height * 0.5
+                            let step = size.width / CGFloat(max(1, samples.count))
+                            let barW = max(1.5, step - 1)
+                            var playedPath = Path()
+                            var unplayedPath = Path()
+                            for (index, amp) in samples.enumerated() {
+                                let x = CGFloat(index) * step
+                                let barH = max(2, CGFloat(min(1, max(0, amp))) * (size.height * 0.78))
+                                let rect = CGRect(x: x, y: midY - barH * 0.5, width: barW, height: barH)
+                                if x <= playheadX {
+                                    playedPath.addRoundedRect(in: rect, cornerSize: CGSize(width: 1, height: 1))
+                                } else {
+                                    unplayedPath.addRoundedRect(in: rect, cornerSize: CGSize(width: 1, height: 1))
+                                }
+                            }
+                            context.fill(playedPath, with: .color(LuttyTheme.accent))
+                            context.fill(unplayedPath, with: .color(LuttyTheme.secondary.opacity(0.45)))
+                        }
+                        .padding(.vertical, 12)
+                    }
+
+                    // Recorded marks overlaid on the waveform
+                    ForEach(marks) { mark in
+                        let mx = CGFloat(min(1, max(0, mark.elapsed / dur))) * width
+                        Button {
+                            controller.seek(to: mark.elapsed)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: "bookmark.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.yellow)
+                                Rectangle()
+                                    .fill(Color.yellow.opacity(0.85))
+                                    .frame(width: 1.5, height: max(20, height - 28))
+                            }
+                            .frame(width: 16, height: height)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: min(max(0, mx - 8), max(0, width - 16)))
+                        .help("Mark at \(RecordWorkspace.timeText(mark.elapsed)) — click to seek.")
+                    }
+
+                    // Playhead line
+                    Rectangle()
+                        .fill(Color.white)
+                        .frame(width: 2, height: height)
+                        .offset(x: min(max(0, playheadX - 1), max(0, width - 2)))
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let frac = min(1, max(0, Double(value.location.x / width)))
+                            controller.seek(to: frac * dur)
+                        }
+                )
+            }
+            .frame(minHeight: 140, maxHeight: 220)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Audio take waveform")
+        .accessibilityIdentifier("lutty.record.review.audioWaveform")
     }
 }
 
@@ -424,7 +588,7 @@ struct RecordReviewSection: View {
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            LuttyIconButton(title: "Continue in Composite", systemImage: "rectangle.3.group",
+            LuttyIconButton(title: "Continue in Composite — see them combined in your layout", systemImage: "rectangle.3.group",
                             detail: "Open this take in Composite with its sync, roles, layout, and cues already set.",
                             prominent: true, showsTitle: true, action: record.continueInComposite)
                 .disabled(review.takeDirectory == nil || review.files.isEmpty)

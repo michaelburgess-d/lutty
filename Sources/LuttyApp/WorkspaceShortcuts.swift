@@ -36,7 +36,7 @@ extension Workspace {
     /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
     var shortcutContext: ShortcutContext {
         let cullOn = cull.isCullMode
-        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
+        let activeRecordSection: RecordSection? = isCompositeActive ? .composite : (page == .record ? (loadedRecord?.section ?? .capture) : nil)
         let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
         return ShortcutContext(
             page: page.automationName,
@@ -74,7 +74,7 @@ extension Workspace {
             compositeHasDuration: (loadedRecord?.composite.duration ?? 0) > 0,
             recordReviewHasMedia: loadedRecord?.reviewPlayback.isLoaded ?? false,
             hasBatchSelection: !batchSelection.isEmpty,
-            hasCompositeReturnTarget: compositeReturn.isActive
+            hasCompositeReturnTarget: compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
         )
     }
 
@@ -120,6 +120,17 @@ extension Workspace {
             let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
                 || textual?.hasMarkedText() == true
             if !editingText {
+                if isWorkflowGraphCanvasActive, exitWorkflowGraphMode() {
+                    return true
+                }
+                if isCompositeActive, let rec = loadedRecord, rec.composite.isEditingFocusRegion {
+                    rec.composite.cancelFocusRegionEditing()
+                    return true
+                }
+                if page == .record, let rec = loadedRecord, rec.isLayoutStudioOpen {
+                    rec.exitLayoutStudio()
+                    return true
+                }
                 if isComparingMatchReference, viewerReferenceCompareAllowed {
                     endMatchReferenceComparison()
                     return true
@@ -207,7 +218,7 @@ extension Workspace {
                 }
             }
         }
-        // Workflow graph canvas shortcuts: Bypass (B), Duplicate (⌘D), and Delete / Forward Delete
+        // Workflow graph canvas shortcuts: Skip (S), Duplicate (⌘D), and Delete / Forward Delete
         // (disconnects selected wire, or deletes selected non-input node with connection healing).
         if event.type == .keyDown, !event.isARepeat, isWorkflowGraphCanvasEditable,
            !LuttySettings.shared.isRecordingShortcut,
@@ -233,15 +244,31 @@ extension Workspace {
                 if let selectedNodeID = automation.selectedNodeID,
                    let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
                    !node.isInput {
-                    if logical.key == "b", logical.modifiers.isEmpty {
-                        automation.toggleGraphNodeEnabled(selectedNodeID)
-                        return true
+                    if logical.key == "s", logical.modifiers.isEmpty {
+                        if skipSelectedWorkflowNode() {
+                            return true
+                        }
                     }
                     if logical.key == "d", logical.modifiers == .command {
                         automation.duplicateGraphNode(selectedNodeID)
                         return true
                     }
                 }
+            }
+        }
+        // UX-247: ⌘[ returns to Compose › Composite whenever editing a Composite source in another tab.
+        if event.type == .keyDown, !event.isARepeat,
+           !isCompositeActive,
+           loadedRecord?.composite.activeEditorReturnContext != nil,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            if textual?.hasMarkedText() != true,
+               let logical = ShortcutRouter.chord(event, physical: false),
+               logical.key == "[", logical.modifiers == .command {
+                completeReturnToCompositeFromEditor()
+                return true
             }
         }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
@@ -402,7 +429,7 @@ extension Workspace {
         case .openInPicture: page = .picture
         case .startRecording: record.toggleRecording()
         case .recordCaptureTab: record.section = .capture
-        case .recordCompositeTab: record.section = .composite
+        case .recordCompositeTab: openCompositeTab()
         case .recordStreamTab: record.section = .stream
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
@@ -458,7 +485,7 @@ extension Workspace {
         case .addSelectionToComposite:
             composeSelectedInComposite()
         case .returnToComposite:
-            returnToCompositeFromEditor()
+            completeReturnToCompositeFromEditor()
         case .switchTrayToTakes:
             toggleTrayTakesScope()
         case .zoomFit: fit()
@@ -644,7 +671,7 @@ extension Workspace {
         }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
-            if page == .unify, action.scope == .video { return "Needs a planned reel" }
+            if page == .unify, !isCompositeActive, action.scope == .video { return "Needs a planned reel" }
             return switch action.scope {
             case .video: "Needs a video"
             case .asset: "Needs selected media on an editing tab"
@@ -663,7 +690,7 @@ extension Workspace {
             case .momentSelection: "Needs a selected moment"
             case .generation: "Only on AI Generation"
             case .record: "Only on the Record tab"
-            case .composite: "Only in Record › Composite"
+            case .composite: "Only on Compose › Composite"
             case .global: nil
             }
         }
@@ -672,7 +699,7 @@ extension Workspace {
            [.enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized].contains(action) {
             return lockReason
         }
-        if page == .unify, action.scope == .video { return "On Unify only Play or Pause works" }
+        if page == .unify, !isCompositeActive, action.scope == .video { return "On Unify only Play or Pause works" }
         return switch action {
         case .focusSearch: "Needs media in the library"
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
@@ -709,12 +736,12 @@ extension Workspace {
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
-            "Only in Record › Composite"
-        case .compositeNextFocus: "Add a source in Composite first"
-        case .compositeCutScene: "Needs a Composite timeline with duration"
+            "Only on Compose › Composite"
+        case .compositeNextFocus: isCompositeActive ? "Add a source in Composite first" : "Only on Compose › Composite"
+        case .compositeCutScene: isCompositeActive ? "Needs a Composite timeline with duration" : "Only on Compose › Composite"
         case .addSelectionToComposite: "Select media first"
         case .returnToComposite: "Open a Composite source in the editor first"
-        case .switchTrayToTakes: "Only on the Record tab"
+        case .switchTrayToTakes: "Only on Compose › Composite"
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty

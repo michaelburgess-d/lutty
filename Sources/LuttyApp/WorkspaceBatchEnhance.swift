@@ -137,7 +137,8 @@ extension Workspace {
         batchEnhanceRequest += 1
         if wasRunning {
             if announce {
-                finishBatchEnhance("Enhance stopped. Nothing was changed.")
+                finishBatchEnhance("Cancelled — no files changed")
+                lastCommandNotice = "Cancelled — no files changed"
             } else {
                 batchEnhance.running = false
             }
@@ -291,6 +292,363 @@ extension Workspace {
     private static func listing(_ names: [String]) -> String {
         let shown = names.prefix(3).joined(separator: ", ")
         return names.count > 3 ? "\(shown) and \(names.count - 3) more" : shown
+    }
+
+    // MARK: - Plan 74 Batch Apply Session, Eligible Counts & Cancel (`UX-286`)
+
+    /// Honest eligible count and skip details for the active Batch Apply kind (`UX-286`).
+    struct BatchApplyTargetSummary: Equatable {
+        let eligible: [URL]
+        let skippedCount: Int
+        let skipSummary: String?
+        let tooltipNote: String?
+        let hiddenCount: Int
+
+        var eligibleCount: Int { eligible.count }
+    }
+
+    func batchApplyTargetSummary(for kind: BatchApplyKind, targets: [URL]) -> BatchApplyTargetSummary {
+        let hidden = hiddenSelectionCount
+        guard !targets.isEmpty else {
+            return BatchApplyTargetSummary(eligible: [], skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: 0)
+        }
+        switch kind {
+        case .enhance:
+            let stillSteps = EnhancePreferences.steps(video: false)
+            let videoSteps = EnhancePreferences.steps(video: true)
+            let eligible = targets.filter { !(GradeEngine.isVideo($0) ? videoSteps : stillSteps).isEmpty }
+            let skipped = targets.count - eligible.count
+            let skipSummary: String? = if skipped > 0 {
+                stillSteps.isEmpty
+                    ? "\(skipped) \(skipped == 1 ? "still" : "stills") skipped"
+                    : "\(skipped) \(skipped == 1 ? "video" : "videos") skipped"
+            } else { nil }
+            return BatchApplyTargetSummary(eligible: eligible, skippedCount: skipped, skipSummary: skipSummary, tooltipNote: nil, hiddenCount: hidden)
+
+        case .copiedEdits:
+            if case let .success(copy) = EditClipboard.shared.load() {
+                let sourceURL = copy.sourceURL?.standardizedFileURL
+                let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
+                let audioOnly = groups == [.audio]
+                var skippedSource = false
+                var skippedStills = 0
+                var eligible: [URL] = []
+                for url in targets {
+                    if let sourceURL, url.standardizedFileURL == sourceURL {
+                        skippedSource = true
+                        continue
+                    }
+                    if audioOnly && !GradeEngine.isVideo(url) {
+                        skippedStills += 1
+                        continue
+                    }
+                    eligible.append(url)
+                }
+                let skipped = targets.count - eligible.count
+                var notes: [String] = []
+                if skippedSource { notes.append("source skipped") }
+                if skippedStills > 0 { notes.append("\(skippedStills) \(skippedStills == 1 ? "still" : "stills") skipped") }
+                let noteText = notes.isEmpty ? nil : "(\(notes.joined(separator: ", ")))"
+                let skipSummary = skippedStills > 0 ? "\(skippedStills) \(skippedStills == 1 ? "still" : "stills") skipped" : nil
+                return BatchApplyTargetSummary(eligible: eligible, skippedCount: skipped, skipSummary: skipSummary, tooltipNote: noteText, hiddenCount: hidden)
+            }
+            return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
+
+        case .recipe:
+            let groups = workflow.batchRecipeGroups
+            let audioOnly = !groups.isEmpty && groups == [.audio]
+            if audioOnly {
+                let eligible = targets.filter(GradeEngine.isVideo)
+                let skipped = targets.count - eligible.count
+                let skipSummary = skipped > 0 ? "\(skipped) \(skipped == 1 ? "still" : "stills") skipped" : nil
+                return BatchApplyTargetSummary(eligible: eligible, skippedCount: skipped, skipSummary: skipSummary, tooltipNote: skipSummary.map { "(\($0))" }, hiddenCount: hidden)
+            }
+            return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
+
+        case .workflow:
+            if let wf = automation.batchWorkflow, !wf.hasBranchingGraph && wf.requiresVideo {
+                let eligible = targets.filter(GradeEngine.isVideo)
+                let skipped = targets.count - eligible.count
+                let skipSummary = skipped > 0 ? "\(skipped) \(skipped == 1 ? "still" : "stills") skipped" : nil
+                return BatchApplyTargetSummary(eligible: eligible, skippedCount: skipped, skipSummary: skipSummary, tooltipNote: skipSummary.map { "(\($0))" }, hiddenCount: hidden)
+            }
+            return BatchApplyTargetSummary(eligible: targets, skippedCount: 0, skipSummary: nil, tooltipNote: nil, hiddenCount: hidden)
+        }
+    }
+
+    /// True while any Batch Apply operation (Enhance, Copied Edits, Recipe, or Workflow) is running.
+    var isAnyBatchApplyRunning: Bool {
+        batchEnhance.running || automation.running || BatchApplySessionStore.shared.running
+    }
+
+    /// Starts the chosen Batch Apply operation with in-place progress and Cancel (`UX-286`).
+    func runBatchApply(kind: BatchApplyKind, targets: [URL]) {
+        let summary = batchApplyTargetSummary(for: kind, targets: targets)
+        guard !summary.eligible.isEmpty else { return }
+        switch kind {
+        case .enhance:
+            enhanceBatch()
+        case .copiedEdits:
+            runCancellableBatchCopiedEdits(targets: summary.eligible)
+        case .recipe:
+            guard let recipe = workflow.batchRecipe else { return }
+            runCancellableBatchRecipe(
+                recipe,
+                groups: workflow.batchRecipeGroups,
+                targets: summary.eligible,
+                autoFocusDepthForeground: workflow.batchAutoFocusDepth
+            )
+        case .workflow:
+            guard let wf = automation.batchWorkflow else { return }
+            BatchApplySessionStore.shared.recordBatchWorkflowRunStarted(workflowID: wf.id, workflowName: wf.name)
+            runAutomation(wf, on: summary.eligible, purpose: .apply)
+        }
+    }
+
+    /// Cancels whichever Batch Apply operation is running, committing zero edits and posting the UXP-6 notice (`UX-286`).
+    func cancelActiveBatchApply() {
+        if batchEnhance.running {
+            cancelBatchEnhance()
+            return
+        }
+        let session = BatchApplySessionStore.shared
+        if session.running {
+            session.cancelActive()
+            lastCommandNotice = "Cancelled — no files changed"
+            status = "Cancelled — no files changed"
+            AccessibilityNotification.Announcement("Cancelled — no files changed").post()
+            return
+        }
+        if automation.running {
+            if let activeJob = jobs.entries.first(where: { $0.kind == .automation && $0.state.isInFlight }) {
+                jobs.cancel(activeJob.id)
+            }
+            lastCommandNotice = "Cancelled — no files changed"
+            status = "Cancelled — no files changed"
+            AccessibilityNotification.Announcement("Cancelled — no files changed").post()
+        }
+    }
+
+    /// Clears a stale `batchWorkflowID` when that workflow was re-saved containing only Unify steps (`UX-286`).
+    func validateBatchWorkflowChoice() {
+        guard let selectedID = automation.batchWorkflowID else { return }
+        guard let savedWorkflow = automation.saved.first(where: { $0.id == selectedID }) else { return }
+        if !savedWorkflow.runsOnFiles {
+            let name = savedWorkflow.name
+            automation.batchWorkflowID = nil
+            BatchApplySessionStore.shared.staleUnifyWorkflowNotice = "\"\(name)\" now has only Unify steps. Choose another workflow."
+        }
+    }
+
+    private func runCancellableBatchRecipe(
+        _ recipe: PortableEditRecipe,
+        groups: Set<RecipeGroup>,
+        targets: [URL],
+        autoFocusDepthForeground: Bool
+    ) {
+        let session = BatchApplySessionStore.shared
+        guard !session.running else { return }
+        let jobID = jobs.start("Apply \(recipe.name)", kind: .automation, detail: "0 of \(targets.count)")
+        jobs.update(jobID, completed: 0, total: targets.count)
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { session.finish() }
+            do {
+                let styles = self.importedLayerStyles
+                let prepared = try recipe.prepared(groups: groups, availableStyles: styles)
+                var changes: [EditHistoryChange] = []
+                var grades: [URL: Grade] = [:]
+                for (index, url) in targets.enumerated() {
+                    try Task.checkCancellation()
+                    let original = self.resolvedGrade(for: url)
+                    var next = prepared.applying(to: original, isVideo: GradeEngine.isVideo(url))
+                    if autoFocusDepthForeground, next.picture.depth?.blur.focusMode == .point {
+                        next.picture.depth?.blur.focusMode = .autoForeground
+                        next.picture.depth?.blur.focusPoint = nil
+                    }
+                    if prepared.runsAutoFrame {
+                        next = try await GradeEngine().autoFramed(next, source: url)
+                    }
+                    try Task.checkCancellation()
+                    changes.append(.init(media: url, before: original, after: next))
+                    grades[url] = next
+                    session.update(done: index + 1)
+                    self.jobs.update(jobID, completed: index + 1, total: targets.count)
+                }
+                try Task.checkCancellation()
+                for change in changes {
+                    guard self.media.contains(change.media),
+                          EditHistoryChange(media: change.media, before: change.before,
+                                            after: self.resolvedGrade(for: change.media)).inferredScope == nil else {
+                        throw LuttyError.message("A file changed while the recipe was running, so nothing was changed. Try again.")
+                    }
+                }
+                self.applyGradeChanges(changes, grades: grades, label: "Apply " + recipe.name, scope: .batch)
+                let msg = "Applied \(recipe.name) to \(grades.count) \(grades.count == 1 ? "file" : "files"). One Undo restores them."
+                self.lastCommandNotice = msg
+                self.status = msg
+                self.jobs.finish(jobID, detail: msg)
+                if self.tutorials.includesTutorialSamples(Set(targets)) { self.tutorials.perform(.apply) }
+            } catch is CancellationError {
+                self.jobs.finish(jobID, state: .cancelled, detail: "Cancelled — no files changed")
+                self.lastCommandNotice = "Cancelled — no files changed"
+                self.status = "Cancelled — no files changed"
+            } catch {
+                self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+                self.status = error.localizedDescription
+            }
+        }
+
+        jobs.setCancellation(jobID) {
+            task.cancel()
+        }
+        session.begin(kind: .recipe, total: targets.count) { [weak self] in
+            task.cancel()
+            self?.jobs.markCancelRequested(jobID)
+        }
+    }
+
+    private func runCancellableBatchCopiedEdits(targets: [URL]) {
+        let session = BatchApplySessionStore.shared
+        guard !session.running else { return }
+        switch EditClipboard.shared.load() {
+        case .failure(let error):
+            reportWorkflowStatus(error.localizedDescription)
+            return
+        case .success(let copy):
+            let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
+            guard !groups.isEmpty else {
+                reportWorkflowStatus("Choose at least one group of edits to paste.")
+                return
+            }
+            if cropEditing, let selection, targets.contains(selection) { finishCrop() }
+            let jobID = jobs.start("Paste Edits", kind: .automation, detail: "0 of \(targets.count)")
+            jobs.update(jobID, completed: 0, total: targets.count)
+
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { session.finish() }
+                do {
+                    let styles = self.importedLayerStyles
+                    let prepared = try await Task.detached(priority: .userInitiated) {
+                        try copy.recipe.prepared(groups: groups, availableStyles: styles)
+                    }.value
+                    try Task.checkCancellation()
+                    var changes: [EditHistoryChange] = []
+                    var grades: [URL: Grade] = [:]
+                    for (index, url) in targets.enumerated() {
+                        try Task.checkCancellation()
+                        let original = self.resolvedGrade(for: url)
+                        var next = prepared.applying(to: original, isVideo: GradeEngine.isVideo(url))
+                        if prepared.runsAutoFrame {
+                            next = try await GradeEngine().autoFramed(next, source: url)
+                        }
+                        try Task.checkCancellation()
+                        let change = EditHistoryChange(media: url, before: original, after: next)
+                        if change.inferredScope != nil {
+                            changes.append(change)
+                            grades[url] = next
+                        }
+                        session.update(done: index + 1)
+                        self.jobs.update(jobID, completed: index + 1, total: targets.count)
+                    }
+                    try Task.checkCancellation()
+                    if !changes.isEmpty {
+                        self.applyGradeChanges(changes, grades: grades, label: "Paste Edits", scope: .batch)
+                        let msg = "Pasted edits onto \(changes.count) \(changes.count == 1 ? "file" : "files"). One Undo restores them."
+                        self.lastCommandNotice = msg
+                        self.status = msg
+                        self.jobs.finish(jobID, detail: msg)
+                    } else {
+                        let msg = "Selected files already match the copied edits."
+                        self.status = msg
+                        self.jobs.finish(jobID, detail: msg)
+                    }
+                    if self.tutorials.includesTutorialSamples(Set(targets)) { self.tutorials.perform(.apply) }
+                } catch is CancellationError {
+                    self.jobs.finish(jobID, state: .cancelled, detail: "Cancelled — no files changed")
+                    self.lastCommandNotice = "Cancelled — no files changed"
+                    self.status = "Cancelled — no files changed"
+                } catch {
+                    self.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
+                    self.status = error.localizedDescription
+                }
+            }
+
+            jobs.setCancellation(jobID) {
+                task.cancel()
+            }
+            session.begin(kind: .copiedEdits, total: targets.count) { [weak self] in
+                task.cancel()
+                self?.jobs.markCancelRequested(jobID)
+            }
+        }
+    }
+}
+
+/// Shared UI state store for Plan 74 Batch Apply progress/Cancel, scoped workflow run provenance,
+/// stale Unify-only workflow notice, Batch media-mode pin, 8 MB auto-fit, and Carousel order mode
+/// (kept outside `Workspace.swift` so Batch 1 stays strictly within owned files).
+@MainActor
+final class BatchApplySessionStore: ObservableObject {
+    static let shared = BatchApplySessionStore()
+
+    @Published private(set) var running = false
+    @Published private(set) var kind: BatchApplyKind?
+    @Published private(set) var done = 0
+    @Published private(set) var total = 0
+    /// Scoped workflow run provenance (`UX-286` #3): only show report inline in Batch if started from Batch for the chosen workflow.
+    @Published private(set) var lastBatchWorkflowRunID: UUID?
+    @Published private(set) var lastBatchWorkflowRunName: String?
+    @Published private(set) var lastRunWasFromBatch = false
+    /// Stale Unify-only workflow choice notice (`UX-286` #4).
+    @Published var staleUnifyWorkflowNotice: String?
+    /// Explicit click pin for `Batch › Export` Photo | Video switcher (`UX-100`).
+    @Published var batchExportMediaModePinned = false
+    /// Batch-level `Fit under 8 MB` toggle (`UX-250`).
+    @Published var batchStillAutoFit8MB = false
+    /// Carousel slide order mode (`UX-251`).
+    @Published var batchCarouselOrderMode: BatchCarouselOrderMode = .library
+
+    private var cancelHandler: (() -> Void)?
+
+    func begin(kind: BatchApplyKind, total: Int, onCancel: @escaping () -> Void) {
+        self.kind = kind
+        self.done = 0
+        self.total = total
+        self.running = true
+        self.cancelHandler = onCancel
+    }
+
+    func update(done: Int) {
+        self.done = done
+    }
+
+    func cancelActive() {
+        let handler = cancelHandler
+        cancelHandler = nil
+        handler?()
+    }
+
+    func finish() {
+        running = false
+        kind = nil
+        done = 0
+        total = 0
+        cancelHandler = nil
+    }
+
+    func recordBatchWorkflowRunStarted(workflowID: UUID, workflowName: String) {
+        lastBatchWorkflowRunID = workflowID
+        lastBatchWorkflowRunName = workflowName
+        lastRunWasFromBatch = true
+        staleUnifyWorkflowNotice = nil
+    }
+
+    func recordExternalWorkflowRun(workflowName: String) {
+        lastRunWasFromBatch = false
+        lastBatchWorkflowRunName = workflowName
     }
 }
 

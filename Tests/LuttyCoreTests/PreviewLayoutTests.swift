@@ -102,8 +102,11 @@ struct PreviewLayoutTests {
             #expect(WorkspaceSurface.keepsPlayback(for: page), "\(page)")
         }
 
-        // historyDocument(page:recordSection:recordPhase:)
+        // historyDocument(page:recordSection:recordPhase:) & transport(video:page:recordSection:recordPhase:)
         #expect(WorkspaceSurface.historyDocument(page: "unify") == .reel)
+        #expect(WorkspaceSurface.historyDocument(page: "unify", recordSection: .composite) == .composite)
+        #expect(WorkspaceSurface.resolved(page: "unify").transport(video: true, page: "unify", recordSection: nil) == .storyboard)
+        #expect(WorkspaceSurface.resolved(page: "unify").transport(video: true, page: "unify", recordSection: .composite) == .composite)
         #expect(WorkspaceSurface.historyDocument(page: "media") == .edits)
         #expect(WorkspaceSurface.historyDocument(page: "looks") == .edits)
         #expect(WorkspaceSurface.historyDocument(page: "record", recordSection: .composite) == .composite)

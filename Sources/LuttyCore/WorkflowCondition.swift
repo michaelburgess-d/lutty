@@ -172,6 +172,27 @@ public enum NumericComparison: Codable, Equatable, Sendable {
         }
     }
 
+    /// Plain-English comparison clause used by the shared sentence formatter (`UX-241`), e.g. `"is under 60 s"`.
+    public func sentenceFragment(unit: String? = nil) -> String {
+        func formatted(_ value: Double) -> String {
+            let base = Self.format(value)
+            guard let unit, !unit.isEmpty else { return base }
+            return "\(base) \(unit)"
+        }
+        switch self {
+        case .eq(let value): return "is \(formatted(value))"
+        case .ne(let value): return "is not \(formatted(value))"
+        case .lt(let value): return "is under \(formatted(value))"
+        case .lte(let value): return "is at most \(formatted(value))"
+        case .gt(let value): return "is over \(formatted(value))"
+        case .gte(let value): return "is at least \(formatted(value))"
+        case .between(let minValue, let maxValue):
+            return "is between \(Self.format(minValue)) and \(formatted(maxValue))"
+        case .within(let target, let tolerance):
+            return "is within \(formatted(target)) ± \(Self.format(tolerance))"
+        }
+    }
+
     package static func format(_ value: Double) -> String {
         guard value.isFinite else { return "\(value)" }
         if value.rounded() == value, abs(value) < 1e12 {
@@ -451,15 +472,38 @@ public enum DateComparison: Codable, Equatable, Sendable {
         }
     }
 
+    /// Plain-English date clause used by the shared sentence formatter (`UX-241`).
+    public var sentenceFragment: String {
+        switch self {
+        case .before(let date): "is before \(Self.shortDate(date))"
+        case .after(let date): "is after \(Self.shortDate(date))"
+        case .between(let start, let end): "is between \(Self.shortDate(start)) and \(Self.shortDate(end))"
+        case .withinDays(let days):
+            "is within \(NumericComparison.format(days)) \(days == 1 ? "day" : "days")"
+        }
+    }
+
     private static func format(_ date: Date) -> String {
         guard date.timeIntervalSinceReferenceDate.isFinite else { return "invalid-date" }
         return date.ISO8601Format()
+    }
+
+    private static func shortDate(_ date: Date) -> String {
+        guard date.timeIntervalSinceReferenceDate.isFinite else { return "invalid date" }
+        return String(date.ISO8601Format().prefix(10))
     }
 }
 
 public enum WorkflowMediaKind: String, CaseIterable, Codable, Equatable, Sendable {
     case photo
     case video
+
+    public var displayTitle: String {
+        switch self {
+        case .photo: "Photo"
+        case .video: "Video"
+        }
+    }
 }
 
 public enum WorkflowEqualityOperator: String, CaseIterable, Codable, Equatable, Sendable {
@@ -470,6 +514,13 @@ public enum WorkflowEqualityOperator: String, CaseIterable, Codable, Equatable, 
         switch self {
         case .equals: "=="
         case .notEquals: "!="
+        }
+    }
+
+    public var sentenceVerb: String {
+        switch self {
+        case .equals: "is"
+        case .notEquals: "is not"
         }
     }
 }
@@ -486,6 +537,14 @@ public enum WorkflowSetOperator: String, CaseIterable, Codable, Equatable, Senda
         case .inSet: "in"
         }
     }
+
+    public var sentenceVerb: String {
+        switch self {
+        case .equals: "is"
+        case .notEquals: "is not"
+        case .inSet: "is"
+        }
+    }
 }
 
 public enum WorkflowDynamicRange: String, CaseIterable, Codable, Equatable, Sendable {
@@ -495,6 +554,17 @@ public enum WorkflowDynamicRange: String, CaseIterable, Codable, Equatable, Send
     case slog3 = "slog3"
     case appleLog = "apple-log"
     case sdrRec709 = "sdr-rec709"
+
+    public var displayTitle: String {
+        switch self {
+        case .hdrHLG: "HDR HLG"
+        case .hdrPQ: "HDR PQ"
+        case .log: "Log"
+        case .slog3: "S-Log3"
+        case .appleLog: "Apple Log"
+        case .sdrRec709: "SDR Rec.709"
+        }
+    }
 
     public static func matchingRanges(input: InputProfile, transfer: VideoTransfer?) -> Set<WorkflowDynamicRange> {
         var ranges: Set<WorkflowDynamicRange> = []
@@ -643,6 +713,37 @@ public struct WorkflowLibraryFilterSpec: Codable, Equatable, Sendable {
         if let flag { parts.append("flag=\(flag.rawValue)") }
         if let moments { parts.append("moments=\(moments.rawValue)") }
         return parts.joined(separator: ", ")
+    }
+
+    public var sentenceSummary: String {
+        var parts: [String] = []
+        if let preset {
+            let formatted = preset.replacingOccurrences(of: "-", with: " ").capitalized
+            parts.append(formatted)
+        }
+        if let search, !search.isEmpty { parts.append("matches \"\(search)\"") }
+        if let kind {
+            switch kind {
+            case .all: break
+            case .still: parts.append("Photos")
+            case .video: parts.append("Videos")
+            }
+        }
+        if let mark { parts.append(mark.title) }
+        if let orientation { parts.append(orientation.rawValue.capitalized) }
+        if let minSeconds, let maxSeconds {
+            parts.append("\(NumericComparison.format(minSeconds))–\(NumericComparison.format(maxSeconds)) s")
+        } else if let minSeconds {
+            parts.append("at least \(NumericComparison.format(minSeconds)) s")
+        } else if let maxSeconds {
+            parts.append("under \(NumericComparison.format(maxSeconds)) s")
+        }
+        if let hasAudio { parts.append(hasAudio ? "Has Audio" : "No Audio") }
+        if let hdr { parts.append(hdr ? "HDR" : "SDR") }
+        if let hasLocation { parts.append(hasLocation ? "Has Location" : "No Location") }
+        if let flag { parts.append(flag.rawValue.replacingOccurrences(of: "-", with: " ").capitalized) }
+        if let moments { parts.append(moments.rawValue.replacingOccurrences(of: "-", with: " ").capitalized) }
+        return parts.isEmpty ? "All files" : parts.joined(separator: ", ")
     }
 }
 
@@ -1030,45 +1131,296 @@ public enum WorkflowPredicate: Codable, Equatable, Sendable {
         }
     }
 
-    public var summary: String {
+    /// Glossary-aligned display name for this predicate's field (`UX-001`, `UX-241`).
+    public var displayFieldTitle: String {
         switch self {
-        case .mediaKind(let op, let value): "Media Kind \(op.symbol) \(value.rawValue)"
-        case .isRAW(let value): value ? "Is RAW" : "Is not RAW"
-        case .fileExtension(let op, let values): "Extension \(op.symbol) \(values.map(Self.normalizeExtension).joined(separator: ", "))"
-        case .videoCodec(let op, let values): "Video Codec \(op.symbol) \(values.joined(separator: ", "))"
-        case .hasAlpha(let value): value ? "Has Alpha" : "No Alpha"
-        case .dynamicRange(let op, let values): "Dynamic Range \(op.symbol) \(values.map(\.rawValue).joined(separator: ", "))"
-        case .orientation(let op, let value): "Orientation \(op.symbol) \(value.rawValue)"
-        case .aspectRatio(let cmp): "Aspect Ratio \(cmp.summary)"
-        case .width(let cmp): "Width \(cmp.summary)"
-        case .height(let cmp): "Height \(cmp.summary)"
-        case .longEdge(let cmp): "Long Edge \(cmp.summary)"
-        case .duration(let cmp): "Duration \(cmp.summary)s"
-        case .frameRate(let cmp): "Frame Rate \(cmp.summary) fps"
-        case .filename(let cmp): "Filename \(cmp.summary)"
-        case .folderName(let cmp): "Folder \(cmp.summary)"
-        case .cameraMake(let cmp): "Camera Make \(cmp.summary)"
-        case .cameraModel(let cmp): "Camera Model \(cmp.summary)"
-        case .lens(let cmp): "Lens \(cmp.summary)"
-        case .iso(let cmp): "ISO \(cmp.summary)"
-        case .captureDate(let cmp): "Capture Date \(cmp.summary)"
-        case .hasGPS(let value): value ? "Has GPS" : "No GPS"
-        case .placeName(let cmp): "Place \(cmp.summary)"
-        case .libraryFilter(let spec): "Library Filter (\(spec.summary))"
-        case .hasAudio(let value): value ? "Has Audio" : "No Audio"
-        case .hasSpeech(let value): value ? "Has Speech" : "No Speech"
-        case .integratedLoudnessLUFS(let cmp): "Loudness \(cmp.summary) LUFS"
-        case .cullMark(let op, let values): "Cull Mark \(op.symbol) \(values.map(\.rawValue).joined(separator: ", "))"
-        case .isBestInBurst(let value): value ? "Best in Burst" : "Not Best in Burst"
-        case .cullQualityScore(let cmp): "Cull Score \(cmp.summary)"
-        case .momentsCount(let cmp): "Moments Count \(cmp.summary)"
-        case .hasStyle(let value): value ? "Has Style" : "No Style"
-        case .hasCrop(let value): value ? "Has Crop" : "No Crop"
-        case .hasTimelineEdits(let value): value ? "Has Timeline Edits" : "No Timeline Edits"
-        case .hasRetouch(let value): value ? "Has Retouch" : "No Retouch"
-        case .hasSmartMask(let value): value ? "Has Smart Mask" : "No Smart Mask"
-        case .isEdited(let value): value ? "Is Edited" : "Is Unedited"
+        case .mediaKind: "Media Kind"
+        case .isRAW: "Is RAW"
+        case .fileExtension: "File Extension"
+        case .videoCodec: "Video Codec"
+        case .hasAlpha: "Has Alpha"
+        case .dynamicRange: "Input Profile"
+        case .orientation: "Orientation"
+        case .aspectRatio: "Aspect Ratio"
+        case .width: "Width"
+        case .height: "Height"
+        case .longEdge: "Long Edge"
+        case .duration: "Duration"
+        case .frameRate: "Frame Rate"
+        case .filename: "Filename"
+        case .folderName: "Folder Name"
+        case .cameraMake: "Camera Make"
+        case .cameraModel: "Camera Model"
+        case .lens: "Lens"
+        case .iso: "ISO"
+        case .captureDate: "Capture Date"
+        case .hasGPS: "Has GPS"
+        case .placeName: "Place Name"
+        case .libraryFilter: "Library Filter"
+        case .hasAudio: "Has Audio"
+        case .hasSpeech: "Has Speech"
+        case .integratedLoudnessLUFS: "Audio Loudness"
+        case .cullMark: "Cull Mark"
+        case .isBestInBurst: "Best in Burst"
+        case .cullQualityScore: "Score"
+        case .momentsCount: "Moments Count"
+        case .hasStyle: "Has Style"
+        case .hasCrop: "Has Crop"
+        case .hasTimelineEdits: "Has Timeline Edits"
+        case .hasRetouch: "Has Retouch"
+        case .hasSmartMask: "Has Smart Mask"
+        case .isEdited: "Is Edited"
         }
+    }
+
+    /// True when this predicate depends on cached analysis or uncached header metadata (`UX-241`).
+    public var needsAnalysis: Bool {
+        switch self {
+        case .integratedLoudnessLUFS, .hasSpeech, .cullQualityScore, .isBestInBurst,
+             .momentsCount, .cameraModel, .placeName:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Plain-English explanation shown when this predicate evaluates as missing/unavailable (`UX-241`, `UXP-9`).
+    public var missingExplanation: String {
+        switch self {
+        case .integratedLoudnessLUFS:
+            "No loudness analysis yet — evaluates as unavailable"
+        case .hasSpeech:
+            "No speech analysis yet — evaluates as unavailable"
+        case .cullQualityScore:
+            "No score analysis yet — evaluates as unavailable"
+        case .isBestInBurst:
+            "No burst analysis yet — evaluates as unavailable"
+        case .momentsCount:
+            "No moments analysis yet — evaluates as unavailable"
+        case .cameraModel:
+            "No camera model metadata yet — evaluates as unavailable"
+        case .placeName:
+            "No saved place name yet — evaluates as unavailable"
+        case .cameraMake:
+            "No camera make metadata yet — evaluates as unavailable"
+        case .lens:
+            "No lens metadata yet — evaluates as unavailable"
+        case .iso:
+            "No ISO metadata yet — evaluates as unavailable"
+        case .captureDate:
+            "No capture date metadata yet — evaluates as unavailable"
+        case .duration:
+            "No duration metadata yet — evaluates as unavailable"
+        case .frameRate:
+            "No frame rate metadata yet — evaluates as unavailable"
+        case .videoCodec:
+            "No video codec metadata yet — evaluates as unavailable"
+        case .hasAudio:
+            "No audio track metadata yet — evaluates as unavailable"
+        case .hasAlpha:
+            "No alpha channel metadata yet — evaluates as unavailable"
+        case .orientation, .aspectRatio, .width, .height, .longEdge:
+            "No dimensions metadata yet — evaluates as unavailable"
+        default:
+            "No \(displayFieldTitle.lowercased()) data yet — evaluates as unavailable"
+        }
+    }
+
+    private static func formatDisjunction(_ items: [String]) -> String {
+        switch items.count {
+        case 0: return ""
+        case 1: return items[0]
+        case 2: return "\(items[0]) or \(items[1])"
+        default: return items.dropLast().joined(separator: ", ") + ", or " + items[items.count - 1]
+        }
+    }
+
+    /// Human-readable plain-English sentence shared by the App inspector, canvas cards, and CLI (`UX-241`).
+    public var sentence: String {
+        switch self {
+        case .mediaKind(let op, let value):
+            "Media Kind \(op.sentenceVerb) \(value.displayTitle)"
+        case .isRAW(let value):
+            value ? "Is RAW" : "Is not RAW"
+        case .fileExtension(let op, let values):
+            "File Extension \(op.sentenceVerb) \(Self.formatDisjunction(values.map { Self.normalizeExtension($0).uppercased() }))"
+        case .videoCodec(let op, let values):
+            "Video Codec \(op.sentenceVerb) \(Self.formatDisjunction(values))"
+        case .hasAlpha(let value):
+            value ? "Has Alpha Channel" : "Has no Alpha Channel"
+        case .dynamicRange(let op, let values):
+            "Input Profile \(op.sentenceVerb) \(Self.formatDisjunction(values.map(\.displayTitle)))"
+        case .orientation(let op, let value):
+            "Orientation \(op.sentenceVerb) \(value.rawValue.capitalized)"
+        case .aspectRatio(let cmp):
+            "Aspect Ratio \(cmp.sentenceFragment(unit: nil))"
+        case .width(let cmp):
+            "Width \(cmp.sentenceFragment(unit: "px"))"
+        case .height(let cmp):
+            "Height \(cmp.sentenceFragment(unit: "px"))"
+        case .longEdge(let cmp):
+            "Long Edge \(cmp.sentenceFragment(unit: "px"))"
+        case .duration(let cmp):
+            "Duration \(cmp.sentenceFragment(unit: "s"))"
+        case .frameRate(let cmp):
+            "Frame Rate \(cmp.sentenceFragment(unit: "fps"))"
+        case .filename(let cmp):
+            "Filename \(cmp.summary)"
+        case .folderName(let cmp):
+            "Folder Name \(cmp.summary)"
+        case .cameraMake(let cmp):
+            "Camera Make \(cmp.summary)"
+        case .cameraModel(let cmp):
+            "Camera Model \(cmp.summary)"
+        case .lens(let cmp):
+            "Lens \(cmp.summary)"
+        case .iso(let cmp):
+            "ISO \(cmp.sentenceFragment(unit: nil))"
+        case .captureDate(let cmp):
+            "Capture Date \(cmp.sentenceFragment)"
+        case .hasGPS(let value):
+            value ? "Has GPS" : "Has no GPS"
+        case .placeName(let cmp):
+            "Place Name \(cmp.summary)"
+        case .libraryFilter(let spec):
+            "Library Filter is \(spec.sentenceSummary)"
+        case .hasAudio(let value):
+            value ? "Has Audio Track" : "Has no Audio Track"
+        case .hasSpeech(let value):
+            value ? "Has Speech" : "Has no Speech"
+        case .integratedLoudnessLUFS(let cmp):
+            "Audio Loudness \(cmp.sentenceFragment(unit: "LUFS"))"
+        case .cullMark(let op, let values):
+            "Cull Mark \(op.sentenceVerb) \(Self.formatDisjunction(values.map(\.title)))"
+        case .isBestInBurst(let value):
+            value ? "Is Best in Burst" : "Is not Best in Burst"
+        case .cullQualityScore(let cmp):
+            "Score \(cmp.sentenceFragment(unit: nil))"
+        case .momentsCount(let cmp):
+            "Moments Count \(cmp.sentenceFragment(unit: nil))"
+        case .hasStyle(let value):
+            value ? "Has Style" : "Has no Style"
+        case .hasCrop(let value):
+            value ? "Has Crop" : "Has no Crop"
+        case .hasTimelineEdits(let value):
+            value ? "Has Timeline Edits" : "Has no Timeline Edits"
+        case .hasRetouch(let value):
+            value ? "Has Retouch" : "Has no Retouch"
+        case .hasSmartMask(let value):
+            value ? "Has Smart Mask" : "Has no Smart Mask"
+        case .isEdited(let value):
+            value ? "Is Edited" : "Is Unedited"
+        }
+    }
+
+    public var summary: String { sentence }
+
+    /// Concise observed value for this predicate against `context`, formatted for `"This file: Landscape · 2:14 → ..."`.
+    public func observedFactText(in context: WorkflowMediaContext) -> String? {
+        switch self {
+        case .mediaKind:
+            return context.isVideo ? "Video" : "Photo"
+        case .isRAW:
+            return context.isRAW ? "RAW" : "Not RAW"
+        case .fileExtension:
+            let ext = Self.normalizeExtension(context.fileExtension)
+            return ext.isEmpty ? nil : ".\(ext.uppercased())"
+        case .videoCodec:
+            return context.videoCodec?.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .hasAlpha:
+            guard let hasAlpha = context.hasAlpha else { return nil }
+            return hasAlpha ? "Alpha" : "No alpha"
+        case .dynamicRange:
+            let ranges = WorkflowDynamicRange.matchingRanges(input: context.grade.input, transfer: context.metadata?.transfer)
+            let priority: [WorkflowDynamicRange] = [.slog3, .appleLog, .log, .hdrHLG, .hdrPQ, .sdrRec709]
+            return priority.first(where: ranges.contains)?.displayTitle
+        case .orientation:
+            return context.metadata?.orientation?.rawValue.capitalized
+        case .aspectRatio:
+            guard let size = context.metadata?.pixelSize, size.width > 0, size.height > 0 else { return nil }
+            return NumericComparison.format(Double(size.width) / Double(size.height))
+        case .width:
+            guard let width = context.metadata?.pixelSize?.width, width > 0 else { return nil }
+            return "\(width) px wide"
+        case .height:
+            guard let height = context.metadata?.pixelSize?.height, height > 0 else { return nil }
+            return "\(height) px tall"
+        case .longEdge:
+            guard let size = context.metadata?.pixelSize, size.width > 0, size.height > 0 else { return nil }
+            return "\(max(size.width, size.height)) px"
+        case .duration:
+            guard let duration = context.metadata?.duration, duration.isFinite, duration >= 0 else { return nil }
+            return Self.formatDurationFact(duration)
+        case .frameRate:
+            guard let fps = context.metadata?.frameRate, fps.isFinite, fps > 0 else { return nil }
+            return "\(NumericComparison.format(fps)) fps"
+        case .filename:
+            return context.filename
+        case .folderName:
+            return context.folderName
+        case .cameraMake:
+            return context.metadata?.make?.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .cameraModel:
+            return context.metadata?.model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .lens:
+            return context.lens?.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .iso:
+            guard let iso = context.iso, iso.isFinite, iso > 0 else { return nil }
+            return "ISO \(NumericComparison.format(iso))"
+        case .captureDate:
+            guard let date = context.metadata?.captureDate, date.timeIntervalSinceReferenceDate.isFinite else { return nil }
+            return String(date.ISO8601Format().prefix(10))
+        case .hasGPS:
+            return MediaPlaces.Coordinate(context.metadata) != nil ? "Has GPS" : "No GPS"
+        case .placeName:
+            return context.placeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .libraryFilter:
+            return context.mark.title
+        case .hasAudio:
+            if !context.isVideo { return "No audio" }
+            guard let tracks = context.metadata?.audioTracks else { return nil }
+            return tracks.isEmpty ? "No audio" : "Has audio"
+        case .hasSpeech:
+            guard let speech = context.hasSpeech else { return nil }
+            return speech ? "Has speech" : "No speech"
+        case .integratedLoudnessLUFS:
+            guard let lufs = context.integratedLUFS, lufs.isFinite else { return nil }
+            return "\(NumericComparison.format(lufs)) LUFS"
+        case .cullMark:
+            return context.mark.title
+        case .isBestInBurst:
+            guard let best = context.isBestInBurst else { return nil }
+            return best ? "Best in burst" : "Not best in burst"
+        case .cullQualityScore:
+            guard let score = context.cullQualityScore, score.isFinite else { return nil }
+            return "Score \(NumericComparison.format(score))"
+        case .momentsCount:
+            let count = max(0, context.momentsCount)
+            return "\(count) \(count == 1 ? "moment" : "moments")"
+        case .hasStyle:
+            return Self.gradeHasStyle(context.grade) ? "Has style" : "No style"
+        case .hasCrop:
+            return Self.gradeHasCrop(context.grade) ? "Cropped" : "Uncropped"
+        case .hasTimelineEdits:
+            return context.grade.timeline.hasEdits ? "Timeline edited" : "No timeline edits"
+        case .hasRetouch:
+            let has = !context.grade.retouch.isEmpty || !context.grade.retouchOperations.isEmpty
+            return has ? "Retouched" : "No retouch"
+        case .hasSmartMask:
+            return Self.gradeHasSmartMask(context.grade) ? "Has smart mask" : "No smart mask"
+        case .isEdited:
+            return Self.gradeIsEdited(context.grade, context: context) ? "Edited" : "Unedited"
+        }
+    }
+
+    private static func formatDurationFact(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let mins = total / 60
+        let secs = total % 60
+        if mins > 0 {
+            return String(format: "%d:%02d", mins, secs)
+        }
+        return "\(NumericComparison.format(seconds)) s"
     }
 
     public func evaluate(against context: WorkflowMediaContext) -> WorkflowConditionEvaluation {
@@ -1718,25 +2070,84 @@ public indirect enum WorkflowCondition: Codable, Equatable, Sendable {
         }
     }
 
-    public var summary: String {
+    public static let allGroupHeader = "Match all of these"
+    public static let anyGroupHeader = "Match any of these"
+    public static let noneGroupHeader = "Match none of these"
+
+    public var groupHeader: String? {
+        switch self {
+        case .all: Self.allGroupHeader
+        case .any: Self.anyGroupHeader
+        case .not: Self.noneGroupHeader
+        case .predicate: nil
+        }
+    }
+
+    public var containsAnalysisDependentPredicate: Bool {
+        switch self {
+        case .predicate(let predicate): predicate.needsAnalysis
+        case .not(let inner): inner.containsAnalysisDependentPredicate
+        case .all(let children), .any(let children): children.contains(where: \.containsAnalysisDependentPredicate)
+        }
+    }
+
+    /// Plain-English sentence shared by the App inspector, canvas cards, and CLI (`UX-241`).
+    public var sentence: String {
         switch self {
         case .all(let children):
+            if children.count == 1 { return children[0].sentence }
             let parts = children.map { child in
-                if case .any = child { return "(\(child.summary))" }
-                return child.summary
+                if case .any = child { return "(\(child.sentence))" }
+                return child.sentence
             }
-            return parts.joined(separator: " AND ")
+            return parts.joined(separator: " and ")
         case .any(let children):
+            if children.count == 1 { return children[0].sentence }
             let parts = children.map { child in
-                if case .all = child { return "(\(child.summary))" }
-                return child.summary
+                if case .all = child { return "(\(child.sentence))" }
+                return child.sentence
             }
-            return parts.joined(separator: " OR ")
+            return parts.joined(separator: " or ")
         case .not(let inner):
-            return "NOT (\(inner.summary))"
+            return "not (\(inner.sentence))"
         case .predicate(let predicate):
-            return predicate.summary
+            return predicate.sentence
         }
+    }
+
+    public var summary: String { sentence }
+
+    /// Ordered, deduplicated concise observed facts for the predicates in this condition.
+    public func observedFactSummaries(for context: WorkflowMediaContext) -> [String] {
+        var facts: [String] = []
+        func collect(_ node: WorkflowCondition) {
+            switch node {
+            case .predicate(let predicate):
+                if let fact = predicate.observedFactText(in: context), !fact.isEmpty, !facts.contains(fact) {
+                    facts.append(fact)
+                }
+            case .not(let inner):
+                collect(inner)
+            case .all(let children), .any(let children):
+                for child in children { collect(child) }
+            }
+        }
+        collect(self)
+        return facts
+    }
+
+    /// Live current-file evaluation readout (`UX-241`):
+    /// e.g. `"This file: Landscape · 2:14 → False (goes to the False branch)"`.
+    public func liveEvaluationSummary(
+        for context: WorkflowMediaContext,
+        trueOutcome: String = "True (goes to the True branch)",
+        falseOutcome: String = "False (goes to the False branch)"
+    ) -> String {
+        let evaluation = evaluate(against: context)
+        let facts = observedFactSummaries(for: context)
+        let subject = facts.isEmpty ? context.filename : facts.joined(separator: " · ")
+        let outcome = evaluation.matched ? trueOutcome : falseOutcome
+        return "This file: \(subject) → \(outcome)"
     }
 
     public func evaluate(against context: WorkflowMediaContext) -> WorkflowConditionEvaluation {

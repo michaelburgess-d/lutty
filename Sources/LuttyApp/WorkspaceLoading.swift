@@ -311,6 +311,8 @@ extension Workspace {
                         missingFiles = sampleMissingFiles
                     }
                     currentFolder = folder
+                    // UX-034: opening a user folder hides bundled examples unless the user explicitly toggled them.
+                    setShowExamplesDefault(false)
                     recentFolders.removeAll { $0 == folder }
                     recentFolders.insert(folder, at: 0)
                     recentFolders = Array(recentFolders.prefix(LuttySettings.shared.recentFoldersLimit))
@@ -328,6 +330,25 @@ extension Workspace {
                 }, completion: { [self] in
                     folderScan = nil
                     requestedFolder = nil
+                    // UX-095 / O-16: apply capture-date folder defaults (Captured / Day vs Name / None)
+                    // once metadata loads, preserving any explicit per-folder choice.
+                    let folderKey = folder.standardizedFileURL
+                    if mediaCatalog.folderOrderMemory[folderKey] != nil {
+                        pendingFolderDefaultOrderFor = nil
+                        applyFolderDefaultOrderIfNeeded()
+                    } else if !mediaCatalog.hasAppliedFolderDefault(folderKey), !media.isEmpty {
+                        pendingFolderDefaultOrderFor = folderKey
+                        if mediaCatalog.phase == .finished {
+                            pendingFolderDefaultOrderFor = nil
+                            applyFolderDefaultOrderIfNeeded()
+                        } else if mediaCatalog.phase == .idle {
+                            var seen = Set<URL>()
+                            let files = (media + examples).filter { seen.insert($0).inserted }
+                            mediaCatalog.refresh(files, needed: true, retryFailed: false, folder: folder)
+                        }
+                    } else {
+                        pendingFolderDefaultOrderFor = nil
+                    }
                     scheduleFolderEnhance()
                     scheduleFolderAnalyze()
                     updateFolderWatcher()

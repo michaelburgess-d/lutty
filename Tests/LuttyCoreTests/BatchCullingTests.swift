@@ -1869,4 +1869,85 @@ struct BatchCullingTests {
         #expect(cold.count == urls.count)
         #expect(warm.count == urls.count)
     }
+
+    // MARK: - Plan 67 Dry-Run Preview Counts & Signal Summaries (UX-094)
+
+    @Test func dryRunPreviewCountsMatchBulkActionChangesExactly() {
+        let a = URL(fileURLWithPath: "/shoot/a.jpg")
+        let b = URL(fileURLWithPath: "/shoot/b.jpg")
+        let c = URL(fileURLWithPath: "/shoot/c.jpg")
+        let d = URL(fileURLWithPath: "/shoot/d.jpg")
+
+        let group = CullGroup(id: "group-1", members: [a, b, c], bestURL: a, memberScores: [a: 0.9, b: 0.7, c: 0.5])
+        var marks: [URL: MediaMark] = [b: .pick]
+
+        let preview = CullActions.autoPickPreview(groups: [group], existingMarks: { marks[$0] ?? .unmarked })
+        let changes = CullActions.autoPickChanges(groups: [group], existingMarks: { marks[$0] ?? .unmarked })
+        let pickChanges = changes.values.filter { $0 == .pick }.count
+        let rejectChanges = changes.values.filter { $0 == .reject }.count
+        #expect(preview.picks == pickChanges)
+        #expect(preview.rejects == rejectChanges)
+        #expect(preview.picks == 1)
+        #expect(preview.rejects == 1)
+
+        let blurry = CullAnalysis(
+            sharpnessScore: 0.1, isBlurry: true, clippedHighlights: 0, crushedShadows: 0,
+            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.2
+        )
+        let utility = CullAnalysis(
+            isUtility: true, sharpnessScore: 0.8, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
+            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.3
+        )
+        let sharp = CullAnalysis(
+            sharpnessScore: 0.9, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
+            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, compositeScore: 0.9
+        )
+        let analyses: [URL: CullAnalysis] = [a: sharp, b: blurry, c: blurry, d: utility]
+
+        let defaultCount = CullActions.rejectFlaggedCount(
+            urls: [a, b, c, d],
+            analyses: analyses,
+            issues: CullActions.defaultRejectIssues,
+            existingMarks: { marks[$0] ?? .unmarked }
+        )
+        let defaultChanges = CullActions.rejectFlaggedChanges(
+            urls: [a, b, c, d],
+            analyses: analyses,
+            issues: CullActions.defaultRejectIssues,
+            existingMarks: { marks[$0] ?? .unmarked }
+        )
+        // `b` is already marked Pick, so only unmarked `c` (blurry) and `d` (utility) are rejected.
+        #expect(defaultCount == defaultChanges.count)
+        #expect(defaultCount == 2)
+
+        marks[c] = .reject
+        let afterRejectCount = CullActions.rejectFlaggedCount(
+            urls: [a, b, c, d],
+            analyses: analyses,
+            issues: [.blurry],
+            existingMarks: { marks[$0] ?? .unmarked }
+        )
+        #expect(afterRejectCount == 0)
+    }
+
+    @Test func cullSignalSummaryDescribesFiredSignalsInPlainText() {
+        let clean = CullAnalysis(
+            sharpnessScore: 0.9, isBlurry: false, clippedHighlights: 0, crushedShadows: 0,
+            meanLuminance: 0.5, isOverexposed: false, isUnderexposed: false, faces: [], compositeScore: 0.85
+        )
+        #expect(CullBrowsing.signalSummary(clean) == "Sharp · Well exposed · No faces")
+
+        let closedEyesFace = CullFace(
+            boundingBox: CGRect(x: 0.25, y: 0.25, width: 0.3, height: 0.3),
+            eyesClosed: true, yawDegrees: 0, pitchDegrees: 0
+        )
+        let blurryBlink = CullAnalysis(
+            isUtility: true, sharpnessScore: 0.1, isBlurry: true, clippedHighlights: 0.4, crushedShadows: 0,
+            meanLuminance: 0.9, isOverexposed: true, isUnderexposed: false, faces: [closedEyesFace], compositeScore: 0.1
+        )
+        #expect(CullBrowsing.signalSummary(blurryBlink) == "Blurry · Overexposed · Eyes closed · Utility shot")
+
+        let failed = CullAnalysis.failed(reason: "Unsupported codec")
+        #expect(CullBrowsing.signalSummary(failed) == "Unsupported codec")
+    }
 }

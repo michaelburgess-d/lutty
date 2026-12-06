@@ -31,6 +31,11 @@ struct CompositeStage: View {
             .onDrop(of: [.fileURL], isTargeted: $dropState.isTargeted) { providers in
                 handleDrop(providers)
             }
+            .onChange(of: composite.pendingFixInEditorRequest) { _, request in
+                guard let request else { return }
+                composite.pendingFixInEditorRequest = nil
+                workspace.openSourceInEditorFromComposite(request.sourceURL, targetPage: request.targetPage)
+            }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lutty.composite.stage")
     }
@@ -43,11 +48,9 @@ struct CompositeStage: View {
         let logicalH = CGFloat(max(2, composite.project.output.height))
 
         return VStack(spacing: 0) {
-            RecordLayoutStudioToolbar(studio: studio)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            if !composite.isEditingRegions {
+                RecordLayoutStudioToolbar(studio: studio)
+            }
 
             ZStack {
                 CompositeCanvasView(playback: composite.playback)
@@ -56,8 +59,8 @@ struct CompositeStage: View {
                     .accessibilityIdentifier("lutty.composite.canvas")
 
                 // Direct-manipulation Layout Studio overlay aligned to the letterboxed Metal canvas rect.
-                // Hidden while playing or while editing single-recording Regions so gestures never conflict.
-                if !composite.isPlaying && !composite.isEditingRegions {
+                // Hidden while playing, editing single-recording Regions, or drawing a Focus Region.
+                if !composite.isPlaying && !composite.isEditingRegions && !composite.isEditingFocusRegion {
                     GeometryReader { geo in
                         let scale = min(geo.size.width / logicalW, geo.size.height / logicalH)
                         let fittedSize = CGSize(
@@ -68,7 +71,28 @@ struct CompositeStage: View {
                             studio: studio,
                             canvasSize: fittedSize,
                             allowKeyboardCapture: true,
-                            suppressTabKey: composite.isPlaying
+                            suppressTabKey: composite.isPlaying,
+                            onInspectPart: { partID in
+                                composite.selectedStudioPartID = partID
+                                LuttySectionRegistry.open("record.composite.styles")
+                                workspace.showLayoutRegion(.inspector)
+                            }
+                        )
+                        .frame(width: fittedSize.width, height: fittedSize.height)
+                        .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                    }
+                }
+
+                if composite.isEditingFocusRegion {
+                    GeometryReader { geo in
+                        let scale = min(geo.size.width / logicalW, geo.size.height / logicalH)
+                        let fittedSize = CGSize(
+                            width: max(1, logicalW * scale),
+                            height: max(1, logicalH * scale)
+                        )
+                        CompositeFocusRegionOverlay(
+                            composite: composite,
+                            canvasSize: fittedSize
                         )
                         .frame(width: fittedSize.width, height: fittedSize.height)
                         .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
@@ -95,9 +119,7 @@ struct CompositeStage: View {
                         .padding(.top, 2)
                     }
                     .multilineTextAlignment(.center)
-                    .padding(20)
-                    .background(LuttyTheme.inspector.opacity(0.84), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(LuttyTheme.divider) }
+                    .padding(24)
                 }
 
                 if composite.isEditingRegions {
@@ -152,6 +174,241 @@ struct CompositeStage: View {
                 }
                 continuation.resume(returning: (url?.isFileURL == true) ? url : nil)
             }
+        }
+    }
+}
+
+// MARK: - Direct Focus Region Drawing Overlay (UX-249)
+
+/// Preview-only Focus Region drawing overlay mounted above `CompositeCanvasView` while `composite.isEditingFocusRegion`
+/// is active. Shows the UXP-4 mode bar (`"Focus Region: Scene N · Screen — [Presets ▾] [Apply] [Cancel] (Esc)"`),
+/// live enlargement / 1.5× softness readout, and draggable 8-point handles aspect-locked to the slot by default
+/// (holding `⇧` toggles free aspect). Never renders into exports.
+private struct CompositeFocusRegionOverlay: View {
+    @ObservedObject var composite: CompositeWorkspace
+    let canvasSize: CGSize
+
+    @StateObject private var drag = DragState()
+
+    @MainActor private final class DragState: ObservableObject {
+        @Published var startRect: CompositeRect?
+        @Published var activeHandle: CompositeResizeHandle?
+        @Published var isMoving = false
+    }
+
+    var body: some View {
+        let slotNorm = composite.focusSlotNormalizedFrame
+        let slotRect = CGRect(
+            x: CGFloat(slotNorm.x) * canvasSize.width,
+            y: CGFloat(slotNorm.y) * canvasSize.height,
+            width: max(1, CGFloat(slotNorm.width) * canvasSize.width),
+            height: max(1, CGFloat(slotNorm.height) * canvasSize.height)
+        )
+        let draft = composite.focusRegionDraft
+        let focusRect = CGRect(
+            x: slotRect.minX + CGFloat(draft.x) * slotRect.width,
+            y: slotRect.minY + CGFloat(draft.y) * slotRect.height,
+            width: max(12, CGFloat(draft.width) * slotRect.width),
+            height: max(12, CGFloat(draft.height) * slotRect.height)
+        )
+
+        ZStack(alignment: .topLeading) {
+            // Dim scrim outside the focus rectangle within the slot bounds
+            Path { path in
+                path.addRect(slotRect)
+                path.addRect(focusRect)
+            }
+            .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { value in
+                        guard slotRect.width > 1, slotRect.height > 1 else { return }
+                        let startX = Double((value.startLocation.x - slotRect.minX) / slotRect.width)
+                        let startY = Double((value.startLocation.y - slotRect.minY) / slotRect.height)
+                        let curX = Double((value.location.x - slotRect.minX) / slotRect.width)
+                        let curY = Double((value.location.y - slotRect.minY) / slotRect.height)
+                        let freeAspect = NSEvent.modifierFlags.contains(.shift)
+                        var w = max(0.08, abs(curX - startX))
+                        var h = max(0.08, abs(curY - startY))
+                        if !freeAspect {
+                            let side = max(w, h)
+                            w = side
+                            h = side
+                        }
+                        let x = curX >= startX ? startX : (startX - w)
+                        let y = curY >= startY ? startY : (startY - h)
+                        composite.focusRegionDraft = clampRect(CompositeRect(x: x, y: y, width: w, height: h))
+                    }
+            )
+
+            // Draggable interior move box + outline
+            ZStack(alignment: .bottomLeading) {
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
+                Rectangle()
+                    .strokeBorder(composite.focusRegionIsSoft ? Color.orange : LuttyTheme.accent, lineWidth: 2)
+                Text(composite.focusRegionEnlargementReadout)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        (composite.focusRegionIsSoft ? Color.orange : Color.black.opacity(0.75)),
+                        in: Capsule()
+                    )
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+            .frame(width: focusRect.width, height: focusRect.height)
+            .offset(x: focusRect.minX, y: focusRect.minY)
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        if !drag.isMoving {
+                            drag.isMoving = true
+                            drag.startRect = composite.focusRegionDraft
+                        }
+                        guard let start = drag.startRect, slotRect.width > 1, slotRect.height > 1 else { return }
+                        let dx = Double(value.translation.width / slotRect.width)
+                        let dy = Double(value.translation.height / slotRect.height)
+                        let nextX = min(max(0, start.x + dx), max(0, 1.0 - start.width))
+                        let nextY = min(max(0, start.y + dy), max(0, 1.0 - start.height))
+                        composite.focusRegionDraft = CompositeRect(x: nextX, y: nextY, width: start.width, height: start.height)
+                    }
+                    .onEnded { _ in
+                        drag.isMoving = false
+                        drag.startRect = nil
+                    }
+            )
+
+            // 8-point resize handles (aspect-locked by default, ⇧ toggles free)
+            ForEach(CompositeResizeHandle.allCases, id: \.self) { handle in
+                let pt = handlePoint(handle, in: focusRect)
+                ZStack {
+                    Color.clear.frame(width: 18, height: 18)
+                    if handle.isCorner {
+                        Circle()
+                            .fill(Color.white)
+                            .overlay { Circle().stroke(LuttyTheme.accent, lineWidth: 1.5) }
+                            .frame(width: 9, height: 9)
+                    } else {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color.white)
+                            .overlay { RoundedRectangle(cornerRadius: 2).stroke(LuttyTheme.accent, lineWidth: 1.5) }
+                            .frame(
+                                width: (handle == .top || handle == .bottom) ? 12 : 7,
+                                height: (handle == .left || handle == .right) ? 12 : 7
+                            )
+                    }
+                }
+                .contentShape(Rectangle())
+                .position(pt)
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { value in
+                            if drag.activeHandle != handle {
+                                drag.activeHandle = handle
+                                drag.startRect = composite.focusRegionDraft
+                            }
+                            guard let start = drag.startRect, slotRect.width > 1, slotRect.height > 1 else { return }
+                            let dx = Double(value.translation.width / slotRect.width)
+                            let dy = Double(value.translation.height / slotRect.height)
+                            let lockAspect = !NSEvent.modifierFlags.contains(.shift)
+                            let resized = CompositeLayoutGeometry.resize(
+                                frame: start,
+                                handle: handle,
+                                deltaX: dx,
+                                deltaY: dy,
+                                canvasSize: slotRect.size,
+                                lockAspect: lockAspect,
+                                symmetricAroundCenter: NSEvent.modifierFlags.contains(.option)
+                            )
+                            composite.focusRegionDraft = clampRect(resized)
+                        }
+                        .onEnded { _ in
+                            drag.activeHandle = nil
+                            drag.startRect = nil
+                        }
+                )
+            }
+
+            // Shared UXP-4 Mode Bar + Presets menu
+            HStack(spacing: 6) {
+                CanvasModeBar(model: modeBarModel)
+                Menu {
+                    ForEach(CompositeFocusRegionPreset.allCases) { preset in
+                        Button(preset.rawValue) {
+                            composite.applyFocusRegionPresetToDraft(preset)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Presets")
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                    }
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 30)
+                    .background(.black.opacity(0.75), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1) }
+                }
+                .menuIndicator(.hidden)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lutty.composite.focusRegion.presets")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10)
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+        .onExitCommand {
+            composite.cancelFocusRegionEditing()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.composite.focusRegion.overlay")
+    }
+
+    private var modeBarModel: CanvasModeBarModel {
+        CanvasModeBarModel(
+            kind: .pickFocus,
+            title: "Focus Region",
+            target: "Scene \(composite.selectedSceneIndexNumber) · Screen",
+            state: composite.focusRegionEnlargementReadout,
+            isDirty: true,
+            systemImage: "viewfinder",
+            cancelAction: .init("Cancel", hint: "Discard this focus region and keep the scene unchanged.") {
+                composite.cancelFocusRegionEditing()
+            },
+            doneAction: .init("Apply", systemImage: "checkmark", hint: "Apply this focus region to the selected scene.") {
+                composite.applyFocusRegionDraft()
+            },
+            keyHint: "Esc",
+            onEscape: { composite.cancelFocusRegionEditing() }
+        )
+    }
+
+    private func clampRect(_ r: CompositeRect) -> CompositeRect {
+        let w = min(1.0, max(0.08, r.width))
+        let h = min(1.0, max(0.08, r.height))
+        let x = min(max(0.0, r.x), 1.0 - w)
+        let y = min(max(0.0, r.y), 1.0 - h)
+        return CompositeRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func handlePoint(_ handle: CompositeResizeHandle, in rect: CGRect) -> CGPoint {
+        switch handle {
+        case .topLeft: CGPoint(x: rect.minX, y: rect.minY)
+        case .top: CGPoint(x: rect.midX, y: rect.minY)
+        case .topRight: CGPoint(x: rect.maxX, y: rect.minY)
+        case .right: CGPoint(x: rect.maxX, y: rect.midY)
+        case .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
+        case .bottom: CGPoint(x: rect.midX, y: rect.maxY)
+        case .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY)
+        case .left: CGPoint(x: rect.minX, y: rect.midY)
         }
     }
 }

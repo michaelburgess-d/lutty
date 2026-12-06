@@ -141,34 +141,25 @@ struct TimelineEditor: View {
     }
 }
 
-/// Leading timeline tool buttons (Split, Delete Shot, Close Gap (Ripple) when cut, Shot Speed, Freeze)
-/// shared by `TimelineEditor` and `WorkspaceTray` (`UX-082`, `UX-083`, `UX-085`, `UX-086`, `UX-087`).
+/// Leading timeline tool buttons (Split, Delete Shot, Shot Speed, Freeze) laid out as a compact 2×2 vertical
+/// icon rail (`52 × 38 pt`) matching `MediaSelector`'s left edge (`UX-082`, `UX-083`, `UX-085`, `UX-086`, `UX-087`).
+/// `Close Gap (Ripple)` lives in the trailing Timeline `⋯` menu.
 struct TimelineEditorLeadingControls: View {
     @ObservedObject var workspace: Workspace
     var compact: Bool = false
 
     var body: some View {
-        let hasCuts = workspace.timelineSegments.count > 1
-        HStack(spacing: 4) {
-            SplitAtPlayhead(workspace: workspace)
-            DeleteShotButton(workspace: workspace)
-            if hasCuts && !compact {
-                Toggle("Close Gap (Ripple)", isOn: Binding(
-                    get: { workspace.rippleDelete },
-                    set: { workspace.rippleDelete = $0 }
-                ))
-                .toggleStyle(.checkbox)
-                .font(LuttyTheme.captionFont)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .optionTooltip(
-                    "Close Gap (Ripple)",
-                    detail: "Close the gap after deleting a shot so later shots, text and moments move earlier. Turn off to leave a black, silent gap."
-                )
+        VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                SplitAtPlayhead(workspace: workspace)
+                DeleteShotButton(workspace: workspace)
             }
-            SegmentSpeedButton(workspace: workspace)
-            FreezeFrameButton(workspace: workspace)
+            HStack(spacing: 2) {
+                SegmentSpeedButton(workspace: workspace)
+                FreezeFrameButton(workspace: workspace)
+            }
         }
+        .frame(width: 52, height: 38)
     }
 }
 
@@ -510,13 +501,72 @@ private struct ShotPictureOverridePip: View {
     }
 }
 
+/// File-scope hover state for compact vertical-rail timeline edit buttons (avoids `@State` under CLT).
+@MainActor
+private final class TimelineRailEditHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+/// Compact borderless icon button (`25 × 18 pt`) for the vertical LHS timeline rail.
+@MainActor
+private struct TimelineRailIconButton: View {
+    let title: String
+    let systemImage: String
+    let detail: String
+    let shortcut: ShortcutAction?
+    let active: Bool
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @StateObject private var hover = TimelineRailEditHoverState()
+
+    init(
+        title: String,
+        systemImage: String,
+        detail: String,
+        shortcut: ShortcutAction? = nil,
+        active: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.detail = detail
+        self.shortcut = shortcut
+        self.active = active
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
+                .frame(width: 25, height: 18)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.accent.opacity(0.18))
+                    } else if hover.isHovered && enabled {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.38)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel(title)
+        .optionTooltip(title, detail: detail, action: shortcut)
+    }
+}
+
 private struct SplitAtPlayhead: View {
     @ObservedObject var workspace: Workspace
 
     var body: some View {
         let timecode = MomentsLaneFormat.timecode(workspace.playhead)
         let canSplit = workspace.playhead > 0 && workspace.playhead < workspace.duration
-        LuttyIconButton(
+        TimelineRailIconButton(
             title: "Split at Playhead",
             systemImage: "scissors",
             detail: canSplit
@@ -562,7 +612,7 @@ private struct DeleteShotButton: View {
             title = "Delete Shot"
             detail = "Select a shot first."
         }
-        return LuttyIconButton(
+        return TimelineRailIconButton(
             title: title,
             systemImage: "trash",
             detail: detail,
@@ -600,11 +650,12 @@ private struct SegmentSpeedButton: View {
             title = "Shot Speed"
             detail = workspace.speedUnavailableReason ?? "Select a shot first."
         }
-        return LuttyIconButton(
+        return TimelineRailIconButton(
             title: title,
-            systemImage: freeze != nil ? "snowflake" : "gauge.with.needle",
+            systemImage: freeze != nil ? "snowflake" : "gauge.with.dots.needle.50percent",
             detail: detail,
-            shortcut: .openSegmentSpeed
+            shortcut: .openSegmentSpeed,
+            active: workspace.showingSegmentSpeedPopover
         ) {
             workspace.showingSegmentSpeedPopover.toggle()
         }
@@ -630,7 +681,7 @@ private struct FreezeFrameButton: View {
     var body: some View {
         let length = Workspace.holdTitle(LuttySettings.shared.freezeFrameDefaultSeconds)
         let key = LuttySettings.shared.shortcuts.bindings(for: .freezeFrame).first.map { " (\($0.display))" } ?? ""
-        LuttyIconButton(
+        TimelineRailIconButton(
             title: "Freeze Frame",
             systemImage: "snowflake",
             detail: workspace.freezeUnavailableReason
@@ -645,16 +696,18 @@ private struct FreezeFrameButton: View {
 }
 
 enum TimelineLaneLayout {
-    static let leading: CGFloat = 168
-    static let leadingWithCuts: CGFloat = 252
-    static let trailing: CGFloat = 124
-    static let trailingWithConformChip: CGFloat = 232
-    static let inset: CGFloat = 10
-    static let columnSpacing: CGFloat = 8
-    /// Minimum scrollable timeline track width preserved even at `820 pt` window width (`~394 pt` column, `B-B1`).
+    /// Sleek vertical LHS icon rail width (`54 pt`, reclaiming ~100+ pt of horizontal timeline space).
+    static let leading: CGFloat = 54
+    static let leadingWithCuts: CGFloat = 54
+    /// Sleek vertical trailing icon column width (`42 pt`, with Compact Timeline button retired).
+    static let trailing: CGFloat = 42
+    static let trailingWithConformChip: CGFloat = 42
+    static let inset: CGFloat = 8
+    static let columnSpacing: CGFloat = 6
+    /// Minimum scrollable timeline track width preserved even at narrow column widths (`B-B1`).
     static let minimumTrackWidth: CGFloat = 140
-    static let minimumLeadingWidth: CGFloat = 112
-    static let minimumTrailingWidth: CGFloat = 68
+    static let minimumLeadingWidth: CGFloat = 48
+    static let minimumTrailingWidth: CGFloat = 36
 
     static func leadingWidth(
         hasCuts: Bool,
@@ -672,7 +725,7 @@ enum TimelineLaneLayout {
         let minTotal = minimumLeadingWidth + minimumTrailingWidth
         if budget <= minTotal {
             let ratio = minimumLeadingWidth / minTotal
-            return max(48, (budget * ratio).rounded(.down))
+            return max(44, (budget * ratio).rounded(.down))
         }
         let excess = budget - minTotal
         let leadingShare = (idealLeading - minimumLeadingWidth) / max(1, totalIdeal - minTotal)
@@ -697,7 +750,7 @@ enum TimelineLaneLayout {
             showingConformChip: showingConformChip,
             availableWidth: availableWidth
         )
-        return min(idealTrailing, max(40, (budget - resolvedLeading).rounded(.down)))
+        return min(idealTrailing, max(34, (budget - resolvedLeading).rounded(.down)))
     }
 }
 

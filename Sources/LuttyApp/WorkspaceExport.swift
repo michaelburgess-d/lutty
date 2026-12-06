@@ -78,10 +78,10 @@ extension Workspace {
         let effectiveTitle = activeUserPreset?.name ?? preset.title
 
         if isCarouselSplitActive && preset == exportTarget && activeUserPreset == nil && scope != .current {
-            return "Carousel split exports the current still photo. Choose Current Media under Media scope."
+            return "Carousel split exports the current still photo. Choose Current file under Export which files."
         }
-        // Selected Media is the one selection, which a plain click no longer fills.
-        if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current Media." }
+        // Selected files is the one selection, which a plain click no longer fills.
+        if scope == .selected, batchSelection.isEmpty { return "Select files to export, or choose Current file." }
         if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
             return "Mark files Pick to export them, or choose another scope."
         }
@@ -141,7 +141,7 @@ extension Workspace {
                 return false
             }
             guard let source = tutorials.run?.source, selection == source, scope == .current else {
-                status = "Choose Current Media under Media scope to export the sample."
+                status = "Choose Current file under Export which files to export the sample."
                 tutorials.exportFailed(status)
                 return false
             }
@@ -156,12 +156,33 @@ extension Workspace {
         case .filtered: sources = visibleMedia
         case .picked: sources = media.filter { workflow.mark(for: $0) == .pick }
         }
+        let preflightReport = modelPreflightReport(for: sources)
+        if preflightReport.isFullyBlocked {
+            status = preflightReport.headerSummary ?? "Missing required ML model."
+            if let tutorialSource, tutorials.run?.source == tutorialSource { tutorials.exportFailed(status) }
+            return false
+        }
+        let eligibleSources: [URL]
+        if preflightReport.isPartiallyBlocked {
+            eligibleSources = sources.filter { !preflightReport.blockedFileIDs.contains($0.standardizedFileURL.path) }
+            guard !eligibleSources.isEmpty else {
+                status = preflightReport.headerSummary ?? "Missing required ML model."
+                return false
+            }
+        } else {
+            eligibleSources = sources
+        }
         if isCarouselSplitActive && scope == .current && tutorialSource == nil {
             return enqueueCarouselSplit(for: selection, preset: exportTarget, location: exportLocation,
                                         directory: exportDirectory)
         }
-        return enqueueExports(sources, preset: activeExportBaseTarget, aspect: exportAspect, location: exportLocation,
-                              batch: false, tutorialSource: tutorialSource, userPreset: selectedUserExportPreset)
+        let enqueued = enqueueExports(eligibleSources, preset: activeExportBaseTarget, aspect: exportAspect, location: exportLocation,
+                                      batch: false, tutorialSource: tutorialSource, userPreset: selectedUserExportPreset)
+        if enqueued && preflightReport.isPartiallyBlocked {
+            let skippedCount = sources.count - eligibleSources.count
+            status = "Exporting \(eligibleSources.count) of \(sources.count) — \(skippedCount) skipped (need model)"
+        }
+        return enqueued
     }
 
     func enqueueQuickExport(source: URL, configuration: QuickExportConfiguration) -> Bool {
@@ -193,35 +214,69 @@ extension Workspace {
     /// is applied at export time; Batch's Apply section commits edits first, so the preview shows what exports.
     func exportBatch() {
         let sources = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        let preflightReport = modelPreflightReport(for: sources)
         // The Batch tutorial's last step waits for every queued job, so it must export its samples once.
         let guided = tutorials.expected == .batchExport
+        if preflightReport.isFullyBlocked {
+            status = preflightReport.headerSummary ?? "Missing required ML model."
+            if guided { tutorials.exportFailed(status) }
+            return
+        }
+        let readySources: [URL]
+        if preflightReport.isPartiallyBlocked {
+            readySources = sources.filter { !preflightReport.blockedFileIDs.contains($0.standardizedFileURL.path) }
+            guard !readySources.isEmpty else {
+                status = preflightReport.headerSummary ?? "Missing required ML model."
+                if guided { tutorials.exportFailed(status) }
+                return
+            }
+        } else {
+            readySources = sources
+        }
         if guided {
             guard tutorials.run?.isWaiting == false else {
                 status = "Wait for the tutorial export to finish."
                 return
             }
-            guard tutorials.includesTutorialSamples(sources) else {
+            guard tutorials.includesTutorialSamples(readySources) else {
                 status = "Select the highlighted samples, then click Export again."
                 tutorials.exportFailed(status)
                 return
             }
-            enqueueExports(sources, preset: batchTarget, aspect: .keep,
+            enqueueExports(readySources, preset: batchTarget, aspect: .keep,
                            location: batchTarget.defaultIncludeLocation, batch: true,
                            tutorialBatch: true)
             return
         }
         if batchExportMode == .carousel {
-            let ordered = (batchCarouselUseGridOrder && hasCustomProfileGridOrder)
-                ? ProfileGridLayout.ordered(sources, customOrder: libraryGlobal.profileGridOrder?[profileGridOrderKey])
-                : sources
-            _ = enqueueBatchCarousel(ordered)
+            let ordered = orderedBatchCarouselTargets(from: readySources)
+            let enqueued = enqueueBatchCarousel(ordered)
+            if enqueued && preflightReport.isPartiallyBlocked {
+                let skippedCount = sources.count - readySources.count
+                status = "Exporting \(readySources.count) of \(sources.count) — \(skippedCount) skipped (need model)"
+            }
             return
         }
         if batchExportMode == .exportSet {
-            exportBatchSet()
+            if preflightReport.isPartiallyBlocked {
+                guard let set = selectedBatchExportSet else {
+                    status = "Choose an export set."
+                    return
+                }
+                if enqueueExportSet(set, sources: readySources, batch: true) {
+                    let skippedCount = sources.count - readySources.count
+                    status = "Exporting \(readySources.count) of \(sources.count) — \(skippedCount) skipped (need model)"
+                }
+            } else {
+                exportBatchSet()
+            }
             return
         }
-        _ = exportBatchFilesMixed(sources: sources)
+        let enqueued = exportBatchFilesMixed(sources: readySources)
+        if enqueued && preflightReport.isPartiallyBlocked {
+            let skippedCount = sources.count - readySources.count
+            status = "Exporting \(readySources.count) of \(sources.count) — \(skippedCount) skipped (need model)"
+        }
     }
 
     var reservedExportDestinations: [URL] {
@@ -793,6 +848,11 @@ extension Workspace {
                     exportJobs[index].actualBytes = Int64(bytes)
                 }
                 handleCompletedExportHandoff(at: index)
+                let completedJob = exportJobs[index]
+                ExportRecentPresetsStore.shared.recordCompletedExport(
+                    presetID: completedJob.effectivePresetID,
+                    isExportSet: completedJob.isExportSetGroup
+                )
             }
             // A finished export keeps a receipt: name, size, location and any leftover file, not its grade.
             if result == .done {
@@ -929,5 +989,536 @@ extension Workspace {
         exportJobs = exportJobs.indices.filter { keptJobIndices.contains($0) }.map { exportJobs[$0] }
         let keptIDs = Set(exportJobs.map(\.id))
         exportJobProgress = exportJobProgress.filter { keptIDs.contains($0.key) }
+    }
+
+    // MARK: - Plan 74 Export & Batch UI Helpers (`UX-096`–`UX-107`, `UX-215`)
+
+    /// Verified collision rule matching `ExportNames.allocate(_:)` (`UX-102`).
+    static let exportCollisionRuleDescription = "Existing files are kept; new files get a suffix (-1, -2, …)."
+
+    /// True when `url` is a bundled example file inside the app bundle.
+    func isBundledExampleMedia(_ url: URL?) -> Bool {
+        guard let url, let resourcePath = Bundle.main.resourceURL?.path else { return false }
+        return url.path.hasPrefix(resourcePath + "/")
+    }
+
+    /// Standardised destination wording shared across Export, Batch, Quick Export and pinned headers (`UX-102`).
+    func exportDestinationPhrase(
+        directory: URL?,
+        scope: AppExportScope = .current,
+        batch: Bool = false,
+        sampleURL: URL? = nil
+    ) -> (label: String, tooltip: String) {
+        let probeURL = sampleURL ?? selection
+        if !batch, let directory {
+            let folderName = directory.lastPathComponent.isEmpty ? directory.path : directory.lastPathComponent
+            let parentName = directory.deletingLastPathComponent().lastPathComponent
+            let label = (!parentName.isEmpty && parentName != "/")
+                ? "Folder: \(folderName) (…/\(parentName))"
+                : "Folder: \(folderName)"
+            return (label, directory.path)
+        }
+        if isBundledExampleMedia(probeURL) {
+            let folder = batch ? "Documents/export-batch/" : "Documents/export/"
+            let resolved = probeURL.map { defaultExportDirectory(for: $0, batch: batch).path }
+                ?? URL.documentsDirectory.appending(path: batch ? "export-batch" : "export", directoryHint: .isDirectory).path
+            return ("\(folder) (examples live inside the app)", resolved)
+        }
+        if batch {
+            let resolved = probeURL.map { defaultExportDirectory(for: $0, batch: true).path }
+                ?? "export-batch/ beside each source"
+            return ("Beside each source, in export-batch/", resolved)
+        }
+        let label = scope == .current ? "Beside source, in export/" : "Beside each source, in export/"
+        let resolved = probeURL.map { defaultExportDirectory(for: $0, batch: false).path }
+            ?? "export/ beside each source"
+        return (label, resolved)
+    }
+
+    /// Live example output filename derived from the first compatible target and `export plan` rules (`UX-102`).
+    var exportExampleFilenameLine: String? {
+        let scoped = exportScopedURLs(for: exportScope)
+        guard !scoped.isEmpty else { return nil }
+        let presetID = activeExportPresetID
+        let slug = Self.exportPresetFilenameSlug(presetID)
+        if isCarouselSplitActive, exportScope == .current, let source = selection {
+            let stem = source.deletingPathExtension().lastPathComponent
+            let firstSlide = ExportNames.numberedPrefix(index: 1, total: carouselSplitSlides) + "\(stem)__\(slug).jpg"
+            return "\(carouselSplitSlides) files, e.g. \(firstSlide)"
+        }
+        var compatibleCount = 0
+        var firstExample: String?
+        for source in scoped {
+            let settings = exportSettings(for: source, includeCarouselSplit: false)
+            guard let formats = try? ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings),
+                  !formats.isEmpty else { continue }
+            compatibleCount += formats.count
+            if firstExample == nil, let ext = formats.first {
+                let stem = source.deletingPathExtension().lastPathComponent
+                firstExample = "\(stem)__\(slug).\(ext)"
+            }
+        }
+        guard let firstExample else { return nil }
+        if compatibleCount > 1 {
+            return "\(compatibleCount) files, e.g. \(firstExample)"
+        }
+        return "e.g. \(firstExample)"
+    }
+
+    /// Live example output filename for Batch › Export (`UX-102`).
+    func batchExampleFilenameLine(for targets: [URL]) -> String? {
+        guard !targets.isEmpty else { return nil }
+        switch batchExportMode {
+        case .carousel:
+            let ordered = orderedBatchCarouselTargets(from: targets)
+            let plan = CarouselBatchPlan.resolve(
+                sources: ordered,
+                directory: URL(fileURLWithPath: "/carousel-preview", isDirectory: true),
+                options: batchCarouselOptions
+            )
+            guard let first = plan.slides.first else { return nil }
+            let name = first.destination.lastPathComponent
+            return plan.slides.count > 1 ? "\(plan.slides.count) slides, e.g. \(name)" : "e.g. \(name)"
+        case .exportSet:
+            guard let set = selectedBatchExportSet else { return nil }
+            var totalOutputs = 0
+            var firstExample: String?
+            for source in targets {
+                for member in set.members {
+                    let settings = member.resolvedSettings(for: source)
+                    guard let formats = try? ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings),
+                          !formats.isEmpty else { continue }
+                    totalOutputs += formats.count
+                    if firstExample == nil, let ext = formats.first {
+                        let stem = source.deletingPathExtension().lastPathComponent
+                        let slug = Self.exportPresetFilenameSlug(member.preset)
+                        firstExample = "\(stem)__\(slug).\(ext)"
+                    }
+                }
+            }
+            guard let firstExample else { return nil }
+            return totalOutputs > 1 ? "\(totalOutputs) files, e.g. \(firstExample)" : "e.g. \(firstExample)"
+        case .files:
+            let photoPresetID = effectiveBatchPhotoPresetID
+            let videoPresetID = effectiveBatchVideoPresetID
+            var totalOutputs = 0
+            var firstExample: String?
+            for source in targets {
+                let isVideo = GradeEngine.isVideo(source)
+                let presetID = isVideo ? videoPresetID : photoPresetID
+                let settings: [String: String] = if presetID == ExportTarget.customVideo.rawValue || presetID == ExportTarget.customPhoto.rawValue || presetID == ExportTarget.custom.rawValue {
+                    batchCustomExport.settings(video: isVideo)
+                } else {
+                    [:]
+                }
+                guard let formats = try? ProductionExport.outputExtensions(source: source, preset: presetID, settings: settings),
+                      !formats.isEmpty else { continue }
+                totalOutputs += formats.count
+                if firstExample == nil, let ext = formats.first {
+                    let stem = source.deletingPathExtension().lastPathComponent
+                    let slug = Self.exportPresetFilenameSlug(presetID)
+                    firstExample = "\(stem)__\(slug).\(ext)"
+                }
+            }
+            guard let firstExample else { return nil }
+            return totalOutputs > 1 ? "\(totalOutputs) files, e.g. \(firstExample)" : "e.g. \(firstExample)"
+        }
+    }
+
+    /// Live Export pinned header consequence line derived directly from `export plan` inputs (`UX-096`, `UX-098`).
+    var exportHeaderConsequenceLine: String {
+        let presetTitle = activeExportPresetTitle
+        let scopeLabel = FileScopeLabel.label(for: exportScope.fileScope, counts: fileScopeCounts)
+        let destination = exportDestinationPhrase(directory: exportDirectory, scope: exportScope, batch: false).label
+        var parts = ["Export", presetTitle, scopeLabel, destination]
+        if let warning = exportPreviewPlan?.preflight.first(where: { $0.severity == .warning }) {
+            parts.append(warning.message)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Structured blocking reason + fixing section ID for Export's pinned UXP-2 header (`UX-096`, `UX-215`).
+    var exportHeaderBlockedReason: (message: String, detail: String, sectionID: String)? {
+        if let unavailable = exportUnavailableReason(preset: exportTarget, scope: exportScope) {
+            if selection == nil {
+                return ("Open or select a file first — Media", unavailable, "media.library")
+            }
+            if exportScope == .selected && batchSelection.isEmpty {
+                return ("Select files first — Output Settings", unavailable, "export.settings")
+            }
+            if exportScope == .picked && fileScopeCounts.picked == 0 {
+                return ("Mark files as Pick first — Media", unavailable, "media.library")
+            }
+            if isCarouselSplitActive && exportScope != .current {
+                return ("Carousel split needs Current file — Output Settings", unavailable, "export.settings")
+            }
+            if !outputsStillInExportInspector && deliveryBudget.enabled && deliveryBudget.targetBytes == nil {
+                return ("Set a delivery size target — Output Settings", unavailable, "export.settings")
+            }
+            return ("\(unavailable) — Export Presets", unavailable, "export.presets")
+        }
+        let modelReport = exportModelPreflightReport
+        if modelReport.isFullyBlocked, let summary = modelReport.headerSummary {
+            return (summary, "Download the required ML model in Settings › Plugins before exporting.", "settings.models.available")
+        }
+        return nil
+    }
+
+    /// Payload-labelled Quick Export title (`UX-105`), nil before the first export.
+    var quickExportPayloadTitle: String? {
+        guard let last = workflow.lastExport else { return nil }
+        let name = last.isExportSet ? last.displayTitle : exportPresetTitle(for: last.preset)
+        return "Quick Export: \(name)"
+    }
+
+    /// Standardised destination caption for Quick Export (`UX-102`, `UX-105`).
+    var quickExportDestinationLabel: String {
+        guard let last = workflow.lastExport else { return "" }
+        return exportDestinationPhrase(directory: last.destination, scope: .current, batch: false).label
+    }
+
+    /// Concise warning shown when the visible Export settings diverge from `lastExport` (`UX-105`).
+    var quickExportDivergenceWarning: String? {
+        guard let last = workflow.lastExport else { return nil }
+        let lastTitle = last.isExportSet ? last.displayTitle : exportPresetTitle(for: last.preset)
+        let samePreset = !last.isExportSet && last.preset == activeExportPresetID
+        let sameScope = exportScope == .current
+        let sameDest = last.destination?.standardizedFileURL == exportDirectory?.standardizedFileURL
+        guard !(samePreset && sameScope && sameDest) else { return nil }
+
+        let currentScopeLabel = FileScopeLabel.label(for: exportScope.fileScope, counts: fileScopeCounts)
+        var visibleParts = [activeExportPresetTitle]
+        if !sameScope { visibleParts.append(currentScopeLabel) }
+        if !sameDest {
+            visibleParts.append(exportDestinationPhrase(directory: exportDirectory, scope: exportScope, batch: false).label)
+        }
+        return "Quick Export repeats \(lastTitle) · \(FileScopeLabel.currentFile). Export uses the settings above (\(visibleParts.joined(separator: " · ")))."
+    }
+
+    // MARK: - Batch 2 Hooks for Viewer & Stage Labels (`UX-101`, `UX-107`)
+
+    /// True when `Batch › Export` is expanded and the stage should render the current file's `exportPreviewPlan` (`UX-101`).
+    var batchExportPreviewActive: Bool {
+        page == .batch
+            && selection != nil
+            && LuttySettings.shared.isSectionExpanded("batch.export", default: LuttySectionRegistry.defaultExpanded)
+    }
+
+    /// Passive stage label for Export preview (`UX-101`, `UXP-4`).
+    var exportPreviewStageLabel: String? {
+        guard page == .export, let plan = exportPreviewPlan else { return nil }
+        let framingWord: String
+        if isCarouselSplitActive {
+            framingWord = "\(carouselSplitSlides)-slide split"
+        } else if exportAspect == .set {
+            framingWord = "cropped"
+        } else if let contentRect = exportPreviewContentRect,
+                  contentRect.minX > 1 || contentRect.minY > 1
+                  || (CGFloat(plan.width) - contentRect.maxX) > 1
+                  || (CGFloat(plan.height) - contentRect.maxY) > 1 {
+            framingWord = "padded"
+        } else {
+            framingWord = "fit"
+        }
+        return "Export preview · \(activeExportPresetTitle) · \(plan.width) × \(plan.height) · \(framingWord)"
+    }
+
+    /// Passive stage label for Batch export preview when `Batch › Export` is open (`UX-101`, `UXP-4`).
+    var batchExportPreviewStageLabel: String? {
+        guard batchExportPreviewActive, let current = selection else { return nil }
+        let ordered = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
+        if let idx = ordered.firstIndex(of: current) {
+            return "Export preview · current file, \(idx + 1) of \(ordered.count) selected"
+        }
+        return "Export preview · current file"
+    }
+
+    /// Refreshes `exportPreviewPlan` for Batch › Export using the exact same `ProductionExport.plan` path (`UX-101`).
+    /// Exposed for Batch 2 `Viewer.swift` / `Workspace.swift` wiring.
+    func refreshBatchExportPreview() async {
+        guard batchExportPreviewActive, let selection else { return }
+        let isVideo = GradeEngine.isVideo(selection)
+        let presetID = isVideo ? effectiveBatchVideoPresetID : effectiveBatchPhotoPresetID
+        var settings: [String: String] = [:]
+        if presetID == ExportTarget.customVideo.rawValue || presetID == ExportTarget.customPhoto.rawValue || presetID == ExportTarget.custom.rawValue {
+            settings = batchCustomExport.settings(video: isVideo)
+        } else if !isVideo {
+            if let dpi = batchPhotoDPI { settings["dpi"] = String(dpi) }
+            if BatchApplySessionStore.shared.batchStillAutoFit8MB && InstagramPreflight.isInstagramPreset(presetID) {
+                settings["targetBytes"] = String(InstagramPreflight.stillAutoFitTargetBytes)
+            }
+        }
+        do {
+            let options = try ProductionExport.outputExtensions(source: selection, preset: presetID, settings: settings)
+            guard let ext = options.first else { return }
+            let plan = try await ProductionExport.plan(
+                source: selection,
+                grade: grade,
+                destination: URL(fileURLWithPath: "/batch-preview").appendingPathExtension(ext),
+                preset: presetID,
+                aspect: ExportAspect.keep.rawValue,
+                settings: settings
+            )
+            if !Task.isCancelled, batchExportPreviewActive, self.selection == selection {
+                exportPreviewPlan = plan
+                exportPreviewSource = selection
+            }
+        } catch {}
+    }
+
+    // MARK: - Crop vs Preset Reconciliation & Text-in-Matte (`UX-107`)
+
+    /// True when the current file has a committed non-original crop.
+    var hasCommittedCrop: Bool {
+        grade.crop != .original || grade.cropRectangle != nil
+    }
+
+    /// Numeric aspect ratio (`width / height`) of the current file's committed crop, or `nil` when uncropped.
+    var currentCommittedCropAspectRatio: Double? {
+        guard hasCommittedCrop else { return nil }
+        if sourceSize.width > 0, sourceSize.height > 0 {
+            let bounds = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize))
+            if bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite {
+                return Double(bounds.width / bounds.height)
+            }
+        }
+        if let ratio = grade.crop.ratio { return ratio }
+        if grade.crop == .custom, let custom = grade.customCropRatio, custom > 0 { return custom }
+        return nil
+    }
+
+    /// Readable ratio label for the current file's committed crop (e.g. `"9:16"`, `"4:5"`, `"1:1"`).
+    var currentCommittedCropLabel: String? {
+        guard let ratio = currentCommittedCropAspectRatio else { return nil }
+        if grade.crop != .original && grade.crop != .custom {
+            return grade.crop.rawValue
+        }
+        let standard: [(String, Double)] = [
+            ("9:16", 9.0 / 16.0),
+            ("2:3", 2.0 / 3.0),
+            ("3:4", 3.0 / 4.0),
+            ("4:5", 4.0 / 5.0),
+            ("1:1", 1.0),
+            ("5:4", 5.0 / 4.0),
+            ("4:3", 4.0 / 3.0),
+            ("3:2", 3.0 / 2.0),
+            ("16:9", 16.0 / 9.0),
+        ]
+        if let match = standard.first(where: { abs($0.1 - ratio) / max($0.1, 0.001) <= 0.03 }) {
+            return match.0
+        }
+        return String(format: "%.2f:1", locale: Locale(identifier: "en_GB"), ratio)
+    }
+
+    /// True when `target` has a fixed aspect ratio matching the current file's committed crop (`UX-107`).
+    func exportTargetMatchesCurrentCrop(_ target: ExportTarget) -> Bool {
+        guard let cropRatio = currentCommittedCropAspectRatio,
+              let presetRatio = target.definition?.targetAspectRatio else { return false }
+        return abs(cropRatio - presetRatio) / max(presetRatio, 0.001) <= 0.025
+    }
+
+    /// Non-nil when the current file's committed crop conflicts with the active preset's fixed aspect ratio (`UX-107`).
+    var exportCropReconciliation: (cropLabel: String, presetTitle: String, matchingPreset: ExportTarget?)? {
+        guard !isCarouselSplitActive,
+              let cropRatio = currentCommittedCropAspectRatio,
+              let cropLabel = currentCommittedCropLabel,
+              let presetRatio = activeExportBaseTarget.definition?.targetAspectRatio else { return nil }
+        guard abs(cropRatio - presetRatio) / max(presetRatio, 0.001) > 0.025 else { return nil }
+        let candidates = ExportTarget.presets(for: exportMediaMode)
+        let bestMatch = candidates.first { candidate in
+            guard let r = candidate.definition?.targetAspectRatio else { return false }
+            return abs(r - cropRatio) / max(r, 0.001) <= 0.025
+        }
+        return (cropLabel: cropLabel, presetTitle: activeExportBaseTarget.tileTitle, matchingPreset: bestMatch)
+    }
+
+    /// Pixel rectangle occupied by the cropped picture inside `exportPreviewPlan` (`UX-107`, Batch 2 `Viewer.swift` hook).
+    var exportPreviewContentRect: CGRect? {
+        guard let plan = exportPreviewPlan else { return nil }
+        let cropSize: CGSize
+        if sourceSize.width > 0, sourceSize.height > 0 {
+            cropSize = grade.cropBounds(in: CGRect(origin: .zero, size: sourceSize)).size
+        } else {
+            cropSize = plan.crop.size
+        }
+        return InstagramPreflight.contentRect(
+            sourceCropSize: cropSize,
+            outputSize: CGSize(width: plan.width, height: plan.height),
+            aspect: exportAspect.rawValue,
+            fill: exportAspect == .keep ? exportFill : nil,
+            matteWidth: exportMatteWidth
+        )
+    }
+
+    /// Enabled text overlays / watermarks sitting inside the padded matte of the active export preview (`UX-107`).
+    var exportTextOverlaysInMatte: [TextOverlay] {
+        guard let plan = exportPreviewPlan,
+              let contentRect = exportPreviewContentRect,
+              !grade.textOverlays.isEmpty else { return [] }
+        return InstagramPreflight.textOverlaysIntersectingMatte(
+            overlays: grade.textOverlays,
+            outputSize: CGSize(width: plan.width, height: plan.height),
+            contentRect: contentRect,
+            context: currentTextTokenContext
+        )
+    }
+
+    /// Moves every text overlay intersecting the padded matte back inside the cropped picture as one undoable Text edit (`UX-107`).
+    func reanchorTextOverlaysToCrop() {
+        guard selection != nil,
+              let plan = exportPreviewPlan,
+              let contentRect = exportPreviewContentRect else { return }
+        let updated = InstagramPreflight.reanchorTextOverlaysToCrop(
+            grade.textOverlays,
+            outputSize: CGSize(width: plan.width, height: plan.height),
+            contentRect: contentRect,
+            context: currentTextTokenContext
+        )
+        guard updated != grade.textOverlays else { return }
+        var next = grade
+        next.textOverlays = updated
+        edit("Re-anchor Text to Crop", scope: .text, grade: next)
+        lastCommandNotice = "Re-anchored text inside crop — ⌘Z restores"
+        status = "Re-anchored text overlays inside the cropped picture."
+    }
+
+    /// Jumps to Picture › Crop & Framing and enters the explicit crop tool (`UX-101`, `UX-107`).
+    func openCropInPicture() {
+        openInspectorSection("picture.crop")
+        if selection != nil {
+            beginCrop()
+        }
+    }
+
+    // MARK: - Model Preflight Helpers (`UX-215`)
+
+    /// Returns the live `ModelStatus` for `modelID`, avoiding false-positive `.notInstalled` blockers
+    /// before `ModelStoreController` finishes its initial disk refresh (`A-B4`).
+    func modelPreflightStatus(for modelID: String) -> ModelStatus {
+        guard !models.rows.isEmpty else {
+            return .installed(version: "pending-refresh")
+        }
+        return models.rows[modelID]?.status ?? .notInstalled
+    }
+
+    /// Evaluates required ML models across `urls` using live `ModelStoreController` state.
+    func modelPreflightReport(for urls: [URL]) -> ModelPreflight.Report {
+        guard !urls.isEmpty else { return .ready }
+        let items = urls.map { (fileID: $0.standardizedFileURL.path, grade: resolvedGrade(for: $0)) }
+        return ModelPreflight.evaluateGrades(
+            items,
+            statusForModel: { [weak self] id in self?.modelPreflightStatus(for: id) ?? .notInstalled },
+            isOffline: models.isOffline
+        )
+    }
+
+    /// Evaluates required ML models for the active Export tab scope (`UX-215`).
+    var exportModelPreflightReport: ModelPreflight.Report {
+        modelPreflightReport(for: exportScopedURLs(for: exportScope))
+    }
+
+    /// Evaluates required ML models for Batch Apply (`UX-215`).
+    func batchApplyModelPreflightReport(targets: [URL]) -> ModelPreflight.Report {
+        guard !targets.isEmpty else { return .ready }
+        let statusLookup: (String) -> ModelStatus = { [weak self] id in
+            self?.modelPreflightStatus(for: id) ?? .notInstalled
+        }
+        switch batchApplyKind {
+        case .enhance:
+            return .ready
+        case .copiedEdits:
+            guard case let .success(copy) = EditClipboard.shared.load() else { return .ready }
+            let groups = PortableEditRecipe.defaultCopyGroups.intersection(copy.recipe.groups)
+            let eligibleCount = targets.filter { $0 != copy.sourceURL }.count
+            return ModelPreflight.evaluateRecipe(
+                copy.recipe,
+                groups: groups,
+                fileCount: eligibleCount,
+                statusForModel: statusLookup,
+                isOffline: models.isOffline
+            )
+        case .recipe:
+            guard let recipe = workflow.batchRecipe else { return .ready }
+            return ModelPreflight.evaluateRecipe(
+                recipe,
+                groups: workflow.batchRecipeGroups,
+                fileCount: targets.count,
+                statusForModel: statusLookup,
+                isOffline: models.isOffline
+            )
+        case .workflow:
+            guard let wf = automation.batchWorkflow else { return .ready }
+            return ModelPreflight.evaluateWorkflow(
+                wf,
+                fileCount: targets.count,
+                statusForModel: statusLookup,
+                isOffline: models.isOffline
+            )
+        }
+    }
+
+    /// Queues downloads for every missing model reported by `ModelPreflight` (`UX-215`).
+    func downloadRequiredModels(from report: ModelPreflight.Report) {
+        guard !report.missingModelIDs.isEmpty else { return }
+        for modelID in report.missingModelIDs {
+            _ = models.download(modelID)
+        }
+    }
+}
+
+/// Persists recently exported preset IDs (last 2 per media kind) and whether an Export Set has been exported
+/// (`UX-097` Level 2, `UX-099` Level 1 `Recent` row). Pure UI preference outside edit history.
+@MainActor
+final class ExportRecentPresetsStore: ObservableObject {
+    static let shared = ExportRecentPresetsStore()
+
+    private static let photoKey = "lutty.export.recentPhotoPresets.v1"
+    private static let videoKey = "lutty.export.recentVideoPresets.v1"
+    private static let exportedSetKey = "lutty.export.hasExportedSet.v1"
+    private static let lastPrintSizeKey = "lutty.export.lastPrintSize.v1"
+
+    @Published private(set) var recentPhotoPresetIDs: [String]
+    @Published private(set) var recentVideoPresetIDs: [String]
+    @Published private(set) var hasExportedSet: Bool
+    @Published var lastPrintSize: ExportPrintSize {
+        didSet { UserDefaults.standard.set(lastPrintSize.rawValue, forKey: Self.lastPrintSizeKey) }
+    }
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.recentPhotoPresetIDs = defaults.stringArray(forKey: Self.photoKey) ?? []
+        self.recentVideoPresetIDs = defaults.stringArray(forKey: Self.videoKey) ?? []
+        self.hasExportedSet = defaults.bool(forKey: Self.exportedSetKey)
+        self.lastPrintSize = defaults.string(forKey: Self.lastPrintSizeKey).flatMap(ExportPrintSize.init(rawValue:)) ?? .size4x6
+    }
+
+    func recentPresetIDs(for kind: ExportMediaKind) -> [String] {
+        kind == .photo ? recentPhotoPresetIDs : recentVideoPresetIDs
+    }
+
+    func recordCompletedExport(presetID: String, isExportSet: Bool) {
+        if isExportSet && !hasExportedSet {
+            hasExportedSet = true
+            defaults.set(true, forKey: Self.exportedSetKey)
+        }
+        let supportsPhoto = ExportPresetCatalog.supports(presetID: presetID, isVideo: false)
+        let supportsVideo = ExportPresetCatalog.supports(presetID: presetID, isVideo: true)
+        if supportsPhoto {
+            recentPhotoPresetIDs = Self.push(presetID, into: recentPhotoPresetIDs, limit: 2)
+            defaults.set(recentPhotoPresetIDs, forKey: Self.photoKey)
+        }
+        if supportsVideo {
+            recentVideoPresetIDs = Self.push(presetID, into: recentVideoPresetIDs, limit: 2)
+            defaults.set(recentVideoPresetIDs, forKey: Self.videoKey)
+        }
+    }
+
+    private static func push(_ id: String, into existing: [String], limit: Int) -> [String] {
+        var next = existing.filter { $0 != id }
+        next.insert(id, at: 0)
+        if next.count > limit { next = Array(next.prefix(limit)) }
+        return next
     }
 }

@@ -55,11 +55,9 @@ struct WorkspaceTray: View {
         windowHeight: CGFloat,
         showsMoments: Bool
     ) -> TimelineMetrics {
-        let heightClass = workspace.nleTimelineState.effectiveHeightClass(windowHeight: windowHeight)
-        let isCompact = heightClass == .compact
         let hasOverlays = !workspace.grade.textOverlays.isEmpty
-        let rulerHeight: CGFloat = isCompact ? 24 : 26
-        let momentsHeight: CGFloat = showsMoments ? (isCompact ? 24 : 28) : 0
+        let rulerHeight: CGFloat = 26
+        let momentsHeight: CGFloat = showsMoments ? 28 : 0
         let overlayRowCount: Int
         if hasOverlays {
             let totalDuration = max(0, workspace.duration)
@@ -83,14 +81,12 @@ struct WorkspaceTray: View {
         } else {
             overlayRowCount = 0
         }
-        let overlaysHeight: CGFloat = hasOverlays
-            ? (isCompact ? (overlayRowCount > 1 ? 26 : 18) : (overlayRowCount > 1 ? 34 : 22))
-            : 0
-        // UX-089: Video and Audio lane heights never shrink when Moments or Text appear.
-        let videoHeight: CGFloat = isCompact ? 42 : 58
-        let audioHeight: CGFloat = isCompact ? 38 : 48
+        let overlaysHeight: CGFloat = hasOverlays ? (overlayRowCount > 1 ? 34 : 22) : 0
+        // UX-089: Video and Audio lane heights remain comfortable standard heights (Compact Timeline retired).
+        let videoHeight: CGFloat = 58
+        let audioHeight: CGFloat = 48
         return TimelineMetrics(
-            isCompact: isCompact,
+            isCompact: false,
             hasOverlays: hasOverlays,
             showsMoments: showsMoments,
             rulerHeight: rulerHeight,
@@ -140,16 +136,13 @@ struct WorkspaceTray: View {
         VStack(spacing: 0) {
             switch layout.transport {
             case .clip:
-                // Consequence-grouped transport row (`UX-025`, `UX-026`, `UX-027`, `B-B2`):
-                // (1) Full width → (2) drop total duration + speed menu → (3) fold secondary file actions into Actions ▾
-                // → (4) narrow-column tier (< ~520 pt / 820 pt window): also fold secondary Preview chrome into Actions ▾
-                // while keeping Enhance labelled and scrubber >= comfortableWidth → (5) ultra-narrow fallback.
+                // Clean view-only transport row (`UX-025`, `UX-026`, `UX-027`, `B-B2`):
+                // Playback (`TransportView`) | View-only `PreviewControls`. File actions & External Display live in `StagePreviewTopStrip`.
                 ViewThatFits(in: .horizontal) {
-                    transportRow(compactTransport: false, foldSecondaryActions: false, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldSecondaryActions: false, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldSecondaryActions: true, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldSecondaryActions: true, foldPreviewChrome: true, minimumScrubWidth: TimelineControl.comfortableWidth)
-                    transportRow(compactTransport: true, foldSecondaryActions: true, foldPreviewChrome: true, minimumScrubWidth: 44)
+                    transportRow(compactTransport: false, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
+                    transportRow(compactTransport: true, foldPreviewChrome: false, minimumScrubWidth: TimelineControl.comfortableWidth)
+                    transportRow(compactTransport: true, foldPreviewChrome: true, minimumScrubWidth: TimelineControl.comfortableWidth)
+                    transportRow(compactTransport: true, foldPreviewChrome: true, minimumScrubWidth: 44)
                 }
                 .frame(height: LuttyCore.PreviewLayout.transportHeight)
                 .frame(maxWidth: .infinity)
@@ -244,7 +237,7 @@ struct WorkspaceTray: View {
             case .none:
                 EmptyView()
             }
-            // The strip, rows and grid take the height `PreviewLayout` gives them; a hidden selector takes none. The
+            // The strip and grid take the height `PreviewLayout` gives them; a hidden selector takes none. The
             // grid's drag handle measures against the whole column, and the canvas above keeps its minimum.
             if layout.showsSelector {
                 MediaSelector(workspace: workspace, height: layout.filmstripHeight, columnHeight: layout.columnHeight,
@@ -262,11 +255,11 @@ struct WorkspaceTray: View {
         .accessibilityIdentifier("lutty.tray")
     }
 
-    /// Consequence-grouped transport row (`UX-025`, `UX-026`, `UX-027`, `B-B2`):
-    /// Playback (`TransportView`) | Preview view-only | Act on file (`PreviewControls`).
+    /// View-only transport row (`UX-025`, `UX-026`, `UX-027`, `B-B2`):
+    /// Playback (`TransportView`) | View-only Preview controls (`PreviewControls`).
+    /// File-acting controls (`Moments`, `Save Frame`, `Enhance`, `AI Clean Up`) and External Display live in `StagePreviewTopStrip`.
     private func transportRow(
         compactTransport: Bool,
-        foldSecondaryActions: Bool,
         foldPreviewChrome: Bool,
         minimumScrubWidth: CGFloat
     ) -> some View {
@@ -281,13 +274,10 @@ struct WorkspaceTray: View {
             if layout.controlsPlacement == .clipTransport {
                 PreviewControls(
                     workspace: workspace,
-                    foldSecondaryActions: foldSecondaryActions,
                     foldPreviewChrome: foldPreviewChrome,
-                    showsVideoFileActions: true
+                    showsVideoFileActions: false
                 )
                 .devLabel("PreviewControls", row: 1)
-            } else if workspace.isVideo {
-                VideoFrameActions(workspace: workspace)
             }
         }
         .padding(.trailing, Self.rowTrailingInset)
@@ -487,9 +477,6 @@ private struct WorkspaceTrayTimelineStack: View {
             hasCuts: hasCuts,
             availableWidth: availableWidth
         )
-        let compactLeading = leadingWidth < TimelineLaneLayout.leadingWithCuts
-        let compactTrailing = trailingWidth < TimelineLaneLayout.trailingWithConformChip
-        let compactExpandButton = trailingWidth < 116
         let segments = workspace.timelineSegments
         let suggestions = workspace.visibleShotSuggestions
 
@@ -525,66 +512,65 @@ private struct WorkspaceTrayTimelineStack: View {
             markerFocusChanged: { workspace.momentMarkerFocused = $0 }
         )
 
-        let toggleExpand: () -> Void = {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                nleState.toggleHeightClass(windowHeight: windowHeight)
-                workspace.objectWillChange.send()
-            }
-        }
+        let upperRailHeight = max(0, totalHeight - audioHeight)
 
-        HStack(alignment: .top, spacing: 8) {
-            // 1. Fixed leading controls column (pinned per lane; double-click lane header toggles Compact/Standard, UX-243)
-            VStack(alignment: .leading, spacing: 0) {
-                NLEZoomToolbarControls(
-                    state: nleState,
-                    duration: workspace.duration,
-                    frameRate: snapshot.frameRate,
-                    canZoom: snapshot.capabilities.canZoom,
-                    canSnap: snapshot.capabilities.canSnap,
-                    compact: isCompact,
-                    anchorTimeProvider: { workspace.playhead }
-                )
-                .frame(width: leadingWidth, height: rulerHeight, alignment: .leading)
+        HStack(alignment: .top, spacing: TimelineLaneLayout.columnSpacing) {
+            // 1. Sleek vertical LHS icon rail (~54 pt, matching MediaSelector's left edge)
+            VStack(alignment: .center, spacing: 0) {
+                VStack(alignment: .center, spacing: 0) {
+                    NLEZoomToolbarControls(
+                        state: nleState,
+                        duration: workspace.duration,
+                        frameRate: snapshot.frameRate,
+                        canZoom: snapshot.capabilities.canZoom,
+                        canSnap: snapshot.capabilities.canSnap,
+                        compact: true,
+                        verticalGrid: true,
+                        anchorTimeProvider: { workspace.playhead }
+                    )
 
-                if showsMoments {
-                    WorkspaceTrayMomentsLeading(workspace: workspace, actions: momentActions)
-                        .frame(width: leadingWidth, height: momentsHeight, alignment: .leading)
-                        .onTapGesture(count: 2, perform: toggleExpand)
-                }
+                    Rectangle()
+                        .fill(LuttyTheme.divider)
+                        .frame(width: 28, height: 1)
+                        .padding(.vertical, 2)
+                        .accessibilityHidden(true)
 
-                if hasOverlays {
-                    HStack(spacing: 4) {
-                        Button {
-                            // UX-089: Add Text creates a title selected at the playhead without switching tabs.
-                            workspace.addTextOverlay(.openingTitle)
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(LuttyTheme.captionFont.weight(.semibold))
-                                .foregroundStyle(LuttyTheme.primary)
-                                .frame(width: 18, height: 16)
-                                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.badgeCornerRadius) }
+                    if showsMoments || hasOverlays {
+                        HStack(spacing: 2) {
+                            if showsMoments {
+                                WorkspaceTrayMomentsLeading(workspace: workspace, actions: momentActions)
+                            }
+                            if hasOverlays {
+                                WorkspaceTrayAddTextButton {
+                                    // UX-089: Add Text creates a title selected at the playhead without switching tabs.
+                                    workspace.addTextOverlay(.openingTitle)
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Add Text")
-                        .optionTooltip("Add Text", detail: "Adds a title at the playhead without leaving this tab.")
-                        Text("Text")
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
+                        .frame(width: 52, height: 18, alignment: .center)
+
+                        Rectangle()
+                            .fill(LuttyTheme.divider)
+                            .frame(width: 28, height: 1)
+                            .padding(.vertical, 2)
+                            .accessibilityHidden(true)
                     }
-                    .frame(width: leadingWidth, height: overlaysHeight, alignment: .leading)
-                    .onTapGesture(count: 2, perform: toggleExpand)
+
+                    TimelineEditorLeadingControls(workspace: workspace, compact: true)
+
+                    Spacer(minLength: 0)
                 }
+                .frame(width: leadingWidth, height: upperRailHeight, alignment: .top)
 
-                TimelineEditorLeadingControls(workspace: workspace, compact: compactLeading)
-                    .frame(width: leadingWidth, height: videoHeight, alignment: .leading)
-                    .onTapGesture(count: 2, perform: toggleExpand)
+                Rectangle()
+                    .fill(LuttyTheme.divider)
+                    .frame(width: 28, height: 1)
+                    .accessibilityHidden(true)
 
-                AudioTimelineLeadingControls(workspace: workspace, compact: leadingWidth < 136)
-                    .frame(width: leadingWidth, height: audioHeight, alignment: .leading)
-                    .onTapGesture(count: 2, perform: toggleExpand)
+                AudioTimelineLeadingControls(workspace: workspace, compact: true)
+                    .frame(width: leadingWidth, height: max(0, audioHeight - 1), alignment: .center)
             }
-            .frame(width: leadingWidth, alignment: .leading)
+            .frame(width: leadingWidth, height: totalHeight, alignment: .top)
             .clipped()
 
             // 2. Center synchronized horizontal ScrollView with continuous playhead
@@ -865,57 +851,35 @@ private struct WorkspaceTrayTimelineStack: View {
             }
             .frame(height: totalHeight)
 
-            // 3. Fixed trailing controls column (UX-027: retired duplicate clock; UX-243: Expand Timeline button)
-            VStack(alignment: .trailing, spacing: 0) {
-                Button(action: toggleExpand) {
-                    HStack(spacing: 3) {
-                        Image(systemName: isCompact ? "arrow.up.and.down.text.horizontal" : "rectangle.compress.vertical")
-                            .font(LuttyTheme.captionFont.weight(.medium))
-                        if !compactExpandButton {
-                            Text(isCompact ? "Expand Timeline" : "Compact Timeline")
-                                .font(LuttyTheme.captionFont.weight(.medium))
-                                .lineLimit(1)
-                        }
-                    }
-                    .foregroundStyle(isCompact ? LuttyTheme.primary : LuttyTheme.accent)
-                    .padding(.horizontal, 6)
-                    .frame(height: 20)
-                    .background {
-                        LuttyTheme.optionSurface(selected: !isCompact, cornerRadius: LuttyTheme.badgeCornerRadius)
-                    }
-                }
-                .buttonStyle(.plain)
-                .frame(width: trailingWidth, height: rulerHeight, alignment: .trailing)
-                .accessibilityLabel(isCompact ? "Expand Timeline" : "Compact Timeline")
-                .optionTooltip(
-                    isCompact ? "Expand Timeline" : "Compact Timeline",
-                    detail: isCompact
-                        ? "Taller lanes — the preview gets smaller."
-                        : "Shorter lanes — gives more vertical space to the preview."
-                )
+            // 3. Sleek vertical trailing controls column (~42 pt; Compact Timeline button retired)
+            VStack(alignment: .center, spacing: 0) {
+                Color.clear
+                    .frame(width: trailingWidth, height: rulerHeight)
+                    .accessibilityHidden(true)
 
                 if showsMoments {
                     WorkspaceTrayMomentsTrailing(workspace: workspace, actions: momentActions)
-                        .frame(width: trailingWidth, height: momentsHeight, alignment: .trailing)
+                        .frame(width: trailingWidth, height: momentsHeight, alignment: .center)
                 }
 
                 if hasOverlays {
                     let count = workspace.grade.textOverlays.count
                     let titleText = count == 1 ? "1 title" : "\(count) titles"
-                    Text(titleText)
-                        .font(LuttyTheme.captionFont.monospacedDigit())
+                    Text("\(count)")
+                        .font(LuttyTheme.captionFont.weight(.medium).monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
-                        .frame(width: trailingWidth, height: overlaysHeight, alignment: .trailing)
+                        .frame(width: trailingWidth, height: overlaysHeight, alignment: .center)
                         .accessibilityLabel(titleText)
+                        .help(titleText)
                 }
 
-                TimelineEditorTrailingControls(workspace: workspace, nleState: nleState, compact: compactTrailing)
-                    .frame(width: trailingWidth, height: videoHeight, alignment: .trailing)
+                TimelineEditorTrailingControls(workspace: workspace, nleState: nleState, compact: true)
+                    .frame(width: trailingWidth, height: videoHeight, alignment: .center)
 
-                AudioTimelineTrailingControls(workspace: workspace, compact: trailingWidth < 110)
-                    .frame(width: trailingWidth, height: audioHeight, alignment: .trailing)
+                AudioTimelineTrailingControls(workspace: workspace, compact: true)
+                    .frame(width: trailingWidth, height: audioHeight, alignment: .center)
             }
-            .frame(width: trailingWidth, alignment: .trailing)
+            .frame(width: trailingWidth, alignment: .center)
             .clipped()
         }
         .font(LuttyTheme.secondaryFont)
@@ -1042,35 +1006,149 @@ private struct WorkspaceTrayRulerTrack: View {
     }
 }
 
-/// Isolates `workspace.playhead` observation for Moments leading controls.
+/// File-scope hover state for compact vertical-rail tray buttons (avoids `@State` under CLT).
+@MainActor
+private final class WorkspaceTrayRailHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+/// Compact Add Text button (`25 × 18 pt`) for the vertical LHS timeline rail when text overlays are present.
+@MainActor
+private struct WorkspaceTrayAddTextButton: View {
+    let action: () -> Void
+    @StateObject private var hover = WorkspaceTrayRailHoverState()
+
+    init(action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "text.badge.plus")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(LuttyTheme.primary)
+                .frame(width: 25, height: 18)
+                .background {
+                    if hover.isHovered {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel("Add Text")
+        .optionTooltip("Add Text", detail: "Adds a title at the playhead without leaving this tab.")
+    }
+}
+
+/// Isolates `workspace.playhead` observation for compact Moments leading icon in the vertical LHS rail.
+@MainActor
 private struct WorkspaceTrayMomentsLeading: View {
     @ObservedObject var workspace: Workspace
     let actions: MomentsLaneActions
+    @StateObject private var hover = WorkspaceTrayRailHoverState()
+
+    init(workspace: Workspace, actions: MomentsLaneActions) {
+        self.workspace = workspace
+        self.actions = actions
+    }
 
     var body: some View {
-        MomentsLaneLeadingControls(
-            duration: workspace.duration,
-            playhead: workspace.playhead,
-            actions: actions,
-            addShortcut: .addMoment,
-            allowsAdd: workspace.canAddMoment
+        let canAdd = workspace.canAddMoment
+            && actions.add != nil
+            && workspace.duration > 0
+            && workspace.playhead >= 0
+            && workspace.playhead < workspace.duration
+
+        Button {
+            actions.add?(workspace.playhead)
+        } label: {
+            Image(systemName: "sparkles")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(LuttyTheme.primary)
+                .frame(width: 25, height: 18)
+                .background {
+                    if hover.isHovered && canAdd {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canAdd)
+        .opacity(canAdd ? 1 : 0.38)
+        .onHover { hover.isHovered = $0 }
+        .accessibilityLabel("Add Moment at Playhead")
+        .optionTooltip(
+            "Add Moment at Playhead",
+            detail: "Mark a moment from 2 seconds before to 3 seconds after the playhead, within the footage around it.",
+            action: .addMoment
         )
     }
 }
 
-/// Isolates `workspace.playhead` observation for Moments trailing controls.
+/// Isolates `workspace.playhead` observation for compact Moments `<` `>` navigation in the trailing column.
+@MainActor
 private struct WorkspaceTrayMomentsTrailing: View {
     @ObservedObject var workspace: Workspace
     let actions: MomentsLaneActions
 
     var body: some View {
-        MomentsLaneTrailingControls(
-            entries: workspace.momentLaneEntries,
-            playhead: workspace.playhead,
-            actions: actions,
-            previousShortcut: .previousMoment,
-            nextShortcut: .nextMoment
-        )
+        let entries = workspace.momentLaneEntries
+        let previous = MomentsLaneNavigation.previous(before: workspace.playhead, in: entries)
+        let next = MomentsLaneNavigation.next(after: workspace.playhead, in: entries)
+        let count = entries.filter(\.isVisible).count
+        let countText = count == 1 ? "1 moment" : "\(count) moments"
+
+        HStack(spacing: 2) {
+            Button {
+                if let previous { activate(previous) }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .frame(width: 19, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(previous == nil)
+            .opacity(previous == nil ? 0.35 : 1)
+            .accessibilityLabel("Previous Moment")
+            .optionTooltip(
+                "Previous Moment (\(countText))",
+                detail: "Select the previous moment and jump to its start.",
+                action: .previousMoment
+            )
+
+            Button {
+                if let next { activate(next) }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .frame(width: 19, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(next == nil)
+            .opacity(next == nil ? 0.35 : 1)
+            .accessibilityLabel("Next Moment")
+            .optionTooltip(
+                "Next Moment (\(countText))",
+                detail: "Select the next moment and jump to its start.",
+                action: .nextMoment
+            )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Moments navigation (\(countText))")
+    }
+
+    private func activate(_ entry: MomentsLaneEntry) {
+        actions.select(entry.id)
+        if let time = entry.navigationTime { actions.seek(time) }
     }
 }
 

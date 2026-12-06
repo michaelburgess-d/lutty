@@ -52,6 +52,11 @@ extension Workspace {
                 self.invalidateNavigation()
             }
         }
+        recordWorkspace.onStatusNotice = { [weak self] notice in
+            guard let self else { return }
+            self.status = notice
+            self.lastCommandNotice = notice
+        }
         var previousRecordSection = recordWorkspace.section
         recordSectionObserver = Publishers.CombineLatest3(
             recordWorkspace.$section,
@@ -60,13 +65,58 @@ extension Workspace {
         )
         .removeDuplicates { lhs, rhs in lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2 }
         .dropFirst()
-        .sink { [weak self, weak composite] section, _, _ in
-            if section == .composite && previousRecordSection != .composite {
-                self?.dismissCompositeReturnBanner()
-                composite?.refreshSourceEditsAndInvalidateIfNeeded()
-            }
+        .sink { [weak self] section, _, _ in
+            let enteredComposite = section == .composite && previousRecordSection != .composite
             previousRecordSection = section
+            if enteredComposite {
+                if self?.composeSection != .composite {
+                    self?.composeSection = .composite
+                }
+                if self?.page != .unify {
+                    self?.page = .unify
+                }
+                self?.finishReturningToCompositeIfNeeded()
+            }
             self?.objectWillChange.send()
+        }
+        compositeReturnContextObserver = composite.$activeEditorReturnContext
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] context in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if context == nil, self.compositeReturn.isActive {
+                        self.dismissCompositeReturnBanner()
+                    }
+                    self.objectWillChange.send()
+                }
+            }
+        recordLiveTrayObserver = Publishers.Merge4(
+            recordWorkspace.$elapsed
+                .map { Int($0) }
+                .removeDuplicates()
+                .dropFirst()
+                .filter { [weak recordWorkspace] _ in recordWorkspace?.phase == .recording }
+                .map { _ in () },
+            recordWorkspace.$plan
+                .map { $0?.nextTakeNumber }
+                .removeDuplicates()
+                .dropFirst()
+                .map { _ in () },
+            recordWorkspace.stream.$isOnAir
+                .removeDuplicates()
+                .dropFirst()
+                .map { _ in () },
+            composite.$project
+                .map(\.name)
+                .removeDuplicates()
+                .dropFirst()
+                .map { _ in () }
+        )
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.objectWillChange.send()
+            }
         }
         let attachmentChanges = Publishers.Merge4(
             recordWorkspace.$background.removeDuplicates().dropFirst().map { _ in () },
@@ -90,7 +140,7 @@ extension Workspace {
             .map { _ in () }
         recordStatusObserver = Publishers.Merge(attachmentChanges, compositeSourceCountChanges)
             .sink { [weak self] _ in
-                guard let self, self.page == .record, self.columnRegions.selectorCollapsed else { return }
+                guard let self, (self.page == .record || self.isCompositeActive), self.columnRegions.selectorCollapsed else { return }
                 self.objectWillChange.send()
             }
         if let saved = libraryGlobal.compositeProjects?.first {
@@ -216,16 +266,74 @@ extension Workspace {
         return overrides
     }
 
-    /// True when the Record › Composite subtab is active.
+    /// True when the Compose › Composite subtab is active.
     var isCompositeActive: Bool {
-        page == .record && (loadedRecord?.section ?? .capture) == .composite
+        page == .unify && composeSection == .composite
     }
 
-    /// Switches to Record › Composite and opens `url` in Single-Recording Composite region detection (Plan 81).
+    /// Switches to Compose › Composite and opens `url` in Single-Recording Composite region detection (Plan 81).
     func openInComposite(_ url: URL) {
-        page = .record
-        record.section = .composite
+        openCompositeTab()
         record.composite.newFromSingleRecording(url: url)
+    }
+
+    /// Ensures `composite.activeEditorReturnContext` is populated whenever a Composite source is opened in an
+    /// editor tab via `WorkspaceRecordTray.openSourceInEditorFromComposite` (`UX-247`).
+    func syncCompositeEditorReturnContext(for url: URL) {
+        guard let composite = loadedRecord?.composite else { return }
+        let standardized = url.standardizedFileURL
+        if composite.activeEditorReturnContext?.sourceURL.standardizedFileURL == standardized {
+            return
+        }
+        let matched = composite.sources(matching: standardized).first
+        let roleTitle: String = if let matched {
+            matched.region != nil ? "Region" : CompositeWorkspace.roleTitle(matched.role)
+        } else {
+            "Media"
+        }
+        composite.activeEditorReturnContext = CompositeEditorReturnContext(
+            sourceURL: standardized,
+            sourceRoleTitle: roleTitle,
+            projectName: composite.project.name
+        )
+    }
+
+    /// Returns from Styles/Picture/Audio to `Compose › Composite`, refreshing `CompositePlaybackEngine`, clearing
+    /// `activeEditorReturnContext`, and posting `"<Role> source updated"` (`UX-247`).
+    func completeReturnToCompositeFromEditor() {
+        let roleTitle = loadedRecord?.composite.activeEditorReturnContext?.sourceRoleTitle
+        let wasAlreadyComposite = isCompositeActive
+        returnToCompositeFromEditor()
+        if wasAlreadyComposite {
+            finishReturningToCompositeIfNeeded(roleTitle: roleTitle)
+        } else if let roleTitle, !roleTitle.isEmpty {
+            let notice = "\(roleTitle) source updated"
+            loadedRecord?.composite.clearEditorReturnContext()
+            if lastCommandNotice != notice {
+                status = notice
+                lastCommandNotice = notice
+            }
+        }
+    }
+
+    /// Finalises returning to `Record › Composite`: refreshes `CompositePlaybackEngine`, clears any active
+    /// editor return context, and posts `"<Role> source updated"` when returning from `Fix in Editor…` (`UX-247`).
+    func finishReturningToCompositeIfNeeded(roleTitle: String? = nil) {
+        let resolvedRole = roleTitle ?? loadedRecord?.composite.activeEditorReturnContext?.sourceRoleTitle
+        loadedRecord?.composite.clearEditorReturnContext()
+        dismissCompositeReturnBanner()
+        loadedRecord?.composite.refreshSourceEditsAndInvalidateIfNeeded()
+        if let resolvedRole, !resolvedRole.isEmpty {
+            let notice = "\(resolvedRole) source updated"
+            status = notice
+            lastCommandNotice = notice
+        }
+    }
+
+    /// Dismisses the `Back to Composite` UXP-4 mode bar pill and tray breadcrumb without switching tabs (`UX-247`).
+    func dismissCompositeEditorReturnContext() {
+        loadedRecord?.composite.clearEditorReturnContext()
+        dismissCompositeReturnBanner()
     }
 
     /// Dispatches Plan 80 Composite shortcut actions (`1`–`9`, `n`, `b`).

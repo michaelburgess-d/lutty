@@ -106,7 +106,8 @@ extension Workspace {
 
     /// Current section scope for View menu and Command Palette Collapse All / Expand All actions (`UX-022`).
     var currentSectionScope: LuttySectionScope {
-        page == .settings ? .settings(activeSettingsSection) : .page(page)
+        if isCompositeActive { return .composite }
+        return page == .settings ? .settings(activeSettingsSection) : .page(page)
     }
 
     /// True when any non-tool section in the current scope is expanded by user choice (never instantiates `generation`).

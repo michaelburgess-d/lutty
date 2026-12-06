@@ -3,7 +3,59 @@ import Foundation
 /// Filters, orders and groups media using facts already collected by the caller.
 public enum MediaGrouping {
     public enum Sort: String, CaseIterable, Sendable {
-        case name, modified, captured, duration, size, interest, moments
+        case name, modified, captured, duration, size, score, burst, interest, moments
+    }
+
+    public enum SortDirection: String, CaseIterable, Codable, Hashable, Sendable {
+        case ascending, descending
+    }
+
+    public struct FolderDefaults: Equatable, Sendable {
+        public let sort: Sort
+        public let mode: Mode?
+
+        public init(sort: Sort, mode: Mode?) {
+            self.sort = sort
+            self.mode = mode
+        }
+    }
+
+    /// Natural default sort direction for each sort key.
+    public static func defaultDirection(for order: Sort) -> SortDirection {
+        switch order {
+        case .name, .captured, .burst:
+            return .ascending
+        case .modified, .duration, .size, .score, .interest, .moments:
+            return .descending
+        }
+    }
+
+    /// UI folder-open default (O-16): dated folders default to Captured / Day; undated folders fall back to Name / None.
+    public static func defaultOrder(for items: [Item]) -> FolderDefaults {
+        let hasCaptureDate = items.contains { $0.captureDate != nil }
+        return hasCaptureDate
+            ? FolderDefaults(sort: .captured, mode: .day)
+            : FolderDefaults(sort: .name, mode: nil)
+    }
+
+    /// Partitions items whose capture metadata has not yet arrived while `MediaCatalog` is reading (`UX-095`).
+    public static func partitionPendingInfo(
+        _ items: [Item],
+        isReading: Bool,
+        unreadable: Set<URL> = []
+    ) -> (ready: [Item], pending: [Item]) {
+        guard isReading else { return (items, []) }
+        var ready: [Item] = []
+        var pending: [Item] = []
+        ready.reserveCapacity(items.count)
+        for item in items {
+            if item.metadata == nil && !unreadable.contains(item.url) {
+                pending.append(item)
+            } else {
+                ready.append(item)
+            }
+        }
+        return (ready, pending)
     }
 
     public enum MomentFilter: String, CaseIterable, Codable, Hashable, Sendable {
@@ -88,15 +140,22 @@ public enum MediaGrouping {
         public let modificationDate: Date?
         public let metadata: MediaMetadata?
         public let interest: ClipInterest?
+        public let cullScore: Double?
+        public let burstGroupID: String?
+        public let burstRank: Int?
         fileprivate let name: String
         fileprivate let path: String
 
         public init(url: URL, modificationDate: Date? = nil, metadata: MediaMetadata? = nil,
-                    interest: ClipInterest? = nil) {
+                    interest: ClipInterest? = nil, cullScore: Double? = nil,
+                    burstGroupID: String? = nil, burstRank: Int? = nil) {
             self.url = url
             self.modificationDate = modificationDate
             self.metadata = metadata
             self.interest = interest
+            self.cullScore = cullScore
+            self.burstGroupID = burstGroupID
+            self.burstRank = burstRank
             name = url.lastPathComponent
             path = url.path
         }
@@ -162,14 +221,34 @@ public enum MediaGrouping {
         }
     }
 
-    /// Modified sorts newest first. Duration and size sort largest first. Captured sorts oldest
-    /// first, followed by undated items in file creation order. Missing values sort last.
-    public static func sort(_ items: [Item], by order: Sort) -> [Item] {
-        items.sorted { left, right in
-            let primaryOrder = compare(left, right, by: order)
+    /// A burst-stack section (`Group by: Stacks`, UX-282).
+    ///
+    /// Kept separate from `Group.Key` until CLI switches extend `Mode` / `Group.Key`.
+    public struct StackGroup: Sendable {
+        public enum Key: Hashable, Sendable {
+            case burst(id: String, bestURL: URL)
+            case singles
+        }
+
+        public let key: Key
+        public let items: [Item]
+        public var count: Int { items.count }
+        public var seconds: Double { items.reduce(0) { $0 + ($1.duration ?? 0) } }
+    }
+
+    /// Modified sorts newest first. Duration, size, score, interest and moments sort largest/highest first.
+    /// Captured sorts oldest first, followed by undated items in file creation order. Missing values sort last.
+    /// Passing `direction` overrides the key's natural direction while keeping missing values last.
+    public static func sort(_ items: [Item], by order: Sort, direction: SortDirection? = nil) -> [Item] {
+        let resolvedDirection = direction ?? defaultDirection(for: order)
+        let descending = resolvedDirection == .descending
+        return items.sorted { left, right in
+            let primaryOrder = compare(left, right, by: order, descending: descending)
             if primaryOrder != .orderedSame { return primaryOrder == .orderedAscending }
             let nameOrder = left.name.localizedStandardCompare(right.name)
-            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
+            if nameOrder != .orderedSame {
+                return (order == .name && descending) ? (nameOrder == .orderedDescending) : (nameOrder == .orderedAscending)
+            }
             return left.path.utf8.lexicographicallyPrecedes(right.path.utf8)
         }
     }
@@ -179,13 +258,14 @@ public enum MediaGrouping {
     /// Pass the host's time zone as `fallbackTimeZone` for captures without a source offset.
     /// With no grouping mode, captured sort still gives undated items their own section.
     public static func group(_ items: [Item], by mode: Mode?, sortedBy order: Sort,
+                             direction: SortDirection? = nil,
                              fallbackTimeZone: TimeZone) -> [Group] {
-        if mode == .event { return events(items, sortedBy: order) }
+        if mode == .event { return events(items, sortedBy: order, direction: direction) }
 
         var keys: [Group.Key] = []
         var members: [Group.Key: [Item]] = [:]
         var trailingKey: Group.Key?
-        for item in sort(items, by: order) {
+        for item in sort(items, by: order, direction: direction) {
             let key = groupKey(for: item, by: mode, sort: order, fallbackTimeZone: fallbackTimeZone)
             if members[key] == nil {
                 switch key {
@@ -205,14 +285,15 @@ public enum MediaGrouping {
     /// Groups items into deterministic 2 km place clusters, with unlocated items in a trailing
     /// `.unlocated` group. Cluster membership and rounded centres are independent of `order`, and
     /// distinct clusters remain separate even when their rounded centroids coincide; section order
-    /// follows first appearance in `sort(items, by: order)`, and members within each group stay in
-    /// the requested sort order.
+    /// follows first appearance in `sort(items, by: order, direction: direction)`, and members within
+    /// each group stay in the requested sort order.
     public static func placeGroups(
         _ items: [Item],
         sortedBy order: Sort,
+        direction: SortDirection? = nil,
         radiusKilometers: Double = MediaPlaces.clusterRadiusKilometers
     ) -> [PlaceGroup] {
-        let ordered = sort(items, by: order)
+        let ordered = sort(items, by: order, direction: direction)
         let clusters = MediaPlaces.cluster(ordered, radiusKilometers: radiusKilometers) {
             MediaPlaces.Coordinate($0.metadata)
         }
@@ -254,6 +335,56 @@ public enum MediaGrouping {
         return result
     }
 
+    /// Groups items by Cull burst stacks (`Group by: Stacks`, UX-282), with ungrouped items in a trailing
+    /// `.singles` section. Section order follows first appearance in `sort(items, by: order, direction: direction)`.
+    public static func stackGroups(
+        _ items: [Item],
+        groups: [CullGroup],
+        sortedBy order: Sort,
+        direction: SortDirection? = nil
+    ) -> [StackGroup] {
+        let ordered = sort(items, by: order, direction: direction)
+        let membership = CullBrowsing.membership(groups)
+        var groupKeysInOrder: [String] = []
+        var groupByKey: [String: CullGroup] = [:]
+        var membersByKey: [String: [Item]] = [:]
+        var singles: [Item] = []
+
+        for item in ordered {
+            if let group = membership[item.url] {
+                let key = CullBrowsing.groupKey(group)
+                if membersByKey[key] == nil {
+                    groupKeysInOrder.append(key)
+                    groupByKey[key] = group
+                }
+                membersByKey[key, default: []].append(item)
+            } else {
+                singles.append(item)
+            }
+        }
+
+        var result: [StackGroup] = []
+        result.reserveCapacity(groupKeysInOrder.count + 1)
+        for key in groupKeysInOrder {
+            guard let group = groupByKey[key], var members = membersByKey[key] else { continue }
+            if order == .burst {
+                let rankMap = Dictionary(uniqueKeysWithValues: group.members.enumerated().map { ($1, $0) })
+                let descending = (direction ?? defaultDirection(for: .burst)) == .descending
+                members.sort { lhs, rhs in
+                    let lr = rankMap[lhs.url] ?? .max
+                    let rr = rankMap[rhs.url] ?? .max
+                    if lr != rr { return descending ? lr > rr : lr < rr }
+                    return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                }
+            }
+            result.append(StackGroup(key: .burst(id: key, bestURL: group.bestURL), items: members))
+        }
+        if !singles.isEmpty {
+            result.append(StackGroup(key: .singles, items: singles))
+        }
+        return result
+    }
+
     private static func groupKey(for item: Item, by mode: Mode?, sort: Sort,
                                  fallbackTimeZone: TimeZone) -> Group.Key {
         switch mode {
@@ -275,29 +406,40 @@ public enum MediaGrouping {
         }
     }
 
-    private static func events(_ items: [Item], sortedBy order: Sort) -> [Group] {
-        let chronological = sort(items, by: .captured)
+    private static func events(_ items: [Item], sortedBy order: Sort, direction: SortDirection? = nil) -> [Group] {
+        let chronological = sort(items, by: .captured, direction: .ascending)
         let undatedStart = chronological.firstIndex { $0.captureDate == nil } ?? chronological.endIndex
         var result: [Group] = []
         var start = chronological.startIndex
         for index in chronological[..<undatedStart].indices.dropFirst() {
             if startsNewEvent(after: chronological[index - 1], at: chronological[index]) {
-                result.append(event(chronological[start..<index], sortedBy: order))
+                result.append(event(chronological[start..<index], sortedBy: order, direction: direction))
                 start = index
             }
         }
         if start < undatedStart {
-            result.append(event(chronological[start..<undatedStart], sortedBy: order))
+            result.append(event(chronological[start..<undatedStart], sortedBy: order, direction: direction))
+        }
+        let resolvedDirection = direction ?? defaultDirection(for: order)
+        if order == .captured, resolvedDirection == .descending {
+            result.reverse()
         }
         if undatedStart < chronological.endIndex {
-            result.append(Group(key: .undated, items: Array(chronological[undatedStart...])))
+            let undated = Array(chronological[undatedStart...])
+            let orderedUndated = (order == .captured && resolvedDirection == .descending)
+                ? sort(undated, by: .captured, direction: .descending)
+                : undated
+            result.append(Group(key: .undated, items: orderedUndated))
         }
         return result
     }
 
-    private static func event(_ items: ArraySlice<Item>, sortedBy order: Sort) -> Group {
+    private static func event(_ items: ArraySlice<Item>, sortedBy order: Sort, direction: SortDirection? = nil) -> Group {
         let members = Array(items)
-        return Group(key: .event(first: members[0].url), items: order == .captured ? members : sort(members, by: order))
+        let resolvedDirection = direction ?? defaultDirection(for: order)
+        let alreadySorted = order == .captured && resolvedDirection == .ascending
+        return Group(key: .event(first: members[0].url),
+                     items: alreadySorted ? members : sort(members, by: order, direction: resolvedDirection))
     }
 
     private static let eventGap: TimeInterval = 3 * 60 * 60
@@ -311,34 +453,52 @@ public enum MediaGrouping {
         return !MediaPlaces.isWithinDistance(from, to, kilometers: eventDistanceKilometers)
     }
 
-    private static func compare(_ left: Item, _ right: Item, by order: Sort) -> ComparisonResult {
+    private static func compare(_ left: Item, _ right: Item, by order: Sort, descending: Bool) -> ComparisonResult {
         switch order {
         case .name:
             return .orderedSame
         case .modified:
-            return compare(finiteDate(left.modificationDate), finiteDate(right.modificationDate), descending: true)
+            return compare(finiteDate(left.modificationDate), finiteDate(right.modificationDate), descending: descending)
         case .captured:
             if left.captureDate == nil, right.captureDate == nil {
-                return compare(finiteDate(left.metadata?.fileCreationDate), finiteDate(right.metadata?.fileCreationDate))
+                return compare(finiteDate(left.metadata?.fileCreationDate), finiteDate(right.metadata?.fileCreationDate),
+                               descending: descending)
             }
-            return compare(left.captureDate, right.captureDate)
+            return compare(left.captureDate, right.captureDate, descending: descending)
         case .duration:
-            return compare(left.duration, right.duration, descending: true)
+            return compare(left.duration, right.duration, descending: descending)
         case .size:
-            return compare(fileSize(left.metadata), fileSize(right.metadata), descending: true)
+            return compare(fileSize(left.metadata), fileSize(right.metadata), descending: descending)
+        case .score:
+            let leftScore = finiteScore(left.cullScore) ?? positiveInterest(left.interest)
+            let rightScore = finiteScore(right.cullScore) ?? positiveInterest(right.interest)
+            let primary = compare(leftScore, rightScore, descending: descending)
+            if primary != .orderedSame { return primary }
+            return compare(positiveMomentCount(left.interest), positiveMomentCount(right.interest), descending: descending)
+        case .burst:
+            let groupOrder = compare(left.burstGroupID, right.burstGroupID, descending: descending)
+            if groupOrder != .orderedSame { return groupOrder }
+            let rankOrder = compare(left.burstRank, right.burstRank, descending: descending)
+            if rankOrder != .orderedSame { return rankOrder }
+            return compare(finiteScore(left.cullScore), finiteScore(right.cullScore), descending: true)
         case .interest:
             let leftScore = positiveInterest(left.interest)
             let rightScore = positiveInterest(right.interest)
-            let primary = compare(leftScore, rightScore, descending: true)
+            let primary = compare(leftScore, rightScore, descending: descending)
             if primary != .orderedSame { return primary }
-            return compare(positiveMomentCount(left.interest), positiveMomentCount(right.interest), descending: true)
+            return compare(positiveMomentCount(left.interest), positiveMomentCount(right.interest), descending: descending)
         case .moments:
             let leftCount = positiveMomentCount(left.interest)
             let rightCount = positiveMomentCount(right.interest)
-            let primary = compare(leftCount, rightCount, descending: true)
+            let primary = compare(leftCount, rightCount, descending: descending)
             if primary != .orderedSame { return primary }
-            return compare(positiveInterest(left.interest), positiveInterest(right.interest), descending: true)
+            return compare(positiveInterest(left.interest), positiveInterest(right.interest), descending: descending)
         }
+    }
+
+    private static func finiteScore(_ score: Double?) -> Double? {
+        guard let score, score.isFinite, score >= 0 else { return nil }
+        return score
     }
 
     private static func positiveInterest(_ interest: ClipInterest?) -> Double? {

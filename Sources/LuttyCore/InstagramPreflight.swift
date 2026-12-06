@@ -254,4 +254,342 @@ public enum InstagramPreflight {
 
         return notices
     }
+
+    // MARK: - Batch Preflight Aggregation (`UX-250`)
+
+    /// One file's preflight evaluation input for aggregated Batch reporting.
+    public struct BatchInput: Equatable, Sendable {
+        public let url: URL
+        public let isVideo: Bool
+        public let presetID: String
+        public let presetTitle: String
+        public let compatible: Bool
+        public let notices: [PreflightNotice]
+
+        public init(
+            url: URL,
+            isVideo: Bool,
+            presetID: String,
+            presetTitle: String,
+            compatible: Bool,
+            notices: [PreflightNotice]
+        ) {
+            self.url = url
+            self.isVideo = isVideo
+            self.presetID = presetID
+            self.presetTitle = presetTitle
+            self.compatible = compatible
+            self.notices = notices
+        }
+    }
+
+    /// One actionable row inside the expandable Batch preflight breakdown (`UX-250`).
+    public struct BatchFileFinding: Equatable, Hashable, Identifiable, Sendable {
+        public let url: URL
+        public let fileName: String
+        public let presetID: String
+        public let presetTitle: String
+        public let code: String
+        public let severity: PreflightSeverity
+        public let message: String
+        public let isIncompatible: Bool
+        public let canAutoFit8MB: Bool
+
+        public var id: String { "\(url.standardizedFileURL.path)::\(code)::\(presetID)" }
+
+        public init(
+            url: URL,
+            fileName: String,
+            presetID: String,
+            presetTitle: String,
+            code: String,
+            severity: PreflightSeverity,
+            message: String,
+            isIncompatible: Bool = false,
+            canAutoFit8MB: Bool = false
+        ) {
+            self.url = url
+            self.fileName = fileName
+            self.presetID = presetID
+            self.presetTitle = presetTitle
+            self.code = code
+            self.severity = severity
+            self.message = message
+            self.isIncompatible = isIncompatible
+            self.canAutoFit8MB = canAutoFit8MB
+        }
+    }
+
+    /// Aggregated Batch preflight result across all selected targets (`UX-250`).
+    public struct BatchSummary: Equatable, Sendable {
+        public let findings: [BatchFileFinding]
+        public let skippedIncompatibleCount: Int
+        public let totalCount: Int
+        public let blockingReason: String?
+        public let summaryLine: String?
+        public let hasOversizedStills: Bool
+        public let warningCount: Int
+        public let infoCount: Int
+
+        public static let empty = BatchSummary(
+            findings: [],
+            skippedIncompatibleCount: 0,
+            totalCount: 0,
+            blockingReason: nil,
+            summaryLine: nil,
+            hasOversizedStills: false,
+            warningCount: 0,
+            infoCount: 0
+        )
+
+        public var isEmpty: Bool { findings.isEmpty && skippedIncompatibleCount == 0 }
+    }
+
+    /// Aggregates per-file `InstagramPreflight` notices and compatibility skips into one summary strip
+    /// plus an expandable per-file breakdown (`UX-250`).
+    public static func aggregateBatch(_ items: [BatchInput]) -> BatchSummary {
+        guard !items.isEmpty else { return .empty }
+        var findings: [BatchFileFinding] = []
+        var skippedStills = 0
+        var skippedVideos = 0
+        var skippedPresetTitle: String? = nil
+
+        var storyOver60 = 0
+        var reelShort = 0
+        var reelLong = 0
+        var reelRecommended = 0
+        var feedLong = 0
+        var stillOver8MB = 0
+        var upscaleCount = 0
+        var hdrToSDR = 0
+        var loudnessOff = 0
+        var aspectNotes = 0
+        var otherWarnings = 0
+
+        for item in items {
+            let name = item.url.lastPathComponent
+            if !item.compatible {
+                if item.isVideo { skippedVideos += 1 } else { skippedStills += 1 }
+                if skippedPresetTitle == nil { skippedPresetTitle = item.presetTitle }
+                let needed = item.isVideo ? "photos" : "video"
+                findings.append(BatchFileFinding(
+                    url: item.url,
+                    fileName: name,
+                    presetID: item.presetID,
+                    presetTitle: item.presetTitle,
+                    code: "incompatible-media",
+                    severity: .warning,
+                    message: "Skipped — \(item.presetTitle) needs \(needed).",
+                    isIncompatible: true,
+                    canAutoFit8MB: false
+                ))
+                continue
+            }
+            for notice in item.notices {
+                let canFit = notice.code == "still-file-size" && !item.isVideo
+                findings.append(BatchFileFinding(
+                    url: item.url,
+                    fileName: name,
+                    presetID: item.presetID,
+                    presetTitle: item.presetTitle,
+                    code: notice.code,
+                    severity: notice.severity,
+                    message: notice.message,
+                    isIncompatible: false,
+                    canAutoFit8MB: canFit
+                ))
+                switch notice.code {
+                case "story-duration": storyOver60 += 1
+                case "reel-duration-short": reelShort += 1
+                case "reel-duration-long": reelLong += 1
+                case "reel-duration-recommended": reelRecommended += 1
+                case "feed-duration-long": feedLong += 1
+                case "still-file-size": stillOver8MB += 1
+                case "source-upscale": upscaleCount += 1
+                case "hdr-to-sdr": hdrToSDR += 1
+                case "loudness-off": loudnessOff += 1
+                case "aspect-framing": aspectNotes += 1
+                default:
+                    if notice.severity == .warning { otherWarnings += 1 }
+                }
+            }
+        }
+
+        let skippedTotal = skippedStills + skippedVideos
+        let blockingReason: String?
+        if skippedTotal == items.count {
+            let presetLabel = skippedPresetTitle ?? "this preset"
+            if skippedStills == items.count {
+                let noun = items.count == 1 ? "file is a still" : "files are stills"
+                blockingReason = "All \(items.count) selected \(noun) — \(presetLabel) needs video"
+            } else if skippedVideos == items.count {
+                let noun = items.count == 1 ? "file is a video" : "files are videos"
+                blockingReason = "All \(items.count) selected \(noun) — \(presetLabel) needs photos"
+            } else {
+                blockingReason = "None of the \(items.count) selected files are compatible with \(presetLabel)"
+            }
+        } else {
+            blockingReason = nil
+        }
+
+        var parts: [String] = []
+        if storyOver60 > 0 {
+            parts.append("\(storyOver60) \(storyOver60 == 1 ? "Story" : "Stories") over 60 s")
+        }
+        if reelShort > 0 {
+            parts.append("\(reelShort) \(reelShort == 1 ? "Reel" : "Reels") under 3 s")
+        }
+        if reelLong > 0 {
+            parts.append("\(reelLong) \(reelLong == 1 ? "Reel" : "Reels") over 15 min")
+        }
+        if reelRecommended > 0 {
+            parts.append("\(reelRecommended) \(reelRecommended == 1 ? "Reel" : "Reels") over 90 s")
+        }
+        if feedLong > 0 {
+            parts.append("\(feedLong) Feed \(feedLong == 1 ? "video" : "videos") over 60 min")
+        }
+        if stillOver8MB > 0 {
+            parts.append("\(stillOver8MB) \(stillOver8MB == 1 ? "photo" : "photos") may exceed 8 MB")
+        }
+        if skippedTotal > 0 {
+            let presetLabel = skippedPresetTitle ?? "chosen preset"
+            if skippedStills > 0 && skippedVideos == 0 {
+                parts.append("\(skippedTotal) skipped (stills, \(presetLabel))")
+            } else if skippedVideos > 0 && skippedStills == 0 {
+                parts.append("\(skippedTotal) skipped (videos, \(presetLabel))")
+            } else {
+                parts.append("\(skippedTotal) skipped (incompatible)")
+            }
+        }
+        if upscaleCount > 0 {
+            parts.append("\(upscaleCount) will upscale")
+        }
+        if hdrToSDR > 0 {
+            parts.append("\(hdrToSDR) HDR → SDR")
+        }
+        if loudnessOff > 0 {
+            parts.append("\(loudnessOff) loudness off")
+        }
+        if aspectNotes > 0 && parts.isEmpty {
+            parts.append("\(aspectNotes) padded to feed range")
+        }
+        if otherWarnings > 0 {
+            parts.append("\(otherWarnings) \(otherWarnings == 1 ? "warning" : "warnings")")
+        }
+
+        let summaryLine = parts.isEmpty ? nil : "Preflight: " + parts.joined(separator: " · ")
+        let warningCount = findings.count { $0.severity == .warning }
+        let infoCount = findings.count { $0.severity == .info }
+
+        return BatchSummary(
+            findings: findings,
+            skippedIncompatibleCount: skippedTotal,
+            totalCount: items.count,
+            blockingReason: blockingReason,
+            summaryLine: summaryLine,
+            hasOversizedStills: stillOver8MB > 0,
+            warningCount: warningCount,
+            infoCount: infoCount
+        )
+    }
+
+    // MARK: - Text-in-Matte Detection & Re-anchor (`UX-107`)
+
+    /// Computes the exact pixel rectangle occupied by the cropped picture inside an export output frame
+    /// (bottom-left origin, matching `ProductionExport` and `TextOverlayLayout`).
+    public static func contentRect(
+        sourceCropSize: CGSize,
+        outputSize: CGSize,
+        aspect: String,
+        fill: ProductionExport.FillMode?,
+        matteWidth: Double = ProductionExport.defaultMatteWidth
+    ) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: outputSize)
+        guard sourceCropSize.width > 0, sourceCropSize.height > 0,
+              outputSize.width >= 1, outputSize.height >= 1 else {
+            return bounds
+        }
+        if aspect == "set" {
+            return bounds
+        }
+        let targetBounds: CGRect
+        if fill == .matte {
+            let fraction = min(0.20, max(0, matteWidth))
+            let border = (min(outputSize.width, outputSize.height) * fraction).rounded()
+            let inset = bounds.insetBy(dx: border, dy: border)
+            targetBounds = (inset.width >= 1 && inset.height >= 1) ? inset : bounds
+        } else {
+            targetBounds = bounds
+        }
+        return ProductionExport.fittedRect(for: sourceCropSize, in: targetBounds) ?? bounds
+    }
+
+    /// Returns enabled text overlays / watermarks whose rendered bounds extend into the padded matte
+    /// outside `contentRect` (`UX-107`). Returns empty when the output is not padded.
+    public static func textOverlaysIntersectingMatte(
+        overlays: [TextOverlay],
+        outputSize: CGSize,
+        contentRect: CGRect,
+        context: TextTokenContext? = nil,
+        tolerance: CGFloat = 1.5
+    ) -> [TextOverlay] {
+        let outputBounds = CGRect(origin: .zero, size: outputSize)
+        guard !outputBounds.isEmpty,
+              contentRect.minX > tolerance || contentRect.minY > tolerance
+                || (outputBounds.maxX - contentRect.maxX) > tolerance
+                || (outputBounds.maxY - contentRect.maxY) > tolerance else {
+            return []
+        }
+        let safeRect = contentRect.insetBy(dx: -tolerance, dy: -tolerance)
+        return overlays.filter { overlay in
+            guard overlay.enabled, !overlay.content.isEmpty, overlay.kind != .title else { return false }
+            guard let layout = overlay.layout(in: outputBounds, context: context) else { return false }
+            return !safeRect.contains(layout.rect)
+        }
+    }
+
+    /// Moves every text overlay intersecting the padded matte cleanly inside `contentRect`,
+    /// preserving overlays already inside the crop (`UX-107`).
+    public static func reanchorTextOverlaysToCrop(
+        _ overlays: [TextOverlay],
+        outputSize: CGSize,
+        contentRect: CGRect,
+        context: TextTokenContext? = nil,
+        insetMarginFraction: CGFloat = 0.03
+    ) -> [TextOverlay] {
+        let outputBounds = CGRect(origin: .zero, size: outputSize)
+        guard outputBounds.width > 0, outputBounds.height > 0,
+              contentRect.width > 0, contentRect.height > 0 else {
+            return overlays
+        }
+        let margin = min(contentRect.width, contentRect.height) * max(0, min(0.15, insetMarginFraction))
+        let inner = contentRect.insetBy(dx: margin, dy: margin)
+        let targetArea = (inner.width > 4 && inner.height > 4) ? inner : contentRect
+
+        return overlays.map { overlay in
+            guard overlay.enabled, !overlay.content.isEmpty, overlay.kind != .title,
+                  let layout = overlay.layout(in: outputBounds, context: context) else {
+                return overlay
+            }
+            let rect = layout.rect
+            guard !contentRect.insetBy(dx: -1.5, dy: -1.5).contains(rect) else {
+                return overlay
+            }
+            var updated = overlay
+            // If the overlay is wider or taller than targetArea, centre on that axis.
+            let minMidX = targetArea.minX + rect.width / 2
+            let maxMidX = targetArea.maxX - rect.width / 2
+            let minMidY = targetArea.minY + rect.height / 2
+            let maxMidY = targetArea.maxY - rect.height / 2
+
+            let clampedMidX = minMidX <= maxMidX ? min(maxMidX, max(minMidX, rect.midX)) : targetArea.midX
+            let clampedMidY = minMidY <= maxMidY ? min(maxMidY, max(minMidY, rect.midY)) : targetArea.midY
+
+            updated.position = CGPoint(
+                x: min(1, max(0, (clampedMidX - outputBounds.minX) / outputBounds.width)),
+                y: min(1, max(0, (clampedMidY - outputBounds.minY) / outputBounds.height))
+            )
+            return updated
+        }
+    }
 }

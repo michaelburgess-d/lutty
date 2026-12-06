@@ -63,6 +63,15 @@ final class ViewerMetrics {
     }
 }
 
+/// Subtabs inside the Compose (`Page.unify`) tab (`Unify | Composite`).
+enum ComposeSection: String, CaseIterable, Hashable, Identifiable, Sendable {
+    case unify = "Unify"
+    case composite = "Composite"
+
+    var id: Self { self }
+    var title: String { rawValue }
+}
+
 /// A Focus Search request. Media and Styles focus their inspector's search and every other tab the media selector's,
 /// so the request names its field: only that field acts on it and clears it, and a request left over while its field
 /// was off screen never moves focus elsewhere. The serial makes a repeated request a change.
@@ -189,6 +198,54 @@ final class Workspace: ObservableObject {
     @Published var surfaceLanesOverride: Bool? = nil
     /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
     @Published var activeSettingsSection = SettingsSection.interface
+    /// Active subtab inside Compose (`Page.unify`): Unify storyboard reel or multi-source Composite.
+    @Published var composeSection: ComposeSection = .unify {
+        didSet {
+            guard oldValue != composeSection else { return }
+            switch composeSection {
+            case .unify:
+                loadedRecord?.composite.pause()
+                if loadedRecord?.section == .composite {
+                    loadedRecord?.section = .capture
+                }
+                if page == .unify {
+                    unify.refresh()
+                }
+            case .composite:
+                if unifyLoaded { unify.pausePlayback() }
+                if record.section != .composite {
+                    record.section = .composite
+                }
+                if page == .unify {
+                    loadedRecord?.refreshSessionTakes()
+                    finishReturningToCompositeIfNeeded()
+                }
+            }
+        }
+    }
+
+    /// Switches directly to Compose › Composite (`page = .unify`, `composeSection = .composite`, `record.section = .composite`).
+    func openCompositeTab() {
+        if composeSection != .composite {
+            composeSection = .composite
+        }
+        if record.section != .composite {
+            record.section = .composite
+        }
+        if page != .unify {
+            page = .unify
+        }
+    }
+
+    /// Switches directly to Compose › Unify (`composeSection = .unify`, `page = .unify`).
+    func openUnifyTab() {
+        if composeSection != .unify {
+            composeSection = .unify
+        }
+        if page != .unify {
+            page = .unify
+        }
+    }
 
     /// The app's one writer of the layout preferences (UI foundation slice D). Every control, menu, shortcut,
     /// Settings row, overlay and accessibility action applies a `LayoutPreferences` operation here, so there is no
@@ -214,10 +271,17 @@ final class Workspace: ObservableObject {
     private var lastObservedRetouchBrushDefaults = LuttySettings.shared.retouchBrushDefaults
     var recordSectionObserver: AnyCancellable?
     var recordStatusObserver: AnyCancellable?
+    var recordLiveTrayObserver: AnyCancellable?
+    var compositeReturnContextObserver: AnyCancellable?
+    private var compositeReturnURLObserver: AnyCancellable?
+    private var mediaCatalogPhaseObserver: AnyCancellable?
     private var recordHistoryNoticeObserver: AnyCancellable?
     private var workflowGraphNoticeObserver: AnyCancellable?
     private var recordTrayObserver: AnyCancellable?
     private var compositeReturnObserver: AnyCancellable?
+    private var cullModeObserver: AnyCancellable?
+    /// Standardized folder URL awaiting capture metadata completion before applying O-16 default sort/group (`UX-095`).
+    var pendingFolderDefaultOrderFor: URL?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     var multiPreviewPage: Int {
         get { layoutStore.multiPreviewPage }
@@ -309,10 +373,18 @@ final class Workspace: ObservableObject {
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
         let media = PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
-        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
-        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        let layoutPage = isCompositeActive ? "record" : page.automationName
+        let activeRecordSection: RecordSection? = if isCompositeActive {
+            .composite
+        } else if page == .record {
+            loadedRecord?.section == .stream ? .stream : .capture
+        } else {
+            nil
+        }
+        let activeRecordPhase: RecordPhaseKind? = (page == .record || isCompositeActive)
+            ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.Inputs(
-            page: page.automationName,
+            page: layoutPage,
             preferences: layout,
             mode: previewMode,
             media: media,
@@ -338,10 +410,18 @@ final class Workspace: ObservableObject {
     /// `pictureAnchor`), so `Viewer.draw(in:)` never touches moment lookup. The viewer, the crop, brush, text and
     /// Retouch overlays and the Export frame all read it.
     var pictureAnchor: PictureAnchor {
-        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
-        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        let layoutPage = isCompositeActive ? "record" : page.automationName
+        let activeRecordSection: RecordSection? = if isCompositeActive {
+            .composite
+        } else if page == .record {
+            loadedRecord?.section == .stream ? .stream : .capture
+        } else {
+            nil
+        }
+        let activeRecordPhase: RecordPhaseKind? = (page == .record || isCompositeActive)
+            ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.resolve(LuttyCore.PreviewLayout.Inputs(
-            page: page.automationName,
+            page: layoutPage,
             preferences: layout,
             mode: previewMode,
             media: PreviewMediaKind(url: selection),
@@ -354,18 +434,22 @@ final class Workspace: ObservableObject {
 
     /// What a click in the shared media selector does on the current tab.
     var traySelectorRole: TraySelectorRole {
-        TraySelectorRole(
+        if isCompositeActive { return .compositeSources }
+        return TraySelectorRole(
             page: page.automationName,
-            recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil
+            recordSection: page == .record ? (loadedRecord?.section == .stream ? .stream : .capture) : nil
         )
     }
 
     /// The selector strip is shown whenever the library has media (or Unify has visible bundled examples,
-    /// or Record has discovered session takes), whatever the current tab's filters, so it keeps its place;
-    /// a tab whose filters match nothing shows an empty strip.
+    /// or Compose › Composite has discovered session takes), whatever the current tab's filters, so it keeps its
+    /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
+        if page == .record { return false }
+        if isCompositeActive {
+            return !media.isEmpty || !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true)
+        }
         if !media.isEmpty { return true }
-        if page == .record && !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true) { return true }
         return page == .unify && showExamples && !workflow.visibleMarkedMedia(visibleExamples).isEmpty
     }
 
@@ -440,7 +524,24 @@ final class Workspace: ObservableObject {
             tutorials.examples = examples
         }
     }
-    @Published var showExamples = true
+    /// Tracks whether the user explicitly toggled `showExamples`, so opening a user folder does not override their choice (`UX-034`).
+    var showExamplesExplicitlySet = false
+    private var updatingShowExamplesDefault = false
+    @Published var showExamples = true {
+        didSet {
+            if !updatingShowExamplesDefault && oldValue != showExamples {
+                showExamplesExplicitlySet = true
+            }
+        }
+    }
+
+    /// Sets `showExamples` as an automatic default without marking it as an explicit user toggle (`UX-034`).
+    func setShowExamplesDefault(_ value: Bool) {
+        guard !showExamplesExplicitlySet, showExamples != value else { return }
+        updatingShowExamplesDefault = true
+        showExamples = value
+        updatingShowExamplesDefault = false
+    }
     /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
     /// Media's inspector and the media selector's filters edit the same values; `visibleMedia` lists what they match.
     @Published var mediaSearch = "" {
@@ -483,7 +584,16 @@ final class Workspace: ObservableObject {
     @Published var styleCollection: StyleCollection?
     let workflow = WorkflowStore()
     /// Cull mode (plan 51): analysis, filters, burst stacks and the viewer HUD. Logic is in WorkspaceCull.swift.
-    private(set) lazy var cull: CullController = CullController(workspace: self)
+    private(set) lazy var cull: CullController = {
+        let controller = CullController(workspace: self)
+        cullModeObserver = controller.$isCullMode
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.objectWillChange.send() }
+            }
+        return controller
+    }()
     /// Clip-version stacks (plan 53): duplicate & trim detection, confirmation, and stack browsing.
     private(set) lazy var versions: MediaVersionsController = MediaVersionsController(workspace: self)
     /// Automatic Moments (plan 54): cached signal lookup, background analysis, and Play Moments Only.
@@ -1365,18 +1475,28 @@ final class Workspace: ObservableObject {
                 stopTransport()
                 invalidateNavigation()
             }
-            if oldValue == .unify { unify.pausePlayback() }
-            if page == .unify { unify.refresh() }
+            if oldValue == .unify {
+                if unifyLoaded { unify.pausePlayback() }
+                loadedRecord?.composite.pause()
+            }
+            if page == .unify {
+                if composeSection == .composite {
+                    if record.section != .composite { record.section = .composite }
+                    loadedRecord?.refreshSessionTakes()
+                    finishReturningToCompositeIfNeeded()
+                } else {
+                    unify.refresh()
+                }
+            }
             if oldValue == .record && page != .record {
                 loadedRecord?.composite.pause()
                 loadedRecord?.pauseReviewPlayback()
             }
             if page == .record {
-                loadedRecord?.refreshSessionTakes()
                 if loadedRecord?.section == .composite {
-                    dismissCompositeReturnBanner()
-                    loadedRecord?.composite.refreshSourceEditsAndInvalidateIfNeeded()
+                    loadedRecord?.section = .capture
                 }
+                loadedRecord?.refreshSessionTakes()
             }
         }
     }
@@ -1656,6 +1776,30 @@ final class Workspace: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
         compositeReturnObserver = compositeReturn.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
+        compositeReturnURLObserver = compositeReturn.$returnSourceURL
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] url in
+                MainActor.assumeIsolated {
+                    guard let self, let url else { return }
+                    self.syncCompositeEditorReturnContext(for: url)
+                }
+            }
+        mediaCatalogPhaseObserver = mediaCatalog.$phase
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] phase in
+                MainActor.assumeIsolated {
+                    guard let self, phase == .finished,
+                          let pending = self.pendingFolderDefaultOrderFor,
+                          self.currentFolder?.standardizedFileURL == pending else { return }
+                    self.pendingFolderDefaultOrderFor = nil
+                    Task { @MainActor [weak self] in
+                        guard let self, self.currentFolder?.standardizedFileURL == pending else { return }
+                        self.applyFolderDefaultOrderIfNeeded()
+                    }
+                }
+            }
         cropGuideObserver = LuttySettings.shared.$cropGuide.dropFirst().removeDuplicates()
             .sink { [weak self] next in
                 MainActor.assumeIsolated {
@@ -1737,11 +1881,15 @@ final class Workspace: ObservableObject {
                 guard id != nil else { return }
                 MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
             }
-        workflowGraphWatch = Publishers.Merge3(
-            automation.$viewMode.dropFirst().map { _ in () },
-            automation.$batchViewMode.dropFirst().map { _ in () },
-            automation.$graphUndo.dropFirst().map { _ in () }
-        )
+        workflowGraphWatch = Publishers.MergeMany([
+            automation.$viewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            automation.$batchViewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            automation.$graphUndo.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingAsset.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingUnify.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingComposite.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingCapturedCount.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+        ])
         .sink { [weak self] _ in
             MainActor.assumeIsolated { self?.objectWillChange.send() }
         }

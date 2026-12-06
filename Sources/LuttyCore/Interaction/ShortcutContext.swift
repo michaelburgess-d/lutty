@@ -188,7 +188,7 @@ public struct ShortcutContext: Equatable, Sendable {
         WorkspaceSurface.resolved(page: page).transport(
             video: isVideo,
             page: page,
-            recordSection: recordSection ?? (recordCompositeActive ? .composite : nil),
+            recordSection: recordCompositeActive ? .composite : recordSection,
             recordPhase: recordPhase
         )
     }
@@ -202,8 +202,12 @@ public struct ShortcutContext: Equatable, Sendable {
         var scopes: Set<ShortcutScope> = [.global, .browser]
         switch page {
         case "unify":
-            // Space plays and pauses the storyboard; other transport keys are refused in canPerform checks.
-            if unifyHasPlan { scopes.insert(.video) }
+            if activeTrayTransport == .composite {
+                scopes.insert(.composite)
+            } else if unifyHasPlan {
+                // Space plays and pauses the storyboard; other transport keys are refused in canPerform checks.
+                scopes.insert(.video)
+            }
             return scopes
         case "generation":
             scopes.insert(.generation)
@@ -329,8 +333,8 @@ public struct ShortcutContext: Equatable, Sendable {
             return action == .playPause && unifyHasPlan
         }
         if action == .addSelectionToComposite { return hasBatchSelection }
-        if action == .returnToComposite { return hasCompositeReturnTarget && page != "record" }
-        if action == .switchTrayToTakes { return page == "record" }
+        if action == .returnToComposite { return hasCompositeReturnTarget && !recordCompositeActive }
+        if action == .switchTrayToTakes { return recordCompositeActive }
         if action == .enhance { return enhanceUnavailableReason == nil }
         if action == .detectShots { return shotDetectionUnavailableReason == nil }
         if action == .markPick || action == .markReject || action == .clearMark {
@@ -417,9 +421,9 @@ public struct ShortcutContext: Equatable, Sendable {
         case .addSelectionToComposite:
             return hasBatchSelection ? nil : "Select media first"
         case .returnToComposite:
-            return (hasCompositeReturnTarget && page != "record") ? nil : "Open a Composite source in the editor first"
+            return (hasCompositeReturnTarget && !recordCompositeActive) ? nil : "Open a Composite source in the editor first"
         case .switchTrayToTakes:
-            return page == "record" ? nil : "Only on the Record tab"
+            return recordCompositeActive ? nil : "Only on Compose › Composite"
         case .enhance:
             return enhanceUnavailableReason
         case .freezeFrame:
@@ -489,9 +493,9 @@ public struct ShortcutContext: Equatable, Sendable {
         case .addSelectionToComposite:
             hasBatchSelection
         case .returnToComposite:
-            hasCompositeReturnTarget && page != "record"
+            hasCompositeReturnTarget && !recordCompositeActive
         case .switchTrayToTakes:
-            page == "record"
+            recordCompositeActive
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
             page == "media" && hasSelection
         case .markPick, .markReject, .clearMark:

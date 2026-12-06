@@ -31,106 +31,134 @@ struct MomentsInspectorSection: View {
     var body: some View {
         LuttyDisclosure("Moments", id: "media.moments", systemImage: "sparkles",
                         detail: detailText, busy: moments.running) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    let findAvailability = workspace.findMomentsAvailability
-                    LuttyIconButton(
-                        title: "Find Moments",
-                        systemImage: "sparkles",
-                        detail: findAvailability.disabledReason
-                            ?? "Analyze sound and motion to suggest moments for the current video.",
-                        shortcut: .findMoments,
-                        showsTitle: true
-                    ) {
-                        workspace.findMomentsForCurrent()
-                    }
-                    .disabled(findAvailability.isDisabled)
+            if workspace.selection != nil && currentVideo == nil {
+                Text("Moments apply to video clips")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    findMomentsControl
 
-                    let folderAvailability = workspace.findMomentsInFolderAvailability
-                    LuttyIconButton(
-                        title: "Find in Folder",
-                        systemImage: "film.stack",
-                        detail: folderAvailability.disabledReason ?? workspace.findMomentsInFolderDetail,
-                        showsTitle: true
-                    ) {
-                        workspace.findMomentsInFolder()
+                    if moments.running {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(moments.paused
+                                 ? "Paused while playing or exporting"
+                                 : "Analysing \(moments.completedCount) of \(moments.totalCount)…")
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Button("Cancel") { moments.cancelAnalysis() }
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                        }
                     }
-                    .disabled(folderAvailability.isDisabled)
-                }
 
-                if moments.running {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text(moments.paused
-                             ? "Paused while playing or exporting"
-                             : "Analyzing \(moments.completedCount) of \(moments.totalCount)…")
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button("Cancel") { moments.cancelAnalysis() }
-                            .font(LuttyTheme.secondaryFont.weight(.medium))
-                    }
-                }
+                    if let currentVideo {
+                        let visibleEntries = entries.filter(\.isVisible)
+                        if visibleEntries.isEmpty {
+                            Text(moments.analyzed.contains(currentVideo)
+                                 ? "No moments found in this clip. Press M during playback to mark one by hand."
+                                 : "Run Find Moments to scan this clip, or press M during playback to add one by hand.")
+                                .font(LuttyTheme.secondaryFont)
+                                .foregroundStyle(LuttyTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            VStack(spacing: 4) {
+                                ForEach(visibleEntries) { entry in
+                                    MomentInspectorRow(
+                                        entry: entry,
+                                        selected: workspace.selectedMomentID == entry.id,
+                                        onSelect: {
+                                            workspace.selectMoment(entry.id)
+                                            if let time = entry.navigationTime {
+                                                workspace.scrub(to: time, precise: true)
+                                            }
+                                        },
+                                        onKeep: entry.state == .suggested ? { workspace.keepMoment(entry.id) } : nil,
+                                        onDismiss: { workspace.dismissMoment(entry.id) }
+                                    )
+                                }
+                            }
 
-                if let currentVideo {
-                    let visibleEntries = entries.filter(\.isVisible)
-                    if visibleEntries.isEmpty {
-                        Text(moments.analyzed.contains(currentVideo)
-                             ? "No moments found in this clip. Press M during playback to mark one by hand."
-                             : "Run Find Moments to scan this clip, or press M during playback to add one by hand.")
+                            HStack(spacing: 6) {
+                                let keepOnlyAvailability = workspace.keepOnlyMomentsAvailability
+                                LuttyIconButton(
+                                    title: "Keep Only Moments",
+                                    systemImage: "scissors",
+                                    detail: keepOnlyAvailability.disabledReason
+                                        ?? "Cut this clip down to its kept moments, or all suggestions when none are kept.",
+                                    shortcut: .keepOnlyMoments,
+                                    showsTitle: true
+                                ) {
+                                    workspace.keepOnlyMoments()
+                                }
+                                .disabled(keepOnlyAvailability.isDisabled)
+
+                                if moments.hasSuggestions(for: currentVideo) {
+                                    Button("Clear Suggested Moments") {
+                                        workspace.clearMomentSuggestionsForCurrent()
+                                    }
+                                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                                }
+                            }
+                        }
+                    } else {
+                        Text("Select a video clip to inspect its moments, or choose a scope from the Find Moments menu.")
                             .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(LuttyTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        VStack(spacing: 4) {
-                            ForEach(visibleEntries) { entry in
-                                MomentInspectorRow(
-                                    entry: entry,
-                                    selected: workspace.selectedMomentID == entry.id,
-                                    onSelect: {
-                                        workspace.selectMoment(entry.id)
-                                        if let time = entry.navigationTime {
-                                            workspace.scrub(to: time, precise: true)
-                                        }
-                                    },
-                                    onKeep: entry.state == .suggested ? { workspace.keepMoment(entry.id) } : nil,
-                                    onDismiss: { workspace.dismissMoment(entry.id) }
-                                )
-                            }
-                        }
-
-                        HStack(spacing: 6) {
-                            let keepOnlyAvailability = workspace.keepOnlyMomentsAvailability
-                            LuttyIconButton(
-                                title: "Keep Only Moments",
-                                systemImage: "scissors",
-                                detail: keepOnlyAvailability.disabledReason
-                                    ?? "Cut this clip down to its kept moments, or all suggestions when none are kept.",
-                                shortcut: .keepOnlyMoments,
-                                showsTitle: true
-                            ) {
-                                workspace.keepOnlyMoments()
-                            }
-                            .disabled(keepOnlyAvailability.isDisabled)
-
-                            if moments.hasSuggestions(for: currentVideo) {
-                                Button("Clear Suggestions") {
-                                    workspace.clearMomentSuggestionsForCurrent()
-                                }
-                                .font(LuttyTheme.secondaryFont.weight(.medium))
-                            }
-                        }
                     }
-                } else {
-                    Text("Select a video to inspect its moments, or run Find in Folder to analyze all videos.")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .paletteTarget(.mediaMoments)
+    }
+
+    private var findMomentsControl: some View {
+        let findAvailability = workspace.findMomentsAvailability
+        let selectedVideos = workspace.visibleMedia.filter { workspace.batchSelection.contains($0) && GradeEngine.isVideo($0) }
+        let shownVideos = workspace.visibleMedia.filter(GradeEngine.isVideo)
+        let selectedTitle = selectedVideos.isEmpty
+            ? "Find Moments in Selected Videos (no videos selected)"
+            : "Find Moments in \(selectedVideos.count) Selected \(selectedVideos.count == 1 ? "Video" : "Videos")"
+        let shownTitle = shownVideos.isEmpty
+            ? "Find Moments in Shown Videos (no videos shown)"
+            : "Find Moments in \(shownVideos.count) Shown \(shownVideos.count == 1 ? "Video" : "Videos")"
+
+        return Menu {
+            Button(findAvailability.inlineLabel("Find Moments in This Clip")) {
+                workspace.findMomentsForCurrent()
+            }
+            .disabled(findAvailability.isDisabled)
+            Divider()
+            Button(selectedTitle) {
+                workspace.moments.findMoments(for: selectedVideos)
+            }
+            .disabled(selectedVideos.isEmpty || moments.running)
+            Button(shownTitle) {
+                workspace.moments.findMoments(for: shownVideos)
+            }
+            .disabled(shownVideos.isEmpty || moments.running)
+        } label: {
+            Label("Find Moments", systemImage: "sparkles")
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+        } primaryAction: {
+            if !findAvailability.isDisabled {
+                workspace.findMomentsForCurrent()
+            }
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .disabled(moments.running || (findAvailability.isDisabled && selectedVideos.isEmpty && shownVideos.isEmpty))
+        .accessibilityLabel("Find Moments")
+        .optionTooltip(
+            "Find Moments",
+            detail: findAvailability.disabledReason
+                ?? "Analyse sound and motion to suggest moments for the current video, or open the menu to scan selected or shown videos.",
+            action: .findMoments
+        )
     }
 }
 
@@ -324,7 +352,7 @@ struct MomentActionMenuItems: View {
         .help(keepOnlyAvailability.menuHelpTag ?? "")
         Divider()
         let clearAvailability = workspace.clearMomentSuggestionsAvailability
-        Button("Clear Suggestions") { workspace.clearMomentSuggestionsForCurrent() }
+        Button("Clear Suggested Moments") { workspace.clearMomentSuggestionsForCurrent() }
             .disabled(clearAvailability.isDisabled)
             .help(clearAvailability.menuHelpTag ?? "")
     }
@@ -383,7 +411,7 @@ extension Workspace {
 
     var clearMomentSuggestionsAvailability: ActionAvailability {
         let hasSuggestions = selection.map { moments.hasSuggestions(for: $0) } ?? false
-        return .when(hasSuggestions, item: "Clear Suggestions",
+        return .when(hasSuggestions, item: "Clear Suggested Moments",
                      requirement: "no suggested moments to clear")
     }
 }

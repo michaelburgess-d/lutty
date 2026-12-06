@@ -63,7 +63,7 @@ extension Workspace {
         }
     }
 
-    /// Takes the ordered `batchSelection` (or `[selection]` fallback), switches to `Record › Composite`,
+    /// Takes the ordered `batchSelection` (or `[selection]` fallback), switches to `Compose › Composite`,
     /// imports the files with smart role inference, and fits the recommended starter layout.
     func composeSelectedInComposite() {
         var ordered = LibrarySelection.ordered(batchSelection, shown: visibleMedia, library: media)
@@ -74,8 +74,7 @@ extension Workspace {
             status = "Select media files to compose in Composite."
             return
         }
-        page = .record
-        record.section = .composite
+        openCompositeTab()
         let before = record.composite.project.sources.count
         record.composite.addSourceFilesWithSmartRoles(ordered, fitStarterLayout: true)
         let added = record.composite.project.sources.count - before
@@ -99,17 +98,15 @@ extension Workspace {
         status = "Editing \(standardized.lastPathComponent) from Composite."
     }
 
-    /// Returns from `Styles`/`Picture`/`Audio` back to `Record › Composite` and invalidates cached
+    /// Returns from `Styles`/`Picture`/`Audio` back to `Compose › Composite` and invalidates cached
     /// preview frames so any grade, crop, audio, or trim edits render live immediately.
     func returnToCompositeFromEditor() {
-        let wasOnRecord = (page == .record)
-        let wasCompositeSection = (loadedRecord?.section == .composite)
+        let wasAlreadyComposite = isCompositeActive
         dismissCompositeReturnBanner()
-        page = .record
-        record.section = .composite
-        // `page.didSet` refreshes when entering `.record` while already on `.composite`;
-        // `recordSectionObserver` refreshes when switching `record.section` to `.composite`.
-        if wasOnRecord && wasCompositeSection {
+        openCompositeTab()
+        // `page.didSet` and `composeSection.didSet` refresh when entering Compose › Composite;
+        // refresh directly if already there.
+        if wasAlreadyComposite {
             record.composite.refreshSourceEditsAndInvalidateIfNeeded()
         }
     }

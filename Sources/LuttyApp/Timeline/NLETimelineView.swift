@@ -523,8 +523,55 @@ struct NLETimelineView: View {
 
 // MARK: - NLEZoomToolbarControls
 
+/// File-scope hover state for compact vertical-rail timeline buttons (avoids `@State` under CLT).
+@MainActor
+private final class NLECompactRailHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+/// Compact borderless icon/text cell used in the 2×2 vertical LHS timeline rail (`25 × 18 pt`).
+@MainActor
+private struct NLECompactRailCell<Label: View>: View {
+    let active: Bool
+    let action: () -> Void
+    let label: () -> Label
+    @StateObject private var hover = NLECompactRailHoverState()
+
+    init(
+        active: Bool = false,
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping () -> Label
+    ) {
+        self.active = active
+        self.action = action
+        self.label = label
+    }
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .frame(width: 25, height: 18)
+                .background {
+                    if active {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.accent.opacity(0.18))
+                    } else if hover.isHovered {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+    }
+}
+
 /// Compact zoom (`-`, `Fit`, optional static `"180%"` readout, `+`) and magnetic `Snapping` toggle controls
-/// shared by `NLETimelineView` and `WorkspaceTray` (`UX-090`).
+/// shared by `NLETimelineView`, `WorkspaceTray`, and `CompositeTimeline` (`UX-090`).
+///
+/// When `verticalGrid` is `true`, lays out as a sleek 2×2 vertical LHS rail (`52 × 38 pt`) matching
+/// `MediaSelector`'s left edge rail rather than a wide horizontal row.
 struct NLEZoomToolbarControls: View {
     @ObservedObject var state: NLETimelineViewState
     let duration: Double
@@ -532,6 +579,7 @@ struct NLEZoomToolbarControls: View {
     var canZoom: Bool = true
     var canSnap: Bool = true
     var compact: Bool = false
+    var verticalGrid: Bool = false
     var anchorTimeProvider: (() -> Double)? = nil
 
     var body: some View {
@@ -542,16 +590,124 @@ struct NLEZoomToolbarControls: View {
             frameRate: frameRate
         )
         let snapEnabled = canSnap && duration > 0
-        let buttonHeight: CGFloat = compact ? 22 : 24
-        let iconWidth: CGFloat = compact ? 22 : 24
-        let cornerRadius: CGFloat = compact ? LuttyTheme.badgeCornerRadius : LuttyTheme.fieldCornerRadius
         let zoomPercent = state.zoomPercentageLabel(
             duration: duration,
             viewportWidth: state.lastViewportWidth,
             frameRate: frameRate
         )
 
-        HStack(spacing: compact ? 3 : 4) {
+        if verticalGrid {
+            verticalGridBody(
+                zoomEnabled: zoomEnabled,
+                canZoomIn: canZoomIn,
+                snapEnabled: snapEnabled,
+                zoomPercent: zoomPercent
+            )
+        } else {
+            horizontalBody(
+                zoomEnabled: zoomEnabled,
+                canZoomIn: canZoomIn,
+                snapEnabled: snapEnabled,
+                zoomPercent: zoomPercent
+            )
+        }
+    }
+
+    private func verticalGridBody(
+        zoomEnabled: Bool,
+        canZoomIn: Bool,
+        snapEnabled: Bool,
+        zoomPercent: String?
+    ) -> some View {
+        let fitTooltipDetail = zoomPercent.map {
+            "Fit the full edited timeline to the available width (currently \($0))."
+        } ?? "Fit the full edited timeline to the available width."
+
+        return VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                NLECompactRailCell {
+                    state.zoomOut(
+                        duration: duration,
+                        viewportWidth: state.lastViewportWidth,
+                        frameRate: frameRate,
+                        anchorTime: state.hoveredTime ?? anchorTimeProvider?()
+                    )
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                }
+                .disabled(!zoomEnabled || state.isFitted)
+                .opacity(zoomEnabled && !state.isFitted ? 1 : 0.38)
+                .accessibilityLabel("Zoom Out Timeline")
+                .optionTooltip("Zoom Out Timeline", detail: "Show more of the timeline at once.")
+
+                NLECompactRailCell {
+                    state.zoomIn(
+                        duration: duration,
+                        viewportWidth: state.lastViewportWidth,
+                        frameRate: frameRate,
+                        anchorTime: state.hoveredTime ?? anchorTimeProvider?()
+                    )
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                }
+                .disabled(!canZoomIn)
+                .opacity(canZoomIn ? 1 : 0.38)
+                .accessibilityLabel("Zoom In Timeline")
+                .optionTooltip("Zoom In Timeline", detail: "Magnify the timeline for frame-accurate inspection.")
+            }
+
+            HStack(spacing: 2) {
+                NLECompactRailCell(active: state.isFitted) {
+                    state.fitToView()
+                } label: {
+                    Text("Fit")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(state.isFitted ? LuttyTheme.accent : LuttyTheme.primary)
+                        .lineLimit(1)
+                }
+                .disabled(!zoomEnabled)
+                .opacity(zoomEnabled ? 1 : 0.38)
+                .accessibilityLabel("Fit Timeline to View")
+                .accessibilityValue(zoomPercent ?? "Fit")
+                .optionTooltip("Fit Timeline", detail: fitTooltipDetail)
+
+                NLECompactRailCell(active: state.snappingEnabled) {
+                    state.toggleSnapping()
+                } label: {
+                    Image(systemName: "magnet")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(state.snappingEnabled ? LuttyTheme.accent : LuttyTheme.secondary)
+                }
+                .disabled(!snapEnabled)
+                .opacity(snapEnabled ? 1 : 0.38)
+                .accessibilityLabel("Magnetic Snapping")
+                .accessibilityValue(state.snappingEnabled ? "On" : "Off")
+                .optionTooltip(
+                    "Magnetic Snapping",
+                    detail: state.snappingEnabled
+                        ? "Snaps the playhead and edits to cuts, moments, overlays and beats."
+                        : "Magnetic snapping is off. Click to snap the playhead and edits to cuts, moments, overlays and beats."
+                )
+            }
+        }
+        .frame(width: 52, height: 38)
+    }
+
+    private func horizontalBody(
+        zoomEnabled: Bool,
+        canZoomIn: Bool,
+        snapEnabled: Bool,
+        zoomPercent: String?
+    ) -> some View {
+        let buttonHeight: CGFloat = compact ? 22 : 24
+        let iconWidth: CGFloat = compact ? 22 : 24
+        let cornerRadius: CGFloat = compact ? LuttyTheme.badgeCornerRadius : LuttyTheme.fieldCornerRadius
+
+        return HStack(spacing: compact ? 3 : 4) {
             Button {
                 state.zoomOut(
                     duration: duration,

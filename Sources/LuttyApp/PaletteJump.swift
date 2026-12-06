@@ -330,6 +330,21 @@ extension Workspace {
             AccessibilityNotification.Announcement("Timeline").post()
             return
         }
+        if sectionID == "export.deliver" {
+            // UX-097: retired bottom Deliver section aliases to Export's pinned primary action header.
+            let plan = WorkspaceNavigationReducer.paletteJumpPlan(
+                currentPage: page.automationName,
+                targetPage: Page.export.automationName,
+                isFullscreen: previewFullscreen,
+                inspectorShown: layout.isShown(.inspector),
+                inspectorAutoRevealed: inspectorAutoRevealed
+            )
+            if plan.shouldSwitchPage { page = .export }
+            if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
+            if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
+            AccessibilityNotification.Announcement("Export").post()
+            return
+        }
         guard let target = LuttySectionRegistry.page(for: sectionID) else { return }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
@@ -338,7 +353,17 @@ extension Workspace {
             inspectorShown: layout.isShown(.inspector),
             inspectorAutoRevealed: inspectorAutoRevealed
         )
-        if plan.shouldSwitchPage { page = target }
+        if sectionID.hasPrefix("record.composite.") {
+            openCompositeTab()
+        } else if sectionID.hasPrefix("unify.") {
+            openUnifyTab()
+        } else {
+            if sectionID.hasPrefix("settings."),
+               case .settings(let section) = LuttySectionRegistry.entry(sectionID)?.scope {
+                requestedSettingsSection = section
+            }
+            if plan.shouldSwitchPage { page = target }
+        }
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
         // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
         if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }

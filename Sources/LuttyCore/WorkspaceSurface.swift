@@ -104,7 +104,7 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
     ) -> HistoryDocument {
         switch page {
         case "unify":
-            return .reel
+            return recordSection == .composite ? .composite : .reel
         case "record":
             switch recordSection {
             case .composite:
@@ -124,6 +124,9 @@ public enum WorkspaceSurface: String, Codable, CaseIterable, Sendable {
         recordSection: RecordSection? = nil,
         recordPhase: RecordPhaseKind? = nil
     ) -> TrayTransport {
+        if (page == "record" || page == "unify") && recordSection == .composite {
+            return .composite
+        }
         if page == "record" {
             switch recordSection {
             case .composite:

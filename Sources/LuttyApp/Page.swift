@@ -14,8 +14,10 @@ enum Page: String, CaseIterable {
     case audio = "Audio"
     case text = "Text"
     case export = "Export"
-    /// Record: capture camera, microphone and screen (Capture), arrange them (Composite) and present live (Stream).
+    /// Record: capture camera, microphone and screen (Capture) or present live (Stream).
     case record = "Record"
+    /// Compose: build a Unify storyboard reel or arrange multi-source Composite scenes.
+    /// Raw value and `automationName` stay `"Unify"` / `"unify"` for CLI, Automation, and test compatibility.
     case unify = "Unify"
     case batch = "Batch"
     case generation = "AI Generation"
@@ -40,6 +42,15 @@ enum Page: String, CaseIterable {
         case .batch: [.batch, .automation]
         case .help: [.help, .updates]
         default: []
+        }
+    }
+
+    /// Short caption drawn permanently beneath the rail icon (`IDEAS #2`).
+    /// Keeps `rawValue` and `automationName` unchanged for CLI, Automation, and tests.
+    var railLabel: String {
+        switch self {
+        case .unify: "Compose"
+        default: rawValue
         }
     }
 
@@ -93,8 +104,8 @@ enum Page: String, CaseIterable {
         case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice cleanup on the current clip."
         case .text: "Add and style titles, captions, and watermarks on the current file."
         case .export: "Choose an output preset, framing, and destination to export the current file."
-        case .record: "Capture camera, microphone, and screen recordings, arrange composites, or present live."
-        case .unify: "Combine selected photos and videos into one finished reel with a shared style."
+        case .record: "Capture camera, microphone, and screen recordings, or present live on Stream."
+        case .unify: "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
         case .batch: "Apply edits to the selected files and export them together with one preset."
         case .generation: "Generate and clean up images and videos using configured AI models."
         case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection, "
@@ -108,7 +119,9 @@ enum Page: String, CaseIterable {
     /// Title Case line 1 of the rail tooltip (`UX-017`, O-18): names grouped header-switch destinations up front.
     var railTooltipTitle: String {
         switch self {
-        case .media: "Media & AI"
+        case .media: "Media, Cull & AI"
+        case .record: "Record (Capture & Stream)"
+        case .unify: "Compose (Unify & Composite)"
         case .batch: "Batch & Workflows"
         case .help: "Help & Updates"
         default: rawValue
@@ -120,6 +133,10 @@ enum Page: String, CaseIterable {
         switch self {
         case .media:
             "Browse, filter, and cull photos and videos in the current folder, or switch to AI to generate media."
+        case .record:
+            "Capture camera, microphone, and screen recordings, or present live on Stream."
+        case .unify:
+            "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
         case .batch:
             "Apply edits to the selected files and export them, or switch to Workflows to record and run saved steps."
         case .help:
@@ -132,7 +149,8 @@ enum Page: String, CaseIterable {
     var paletteKeywords: [String] {
         switch self {
         case .automation: ["automation", "repeat", "workflow"]
-        case .record: ["record", "capture", "composite", "stream", "camera", "screen recording"]
+        case .record: ["record", "capture", "stream", "camera", "screen recording"]
+        case .unify: ["compose", "unify", "composite", "reel", "storyboard", "scenes"]
         case .help: ["tutorials", "guide", "learn"]
         case .updates: ["changelog", "release notes", "what's new", "releases", "version", "history"]
         default: []

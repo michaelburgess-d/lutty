@@ -12,6 +12,15 @@ enum BatchExportMode: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+/// Slide ordering source for Batch › Export Carousel mode (`UX-251`).
+enum BatchCarouselOrderMode: String, CaseIterable, Identifiable, Sendable {
+    case library = "Library Order"
+    case profileGrid = "Profile Grid Order"
+    case custom = "Custom"
+
+    var id: Self { self }
+}
+
 /// Carousel split-panorama and Batch Carousel export helpers on `Workspace`.
 @MainActor
 extension Workspace {
@@ -279,5 +288,69 @@ extension Workspace {
     /// Opens the exported carousel folder in Finder.
     func revealExportFolder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: - Inline Batch Carousel Ordering (`UX-251`)
+
+    /// Active carousel slide order mode synced with Profile Grid's per-folder order store.
+    var effectiveBatchCarouselOrderMode: BatchCarouselOrderMode {
+        let stored = BatchApplySessionStore.shared.batchCarouselOrderMode
+        if stored == .custom && hasCustomProfileGridOrder { return .custom }
+        if stored == .profileGrid && hasCustomProfileGridOrder { return .profileGrid }
+        if batchCarouselUseGridOrder && hasCustomProfileGridOrder { return .profileGrid }
+        return .library
+    }
+
+    /// Updates the carousel order source picker (`Library Order | Profile Grid Order | Custom`).
+    func setBatchCarouselOrderMode(_ mode: BatchCarouselOrderMode) {
+        BatchApplySessionStore.shared.batchCarouselOrderMode = mode
+        switch mode {
+        case .library:
+            batchCarouselUseGridOrder = false
+        case .profileGrid, .custom:
+            batchCarouselUseGridOrder = true
+        }
+    }
+
+    /// Resolves ordered URLs for Batch Carousel export and the inline slide strip (`UX-251`).
+    func orderedBatchCarouselTargets(from targets: [URL]) -> [URL] {
+        _ = profileGridOrderRevision
+        switch effectiveBatchCarouselOrderMode {
+        case .library:
+            return targets
+        case .profileGrid, .custom:
+            return ProfileGridLayout.ordered(targets, customOrder: libraryGlobal.profileGridOrder?[profileGridOrderKey])
+        }
+    }
+
+    /// Moves `source` to `destinationIndex` inside `currentOrder`, persisting to the shared per-folder
+    /// Profile Grid order store so Carousel and Profile Grid always stay in sync (`UX-251`).
+    func reorderBatchCarouselSlides(from currentOrder: [URL], moving source: URL, toIndex destinationIndex: Int) {
+        guard let oldIndex = currentOrder.firstIndex(of: source) else { return }
+        let clampedIndex = min(max(0, destinationIndex), max(0, currentOrder.count - 1))
+        guard oldIndex != clampedIndex else { return }
+        var reordered = currentOrder
+        let moved = reordered.remove(at: oldIndex)
+        reordered.insert(moved, at: clampedIndex)
+
+        // Merge reordered slides ahead of any remaining folder custom entries so Profile Grid stays consistent.
+        let existingKeys = libraryGlobal.profileGridOrder?[profileGridOrderKey] ?? []
+        let movedKeySet = Set(reordered.map { LibraryPathKey.normalizedFilePath($0.path) })
+        let tail = existingKeys.filter { !movedKeySet.contains(LibraryPathKey.normalizedFilePath($0)) }
+        var orders = libraryGlobal.profileGridOrder ?? [:]
+        orders[profileGridOrderKey] = reordered.map { LibraryPathKey.normalizedFilePath($0.path) } + tail
+        libraryGlobal.profileGridOrder = orders
+        pendingLibraryMutations.profileGridOrder = .some(libraryGlobal.profileGridOrder)
+        profileGridOrderRevision += 1
+        batchCarouselUseGridOrder = true
+        BatchApplySessionStore.shared.batchCarouselOrderMode = .custom
+        scheduleLibraryWrite()
+    }
+
+    /// Restores library order for both Batch Carousel and Profile Grid (`UX-251`).
+    func resetBatchCarouselOrderToLibrary() {
+        resetProfileGridOrder()
+        batchCarouselUseGridOrder = false
+        BatchApplySessionStore.shared.batchCarouselOrderMode = .library
     }
 }

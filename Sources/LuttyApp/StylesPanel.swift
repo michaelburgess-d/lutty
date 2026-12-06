@@ -325,6 +325,9 @@ struct StylesPanel: View {
                                                adjustments: target.adjustments ?? PictureAdjustments()
                                            )
                                        })
+                                   },
+                                   onDeleteLayer: { layer in
+                                       workspace.removeStyleLayer(layer.id)
                                    })
                     .disabled(workspace.selection == nil)
             }

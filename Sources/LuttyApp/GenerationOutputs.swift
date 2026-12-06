@@ -33,7 +33,7 @@ struct GenerationStagePreview: View {
             placeholder(symbol: waiting ? nil : "pause.circle", title: inProgressTitle, detail: inProgressDetail)
         } else if job.state == .ready {
             placeholder(symbol: "arrow.down.circle", title: "Result ready to download",
-                        detail: "Download saves it to this job’s folder on this Mac.")
+                        detail: "Download saves it to this job’s folder on this Mac; click Show in Media to import.")
         } else if job.state != .completed {
             placeholder(symbol: job.statusSymbol(waiting: false), title: job.state.title,
                         detail: job.message ?? "This job produced no file.", tint: .orange)

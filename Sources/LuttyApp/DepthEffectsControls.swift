@@ -675,24 +675,22 @@ struct DepthEffectsControls: View {
             }
 
             if !keyframes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(Array(keyframes.enumerated()), id: \.offset) { _, kf in
-                            let selected = atPlayhead == kf
-                            Button {
-                                workspace.seekToDepthFocusKeyframe(kf)
-                            } label: {
-                                Text("\(Workspace.formatDepthTimecode(kf.sourceTime)) · \(Int((kf.focusDepth * 100).rounded()))%")
-                                    .font(LuttyTheme.secondaryFont.monospacedDigit().weight(selected ? .semibold : .regular))
-                                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.badgeCornerRadius) }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Focus keyframe at \(Workspace.formatDepthTimecode(kf.sourceTime)), \(Int((kf.focusDepth * 100).rounded())) percent")
+                LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
+                    ForEach(Array(keyframes.enumerated()), id: \.offset) { _, kf in
+                        let selected = atPlayhead == kf
+                        Button {
+                            workspace.seekToDepthFocusKeyframe(kf)
+                        } label: {
+                            Text("\(Workspace.formatDepthTimecode(kf.sourceTime)) · \(Int((kf.focusDepth * 100).rounded()))%")
+                                .font(LuttyTheme.secondaryFont.monospacedDigit().weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.badgeCornerRadius) }
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Focus keyframe at \(Workspace.formatDepthTimecode(kf.sourceTime)), \(Int((kf.focusDepth * 100).rounded())) percent")
                     }
                 }
             }

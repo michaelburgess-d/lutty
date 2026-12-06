@@ -179,9 +179,9 @@ enum CompositeCommands {
             layoutID: command["layout"],
             allowBuiltInFallback: false
         )
-        let partID = command.arguments[1]
         let aspect = try parseOptionalAspectClass(command["aspect"])
         var layout = target.layout
+        let partID = resolvedSlotOrPartID(command.arguments[1], in: layout, aspectClass: aspect)
 
         let isSlot = layout.slot(id: partID, aspectClass: aspect) != nil
         let isCustomPart = layout.customPart(id: partID) != nil
@@ -326,7 +326,6 @@ enum CompositeCommands {
             layoutID: command["layout"],
             allowBuiltInFallback: false
         )
-        let partID = command.arguments[1]
         let action = try command.choice(
             command.arguments[2].lowercased(),
             from: ["front", "forward", "backward", "back"],
@@ -334,6 +333,7 @@ enum CompositeCommands {
         )
         let aspect = try parseOptionalAspectClass(command["aspect"])
         var layout = target.layout
+        let partID = resolvedSlotOrPartID(command.arguments[1], in: layout, aspectClass: aspect)
 
         guard layout.slot(id: partID, aspectClass: aspect) != nil || layout.customPart(id: partID) != nil else {
             let known = layout.unifiedLayerOrder(aspectClass: aspect).joined(separator: ", ")
@@ -600,10 +600,10 @@ enum CompositeCommands {
             layoutID: command["layout"],
             allowBuiltInFallback: false
         )
-        let partID = command.arguments[1]
         let styleID = command.arguments[2]
         let aspect = try parseOptionalAspectClass(command["aspect"])
         var layout = target.layout
+        let partID = resolvedSlotOrPartID(command.arguments[1], in: layout, aspectClass: aspect)
 
         guard layout.slot(id: partID, aspectClass: aspect) != nil || layout.customPart(id: partID) != nil else {
             let known = layout.unifiedLayerOrder(aspectClass: aspect).joined(separator: ", ")
@@ -837,6 +837,38 @@ enum CompositeCommands {
             throw CLIError.usage("--aspect must be one of landscape, portrait, square.")
         }
         return aspect
+    }
+
+    private static func resolvedSlotOrPartID(
+        _ rawID: String,
+        in layout: CompositeLayout,
+        aspectClass: CompositeAspectClass?
+    ) -> String {
+        if layout.slot(id: rawID, aspectClass: aspectClass) != nil || layout.customPart(id: rawID) != nil {
+            return rawID
+        }
+        if rawID.lowercased() == "content", layout.slot(id: "secondary", aspectClass: aspectClass) != nil {
+            return "secondary"
+        }
+        return rawID
+    }
+
+    private static func parseOptionalFocusRegion(_ raw: String?) throws -> OptionalUpdate<CompositeRect>? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased() == "none" || trimmed.lowercased() == "clear" {
+            return OptionalUpdate(value: nil)
+        }
+        let rect = try parseNormalizedRect(trimmed, label: "focus-region")
+        guard rect.x >= 0, rect.y >= 0,
+              rect.width > 0, rect.height > 0,
+              rect.x + rect.width <= 1.0 + 1e-9,
+              rect.y + rect.height <= 1.0 + 1e-9 else {
+            throw CLIError.usage(
+                "--focus-region must be X,Y,W,H within 0...1 with positive width and height (X+W <= 1, Y+H <= 1), or clear."
+            )
+        }
+        return OptionalUpdate(value: rect)
     }
 
     private static func parseNormalizedRect(_ raw: String, label: String) throws -> CompositeRect {
@@ -2136,14 +2168,22 @@ enum CompositeCommands {
 
     private static func mutateScene(_ command: Invocation) throws -> [String: Any] {
         guard let rawAction = command["action"] else {
-            throw CLIError.usage("--action add|update|remove|cut|focus|title-card|cut-redo is required.")
+            throw CLIError.usage("--action add|update|set|remove|cut|focus|title-card|cut-redo is required.")
         }
-        let action = try command.choice(
+        let rawChosenAction = try command.choice(
             rawAction,
-            from: ["add", "update", "remove", "cut", "focus", "title-card", "cut-redo"],
+            from: ["add", "update", "set", "remove", "cut", "focus", "title-card", "cut-redo"],
             label: "action"
         )
+        let action = rawChosenAction == "set" ? "update" : rawChosenAction
         var (project, projectURL) = try loadProject(at: command.arguments[0])
+
+        if command["secondary"] != nil && command["content"] != nil {
+            throw CLIError.usage("Use either --secondary or --content, not both.")
+        }
+        let rawSecondaryOption = command["secondary"] ?? command["content"]
+        let secondaryOptionLabel = command["content"] != nil ? "--content" : "--secondary"
+        let focusRegionUpdate = try parseOptionalFocusRegion(command["focus-region"])
 
         let transition = try parseTransition(command)
         let parsedTime = try command["time"].map { try command.number($0, in: 0...86_400, label: "time") }
@@ -2157,7 +2197,7 @@ enum CompositeCommands {
                 throw CLIError.usage("Unknown layout '\(layoutID)'.")
             }
             let focusID = try validatedOptionalSourceID(command["focus"], in: project, label: "--focus")
-            let secondaryID = try validatedOptionalSourceID(command["secondary"], in: project, label: "--secondary")
+            let secondaryID = try validatedOptionalSourceID(rawSecondaryOption, in: project, label: secondaryOptionLabel)
             let sceneID = try resolvedNewSceneID(command["id"], in: project)
 
             var titleCard: CompositeTitleCard?
@@ -2179,6 +2219,7 @@ enum CompositeCommands {
                 layoutID: layoutID,
                 focusSourceID: focusID,
                 secondarySourceID: secondaryID,
+                focusRegion: focusRegionUpdate?.value,
                 titleCard: titleCard,
                 transitionIn: transition ?? .cut
             )
@@ -2187,7 +2228,7 @@ enum CompositeCommands {
 
         case "update":
             guard let id = command["id"], let idx = project.scenes.firstIndex(where: { $0.id == id }) else {
-                throw CLIError.usage("Provide --id matching an existing scene for --action update.")
+                throw CLIError.usage("Provide --id matching an existing scene for --action \(rawChosenAction).")
             }
             if let startSeconds = parsedTime {
                 project.scenes[idx].startSeconds = startSeconds
@@ -2212,10 +2253,13 @@ enum CompositeCommands {
                     ? nil
                     : try validatedOptionalSourceID(rawFocus, in: project, label: "--focus")
             }
-            if let rawSecondary = command["secondary"] {
+            if let rawSecondary = rawSecondaryOption {
                 project.scenes[idx].secondarySourceID = rawSecondary.lowercased() == "none"
                     ? nil
-                    : try validatedOptionalSourceID(rawSecondary, in: project, label: "--secondary")
+                    : try validatedOptionalSourceID(rawSecondary, in: project, label: secondaryOptionLabel)
+            }
+            if let focusRegionUpdate {
+                project.scenes[idx].focusRegion = focusRegionUpdate.value
             }
             if let name = command["name"] {
                 project.scenes[idx].name = name
@@ -2261,8 +2305,11 @@ enum CompositeCommands {
                 if let focus = try validatedOptionalSourceID(command["focus"], in: project, label: "--focus") {
                     project.scenes[idx].focusSourceID = focus
                 }
-                if let secondary = try validatedOptionalSourceID(command["secondary"], in: project, label: "--secondary") {
+                if let secondary = try validatedOptionalSourceID(rawSecondaryOption, in: project, label: secondaryOptionLabel) {
                     project.scenes[idx].secondarySourceID = secondary
+                }
+                if let focusRegionUpdate {
+                    project.scenes[idx].focusRegion = focusRegionUpdate.value
                 }
                 if layoutID == "title-card" && project.scenes[idx].titleCard == nil {
                     project.scenes[idx].titleCard = CompositeTitleCard(title: command["title"] ?? project.name)
@@ -2284,10 +2331,25 @@ enum CompositeCommands {
                 )
                 if let idx = project.scenes.firstIndex(where: { abs($0.startSeconds - time) <= 1e-6 }) {
                     project.scenes[idx].focusSourceID = requestedFocus
-                    if let secondary = try validatedOptionalSourceID(command["secondary"], in: project, label: "--secondary") {
+                    if let secondary = try validatedOptionalSourceID(rawSecondaryOption, in: project, label: secondaryOptionLabel) {
                         project.scenes[idx].secondarySourceID = secondary
                     }
+                    if let focusRegionUpdate {
+                        project.scenes[idx].focusRegion = focusRegionUpdate.value
+                    }
                 }
+            } else if let focusRegionUpdate {
+                let targetIdx: Int? = if let id = command["id"] {
+                    project.scenes.firstIndex(where: { $0.id == id })
+                } else if let activeScene = project.scene(at: time) {
+                    project.scenes.firstIndex(where: { $0.id == activeScene.id })
+                } else {
+                    nil
+                }
+                guard let idx = targetIdx else {
+                    throw CLIError.usage("No scene found at \(time)s to apply --focus-region.")
+                }
+                project.scenes[idx].focusRegion = focusRegionUpdate.value
             } else {
                 project = project.cyclingFocus(at: time, sceneID: command["id"])
             }
@@ -2472,6 +2534,7 @@ enum CompositeCommands {
             if let name = scene.name { sceneRow["name"] = name }
             if let focusID = scene.focusSourceID { sceneRow["focusSourceID"] = focusID }
             if let secondaryID = scene.secondarySourceID { sceneRow["secondarySourceID"] = secondaryID }
+            if let focusRegion = scene.focusRegion { sceneRow["focusRegion"] = try json(focusRegion) }
             if let card = scene.titleCard { sceneRow["titleCard"] = try json(card) }
             return sceneRow
         }

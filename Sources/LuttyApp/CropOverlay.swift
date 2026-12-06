@@ -209,7 +209,17 @@ struct CropOverlay: View {
                         .position(x: screen.midX, y: screen.midY)
                         .gesture(drag([], in: frame, framing: framing))
                         .simultaneousGesture(pinch(in: frame, framing: framing))
-                        .onTapGesture(count: 2) { workspace.finishCrop() }
+                        .onTapGesture(count: 2) {
+                            let cropConfigVisible = workspace.page == .picture
+                                && workspace.layout.isShown(.inspector)
+                                && !workspace.previewFullscreen
+                                && LuttySettings.shared.isSectionExpanded("picture.crop", default: LuttySectionRegistry.defaultExpanded)
+                            if cropConfigVisible {
+                                workspace.finishCrop()
+                            } else {
+                                workspace.openInspectorSection("picture.crop")
+                            }
+                        }
                         .accessibilityElement()
                         .accessibilityLabel("Crop area")
                         .accessibilityValue(describe(crop, pixels: pixels))

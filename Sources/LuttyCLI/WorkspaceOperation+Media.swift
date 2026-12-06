@@ -90,7 +90,79 @@ extension WorkspaceOperation {
             )
             extraFlagAllowedPaths = Set(flagged.map(MediaVersions.normalizedPath))
         }
-        let needsMoments = order == .interest || order == .moments || metadataFilter.moments != nil
+        let needsMoments = order == .score || order == .interest || order == .moments || metadataFilter.moments != nil
+        let needsCull = order == .score || order == .burst
+        var cachedCullAnalyses: [URL: CullAnalysis] = [:]
+        var cullMembership: [URL: CullGroup] = [:]
+        if needsCull, !files.isEmpty {
+            state.seedCameraLogTags()
+            struct CullLookup {
+                let key: AnalysisCacheKey
+                let featurePrintKey: AnalysisCacheKey?
+            }
+            var lookups: [URL: CullLookup] = [:]
+            var keysToFetch: [AnalysisCacheKey] = []
+            for file in files {
+                let standardized = file.standardizedFileURL
+                guard let fp = SourceFingerprint(standardized) else { continue }
+                let explicit = CullCommands.explicitInputProfile(for: file, in: state)
+                let profile = await CullAnalyzer.resolvedInputProfile(for: file, inherited: explicit)
+                if let key = CullAnalyzer.cacheKey(for: fp, inputProfile: profile) {
+                    let fpKey = CullAnalyzer.featurePrintCacheKey(for: fp, inputProfile: profile)
+                    lookups[file] = CullLookup(key: key, featurePrintKey: fpKey)
+                    keysToFetch.append(key)
+                    if let fpKey { keysToFetch.append(fpKey) }
+                }
+            }
+            if !keysToFetch.isEmpty,
+               let cache = AnalysisCache.shared,
+               let snapshot = try? cache.get(keysToFetch, touchLRU: false) {
+                let decoder = JSONDecoder()
+                for file in files {
+                    guard let lookup = lookups[file],
+                          let data = snapshot.hits[lookup.key],
+                          let decoded = try? decoder.decode(CullAnalysis.self, from: data),
+                          decoded.version == CullAnalysis.currentVersion,
+                          !decoded.analysisFailed else {
+                        continue
+                    }
+                    if decoded.featurePrintData == nil,
+                       let fpKey = lookup.featurePrintKey,
+                       let fpData = snapshot.hits[fpKey] {
+                        cachedCullAnalyses[file] = CullAnalysis(
+                            version: decoded.version,
+                            aestheticsScore: decoded.aestheticsScore,
+                            isUtility: decoded.isUtility,
+                            sharpnessScore: decoded.sharpnessScore,
+                            faceSharpnessScore: decoded.faceSharpnessScore,
+                            isBlurry: decoded.isBlurry,
+                            clippedHighlights: decoded.clippedHighlights,
+                            crushedShadows: decoded.crushedShadows,
+                            meanLuminance: decoded.meanLuminance,
+                            isOverexposed: decoded.isOverexposed,
+                            isUnderexposed: decoded.isUnderexposed,
+                            faces: decoded.faces,
+                            compositeScore: decoded.compositeScore,
+                            featurePrintData: fpData,
+                            captureDate: decoded.captureDate,
+                            analysisFailed: decoded.analysisFailed,
+                            failureReason: decoded.failureReason,
+                            anyChannelClippedHighlights: decoded.anyChannelClippedHighlights,
+                            achromaticClippedHighlights: decoded.achromaticClippedHighlights,
+                            faceMedianLuminance: decoded.faceMedianLuminance,
+                            faceClippedHighlights: decoded.faceClippedHighlights
+                        )
+                    } else {
+                        cachedCullAnalyses[file] = decoded
+                    }
+                }
+            }
+            if order == .burst, cachedCullAnalyses.count >= 2 {
+                let analyzedURLs = files.filter { cachedCullAnalyses[$0] != nil }
+                let burstGroups = CullGrouper.group(urls: analyzedURLs, analyses: cachedCullAnalyses, sensitivity: .normal)
+                cullMembership = CullBrowsing.membership(burstGroups)
+            }
+        }
         let items = files.map { file in
             let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let interest: ClipInterest?
@@ -117,7 +189,19 @@ extension WorkspaceOperation {
             } else {
                 interest = nil
             }
-            return MediaGrouping.Item(url: file, modificationDate: modified, metadata: metadata[file], interest: interest)
+            let cullScore = cachedCullAnalyses[file].map { Double($0.compositeScore) }
+            let group = cullMembership[file]
+            let burstGroupID = group.map(CullBrowsing.groupKey)
+            let burstRank = group.flatMap { $0.members.firstIndex(of: file) }
+            return MediaGrouping.Item(
+                url: file,
+                modificationDate: modified,
+                metadata: metadata[file],
+                interest: interest,
+                cullScore: cullScore,
+                burstGroupID: burstGroupID,
+                burstRank: burstRank
+            )
         }.filter { item in
             guard metadataFilter.matches(item) else { return false }
             if let extraFlagAllowedPaths, !extraFlagAllowedPaths.contains(MediaVersions.normalizedPath(item.url)) {

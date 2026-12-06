@@ -73,6 +73,67 @@ public enum RecordScreenChoice: Codable, Hashable, Sendable {
 /// Video codec selection for Capture planning; reuses `RecordVideoCodec` (`hevc`, `h264`, `proRes`).
 public typealias RecordVideoCodecChoice = RecordVideoCodec
 
+/// Channel routing choice for multi-input microphones (UX-290).
+public enum RecordMicrophoneChannelMode: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
+    case monoMix = "mono"
+    case input1 = "1"
+    case input2 = "2"
+    case stereo = "stereo"
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .monoMix: "Mono — Mix"
+        case .input1: "Input 1"
+        case .input2: "Input 2"
+        case .stereo: "Stereo"
+        }
+    }
+
+    /// Number of recorded channels (`1` for mono/isolated input, `2` for stereo).
+    public var outputChannelCount: Int {
+        self == .stereo ? 2 : 1
+    }
+
+    /// Optional 0-based input channel index to isolate on multi-input audio interfaces.
+    public var selectedInputChannelIndex: Int? {
+        switch self {
+        case .input1: 0
+        case .input2: 1
+        case .monoMix, .stereo: nil
+        }
+    }
+}
+
+/// Pure readiness summary formatter shared by Capture UI and unit tests (UX-109).
+public enum RecordReadinessSummary {
+    /// Formats `"Ready · Take 1 · About 55 MB/min · Over 10 hours left"`.
+    public static func consequenceLine(
+        takeNumber: Int,
+        estimatedBytesPerMinute: Int64,
+        minutesRemaining: Double?
+    ) -> String {
+        let rateText = ByteCountFormatter.string(fromByteCount: max(0, estimatedBytesPerMinute), countStyle: .file)
+        var parts = [
+            "Ready",
+            "Take \(max(1, takeNumber))",
+            "About \(rateText)/min",
+        ]
+        if let minutesRemaining {
+            parts.append(minutesLeftText(minutesRemaining))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public static func minutesLeftText(_ minutesLeft: Double) -> String {
+        if !minutesLeft.isFinite { return "No size limit" }
+        if minutesLeft >= 600 { return "Over 10 hours left" }
+        if minutesLeft >= 120 { return "\(Int(minutesLeft / 60)) hours left" }
+        return "\(max(0, Int(minutesLeft))) min left"
+    }
+}
+
 /// Errors thrown while planning a Capture take or constructing a live capture configuration from a plan.
 public enum RecordPlanError: LocalizedError, Equatable, Sendable {
     case noSourcesSelected
@@ -120,6 +181,10 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
     public var layoutID: String
     public var sessionsFolder: URL
     public var name: String
+    /// Channel routing mode for multi-input microphones (default `.monoMix`; UX-290).
+    public var microphoneChannelMode: RecordMicrophoneChannelMode
+    /// Per-device HDR (HLG) camera preference (default `false` for 8-bit SDR; UX-290).
+    public var cameraHDR: Bool
 
     public init(
         cameraDeviceID: String? = nil,
@@ -139,7 +204,9 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
         layoutID: String = "presenter",
         sessionsFolder: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Movies/Lutty", isDirectory: true),
-        name: String = RecordTakeNaming.defaultSessionName
+        name: String = RecordTakeNaming.defaultSessionName,
+        microphoneChannelMode: RecordMicrophoneChannelMode = .monoMix,
+        cameraHDR: Bool = false
     ) {
         self.cameraDeviceID = cameraDeviceID
         self.microphoneDeviceID = microphoneDeviceID
@@ -158,12 +225,15 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
         self.layoutID = layoutID
         self.sessionsFolder = sessionsFolder
         self.name = name
+        self.microphoneChannelMode = microphoneChannelMode
+        self.cameraHDR = cameraHDR
     }
 
     private enum CodingKeys: String, CodingKey {
         case cameraDeviceID, microphoneDeviceID, screen, systemAudio, separateVoiceFile
         case cameraCodec, screenCodec, screenFrameRate, screenFullRetina, showsCursor, recordPointerLog
         case backgroundPath, contentPaths, copyAttachments, layoutID, sessionsFolder, name
+        case microphoneChannelMode, cameraHDR
     }
 
     public init(from decoder: Decoder) throws {
@@ -185,6 +255,8 @@ public struct RecordPlanSettings: Codable, Equatable, Sendable {
         self.layoutID = try container.decode(String.self, forKey: .layoutID)
         self.sessionsFolder = try container.decode(URL.self, forKey: .sessionsFolder)
         self.name = try container.decode(String.self, forKey: .name)
+        self.microphoneChannelMode = try container.decodeIfPresent(RecordMicrophoneChannelMode.self, forKey: .microphoneChannelMode) ?? .monoMix
+        self.cameraHDR = try container.decodeIfPresent(Bool.self, forKey: .cameraHDR) ?? false
     }
 }
 
@@ -421,6 +493,9 @@ public struct RecordPlan: Codable, Equatable, Sendable {
         let micID = RecordPlanner.trimmedNonEmpty(settings.microphoneDeviceID)
         let cameraID = RecordPlanner.trimmedNonEmpty(settings.cameraDeviceID)
 
+        let micChannels = settings.microphoneChannelMode.outputChannelCount
+        let micBitRate = micChannels >= 2 ? RecordPlanner.systemAudioAACBitRate : RecordPlanner.microphoneAACBitRate
+
         let cameraConfig: RecordCaptureVideoConfig?
         if let cameraFile {
             guard let width = cameraFile.width, let height = cameraFile.height, width > 0, height > 0 else {
@@ -432,8 +507,8 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                     content: .microphone,
                     codec: .aac,
                     sampleRate: RecordPlanner.audioSampleRate,
-                    channels: RecordPlanner.microphoneChannels,
-                    bitRate: RecordPlanner.microphoneAACBitRate,
+                    channels: micChannels,
+                    bitRate: micBitRate,
                     duplicateOf: micFile != nil ? .microphone : nil
                 )
             } else {
@@ -458,7 +533,8 @@ public struct RecordPlan: Codable, Equatable, Sendable {
                 embeddedAudio: embeddedMic,
                 averageBitRate: cameraBitRate,
                 maxKeyFrameIntervalSeconds: 2.0,
-                backpressurePolicy: .dropWhenNotReady
+                backpressurePolicy: .dropWhenNotReady,
+                preferHDR: settings.cameraHDR
             )
         } else {
             cameraConfig = nil
@@ -468,9 +544,10 @@ public struct RecordPlan: Codable, Equatable, Sendable {
         if let micFile {
             microphoneConfig = RecordCaptureAudioConfig(
                 sampleRate: RecordPlanner.audioSampleRate,
-                channels: RecordPlanner.microphoneChannels,
+                channels: micChannels,
                 fileName: micFile.fileName,
-                sourceDevice: microphoneSourceDevice
+                sourceDevice: microphoneSourceDevice,
+                selectedInputChannel: settings.microphoneChannelMode.selectedInputChannelIndex
             )
         } else {
             microphoneConfig = nil
@@ -541,6 +618,9 @@ public struct RecordPlan: Codable, Equatable, Sendable {
             cameraDeviceID: cameraConfig != nil ? cameraID : nil,
             microphone: microphoneConfig,
             microphoneDeviceID: (microphoneConfig != nil || cameraConfig?.embeddedAudio != nil) ? micID : nil,
+            microphoneSelectedInputChannel: (microphoneConfig != nil || cameraConfig?.embeddedAudio != nil)
+                ? settings.microphoneChannelMode.selectedInputChannelIndex
+                : nil,
             screen: screenConfig,
             screenOptions: screenOptions,
             permissionPolicy: permissionPolicy,
@@ -747,14 +827,17 @@ public enum RecordPlanner {
                 frameRate: fps,
                 codec: settings.cameraCodec
             )
+            let micChannels = settings.microphoneChannelMode.outputChannelCount
+            let micBitRate = micChannels >= 2 ? systemAudioAACBitRate : microphoneAACBitRate
+            let micChannelLabel = micChannels >= 2 ? "stereo" : "mono"
             let audioBytes: Int64
             let audioDesc: String?
             if micID != nil {
-                audioBytes = estimatedCompressedAudioBytesPerMinute(bitRate: microphoneAACBitRate)
+                audioBytes = estimatedCompressedAudioBytesPerMinute(bitRate: micBitRate)
                 if settings.separateVoiceFile {
-                    audioDesc = "AAC 48 kHz mono (duplicate of voice.wav)"
+                    audioDesc = "AAC 48 kHz \(micChannelLabel) (duplicate of voice.wav)"
                 } else {
-                    audioDesc = "AAC 48 kHz mono (microphone)"
+                    audioDesc = "AAC 48 kHz \(micChannelLabel) (microphone)"
                 }
             } else {
                 audioBytes = 0
@@ -839,7 +922,9 @@ public enum RecordPlanner {
         // (since `RecordCaptureWriter` writes standalone microphone audio as linear-PCM `voice.wav`).
         if micID != nil {
             if settings.separateVoiceFile || cameraID == nil {
-                let pcmBytes = estimatedPCMBytesPerMinute()
+                let micChannels = settings.microphoneChannelMode.outputChannelCount
+                let micChannelLabel = micChannels >= 2 ? "stereo" : "mono"
+                let pcmBytes = estimatedPCMBytesPerMinute(channels: micChannels)
                 files.append(
                     RecordPlannedFile(
                         fileName: RecordStreamKind.microphone.defaultFileName,
@@ -848,7 +933,7 @@ public enum RecordPlanner {
                         width: nil,
                         height: nil,
                         frameRate: nil,
-                        audioDescription: "PCM 48 kHz mono 32-bit float (voice.wav)",
+                        audioDescription: "PCM 48 kHz \(micChannelLabel) 32-bit float (voice.wav)",
                         estimatedBytesPerMinute: pcmBytes
                     )
                 )

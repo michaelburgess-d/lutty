@@ -810,4 +810,171 @@ struct RecordPlanTests {
         )
         #expect(aacAudioSettings[AVChannelLayoutKey] as? Data == RecordAudioBufferExtractor.channelLayoutData(channelCount: 2))
     }
+
+    @Test("Readiness consequence line formats take, rate, and remaining time (UX-109)")
+    func readinessConsequenceLineFormatting() {
+        let over10Hours = RecordReadinessSummary.consequenceLine(
+            takeNumber: 1,
+            estimatedBytesPerMinute: 55_000_000,
+            minutesRemaining: 720
+        )
+        #expect(over10Hours.contains("Ready · Take 1"))
+        #expect(over10Hours.contains("/min"))
+        #expect(over10Hours.hasSuffix("Over 10 hours left"))
+
+        let shortMinutes = RecordReadinessSummary.consequenceLine(
+            takeNumber: 3,
+            estimatedBytesPerMinute: 120_000_000,
+            minutesRemaining: 42
+        )
+        #expect(shortMinutes.contains("Ready · Take 3"))
+        #expect(shortMinutes.hasSuffix("42 min left"))
+    }
+
+    @Test("Authorization status uses unified Not yet allowed label (UX-110)")
+    func unifiedAuthorizationStatusLabels() {
+        #expect(RecordCaptureAuthorizationStatus.notDetermined.displayTitle == "Not yet allowed")
+        #expect(RecordCaptureAuthorizationStatus.authorized.displayTitle == "Allowed")
+        #expect(RecordCaptureAuthorizationStatus.denied.displayTitle == "Denied")
+        #expect(RecordCaptureAuthorizationStatus.restricted.displayTitle == "Restricted")
+    }
+
+    @Test("Multi-channel microphone routing and per-device HDR flow into plan and capture config (UX-290)")
+    func multiChannelMicAndHDRPlanning() throws {
+        let monoDevice = RecordCaptureDeviceDescriptor(
+            id: "mic-mono",
+            name: "Built-in Mic",
+            kind: .microphone,
+            inputChannelCount: 1
+        )
+        let dualDevice = RecordCaptureDeviceDescriptor(
+            id: "mic-dual",
+            name: "USB Audio Interface",
+            kind: .microphone,
+            inputChannelCount: 2
+        )
+        #expect(monoDevice.supportsMultiChannelRouting == false)
+        #expect(dualDevice.supportsMultiChannelRouting == true)
+
+        let hdrCamera = RecordCaptureDeviceDescriptor(
+            id: "cam-hdr",
+            name: "Continuity Camera",
+            kind: .camera,
+            activeWidth: 1920,
+            activeHeight: 1080,
+            activeFrameRate: 30,
+            supportsHDR: true
+        )
+        #expect(hdrCamera.supportsHDR == true)
+
+        // Stereo mic + HDR On
+        let stereoSettings = RecordPlanSettings(
+            cameraDeviceID: hdrCamera.id,
+            microphoneDeviceID: dualDevice.id,
+            separateVoiceFile: true,
+            microphoneChannelMode: .stereo,
+            cameraHDR: true
+        )
+        let stereoPlan = try RecordPlanner.plan(stereoSettings, camera: hdrCamera)
+        let stereoConfig = try stereoPlan.liveCaptureConfiguration()
+        #expect(stereoConfig.camera?.preferHDR == true)
+        #expect(stereoConfig.camera?.embeddedAudio?.channels == 2)
+        #expect(stereoConfig.microphone?.channels == 2)
+        #expect(stereoConfig.microphone?.selectedInputChannel == nil)
+        let stereoVoice = try #require(stereoPlan.files.first { $0.kind == .microphone })
+        #expect(stereoVoice.audioDescription?.contains("stereo") == true)
+
+        // Input 2 isolated mono + default HDR Off
+        let input2Settings = RecordPlanSettings(
+            cameraDeviceID: hdrCamera.id,
+            microphoneDeviceID: dualDevice.id,
+            separateVoiceFile: true,
+            microphoneChannelMode: .input2
+        )
+        let input2Plan = try RecordPlanner.plan(input2Settings, camera: hdrCamera)
+        let input2Config = try input2Plan.liveCaptureConfiguration()
+        #expect(input2Config.camera?.preferHDR == false)
+        #expect(input2Config.microphone?.channels == 1)
+        #expect(input2Config.microphone?.selectedInputChannel == 1)
+    }
+
+    @Test("Camera + mic embedded audio preserves Input 1 / Input 2 channel isolation when separateVoiceFile is false")
+    func cameraEmbeddedMicPreservesSelectedInputChannel() throws {
+        let dualDevice = RecordCaptureDeviceDescriptor(
+            id: "mic-dual",
+            name: "USB Audio Interface",
+            kind: .microphone,
+            inputChannelCount: 2
+        )
+
+        let cases: [(RecordMicrophoneChannelMode, Int?, Int)] = [
+            (.input1, 0, 1),
+            (.input2, 1, 1),
+            (.monoMix, nil, 1),
+            (.stereo, nil, 2),
+        ]
+
+        for (mode, expectedChannel, expectedOutputChannels) in cases {
+            let settings = RecordPlanSettings(
+                cameraDeviceID: connectedCamera.id,
+                microphoneDeviceID: dualDevice.id,
+                separateVoiceFile: false,
+                sessionsFolder: baseFolder,
+                name: "Embedded Mic Channel \(mode.rawValue)",
+                microphoneChannelMode: mode
+            )
+            let plan = try RecordPlanner.plan(
+                settings,
+                camera: connectedCamera,
+                screenPixelSize: nil,
+                date: fixedDate,
+                timeZone: utc
+            )
+            let config = try plan.liveCaptureConfiguration(createdAt: fixedDate)
+            #expect(config.microphone == nil)
+            #expect(config.camera?.embeddedAudio?.channels == expectedOutputChannels)
+            #expect(config.microphoneSelectedInputChannel == expectedChannel)
+
+            let validated = try RecordLiveCaptureCoordinator.validateConfiguration(config)
+            let micBackend = try #require(validated.microphoneBackendConfig)
+            #expect(micBackend.channels == expectedOutputChannels)
+            #expect(micBackend.selectedInputChannel == expectedChannel)
+        }
+    }
+
+    @Test("Camera format scorer defaults to 8-bit SDR and selects 10-bit when preferHDR is true (UX-290)")
+    func cameraFormatScorerHDRPreference() {
+        let candidates = [
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                minFrameRate: 15,
+                maxFrameRate: 30
+            ),
+            RecordCameraFormatCandidate(
+                width: 1920,
+                height: 1080,
+                mediaSubType: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                minFrameRate: 15,
+                maxFrameRate: 30
+            ),
+        ]
+        #expect(RecordCameraFormatScorer.selectBestNativeFormat(from: candidates, preferHDR: false) == 0)
+        #expect(RecordCameraFormatScorer.selectBestNativeFormat(from: candidates, preferHDR: true) == 1)
+        #expect(RecordCameraFormatScorer.selectBestMatchingFormat(
+            from: candidates,
+            targetWidth: 1920,
+            targetHeight: 1080,
+            targetFrameRate: 30,
+            preferHDR: false
+        ) == 0)
+        #expect(RecordCameraFormatScorer.selectBestMatchingFormat(
+            from: candidates,
+            targetWidth: 1920,
+            targetHeight: 1080,
+            targetFrameRate: 30,
+            preferHDR: true
+        ) == 1)
+    }
 }

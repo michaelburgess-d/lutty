@@ -747,8 +747,8 @@ struct LuttySettingsPanel: View {
                                   ),
                                   title: "Timeline")
             LuttySettingPickerRow(key: "appearance.layout.selector",
-                                  selection: layout.binding({ $0.selector }, { $0.setSelector($1) }),
-                                  choices: SelectorSize.allCases.map { .init($0, MediaSelector.title($0)) },
+                                  selection: layout.binding({ $0.selector.resolvedAppSize }, { $0.setSelector($1) }),
+                                  choices: SelectorSize.appCases.map { .init($0, MediaSelector.title($0)) },
                                   title: "Media Selector")
             if preferences.selector == .grid {
                 LuttySettingSliderRow(key: "appearance.layout.gridFraction",

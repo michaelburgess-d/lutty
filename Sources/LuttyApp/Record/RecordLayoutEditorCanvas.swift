@@ -5,65 +5,35 @@ import UniformTypeIdentifiers
 
 // MARK: - Compact Floating / Top Studio Toolbar
 
-/// Compact Studio bar mounted above the Capture or Composite canvas: quick Add Text / Add Image,
-/// magnetic Snap & Safe-Margin toggles, preset picker, Lock/Unlock, Undo/Redo, and optional Pause Preview.
+/// Flat edge-to-edge Studio top strip mounted above the Capture or Composite canvas:
+/// layout template picker, quick Add Text / Add Image, magnetic Snap & Safe-Margin toggles,
+/// selected-part Lock/Unlock, Undo/Redo, optional Pause Preview, and optional Studio Done button.
 struct RecordLayoutStudioToolbar: View {
     let studio: RecordLayoutStudioAdapter
     var previewPaused: Bool? = nil
     var onTogglePreviewPaused: (() -> Void)? = nil
+    var onDoneStudio: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button {
-                studio.onAddTextPart()
-            } label: {
-                Label("Text", systemImage: "text.badge.plus")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .disabled(!studio.isEditable)
-            .help("Add a styled text overlay layer to the canvas.")
+        ViewThatFits(in: .horizontal) {
+            strip(compactTools: false)
+            strip(compactTools: true)
+        }
+    }
 
-            Button {
-                studio.presentAddImagePanel()
-            } label: {
-                Label("Image", systemImage: "photo.badge.plus")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .disabled(!studio.isEditable)
-            .help("Import a PNG/WebP/SVG image overlay onto the canvas.")
-
-            Divider().frame(height: 16)
-
-            Button {
-                studio.onSetSnapEnabled(!studio.snapEnabled)
-            } label: {
-                Label("Snap", systemImage: "magnet")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: studio.snapEnabled))
-            .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
-
-            Button {
-                studio.onSetShowSafeMargins(!studio.showSafeMargins)
-            } label: {
-                Label("Safe", systemImage: "viewfinder")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: studio.showSafeMargins))
-            .help("Show 16 px / 32 px safe-margin guides.")
-
+    private func strip(compactTools: Bool) -> some View {
+        PreviewTopStripBar {
             Menu {
-                Section("Built-in Templates") {
-                    ForEach(CompositeLayout.builtIn, id: \.id) { preset in
+                Section("Built-in Layouts") {
+                    ForEach(RecordWorkspace.layoutOptions) { option in
                         Button {
-                            studio.onSwitchPresetLayout(preset.id)
+                            studio.onSwitchPresetLayout(option.id)
                         } label: {
-                            if studio.layout.id == preset.id {
-                                Label("\(preset.number). \(preset.name)", systemImage: "checkmark")
+                            let label = "\(option.number)  \(option.name)"
+                            if studio.layout.id == option.id {
+                                Label(label, systemImage: "checkmark")
                             } else {
-                                Text("\(preset.number). \(preset.name)")
+                                Text(label)
                             }
                         }
                     }
@@ -83,84 +53,127 @@ struct RecordLayoutStudioToolbar: View {
                         }
                     }
                 }
-                Divider()
-                if let applyAll = studio.onApplyLayoutToAllScenes {
-                    Button("Apply Layout to All Scenes", action: applyAll)
+                if let revealLayout = studio.onRevealLayoutSection {
+                    Divider()
+                    Button("Show Layout Section in Inspector", action: revealLayout)
                 }
-                Button("Reset Layout to Template", action: studio.onResetLayout)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "rectangle.3.group")
-                        .font(.system(size: 11))
-                    Text(studio.layout.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                PreviewTopStripMenuLabel(title: studio.layout.name, systemImage: "rectangle.3.group")
             }
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(!studio.isEditable)
-            .help("Switch layout template or reset customizations.")
+            .accessibilityLabel("Layout")
+            .accessibilityValue(studio.layout.name)
+            .help("Choose a layout template.")
+
+            PreviewTopStripDivider()
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Text",
+                systemImage: "text.badge.plus",
+                accessibilityLabel: "Text",
+                action: studio.onAddTextPart
+            )
+            .fixedSize()
+            .disabled(!studio.isEditable)
+            .help("Add a styled text overlay layer to the canvas.")
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Image",
+                systemImage: "photo.badge.plus",
+                accessibilityLabel: "Image",
+                action: studio.presentAddImagePanel
+            )
+            .fixedSize()
+            .disabled(!studio.isEditable)
+            .help("Import a PNG/WebP/SVG image overlay onto the canvas.")
+
+            PreviewTopStripDivider()
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Snap",
+                systemImage: "magnet",
+                isSelected: studio.snapEnabled,
+                accessibilityLabel: "Snap"
+            ) {
+                studio.onSetSnapEnabled(!studio.snapEnabled)
+            }
+            .fixedSize()
+            .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Safe",
+                systemImage: "viewfinder",
+                isSelected: studio.showSafeMargins,
+                accessibilityLabel: "Safe"
+            ) {
+                studio.onSetShowSafeMargins(!studio.showSafeMargins)
+            }
+            .fixedSize()
+            .help("Show 16 px / 32 px safe-margin guides.")
 
             if let selectedID = studio.selectedPartID {
-                Divider().frame(height: 16)
+                PreviewTopStripDivider()
                 Text(studio.partName(for: selectedID))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
 
-                Button {
+                PreviewTopStripButton(
+                    systemImage: studio.isLocked(selectedID) ? "lock.fill" : "lock.open",
+                    isSelected: studio.isLocked(selectedID),
+                    accessibilityLabel: studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part"
+                ) {
                     studio.toggleLock(selectedID)
-                } label: {
-                    Image(systemName: studio.isLocked(selectedID) ? "lock.fill" : "lock.open")
-                        .font(.system(size: 11))
                 }
-                .buttonStyle(LuttyButtonStyle(prominent: studio.isLocked(selectedID)))
+                .fixedSize()
                 .disabled(!studio.isEditable)
-                .help(studio.isLocked(selectedID) ? "Unlock selected layer" : "Lock selected layer")
+                .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
             }
-
-            Spacer(minLength: 0)
-
-            Button(action: studio.onUndo) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 11))
-            }
-            .buttonStyle(LuttyButtonStyle())
+        } trailing: {
+            PreviewTopStripButton(
+                systemImage: "arrow.uturn.backward",
+                accessibilityLabel: studio.undoTitle ?? "Undo Layout Change",
+                action: studio.onUndo
+            )
+            .fixedSize()
             .disabled(!studio.canUndo || !studio.isEditable)
             .help(studio.undoTitle ?? "Undo Layout Change")
 
-            Button(action: studio.onRedo) {
-                Image(systemName: "arrow.uturn.forward")
-                    .font(.system(size: 11))
-            }
-            .buttonStyle(LuttyButtonStyle())
+            PreviewTopStripButton(
+                systemImage: "arrow.uturn.forward",
+                accessibilityLabel: studio.redoTitle ?? "Redo Layout Change",
+                action: studio.onRedo
+            )
+            .fixedSize()
             .disabled(!studio.canRedo || !studio.isEditable)
             .help(studio.redoTitle ?? "Redo Layout Change")
 
             if let paused = previewPaused, let toggle = onTogglePreviewPaused {
-                Divider().frame(height: 16)
-                Button(action: toggle) {
-                    Label(paused ? "Resume Preview" : "Pause Preview",
-                          systemImage: paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: paused))
+                PreviewTopStripDivider()
+                PreviewTopStripButton(
+                    paused ? "Resume" : "Pause",
+                    systemImage: paused ? "play.fill" : "pause.fill",
+                    isSelected: paused,
+                    action: toggle
+                )
+                .fixedSize()
                 .help(paused ? "Resume live camera, microphone, and screen preview."
                              : "Pause live preview monitors without changing your sources.")
             }
+
+            if let onDoneStudio {
+                PreviewTopStripDivider()
+                PreviewTopStripButton("Done", systemImage: "checkmark", isSelected: true, action: onDoneStudio)
+                    .fixedSize()
+                    .help("Leave Layout Studio and keep this layout active.")
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(LuttyTheme.inspector.opacity(0.95), in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.divider) }
     }
 }
 
@@ -177,6 +190,8 @@ struct RecordLayoutEditorCanvas: View {
     let canvasSize: CGSize
     var allowKeyboardCapture: Bool = true
     var suppressTabKey: Bool = false
+    /// Invoked when the user double-clicks a slot or overlay part on the canvas to open its inspector config.
+    var onInspectPart: ((String) -> Void)? = nil
 
     @MainActor
     final class InteractionState: ObservableObject {
@@ -407,6 +422,15 @@ struct RecordLayoutEditorCanvas: View {
             guard studio.isEditable else { return }
             studio.onSelectPart(layer.id)
         }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard studio.isEditable else { return }
+            studio.onSelectPart(layer.id)
+            if let onInspectPart {
+                onInspectPart(layer.id)
+            } else {
+                studio.onRevealLayoutSection?()
+            }
+        })
         .gesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { value in
@@ -448,7 +472,7 @@ struct RecordLayoutEditorCanvas: View {
                     interaction.draggingPartID = nil
                     interaction.dragStartFrame = nil
                     interaction.activeSnapGuides = []
-                    studio.onCommitPreviewedLayout("Move \(layer.name)")
+                    studio.onCommitPreviewedLayout("Move Part · \(layer.name)")
                 }
         )
         .luttyContextMenu(
@@ -570,7 +594,7 @@ struct RecordLayoutEditorCanvas: View {
                         interaction.resizingHandle = nil
                         interaction.dragStartFrame = nil
                         interaction.activeSnapGuides = []
-                        studio.onCommitPreviewedLayout("Resize \(layer.name)")
+                        studio.onCommitPreviewedLayout("Resize Part · \(layer.name)")
                     }
             )
         }
@@ -605,7 +629,7 @@ struct RecordLayoutEditorCanvas: View {
                 resetTo: 0.06,
                 onEditingChanged: { editing in
                     if !editing {
-                        studio.onCommitPreviewedLayout("Adjust Corner Radius")
+                        studio.onCommitPreviewedLayout("Change Shape · \(layer.name)")
                     }
                 }
             )
@@ -739,8 +763,8 @@ struct RecordLayoutEditorCanvas: View {
             }
         }
 
-        // Group 2: Layer Order
-        LuttyNativeMenu.addSubmenu(to: menu, title: "Layer Order", enabled: editable, toolTip: notEditableReason) { submenu in
+        // Group 2: Part Order
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Part Order", enabled: editable, toolTip: notEditableReason) { submenu in
             LuttyNativeMenu.addItem(to: submenu, title: "Bring to Front") { studio.bringToFront(id) }
             LuttyNativeMenu.addItem(to: submenu, title: "Bring Forward") { studio.bringForward(id) }
             LuttyNativeMenu.addItem(to: submenu, title: "Send Backward") { studio.sendBackward(id) }
@@ -800,33 +824,56 @@ struct RecordLayoutEditorCanvas: View {
                let assignSource = studio.onAssignSource {
                 LuttyNativeMenu.addSeparator(to: submenu)
                 LuttyNativeMenu.addSubmenu(to: submenu, title: "Assign Source") { sourceMenu in
-                    LuttyNativeMenu.addItem(to: sourceMenu, title: "Auto") { assignSource(role, nil) }
+                    LuttyNativeMenu.addItem(to: sourceMenu, title: "Automatic") { assignSource(role, nil) }
                     for source in studio.assignableSources {
                         LuttyNativeMenu.addItem(to: sourceMenu, title: source.label) { assignSource(role, source.id) }
                     }
                 }
             }
-            if layer.role == .focus, let setFocusRegion = studio.onSetFocusRegion {
-                LuttyNativeMenu.addSubmenu(to: submenu, title: "Zoom to Focus Region") { regionMenu in
-                    for preset in CompositeFocusRegionPreset.allCases {
-                        LuttyNativeMenu.addItem(to: regionMenu, title: preset.rawValue) { setFocusRegion(preset.rect) }
+            if layer.role == .focus {
+                if let enterFocus = studio.onEnterFocusRegionMode {
+                    LuttyNativeMenu.addItem(to: submenu, title: "Zoom to Focus Region…") { enterFocus() }
+                } else if let setFocusRegion = studio.onSetFocusRegion {
+                    LuttyNativeMenu.addSubmenu(to: submenu, title: "Zoom to Focus Region") { regionMenu in
+                        for preset in CompositeFocusRegionPreset.allCases {
+                            LuttyNativeMenu.addItem(to: regionMenu, title: preset.rawValue) { setFocusRegion(preset.rect) }
+                        }
                     }
+                }
+            }
+            if let role = layer.role,
+               role != .card,
+               let fixSource = studio.onFixSourceInEditor {
+                LuttyNativeMenu.addSeparator(to: submenu)
+                LuttyNativeMenu.addSubmenu(to: submenu, title: "Fix in Editor…") { fixMenu in
+                    LuttyNativeMenu.addItem(to: fixMenu, title: "Styles") { fixSource(role, .looks) }
+                    LuttyNativeMenu.addItem(to: fixMenu, title: "Picture") { fixSource(role, .picture) }
+                    LuttyNativeMenu.addItem(to: fixMenu, title: "Audio") { fixSource(role, .audio) }
                 }
             }
         }
 
         // Group 5: Style
+        let activeStyleID = studio.styleID(of: id)
         LuttyNativeMenu.addSubmenu(to: menu, title: "Style", enabled: editable, toolTip: notEditableReason) { submenu in
             LuttyNativeMenu.addSubmenu(to: submenu, title: "Apply Style") { styleMenu in
                 LuttyNativeMenu.addSectionHeader(to: styleMenu, title: "Built-in")
                 for style in RecordPartStyle.builtIn {
-                    LuttyNativeMenu.addItem(to: styleMenu, title: style.name) { studio.onApplyStyle(style, id) }
+                    LuttyNativeMenu.addItem(
+                        to: styleMenu,
+                        title: style.name,
+                        checked: activeStyleID == style.id
+                    ) { studio.onApplyStyle(style, id) }
                 }
                 if !studio.userStyles.isEmpty {
                     LuttyNativeMenu.addSeparator(to: styleMenu)
                     LuttyNativeMenu.addSectionHeader(to: styleMenu, title: "Saved Styles")
                     for style in studio.userStyles {
-                        LuttyNativeMenu.addItem(to: styleMenu, title: style.name) { studio.onApplyStyle(style, id) }
+                        LuttyNativeMenu.addItem(
+                            to: styleMenu,
+                            title: style.name,
+                            checked: activeStyleID == style.id
+                        ) { studio.onApplyStyle(style, id) }
                     }
                 }
             }
@@ -835,7 +882,7 @@ struct RecordLayoutEditorCanvas: View {
             let hasCopiedStyle = studio.copiedStyle != nil
             LuttyNativeMenu.addItem(
                 to: submenu,
-                title: "Paste Part Style",
+                title: hasCopiedStyle ? "Paste Part Style" : "Paste Part Style (nothing copied)",
                 enabled: hasCopiedStyle,
                 toolTip: hasCopiedStyle ? nil : "Copy a part style first."
             ) {
@@ -846,10 +893,19 @@ struct RecordLayoutEditorCanvas: View {
             }
         }
 
-        // Group 6: Visual Border & Effects
-        LuttyNativeMenu.addSubmenu(to: menu, title: "Visual Border & Effects", enabled: editable, toolTip: notEditableReason) { submenu in
-            LuttyNativeMenu.addSubmenu(to: submenu, title: "Visual Border Frame") { frameMenu in
-                LuttyNativeMenu.addItem(to: frameMenu, title: "None", checked: studio.visualBorder(of: id) == nil) {
+        // Group 6: Frame & Effects
+        let currentVisualBorder = studio.visualBorder(of: id)
+        let currentSolidBorder = studio.border(of: id)
+        let currentShadowPreset = RecordStudioShadowPreset.matching(studio.shadow(of: id))
+        let currentBackdrop = studio.backdropStyle(of: id)
+        let hairlineDark = CompositeSlotBorder(widthFraction: 0.004, colorHex: "#2A2E37")
+        let hairlineWhite = CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF66")
+        let accentRing = CompositeSlotBorder(widthFraction: 0.010, colorHex: "#38BDF8")
+        let boldWhite = CompositeSlotBorder(widthFraction: 0.012, colorHex: "#FFFFFF")
+
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Frame & Effects", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Frame") { frameMenu in
+                LuttyNativeMenu.addItem(to: frameMenu, title: "No Frame", checked: currentVisualBorder == nil) {
                     studio.setVisualBorder(nil, for: id)
                 }
                 LuttyNativeMenu.addSeparator(to: frameMenu)
@@ -857,23 +913,27 @@ struct RecordLayoutEditorCanvas: View {
                     LuttyNativeMenu.addItem(
                         to: frameMenu,
                         title: item.title,
-                        checked: studio.visualBorder(of: id)?.assetID == item.id
+                        checked: currentVisualBorder?.assetID == item.id && currentVisualBorder?.relativePath == nil
                     ) {
-                        var next = studio.visualBorder(of: id) ?? VisualBorderSpec()
+                        var next = currentVisualBorder ?? VisualBorderSpec()
                         next.assetID = item.id
                         next.relativePath = nil
                         studio.setVisualBorder(next, for: id)
                     }
                 }
                 LuttyNativeMenu.addSeparator(to: frameMenu)
-                LuttyNativeMenu.addItem(to: frameMenu, title: "Set Visual Border Image…") {
+                LuttyNativeMenu.addItem(
+                    to: frameMenu,
+                    title: "Import Frame Image…",
+                    checked: currentVisualBorder?.relativePath != nil
+                ) {
                     studio.presentVisualBorderPanel(for: id)
                 }
             }
-            let hasVisualBorder = studio.visualBorder(of: id) != nil
+            let hasVisualBorder = currentVisualBorder != nil
             LuttyNativeMenu.addItem(
                 to: submenu,
-                title: "Clear Visual Border",
+                title: hasVisualBorder ? "Clear Visual Border" : "Clear Visual Border (no border set)",
                 enabled: hasVisualBorder,
                 toolTip: hasVisualBorder ? nil : "No visual border is applied."
             ) {
@@ -881,28 +941,38 @@ struct RecordLayoutEditorCanvas: View {
             }
             LuttyNativeMenu.addSeparator(to: submenu)
             LuttyNativeMenu.addSubmenu(to: submenu, title: "Solid Border") { borderMenu in
-                LuttyNativeMenu.addItem(to: borderMenu, title: "Off") { studio.setSolidBorder(nil, for: id) }
-                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline Dark") {
-                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#2A2E37"), for: id)
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Off", checked: currentSolidBorder == nil) {
+                    studio.setSolidBorder(nil, for: id)
                 }
-                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline White") {
-                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF66"), for: id)
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline Dark", checked: currentSolidBorder == hairlineDark) {
+                    studio.setSolidBorder(hairlineDark, for: id)
                 }
-                LuttyNativeMenu.addItem(to: borderMenu, title: "Accent Ring") {
-                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.010, colorHex: "#38BDF8"), for: id)
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline White", checked: currentSolidBorder == hairlineWhite) {
+                    studio.setSolidBorder(hairlineWhite, for: id)
                 }
-                LuttyNativeMenu.addItem(to: borderMenu, title: "Bold White") {
-                    studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.012, colorHex: "#FFFFFF"), for: id)
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Accent Ring", checked: currentSolidBorder == accentRing) {
+                    studio.setSolidBorder(accentRing, for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Bold White", checked: currentSolidBorder == boldWhite) {
+                    studio.setSolidBorder(boldWhite, for: id)
                 }
             }
             LuttyNativeMenu.addSubmenu(to: submenu, title: "Soft Shadow") { shadowMenu in
                 for preset in RecordStudioShadowPreset.allCases {
-                    LuttyNativeMenu.addItem(to: shadowMenu, title: preset.rawValue) { studio.setShadow(preset.spec, for: id) }
+                    LuttyNativeMenu.addItem(
+                        to: shadowMenu,
+                        title: preset.rawValue,
+                        checked: currentShadowPreset == preset
+                    ) { studio.setShadow(preset.spec, for: id) }
                 }
             }
             LuttyNativeMenu.addSubmenu(to: submenu, title: "Backdrop") { backdropMenu in
                 for style in CompositeBackdropStyle.allCases {
-                    LuttyNativeMenu.addItem(to: backdropMenu, title: style.displayName) { studio.setBackdrop(style, for: id) }
+                    LuttyNativeMenu.addItem(
+                        to: backdropMenu,
+                        title: style.displayName,
+                        checked: currentBackdrop == style
+                    ) { studio.setBackdrop(style, for: id) }
                 }
             }
         }
@@ -971,10 +1041,16 @@ struct RecordLayoutEditorCanvas: View {
             return true
         }
 
-        // Escape clears selection
-        if event.keyCode == 53, mods.isEmpty, studio.selectedPartID != nil {
-            studio.onSelectPart(nil)
-            return true
+        // Escape clears selection, or exits Layout Studio when nothing is selected (UX-111)
+        if event.keyCode == 53, mods.isEmpty {
+            if studio.selectedPartID != nil {
+                studio.onSelectPart(nil)
+                return true
+            }
+            if let exitStudio = studio.onExitStudio {
+                exitStudio()
+                return true
+            }
         }
 
         // Backspace / Forward Delete deletes selected unlocked custom part (core slots guarded)

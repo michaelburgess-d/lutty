@@ -850,7 +850,8 @@ internal final class AVFoundationCameraCaptureBackend: RecordCaptureStreamBacken
                 from: candidates,
                 targetWidth: self.config.width,
                 targetHeight: self.config.height,
-                targetFrameRate: self.config.nominalFrameRate
+                targetFrameRate: self.config.nominalFrameRate,
+                preferHDR: self.config.preferHDR
             ), device.formats.indices.contains(bestIndex) {
                 let chosenFormat = device.formats[bestIndex]
                 if (try? device.lockForConfiguration()) != nil {
@@ -882,11 +883,14 @@ internal final class AVFoundationCameraCaptureBackend: RecordCaptureStreamBacken
             }
 
             let activeDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            let activeSubType = CMFormatDescriptionGetMediaSubType(device.activeFormat.formatDescription)
+            let use10BitHDR = self.config.preferHDR && RecordCameraFormatScorer.isHDRPixelFormat(activeSubType)
             output.videoSettings = AVFoundationCaptureHelpers.cameraVideoSettings(
                 configWidth: self.config.width,
                 configHeight: self.config.height,
                 activeFormatWidth: activeDims.width > 0 ? Int(activeDims.width) : nil,
-                activeFormatHeight: activeDims.height > 0 ? Int(activeDims.height) : nil
+                activeFormatHeight: activeDims.height > 0 ? Int(activeDims.height) : nil,
+                preferHDR: use10BitHDR
             )
 
             // AVCaptureVideoDataOutput physically rotates CVPixelBuffers by connection.videoRotationAngle.
@@ -1235,9 +1239,12 @@ internal final class AVFoundationMicrophoneCaptureBackend: RecordCaptureStreamBa
             captureSession.addInput(input)
 
             let output = AVCaptureAudioDataOutput()
+            let requestedCaptureChannels = self.config.selectedInputChannel != nil
+                ? max(2, self.config.channels)
+                : self.config.channels
             output.audioSettings = AVFoundationCaptureHelpers.microphoneAudioSettings(
                 sampleRate: self.config.sampleRate,
-                channels: self.config.channels
+                channels: requestedCaptureChannels
             )
             guard captureSession.canAddOutput(output) else {
                 captureSession.commitConfiguration()
@@ -1249,7 +1256,11 @@ internal final class AVFoundationMicrophoneCaptureBackend: RecordCaptureStreamBa
             captureSession.addOutput(output)
             captureSession.commitConfiguration()
 
-            let bridge = AudioSampleDelegateBridge(session: captureSession, onEvent: onEvent)
+            let bridge = AudioSampleDelegateBridge(
+                session: captureSession,
+                selectedInputChannel: self.config.selectedInputChannel,
+                onEvent: onEvent
+            )
             output.setSampleBufferDelegate(bridge, queue: self.outputQueue)
 
             let metadata = RecordDeviceMetadata(deviceID: device.uniqueID, displayName: device.localizedName)
@@ -1445,11 +1456,17 @@ internal final class AVFoundationMicrophoneCaptureBackend: RecordCaptureStreamBa
 private final class AudioSampleDelegateBridge: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private weak var session: AVCaptureSession?
+    private let selectedInputChannel: Int?
     private var onEvent: (@Sendable (RecordCaptureStreamEvent) -> Void)?
     private var active = false
 
-    init(session: AVCaptureSession, onEvent: @escaping @Sendable (RecordCaptureStreamEvent) -> Void) {
+    init(
+        session: AVCaptureSession,
+        selectedInputChannel: Int? = nil,
+        onEvent: @escaping @Sendable (RecordCaptureStreamEvent) -> Void
+    ) {
         self.session = session
+        self.selectedInputChannel = selectedInputChannel
         self.onEvent = onEvent
     }
 
@@ -1487,8 +1504,15 @@ private final class AudioSampleDelegateBridge: NSObject, AVCaptureAudioDataOutpu
         ) else {
             return
         }
-        guard let pcmBuffer = try? AVFoundationMicrophoneCaptureBackend.copyAudioPCMBuffer(from: sampleBuffer) else {
+        guard let rawBuffer = try? AVFoundationMicrophoneCaptureBackend.copyAudioPCMBuffer(from: sampleBuffer) else {
             return
+        }
+        let pcmBuffer: AVAudioPCMBuffer
+        if let channelIndex = selectedInputChannel,
+           let isolated = AVFoundationCaptureHelpers.extractSingleChannel(rawBuffer, channelIndex: channelIndex) {
+            pcmBuffer = isolated
+        } else {
+            pcmBuffer = rawBuffer
         }
 
         callback(.audioBuffer(
@@ -1522,15 +1546,19 @@ internal enum AVFoundationCaptureHelpers {
         configWidth: Int,
         configHeight: Int,
         activeFormatWidth: Int?,
-        activeFormatHeight: Int?
+        activeFormatHeight: Int?,
+        preferHDR: Bool = false
     ) -> [String: Any] {
+        let pixelFormat = preferHDR
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         if activeFormatWidth == configWidth && activeFormatHeight == configHeight {
             return [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
             ]
         }
         return [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
             kCVPixelBufferWidthKey as String: configWidth,
             kCVPixelBufferHeightKey as String: configHeight,
             AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill,
@@ -1565,6 +1593,31 @@ internal enum AVFoundationCaptureHelpers {
             settings[AVChannelLayoutKey] = layoutData
         }
         return settings
+    }
+
+    /// Isolates one 0-based channel (`Input 1` = `0`, `Input 2` = `1`) from a multi-channel Float32 PCM buffer
+    /// into a mono `AVAudioPCMBuffer` (UX-290). Falls back cleanly to channel 0 when out of bounds.
+    static func extractSingleChannel(_ buffer: AVAudioPCMBuffer, channelIndex: Int) -> AVAudioPCMBuffer? {
+        let count = Int(buffer.format.channelCount)
+        let frames = Int(buffer.frameLength)
+        guard count >= 2, frames > 0,
+              buffer.format.commonFormat == .pcmFormatFloat32,
+              !buffer.format.isInterleaved,
+              let srcData = buffer.floatChannelData,
+              let monoFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: buffer.format.sampleRate,
+                channels: 1,
+                interleaved: false
+              ),
+              let monoBuffer = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength),
+              let dstData = monoBuffer.floatChannelData else {
+            return nil
+        }
+        let clampedChannel = min(max(0, channelIndex), count - 1)
+        monoBuffer.frameLength = buffer.frameLength
+        dstData[0].update(from: srcData[clampedChannel], count: frames)
+        return monoBuffer
     }
 
     /// Preserves the source-clock `rawPTS` alongside its host-clock conversion inside a

@@ -122,7 +122,7 @@ struct WorkspaceView: View {
             if navigation.settingsSection != target { navigation.settingsSection = target }
             workspace.requestedSettingsSection = nil
         }
-        // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006).
+        // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006, UX-115).
         .onChange(of: workspace.page) { _, _ in workspace.clearTransientToolHintForTabSwitch() }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
         .background(PreviewWindowProbe(workspace: workspace) { window in
@@ -194,9 +194,9 @@ struct WorkspaceView: View {
             onRedo: { workspace.performHistory(.redo) },
             onResetUI: workspace.resetUI,
             onRevertEdits: workspace.resetCurrentEdits,
-            onReturnToComposite: workspace.returnToCompositeFromEditor,
-            onDismissCompositeReturn: workspace.dismissCompositeReturnBanner,
-            onTapRecording: { workspace.pauseWorkflowRecording() },
+            onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
+            onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
+            onTapRecording: handleRecordingTap,
             onRecoveryAction: handleRecoveryTap,
             jobsItem: { tier in
                 JobsStatusItem(
@@ -211,8 +211,8 @@ struct WorkspaceView: View {
                     history: workspace.editHistory,
                     scope: workspace.currentEditScope,
                     currentMedia: workspace.selection,
-                    reel: workspace.historyDocument == .reel ? workspace.unify : nil,
-                    composite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
+                    reel: (workspace.historyDocument == .reel && !workspace.isCompositeActive) ? workspace.unify : nil,
+                    composite: (workspace.historyDocument == .composite || workspace.isCompositeActive) ? workspace.record.composite : nil,
                     recordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
                     workflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
                     showHistory: $workspace.showEditHistory,
@@ -237,7 +237,7 @@ struct WorkspaceView: View {
             onClearFilters: { workspace.clearLibraryFilters() },
             onOpenSection: { sectionID in workspace.openInspectorSection(sectionID) },
             onTapMode: handleInfoModeTap,
-            onTapRecording: { workspace.pauseWorkflowRecording() },
+            onTapRecording: handleRecordingTap,
             onTapProgress: {
                 NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
             },
@@ -257,6 +257,17 @@ struct WorkspaceView: View {
             workspace.endBrushing()
         } else if workspace.cropEditing {
             workspace.openInspectorSection("picture.crop")
+        } else if workspace.isWorkflowGraphCanvasActive {
+            workspace.exitWorkflowGraphMode()
+        }
+    }
+
+    private func handleRecordingTap() {
+        if workspace.loadedRecord?.statusTrayActiveRecordingStatus != nil {
+            workspace.page = .record
+            workspace.record.section = .capture
+        } else if workspace.automation.isRecording {
+            workspace.pauseWorkflowRecording()
         }
     }
 
@@ -323,8 +334,9 @@ struct WorkspaceView: View {
             workspace.record.section = .capture
             workspace.openInspectorSection("record.recording")
         case .recordComposite:
-            workspace.record.section = .composite
-            workspace.openInspectorSection("record.composite.output")
+            workspace.openCompositeTab()
+            LuttySectionRegistry.open("record.composite.output")
+            workspace.showLayoutRegion(.inspector)
         case .generation:
             workspace.openInspectorSection("generation.jobs")
         }
@@ -392,6 +404,7 @@ struct WorkspaceView: View {
             // signal capture readiness (Record's own stage, empty selection, a generation job preview, or Graph view);
             // mount the probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
             let needsCaptureProbe = workspace.page == .record
+                || workspace.isCompositeActive
                 || workspace.isWorkflowGraphCanvasActive
                 || (!workspace.multiPreviewEffective
                     && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
@@ -419,7 +432,12 @@ struct WorkspaceView: View {
         case .export:
             ExportPanel(workspace: workspace).devLabel("ExportPanel", .above)
         case .unify:
-            UnifyPanel(workspace: workspace, unify: workspace.unify).devLabel("UnifyPanel", .above)
+            if workspace.composeSection == .composite {
+                CompositePanel(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
+                    .devLabel("CompositePanel", .above)
+            } else {
+                UnifyPanel(workspace: workspace, unify: workspace.unify).devLabel("UnifyPanel", .above)
+            }
         case .batch:
             BatchPanel(workspace: workspace).devLabel("BatchPanel", .above)
         case .generation:
@@ -459,9 +477,10 @@ struct WorkspaceColumnHost: View {
     @ObservedObject var automation: AutomationWorkspace
     let layout: LuttyCore.PreviewLayout
 
-    private enum PrimarySlot { case stage, storyboard, record, workflowGraph }
+    private enum PrimarySlot { case stage, storyboard, composite, record, workflowGraph }
 
     private var slot: PrimarySlot {
+        if workspace.isCompositeActive { return .composite }
         if layout.surface == .storyboard { return .storyboard }
         if workspace.page == .record { return .record }
         if workspace.isWorkflowGraphCanvasActive { return .workflowGraph }
@@ -473,6 +492,9 @@ struct WorkspaceColumnHost: View {
         case .storyboard:
             UnifyBrowser(workspace: workspace, unify: workspace.unify)
                 .devLabel("UnifyBrowser")
+        case .composite:
+            CompositeStage(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
+                .devLabel("CompositeStage")
         case .record:
             RecordStage(workspace: workspace, record: workspace.record)
                 .devLabel("RecordStage")
@@ -484,6 +506,10 @@ struct WorkspaceColumnHost: View {
             // switching between them keeps WorkspaceStage and Viewer identity alive.
             GeometryReader { geometry in
                 VStack(spacing: 0) {
+                    if layout.showsRail && !workspace.previewFullscreen {
+                        StagePreviewTopStrip(workspace: workspace)
+                            .devLabel("StagePreviewTopStrip")
+                    }
                     WorkspaceStage(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .overlay {
@@ -670,7 +696,7 @@ struct NavigationRail: View {
                      hovered: pointer.hoveredPage == page,
                      edited: workspace.railPageEdited(page),
                      tint: page.railAccentColor,
-                     label: page.rawValue)
+                     label: page.railLabel)
         }
         .buttonStyle(.plain)
         .onHover { inside in
@@ -681,7 +707,7 @@ struct NavigationRail: View {
             }
         }
         .optionTooltip(page.railTooltipTitle, detail: page.railDetail, placement: tooltipPlacement, action: page.shortcut)
-        .accessibilityLabel(page.rawValue)
+        .accessibilityLabel(page.railLabel)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("lutty.rail.\(page.automationName)")
         .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
@@ -791,7 +817,14 @@ extension Workspace {
                          detail: timelineDetail,
                          shortcut: .toggleTimelineLanes) { [weak self] in self?.toggleLayoutRegion(.lanes) },
         ]
-        if !regions.selectorEligible {
+        if page == .record {
+            toggles.append(StatusToggle(
+                id: "media", title: "Media",
+                note: "",
+                shown: false, enabled: false,
+                detail: "Media strip is not used on Record.",
+                shortcut: .toggleMediaSelector) {})
+        } else if !regions.selectorEligible {
             toggles.append(StatusToggle(
                 id: "media", title: "Media",
                 note: "Add",
@@ -805,9 +838,13 @@ extension Workspace {
                     self?.openFolder()
                 })
         } else {
-            let mediaDetail = page == .unify
-                ? "Click to add to the reel; click again to remove."
-                : "Media Selector — choose the current file; filters apply on every tab."
+            let mediaDetail: String = if isCompositeActive {
+                "Media Selector — click to add sources to Composite."
+            } else if page == .unify {
+                "Click to add to the reel; click again to remove."
+            } else {
+                "Media Selector — choose the current file; filters apply on every tab."
+            }
             toggles.append(StatusToggle(
                 id: "media", title: "Media",
                 note: "",

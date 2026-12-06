@@ -6573,6 +6573,106 @@
       "missing": "",
       "decision": "none",
       "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "MediaGrouping.sortScoreAndBurst",
+      "where": "Sources/LuttyCore/MediaGrouping.swift:5",
+      "cli": [
+        "media list"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CullActions.dryRunPreviewCounts",
+      "where": "Sources/LuttyCore/ML/Cull/CullGrouper.swift:1443",
+      "cli": [
+        "media cull auto-pick",
+        "media cull reject-flagged"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "ModelPreflight.cliExportAndAutomation",
+      "where": "Sources/LuttyCore/ML/ModelPreflight.swift:12",
+      "cli": [
+        "export batch",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "BatchApply.skippedCounts",
+      "where": "Sources/LuttyApp/WorkspaceBatchEnhance.swift:310",
+      "cli": [
+        "automation apply",
+        "edit copy-from"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "WorkflowGraph.nodeSentenceSummaries",
+      "where": "Sources/LuttyCore/WorkflowGraph.swift:1211",
+      "cli": [
+        "automation graph inspect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordPlanSettings.micChannelsAndHDR",
+      "where": "Sources/LuttyCore/Record/RecordPlan.swift:185",
+      "cli": [
+        "record devices",
+        "record plan",
+        "record run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeScene.focusRegionAndContentSlotAlias",
+      "where": "Sources/LuttyCore/Composite/CompositeProject.swift:601",
+      "cli": [
+        "composite scene",
+        "composite layout slot set",
+        "composite layout order",
+        "composite layout style apply",
+        "record attach"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     }
   ],
   "commands": [

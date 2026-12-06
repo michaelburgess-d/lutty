@@ -218,6 +218,10 @@ struct RecordLayoutStudioAdapter {
     let onSetFocusRegion: ((CompositeRect?) -> Void)?
     let sourceSizeForPart: (String) -> CGSize?
     var onDropMediaOnSlot: (@MainActor @Sendable ([URL], CompositeSlot?, CGPoint) -> Void)? = nil
+    var onRevealLayoutSection: (() -> Void)? = nil
+    var onExitStudio: (() -> Void)? = nil
+    var onEnterFocusRegionMode: (() -> Void)? = nil
+    var onFixSourceInEditor: ((CompositeSlotRole, Page) -> Void)? = nil
 
     var aspectClass: CompositeAspectClass {
         CompositeAspectClass.classify(
@@ -257,8 +261,8 @@ struct RecordLayoutStudioAdapter {
         if let slot = layout.slot(id: id, aspectClass: aspectClass) {
             switch slot.role {
             case .background: return "Background"
-            case .focus: return "Screen / Focus"
-            case .secondary: return "Secondary"
+            case .focus: return "Screen"
+            case .secondary: return "Content"
             case .camera: return "Camera"
             case .card: return "Title Card"
             }
@@ -382,25 +386,25 @@ struct RecordLayoutStudioAdapter {
     func bringToFront(_ id: String) {
         guard isEditable else { return }
         let updated = layout.bringingToFront(id: id, aspectClass: aspectClass)
-        if updated != layout { onCommitLayout(updated, "Bring \(partName(for: id)) to Front") }
+        if updated != layout { onCommitLayout(updated, "Bring Part to Front · \(partName(for: id))") }
     }
 
     func bringForward(_ id: String) {
         guard isEditable else { return }
         let updated = layout.bringingForward(id: id, aspectClass: aspectClass)
-        if updated != layout { onCommitLayout(updated, "Bring \(partName(for: id)) Forward") }
+        if updated != layout { onCommitLayout(updated, "Bring Part Forward · \(partName(for: id))") }
     }
 
     func sendBackward(_ id: String) {
         guard isEditable else { return }
         let updated = layout.sendingBackward(id: id, aspectClass: aspectClass)
-        if updated != layout { onCommitLayout(updated, "Send \(partName(for: id)) Backward") }
+        if updated != layout { onCommitLayout(updated, "Send Part Backward · \(partName(for: id))") }
     }
 
     func sendToBack(_ id: String) {
         guard isEditable else { return }
         let updated = layout.sendingToBack(id: id, aspectClass: aspectClass)
-        if updated != layout { onCommitLayout(updated, "Send \(partName(for: id)) to Back") }
+        if updated != layout { onCommitLayout(updated, "Send Part to Back · \(partName(for: id))") }
     }
 
     func applyQuickResize(_ preset: CompositeQuickResizePreset, to id: String) {
@@ -412,7 +416,7 @@ struct RecordLayoutStudioAdapter {
         )
         updatePart(
             id,
-            label: "Resize \(partName(for: id))",
+            label: "Resize Part · \(partName(for: id))",
             slotTransform: { $0.frame = resized },
             partTransform: { $0.frame = resized }
         )
@@ -421,7 +425,7 @@ struct RecordLayoutStudioAdapter {
     func setShape(_ newShape: CompositeSlotShape, for id: String, commit: Bool = true) {
         updatePart(
             id,
-            label: "Change Shape of \(partName(for: id))",
+            label: "Change Shape · \(partName(for: id))",
             commit: commit,
             slotTransform: { $0.shape = newShape; $0.styleID = nil },
             partTransform: { $0.shape = newShape; $0.styleID = nil }
@@ -437,7 +441,7 @@ struct RecordLayoutStudioAdapter {
         )
         updatePart(
             id,
-            label: "Circle 1:1 \(partName(for: id))",
+            label: "Change Shape · \(partName(for: id))",
             slotTransform: { $0.shape = .circle; $0.frame = squared; $0.styleID = nil },
             partTransform: { $0.shape = .circle; $0.frame = squared; $0.styleID = nil }
         )
@@ -446,7 +450,7 @@ struct RecordLayoutStudioAdapter {
     func setFit(_ newFit: CompositeSlotFit, for id: String) {
         updatePart(
             id,
-            label: "Set Framing of \(partName(for: id))",
+            label: "Change Framing · \(partName(for: id))",
             slotTransform: { $0.fit = newFit },
             partTransform: { $0.fit = newFit }
         )
@@ -455,7 +459,7 @@ struct RecordLayoutStudioAdapter {
     func toggleMirror(_ id: String) {
         updatePart(
             id,
-            label: "Mirror \(partName(for: id))",
+            label: "Flip Part · \(partName(for: id))",
             slotTransform: { $0.isMirrored.toggle() },
             partTransform: { $0.isMirrored.toggle() }
         )
@@ -465,7 +469,7 @@ struct RecordLayoutStudioAdapter {
         let clamped = min(1.0, max(0.0, value))
         updatePart(
             id,
-            label: "Adjust Opacity",
+            label: "Adjust Opacity · \(partName(for: id))",
             commit: commit,
             slotTransform: { $0.opacity = clamped; $0.styleID = nil },
             partTransform: { $0.opacity = clamped; $0.styleID = nil }
@@ -475,7 +479,7 @@ struct RecordLayoutStudioAdapter {
     func setBackdrop(_ style: CompositeBackdropStyle, for id: String) {
         updatePart(
             id,
-            label: "Change Backdrop",
+            label: "Change Backdrop · \(partName(for: id))",
             slotTransform: { $0.backdropStyle = style; $0.styleID = nil },
             partTransform: { $0.backdropStyle = style; $0.styleID = nil }
         )
@@ -484,7 +488,7 @@ struct RecordLayoutStudioAdapter {
     func setSolidBorder(_ newBorder: CompositeSlotBorder?, for id: String, commit: Bool = true) {
         updatePart(
             id,
-            label: newBorder == nil ? "Clear Border" : "Edit Border",
+            label: newBorder == nil ? "Clear Border · \(partName(for: id))" : "Edit Border · \(partName(for: id))",
             commit: commit,
             slotTransform: { $0.border = newBorder; $0.styleID = nil },
             partTransform: { $0.border = newBorder; $0.styleID = nil }
@@ -494,7 +498,7 @@ struct RecordLayoutStudioAdapter {
     func setShadow(_ newShadow: CompositeSlotShadow?, for id: String, commit: Bool = true) {
         updatePart(
             id,
-            label: newShadow == nil ? "Clear Shadow" : "Edit Shadow",
+            label: newShadow == nil ? "Clear Shadow · \(partName(for: id))" : "Edit Shadow · \(partName(for: id))",
             commit: commit,
             slotTransform: {
                 $0.shadow = newShadow
@@ -511,7 +515,7 @@ struct RecordLayoutStudioAdapter {
     func setVisualBorder(_ spec: VisualBorderSpec?, for id: String, commit: Bool = true) {
         updatePart(
             id,
-            label: spec == nil ? "Clear Visual Border" : "Edit Visual Border",
+            label: spec == nil ? "Clear Frame · \(partName(for: id))" : "Edit Frame · \(partName(for: id))",
             commit: commit,
             slotTransform: { $0.visualBorder = spec; $0.styleID = nil },
             partTransform: { $0.visualBorder = spec; $0.styleID = nil }
@@ -521,7 +525,7 @@ struct RecordLayoutStudioAdapter {
     func toggleLock(_ id: String) {
         updatePart(
             id,
-            label: isLocked(id) ? "Unlock \(partName(for: id))" : "Lock \(partName(for: id))",
+            label: isLocked(id) ? "Unlock Part · \(partName(for: id))" : "Lock Part · \(partName(for: id))",
             slotTransform: { $0.isLocked.toggle() },
             partTransform: { $0.isLocked.toggle() }
         )
@@ -530,7 +534,7 @@ struct RecordLayoutStudioAdapter {
     func toggleHidden(_ id: String) {
         updatePart(
             id,
-            label: isHidden(id) ? "Show \(partName(for: id))" : "Hide \(partName(for: id))",
+            label: isHidden(id) ? "Show Part · \(partName(for: id))" : "Hide Part · \(partName(for: id))",
             slotTransform: { $0.isHidden.toggle() },
             partTransform: { $0.isHidden.toggle() }
         )
@@ -541,7 +545,7 @@ struct RecordLayoutStudioAdapter {
         let beforeIDs = Set((layout.customParts ?? []).map(\.id))
         let updated = layout.duplicatingCustomPart(id: id)
         guard updated != layout else { return }
-        onCommitLayout(updated, "Duplicate \(partName(for: id))")
+        onCommitLayout(updated, "Duplicate Part · \(partName(for: id))")
         if let created = (updated.customParts ?? []).first(where: { !beforeIDs.contains($0.id) }) {
             onSelectPart(created.id)
         }
@@ -552,7 +556,7 @@ struct RecordLayoutStudioAdapter {
         let name = partName(for: id)
         let updated = layout.removingCustomPart(id: id)
         guard updated != layout else { return }
-        onCommitLayout(updated, "Delete \(name)")
+        onCommitLayout(updated, "Delete Part · \(name)")
         if selectedPartID == id {
             onSelectPart(nil)
         }
@@ -585,7 +589,7 @@ struct RecordLayoutStudioAdapter {
         ))
         updatePart(
             id,
-            label: "Nudge \(partName(for: id))",
+            label: "Move Part · \(partName(for: id))",
             slotTransform: { $0.frame = nudged },
             partTransform: { $0.frame = nudged }
         )
@@ -764,20 +768,10 @@ struct RecordLayoutPartsContent: View {
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                LuttyIconButton(title: "Add Text", systemImage: "text.badge.plus", showsTitle: true) {
-                    studio.onAddTextPart()
-                }
-                LuttyIconButton(title: "Add Image…", systemImage: "photo.badge.plus", showsTitle: true) {
-                    studio.presentAddImagePanel()
-                }
-            }
-            .disabled(!studio.isEditable)
-
-            HStack(spacing: 6) {
                 LuttyIconButton(
                     title: "Save Layout As…",
                     systemImage: "square.and.arrow.down",
-                    detail: "Save this customized layout as a reusable named layout.",
+                    detail: "Save this customised layout as a reusable named layout.",
                     showsTitle: true
                 ) {
                     ui.newLayoutName = "\(studio.layout.name) Custom"
@@ -847,9 +841,12 @@ struct RecordLayoutPartsContent: View {
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.system(size: 10))
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.red)
+                            .accessibilityLabel("Delete \(saved.name)")
                             .help("Delete Saved Layout")
                         }
                         .padding(.horizontal, 7)
@@ -861,7 +858,7 @@ struct RecordLayoutPartsContent: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Layers (front to back)")
+                Text("Parts (front to back)")
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
                 ForEach(orderedFrontToBack, id: \.self) { id in
@@ -879,11 +876,11 @@ struct RecordLayoutPartsContent: View {
             guard let previous else { return }
             switch previous {
             case .layerName:
-                studio.onCommitPreviewedLayout("Rename Layer")
+                studio.onCommitPreviewedLayout("Rename Part")
             case .textContent:
                 studio.onCommitPreviewedLayout("Edit Text")
             case .textColor:
-                studio.onCommitPreviewedLayout("Change Text Color")
+                studio.onCommitPreviewedLayout("Change Text Colour")
             }
         }
     }
@@ -909,28 +906,6 @@ struct RecordLayoutPartsContent: View {
             Spacer(minLength: 0)
 
             Button {
-                studio.bringForward(id)
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(LuttyTheme.secondary)
-            .help("Bring Forward")
-            .disabled(!studio.isEditable)
-
-            Button {
-                studio.sendBackward(id)
-            } label: {
-                Image(systemName: "arrow.down")
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(LuttyTheme.secondary)
-            .help("Send Backward")
-            .disabled(!studio.isEditable)
-
-            Button {
                 studio.toggleLock(id)
             } label: {
                 Image(systemName: locked ? "lock.fill" : "lock.open")
@@ -949,7 +924,7 @@ struct RecordLayoutPartsContent: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(hidden ? .yellow : LuttyTheme.secondary)
-            .help(hidden ? "Show Layer" : "Hide Layer")
+            .help(hidden ? "Show Part" : "Hide Part")
             .disabled(!studio.isEditable)
 
             if isCustom {
@@ -961,7 +936,7 @@ struct RecordLayoutPartsContent: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(LuttyTheme.secondary)
-                .help("Duplicate Layer")
+                .help("Duplicate Part")
                 .disabled(!studio.isEditable)
 
                 Button {
@@ -969,10 +944,13 @@ struct RecordLayoutPartsContent: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 10))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(locked ? LuttyTheme.secondary.opacity(0.4) : .red)
-                .help("Delete Custom Layer")
+                .accessibilityLabel("Delete \(studio.partName(for: id))")
+                .help("Delete Custom Part")
                 .disabled(!studio.isEditable || locked)
             }
         }
@@ -1155,16 +1133,16 @@ struct RecordLayoutPartsContent: View {
             set: { align in studio.updateTextSpec(for: id, label: "Change Text Alignment") { $0.alignment = align } }
         ), choices: [
             LuttyChoice(.left, "Left"),
-            LuttyChoice(.center, "Center"),
+            LuttyChoice(.center, "Centre"),
             LuttyChoice(.right, "Right"),
         ])
         .disabled(!studio.isEditable)
 
-        LuttyFormRow("Text color", field: true) {
+        LuttyFormRow("Text colour", field: true) {
             HStack(spacing: 4) {
                 ForEach(["#FFFFFF", "#111318", "#38BDF8", "#FACC15", "#F43F5E"], id: \.self) { hex in
                     colorSwatchButton(hex: hex, selected: spec.textColorHex.caseInsensitiveCompare(hex) == .orderedSame) {
-                        studio.updateTextSpec(for: id, label: "Change Text Color") { $0.textColorHex = hex }
+                        studio.updateTextSpec(for: id, label: "Change Text Colour") { $0.textColorHex = hex }
                     }
                 }
                 TextField("#FFFFFF", text: Binding(
@@ -1172,11 +1150,11 @@ struct RecordLayoutPartsContent: View {
                     set: { hex in
                         let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
-                        studio.updateTextSpec(for: id, label: "Change Text Color", commit: false) { $0.textColorHex = trimmed }
+                        studio.updateTextSpec(for: id, label: "Change Text Colour", commit: false) { $0.textColorHex = trimmed }
                     }
                 ))
                 .focused($focusedField, equals: .textColor(id))
-                .onSubmit { studio.onCommitPreviewedLayout("Change Text Color") }
+                .onSubmit { studio.onCommitPreviewedLayout("Change Text Colour") }
                 .frame(maxWidth: 74)
             }
         }
@@ -1230,17 +1208,17 @@ struct RecordStylesContent: View {
     @StateObject private var ui = StylesUIState()
 
     var body: some View {
-        let targetID = studio.effectiveInspectorTargetID
-        let allTargetIDs = Array(studio.unifiedLayerIDs.reversed())
+        // UX-113: Styles always edits the active canvas / Layout Parts selection (no independent Target picker).
+        let targetID: String? = {
+            guard let id = studio.selectedPartID,
+                  studio.layout.slot(id: id, aspectClass: studio.aspectClass) != nil
+                  || studio.layout.customPart(id: id) != nil else {
+                return nil
+            }
+            return id
+        }()
 
         VStack(alignment: .leading, spacing: 10) {
-            if !allTargetIDs.isEmpty {
-                LuttyPicker("Target", selection: Binding(
-                    get: { targetID ?? allTargetIDs[0] },
-                    set: { studio.onSelectPart($0) }
-                ), choices: allTargetIDs.map { LuttyChoice($0, studio.partName(for: $0)) })
-            }
-
             if let targetID {
                 // 1. Copy / Paste / Save Style Bar
                 HStack(spacing: 6) {
@@ -1344,7 +1322,7 @@ struct RecordStylesContent: View {
                 // 7. Alpha-Cutout Visual Border
                 visualBorderControls(for: targetID)
             } else {
-                Text("Select a layout slot or overlay part on the canvas to style it.")
+                Text("Select a part on the stage")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             }
@@ -1437,10 +1415,14 @@ struct RecordStylesContent: View {
                 Button {
                     studio.onDeleteStyle(style.id)
                 } label: {
-                    Image(systemName: "trash").font(.system(size: 10))
+                    Image(systemName: "trash")
+                        .font(.system(size: 10))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.red)
+                .accessibilityLabel("Delete \(style.name)")
                 .help("Delete Style")
             }
         }
@@ -1523,7 +1505,7 @@ struct RecordStylesContent: View {
             )
 
             if widthFrac > 0.0005 {
-                LuttyFormRow("Border color", field: true) {
+                LuttyFormRow("Border colour", field: true) {
                     HStack(spacing: 4) {
                         ForEach(["#FFFFFF", "#2A2E37", "#38BDF8", "#A855F7", "#F43F5E", "#FACC15"], id: \.self) { hex in
                             Button {
@@ -1566,7 +1548,7 @@ struct RecordStylesContent: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Alpha-Cutout Visual Border")
+                Text("Frame")
                     .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.secondary)
                 Spacer(minLength: 0)
@@ -1582,7 +1564,7 @@ struct RecordStylesContent: View {
             let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
             LazyVGrid(columns: columns, spacing: 6) {
                 borderCatalogTile(
-                    title: "None",
+                    title: "No Frame",
                     selected: current == nil,
                     image: nil
                 ) {
@@ -1606,9 +1588,9 @@ struct RecordStylesContent: View {
             }
 
             LuttyIconButton(
-                title: current?.relativePath != nil ? "Replace Border Image…" : "Import Border PNG/WebP…",
+                title: current?.relativePath != nil ? "Replace Frame Image…" : "Import Frame Image…",
                 systemImage: "photo.badge.plus",
-                detail: "Attach any transparent alpha-cutout PNG, WebP, HEIC, or SVG frame above this slot.",
+                detail: "Attach any transparent alpha-cutout PNG, WebP, HEIC, or SVG frame above this part.",
                 showsTitle: true
             ) {
                 studio.presentVisualBorderPanel(for: targetID)

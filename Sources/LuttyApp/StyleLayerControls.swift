@@ -80,6 +80,8 @@ struct StyleLayerControls: View {
     /// Optional native AppKit context menu builder for a layer row (e.g. supplying `onSaveCustomStyle`).
     /// Falls back to `StyleLayerMenu.nsMenu(workspace:layer:)` when `rowMenu` is present.
     var rowNativeMenu: (@MainActor (StyleLayerDecision) -> NSMenu?)? = nil
+    /// Direct undoable delete handler for the row's visible trash button; falls back to removing from `layers`.
+    var onDeleteLayer: ((StyleLayerDecision) -> Void)? = nil
     @EnvironmentObject private var workspace: Workspace
     @FocusState private var focusedRowID: UUID?
 
@@ -218,6 +220,19 @@ struct StyleLayerControls: View {
                         }
                     }
                 )
+            }
+
+            LuttyIconButton(
+                title: "Delete \(layer.name)",
+                systemImage: "trash",
+                detail: "Deletes \(layer.name). ⌘Z brings it back.",
+                role: .destructive
+            ) {
+                if let onDeleteLayer {
+                    onDeleteLayer(layer)
+                } else {
+                    remove(layer.id)
+                }
             }
 
             if let rowMenu {

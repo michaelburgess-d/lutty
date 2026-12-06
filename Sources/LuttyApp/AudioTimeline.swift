@@ -158,15 +158,28 @@ struct AudioLaneContextMenuItems: View {
     }
 }
 
+/// File-scope hover state for the compact audio rail button (avoids `@State` under CLT).
+@MainActor
+private final class AudioRailHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
 /// Leading audio controls shared by `AudioTimeline` and `WorkspaceTray` (`UX-075`, `UX-089`).
 ///
-/// - When the clip has no audio track, renders a single quiet `"No audio track"` line (no dead buttons).
-/// - Otherwise renders one stable-size three-state **Mute Audio** button (plain speaker, speaker + accent
-///   dot when audio processing or channel mutes are active, slashed speaker when muted/removed) alongside
-///   the `"Audio"` lane label. `Remove Audio Track` lives in the Audio lane context menu and Audio panel.
+/// Sized for the narrow vertical LHS icon rail (`~54 pt`):
+/// - When the clip has no audio track, renders a quiet dimmed speaker-slash icon (the `"No audio track"` text
+///   is already shown inside the empty audio lane, so no wide LHS label steals timeline width).
+/// - Otherwise renders one stable-size three-state **Mute Audio** icon button (plain speaker, speaker + accent
+///   dot when audio processing or channel mutes are active, slashed speaker when muted/removed).
 struct AudioTimelineLeadingControls: View {
     @ObservedObject var workspace: Workspace
     var compact = false
+    @StateObject private var hover = AudioRailHoverState()
+
+    init(workspace: Workspace, compact: Bool = false) {
+        self.workspace = workspace
+        self.compact = compact
+    }
 
     private var hasAudioProcessing: Bool {
         let edits = workspace.grade.audio
@@ -177,11 +190,12 @@ struct AudioTimelineLeadingControls: View {
     var body: some View {
         let edits = workspace.grade.audio
         if workspace.audioChannelCount == 0 {
-            Text("No audio track")
-                .font(LuttyTheme.captionFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .lineLimit(1)
+            Image(systemName: "speaker.slash")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(LuttyTheme.secondary.opacity(0.45))
+                .frame(width: 28, height: 24)
                 .accessibilityLabel("No audio track")
+                .optionTooltip("No Audio Track", detail: "This clip has no audio track.")
         } else {
             let isSilent = edits.muted || edits.removed || (edits.leftMuted && edits.rightMuted)
             let showEditedDot = !isSilent && hasAudioProcessing
@@ -193,49 +207,48 @@ struct AudioTimelineLeadingControls: View {
                     : (showEditedDot
                         ? "Mutes this clip's audio in preview and export. Audio edits are active."
                         : "Mutes this clip's audio in preview and export."))
-            HStack(spacing: 6) {
-                Button {
-                    var next = workspace.grade
-                    if next.audio.removed {
-                        next.audio.removed = false
-                        workspace.edit("Restore Audio Track", scope: .audio, grade: next)
-                    } else if next.audio.muted {
-                        next.audio.muted = false
-                        workspace.edit("Unmute Audio", scope: .audio, grade: next)
-                    } else if next.audio.leftMuted && next.audio.rightMuted {
-                        next.audio.leftMuted = false
-                        next.audio.rightMuted = false
-                        workspace.edit("Unmute Audio", scope: .audio, grade: next)
-                    } else {
-                        next.audio.muted = true
-                        workspace.edit("Mute Audio", scope: .audio, grade: next)
-                    }
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: isSilent ? "speaker.slash" : "speaker.wave.2")
-                            .foregroundStyle(isSilent ? LuttyTheme.secondary : LuttyTheme.primary)
-                        if showEditedDot {
-                            Circle()
-                                .fill(LuttyTheme.accent)
-                                .frame(width: 5, height: 5)
-                                .offset(x: 3, y: -2)
-                        }
-                    }
-                    .frame(width: LuttyTheme.actionMinSize, height: LuttyTheme.actionMinSize)
-                    .background { LuttyTheme.optionSurface(selected: false) }
-                    .contentShape(Rectangle())
+            Button {
+                var next = workspace.grade
+                if next.audio.removed {
+                    next.audio.removed = false
+                    workspace.edit("Restore Audio Track", scope: .audio, grade: next)
+                } else if next.audio.muted {
+                    next.audio.muted = false
+                    workspace.edit("Unmute Audio", scope: .audio, grade: next)
+                } else if next.audio.leftMuted && next.audio.rightMuted {
+                    next.audio.leftMuted = false
+                    next.audio.rightMuted = false
+                    workspace.edit("Unmute Audio", scope: .audio, grade: next)
+                } else {
+                    next.audio.muted = true
+                    workspace.edit("Mute Audio", scope: .audio, grade: next)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(title)
-                .accessibilityValue(isSilent ? "Muted" : (showEditedDot ? "Active with edits" : "Active"))
-                .optionTooltip(title, detail: detail)
-
-                Text(workspace.audioChannelCount == 1 ? "Mono" : "Audio")
-                    .font(LuttyTheme.captionFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .accessibilityHidden(true)
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: isSilent ? "speaker.slash" : "speaker.wave.2")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isSilent ? LuttyTheme.secondary : LuttyTheme.primary)
+                    if showEditedDot {
+                        Circle()
+                            .fill(LuttyTheme.accent)
+                            .frame(width: 5, height: 5)
+                            .offset(x: 3, y: -2)
+                    }
+                }
+                .frame(width: 28, height: 24)
+                .background {
+                    if hover.isHovered {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(LuttyTheme.raised.opacity(0.85))
+                    }
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
+            .accessibilityLabel(title)
+            .accessibilityValue(isSilent ? "Muted" : (showEditedDot ? "Active with edits" : "Active"))
+            .optionTooltip(title, detail: detail)
         }
     }
 }

@@ -236,6 +236,39 @@ public enum CullBrowsing {
         String(format: "%.1f", Double(max(0, min(1, analysis.compositeScore))) * 10)
     }
 
+    /// Plain-text summary of the current file's fired signals from `CullAnalysis` (`UX-094`),
+    /// e.g. `"Sharp · Well exposed · No faces"` or `"Blurry · Eyes closed"`.
+    public static func signalSummary(_ analysis: CullAnalysis) -> String {
+        if analysis.analysisFailed {
+            return analysis.failureReason ?? "Couldn't be analysed"
+        }
+        var parts: [String] = []
+        parts.append(analysis.isBlurry ? "Blurry" : "Sharp")
+        if analysis.isOverexposed && analysis.isUnderexposed {
+            parts.append("Clipped highlights & shadows")
+        } else if analysis.isOverexposed {
+            parts.append("Overexposed")
+        } else if analysis.isUnderexposed {
+            parts.append("Underexposed")
+        } else {
+            parts.append("Well exposed")
+        }
+        if analysis.faces.isEmpty {
+            parts.append("No faces")
+        } else if analysis.eyesClosed {
+            parts.append("Eyes closed")
+        } else if let faceSharpness = analysis.faceSharpnessScore,
+                  faceSharpness < CullScoring.faceBlurThreshold {
+            parts.append("Soft face")
+        } else {
+            parts.append(analysis.faces.count == 1 ? "1 face · Eyes open" : "\(analysis.faces.count) faces · Eyes open")
+        }
+        if analysis.isUtility == true {
+            parts.append("Utility shot")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     /// The 1-based rank of `url` in its group, best first.
     public static func rank(of url: URL, in group: CullGroup) -> Int? {
         group.members.firstIndex(of: url).map { $0 + 1 }

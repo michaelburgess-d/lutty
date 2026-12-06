@@ -10,16 +10,32 @@ struct ExportSetsControls: View {
     @MainActor private final class Presentation: ObservableObject {
         @Published var editorDraft: ExportSetEditorDraft?
         @Published var lastDeletedSet: ExportSet?
+        @Published var showAllSets = false
     }
 
-    private var selectedSet: ExportSet? { workspace.selectedExportSet }
+    private var visibleSets: [ExportSet] {
+        if presentation.showAllSets { return workspace.exportSets }
+        let filtered = workspace.exportSets(matching: workspace.exportMediaMode)
+        return filtered.isEmpty ? workspace.exportSets : filtered
+    }
+
+    private var selectedSet: ExportSet? {
+        if let current = workspace.selectedExportSet, visibleSets.contains(where: { $0.id == current.id }) {
+            return current
+        }
+        return visibleSets.first ?? workspace.selectedExportSet
+    }
 
     var body: some View {
         let selectionBinding = Binding<UUID?>(
-            get: { workspace.selectedExportSet?.id },
+            get: { selectedSet?.id },
             set: { workspace.selectedExportSetID = $0 }
         )
         VStack(alignment: .leading, spacing: 8) {
+            Text("Exports every preset in the set; the preset chosen above is not used.")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if let loadError = ExportSetStore.shared.loadError {
                 Label(loadError, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont)
@@ -51,27 +67,37 @@ struct ExportSetsControls: View {
             }
             if !workspace.exportSets.isEmpty {
                 LuttyPicker("Set", selection: selectionBinding,
-                            choices: workspace.exportSets.map { .init($0.id as UUID?, $0.name) })
+                            choices: visibleSets.map { .init($0.id as UUID?, $0.name) })
+                Toggle("All sets", isOn: $presentation.showAllSets)
+                    .font(LuttyTheme.secondaryFont)
+                    .optionTooltip(
+                        "All Sets",
+                        detail: "Show export sets for both photos and videos, rather than only sets matching \(workspace.exportMediaMode.title)."
+                    )
             }
             if let set = selectedSet {
                 ExportSetMemberBadges(members: set.members)
                 let scoped = workspace.exportScopedURLs(for: workspace.exportScope)
+                let compatibleOutputs = workspace.exportSetCompatibleOutputCount(set, in: scoped)
                 let unavailable = workspace.exportSetUnavailableReason(set, scope: workspace.exportScope)
+                let buttonTitle = compatibleOutputs > 0
+                    ? "Export Set (\(compatibleOutputs) \(compatibleOutputs == 1 ? "output" : "outputs"))"
+                    : "Export Set"
                 HStack(spacing: 8) {
                     LuttyIconButton(
-                        title: "Export Set",
+                        title: buttonTitle,
                         systemImage: "square.stack.3d.up",
-                        detail: unavailable ?? "Queue every preset in \"\(set.name)\" as one group.",
-                        prominent: true,
+                        detail: unavailable ?? "Queue every compatible preset in \"\(set.name)\" as one group.",
                         showsTitle: true
                     ) {
+                        workspace.selectedExportSetID = set.id
                         workspace.exportSelectedSet()
                     }
                     .disabled(unavailable != nil)
                     LuttyIconButton(
-                        title: "Edit…",
+                        title: set.isBuiltIn ? "Copy & Edit…" : "Edit…",
                         systemImage: "pencil",
-                        detail: set.isBuiltIn ? "Customize a copy of this built-in set." : "Edit or delete this export set.",
+                        detail: set.isBuiltIn ? "Customise a copy of this built-in set." : "Edit or delete this export set.",
                         showsTitle: true
                     ) {
                         presentation.editorDraft = ExportSetEditorDraft(editing: set)
@@ -174,17 +200,30 @@ struct BatchExportSetControls: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Each selected file exports every compatible preset in \"\(set.name)\" as one group to an export-batch folder beside its source.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Destination: export-batch/ beside each source (fixed for Batch)")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let example = workspace.batchExampleFilenameLine(for: targets) {
+                        Text(example)
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Text(Workspace.exportCollisionRuleDescription)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
                     LuttyIconButton(
-                        title: count == 0 ? "Export Set" : "Export Set (\(count))",
+                        title: count == 0 ? "Export Set" : "Export Set (\(compatible) \(compatible == 1 ? "output" : "outputs"))",
                         systemImage: "square.stack.3d.up",
                         detail: count == 0 ? "Select files to export."
                             : allIncompatible ? "None of the selected files are compatible with \(set.name)."
-                            : "Queue every preset in \"\(set.name)\" for the \(count) selected \(count == 1 ? "file" : "files").",
+                            : "Queue every compatible preset in \"\(set.name)\" for the \(count) selected \(count == 1 ? "file" : "files").",
                         shortcut: .exportBatch,
                         prominent: true,
                         showsTitle: true

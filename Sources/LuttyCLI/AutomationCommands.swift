@@ -125,12 +125,29 @@ enum AutomationCommands {
         } catch {
             throw CLIError.failed("E_AUTOMATION", error.localizedDescription)
         }
+        let nodeSentences = Dictionary(
+            uniqueKeysWithValues: graph.nodeSentenceSummaries.map { ($0.key.uuidString, $0.value) }
+        )
+        let portLabels: [String: [String: String]] = Dictionary(
+            uniqueKeysWithValues: graph.nodes.map { node in
+                var labels: [String: String] = [:]
+                if !node.isInput {
+                    labels[WorkflowPort.in.rawToken] = node.portDisplayLabel(for: .in)
+                }
+                for port in node.allowedOutgoingPorts {
+                    labels[port.rawToken] = node.portDisplayLabel(for: port)
+                }
+                return (node.id.uuidString, labels)
+            }
+        )
         return [
             "workflow": describe(workflow),
             "hasExplicitGraph": workflow.hasGraph,
             "hasBranchingGraph": workflow.hasBranchingGraph,
             "linearEquivalentStepCount": graph.linearEquivalence()?.count ?? NSNull(),
             "topologicalOrder": order.map { $0.id.uuidString },
+            "nodeSentences": nodeSentences,
+            "portLabels": portLabels,
             "graph": try json(graph),
         ]
     }
@@ -761,7 +778,14 @@ enum AutomationCommands {
                 }
             }
         }
-        var response: [String: Any] = ["workflow": describe(replay.workflow), "items": rows]
+        let skippedCount = rows.count { row in
+            (row["compatible"] as? Bool) == false || (row["filteredOut"] as? Bool) == true
+        }
+        var response: [String: Any] = [
+            "workflow": describe(replay.workflow),
+            "items": rows,
+            "skipped": skippedCount,
+        ]
         let workflowWarnings = workflow.smartMaskWarnings()
         if preview && !workflowWarnings.isEmpty { response["warnings"] = workflowWarnings }
         if let audioMatchSummary { response["audioMatch"] = audioMatchSummary }

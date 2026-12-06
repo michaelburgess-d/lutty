@@ -111,6 +111,8 @@ public struct RecordCaptureVideoConfig: Equatable, Sendable {
     public let maxKeyFrameIntervalSeconds: Double?
     /// Backpressure behavior when `AVAssetWriterInput.isReadyForMoreMediaData` is `false`.
     public let backpressurePolicy: RecordVideoBackpressurePolicy
+    /// When `true`, requests a 10-bit HDR (HLG) camera pixel format if supported by the device (UX-290).
+    public let preferHDR: Bool
 
     public init(
         width: Int,
@@ -126,7 +128,8 @@ public struct RecordCaptureVideoConfig: Equatable, Sendable {
         embeddedAudio: RecordCaptureEmbeddedAudioConfig? = nil,
         averageBitRate: Int? = nil,
         maxKeyFrameIntervalSeconds: Double? = 2.0,
-        backpressurePolicy: RecordVideoBackpressurePolicy = .waitForReady
+        backpressurePolicy: RecordVideoBackpressurePolicy = .waitForReady,
+        preferHDR: Bool = false
     ) {
         self.width = width
         self.height = height
@@ -142,6 +145,7 @@ public struct RecordCaptureVideoConfig: Equatable, Sendable {
         self.averageBitRate = averageBitRate
         self.maxKeyFrameIntervalSeconds = maxKeyFrameIntervalSeconds
         self.backpressurePolicy = backpressurePolicy
+        self.preferHDR = preferHDR
     }
 }
 
@@ -151,17 +155,21 @@ public struct RecordCaptureAudioConfig: Equatable, Sendable {
     public let channels: Int
     public let fileName: String?
     public let sourceDevice: RecordDeviceMetadata?
+    /// Optional 0-based hardware input channel index to isolate (`Input 1` = `0`, `Input 2` = `1`) on multi-input interfaces (UX-290).
+    public let selectedInputChannel: Int?
 
     public init(
         sampleRate: Double = 48_000,
         channels: Int = 1,
         fileName: String? = nil,
-        sourceDevice: RecordDeviceMetadata? = nil
+        sourceDevice: RecordDeviceMetadata? = nil,
+        selectedInputChannel: Int? = nil
     ) {
         self.sampleRate = sampleRate
         self.channels = channels
         self.fileName = fileName
         self.sourceDevice = sourceDevice
+        self.selectedInputChannel = selectedInputChannel
     }
 }
 

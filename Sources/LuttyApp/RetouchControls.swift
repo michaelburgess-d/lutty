@@ -865,7 +865,12 @@ struct RetouchControls: View {
                 .disabled(index >= total - 1)
                 .accessibilityLabel("Move Down")
 
-                LuttyIconButton(title: "Delete \(operation.tool.title)", systemImage: "xmark", role: .destructive) {
+                LuttyIconButton(
+                    title: "Delete \(operation.tool.title)",
+                    systemImage: "trash",
+                    detail: "Removes this retouch edit. ⌘Z brings it back.",
+                    role: .destructive
+                ) {
                     workspace.deleteRetouchOperation(operation.id)
                 }
             }
@@ -988,7 +993,12 @@ struct RetouchControls: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Spot \(number), \(summary)")
             .accessibilityAddTraits(selected ? .isSelected : [])
-            LuttyIconButton(title: "Delete Spot \(number)", systemImage: "xmark", role: .destructive) {
+            LuttyIconButton(
+                title: "Delete Spot \(number)",
+                systemImage: "trash",
+                detail: "Removes this retouch spot. ⌘Z brings it back.",
+                role: .destructive
+            ) {
                 workspace.deleteRetouchSpot(spot.id)
             }
         }

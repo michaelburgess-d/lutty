@@ -96,6 +96,7 @@ enum RecordCommands {
             "isExternal": descriptor.isExternal,
             "isContinuityCamera": descriptor.isContinuityCamera,
             "isDeskViewCamera": descriptor.isDeskViewCamera,
+            "supportsHDR": descriptor.supportsHDR,
             "formats": cameraFormatSummaries(uniqueID: descriptor.id),
         ]
         if let modelID = descriptor.modelID { entry["modelID"] = modelID }
@@ -144,6 +145,7 @@ enum RecordCommands {
             "isDefault": descriptor.isDefault,
             "isConnected": descriptor.isConnected,
             "isExternal": descriptor.isExternal,
+            "inputChannelCount": descriptor.inputChannelCount.map { $0 as Any } ?? NSNull(),
             "formats": [
                 ["sampleRate": Int(RecordPlanner.audioSampleRate), "channels": RecordPlanner.microphoneChannels],
             ],
@@ -210,6 +212,8 @@ enum RecordCommands {
         var payload = (try json(plan) as? [String: Any]) ?? [:]
         payload["recordPointerLog"] = plan.settings.recordPointerLog
         payload["showsCursor"] = plan.settings.showsCursor
+        payload["microphoneChannelMode"] = plan.settings.microphoneChannelMode.rawValue
+        payload["cameraHDR"] = plan.settings.cameraHDR
         if RecordDiskSpace.isVolumeMissing(for: plan.sessionFolder) {
             var warnings = (payload["warnings"] as? [String]) ?? []
             warnings.append("Destination volume is not mounted: \(plan.sessionFolder.path)")
@@ -907,11 +911,12 @@ enum RecordCommands {
         guard let rawSlot = command["slot"] else {
             throw CLIError.usage("--slot background|content|content1|content2|overlay|clear is required.")
         }
-        let slot = try command.choice(
+        let rawChosenSlot = try command.choice(
             rawSlot.lowercased(),
-            from: ["background", "content", "content1", "content2", "overlay", "clear"],
+            from: ["background", "content", "secondary", "content1", "content2", "overlay", "clear"],
             label: "slot"
         )
+        let slot = rawChosenSlot == "secondary" ? "content" : rawChosenSlot
 
         let lock = try await WorkspaceLock.acquire(workspace)
         var state = try lock.load()
@@ -1233,6 +1238,20 @@ enum RecordCommands {
             contentPaths = []
         }
 
+        let micChannelsRaw = try command.choice(
+            (command["mic-channels"] ?? RecordMicrophoneChannelMode.monoMix.rawValue).lowercased(),
+            from: RecordMicrophoneChannelMode.allCases.map(\.rawValue),
+            label: "mic-channels"
+        )
+        let microphoneChannelMode = RecordMicrophoneChannelMode(rawValue: micChannelsRaw) ?? .monoMix
+
+        let hdrRaw = try command.choice(
+            (command["hdr"] ?? "off").lowercased(),
+            from: ["on", "off"],
+            label: "hdr"
+        )
+        let cameraHDR = hdrRaw == "on"
+
         return RecordPlanSettings(
             cameraDeviceID: command["camera"],
             microphoneDeviceID: command["microphone"],
@@ -1250,7 +1269,9 @@ enum RecordCommands {
             copyAttachments: command["copy-attachments"] != nil,
             layoutID: command["layout"] ?? "presenter",
             sessionsFolder: sessionsFolder,
-            name: command["name"] ?? RecordTakeNaming.defaultSessionName
+            name: command["name"] ?? RecordTakeNaming.defaultSessionName,
+            microphoneChannelMode: microphoneChannelMode,
+            cameraHDR: cameraHDR
         )
     }
 

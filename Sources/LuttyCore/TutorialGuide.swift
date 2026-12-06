@@ -96,6 +96,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     public var id: Self { self }
 
+    /// Accessibility identifiers for the pinned Media header import actions (`UX-034`).
+    public static let openFolderTargetID = "lutty.media.header.openFolder"
+    public static let addFilesTargetID = "lutty.media.header.addFiles"
+
     public var title: String {
         switch self {
         case .video: "Edit a Video"
@@ -127,10 +131,10 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .video: "Cut, color, crop, and export"
+        case .video: "Cut, colour, crop, and export"
         case .photo: "Work from a camera RAW"
-        case .batch: "Select, apply and export together"
-        case .workflows: "Record once, apply to many"
+        case .batch: "Batch select, apply and export together"
+        case .workflows: "Record steps into a workflow and run on many"
         case .unify: "Turn several files into one video"
         case .cull: "Review, group bursts and pick the best"
         case .shotMatch: "Align colour and exposure to a reference"
@@ -144,7 +148,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         case .video: "You opened a sample clip, found a frame with the playhead, split the timeline, added a creative style, applied a square crop, and exported a compact copy."
         case .photo: "You opened a Sony RAW, applied a creative style and a square crop, and exported a copy using the photo preset."
         case .batch: "You selected two samples, enhanced both with one Apply, and exported them together with a compact preset. Next, choose Copied Edits or Recipe under Apply to spread one file’s edits across a whole shoot."
-        case .workflows: "You recorded the Warm style as a step on one clip, saved the workflow, and applied it to two more clips at once. Next, click Use in Batch to run it from Batch’s Apply, or add steps with Record After Step."
+        case .workflows: "You recorded the Warm style as a step on one clip, saved the workflow, and applied it to two more clips at once. Next, tick Also offer it in Batch › Apply to run it from Batch’s Apply, or add steps with Record Steps After Step."
         case .unify: "You added a photo and two clips to a reel, gave it the Memories style, played a draft, and exported one MP4. Next, try another style, reorder the storyboard, or add a soundtrack."
         case .cull: "You opened Media, switched to Cull mode, marked a Pick, and sent your picks to Batch. Next, try Auto-Pick Best in Groups, press X to reject, or click Export Picks."
         case .shotMatch: "You matched a clip’s exposure and colour to a photo, compared them side by side, and eased the match with Strength. The Match Layer stays editable: Recompute, Remove or Undo it at any time, or right-click files in the media selector to match many at once."
@@ -174,13 +178,13 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.scrub), on: "media", "Find a cut point", "Click inside the playback line or drag the playhead to a point between the beginning and end."),
         .init(.init(.split), on: "media", "Split the clip", "Click the scissors to divide the timeline at the current frame. If there’s already a cut here, choose another point."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to browse the creative looks."),
-        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colors."),
+        .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once to give the clip warmer colours."),
         .init(.init(.tab, "picture"), "Open Picture", "Click Picture to see the crop handles and aspect presets."),
         .init(.init(.crop, FrameCrop.square.rawValue), on: "picture", "Choose a square crop", "Click Square to set a 1:1 frame."),
         .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click the checkmark to keep the new framing."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p to prepare a smaller, shareable video."),
-        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
         .init(.init(.export), on: "export", "Export your video", "Click Export to render the sample. This writes a separate file.")
     ]
 
@@ -194,7 +198,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.applyCrop), on: "picture", "Apply the crop", "Click the checkmark to keep the new framing."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to choose how to save your copy."),
         .init(.init(.preset, "instagram-feed"), on: "export", "Choose a photo preset", "Click Feed 4:5 for a shareable JPEG."),
-        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
         .init(.init(.export), on: "export", "Export your photo", "Click Export to render the sample. This writes a separate file.")
     ]
 
@@ -211,14 +215,14 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
         .init(.init(.tab, "automation"), "Open Workflows", "Click Workflows in the Batch | Workflows title. If the title isn’t shown, click the Batch icon first."),
-        .init(.init(.record), on: "automation", "Start recording", "Under Record, click Record. Each edit you make to the sample becomes a step, on any tab."),
+        .init(.init(.record), on: "automation", "Start recording", "Under Record Steps, click Record Steps. Each edit you make to the sample becomes a step, on any tab."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles. Recording continues while you change tabs."),
         .init(.init(.style, StockLook.warm.rawValue), on: "looks", "Apply Warm", "Click Warm once. The style is recorded as a step."),
         .init(.init(.pause), "Pause recording", "Click the highlighted pause button at the bottom right of the window. It shows on every tab while recording."),
         .init(.init(.tab, "automation"), "Open Workflows", "Click Workflows in the Batch | Workflows title to see the recorded step. If the title isn’t shown, click the Batch icon first."),
         .init(.init(.saveWorkflow), on: "automation", "Save the workflow", "Under Save, click Save to keep the workflow in your library."),
         .init(.init(.select, "2"), on: "automation", samples: ["Lavender-Stereo-Demo", "Pacific-Arena-Cove-Stereo"], "Select two more clips", "In the tray, command-click the highlighted Lavender · Stereo and Pacific Ocean · Stereo, or click their check badges."),
-        .init(.init(.runWorkflow), on: "automation", "Apply to the selection", "Under Run, open Apply and choose Selection. Both clips get the Warm style, and one Undo restores them.")
+        .init(.init(.runWorkflow), on: "automation", "Apply to the selection", "Choose Selected files in Run Scope and click Apply. Both clips get the Warm style, and one Undo restores them.")
     ]
 
     private static let unifySteps: [TutorialStep] = [
@@ -231,8 +235,8 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
 
     private static let cullSteps: [TutorialStep] = [
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to view your shoot folder."),
-        .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media mode switch or press ⌥C to score shots and group near-duplicate bursts."),
-        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Mark a Pick", "Press P to mark your favorite shot Pick (or X to Reject). With Auto-Advance on, Cull steps to the next shot automatically."),
+        .init(.init(.cull, "enter"), on: "media", samples: ["Lavender-Rec709", "Lavender-SLog3-Cine-Derived", "Sony-RX100V-Flower"], "Enter Cull mode", "Click Cull in the Media header or press ⌥C to score shots and group near-duplicate bursts."),
+        .init(.init(.mark, MediaMark.pick.rawValue), on: "media", "Mark a Pick", "Press P to mark your favourite shot Pick (or X to Reject). With Auto-Advance on, Cull steps to the next shot automatically."),
         .init(.init(.cull, "select-picks"), on: "media", "Send Picks to Batch", "Click Select Picks for Batch to open Batch with every picked item selected.")
     ]
 
@@ -240,7 +244,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.tab, "media"), "Open Media", "Click the Media icon to find a sample video."),
         .init(.init(.example, TutorialExampleKind.video.rawValue), on: "media", samples: ["Lavender-Rec709"], "Load the sample video", "Click the highlighted sample to open it in the viewer."),
         .init(.init(.tab, "looks"), "Open Styles", "Click Styles to see Match to… beside Auto."),
-        .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Style Controls, click Match to… (or press ⌥M) to choose a reference frame."),
+        .init(.init(.openMatchPicker), on: "looks", "Open Match to…", "Under Adjustments, click Match to… (or press ⌥M) to choose a reference frame."),
         .init(.init(.selectMatchReference), on: "looks", samples: ["Sony-RX100V-Flower"], "Choose the reference", "Under From Library, click Sony RX100 V · RAW. The clip is matched to it and the viewer shows them side by side."),
         .init(.init(.adjustMatchStrength), on: "looks", "Ease the match", "In the Shot Match card under Style Layers, drag Strength to blend the correction. Undo restores the previous value.")
     ]
@@ -252,7 +256,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.stabilise), on: "picture", "Enable Stabilisation", "Under Stabilisation, click Stabilise Video to analyse camera motion on-device and smooth handheld shake."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save a stabilised copy."),
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p for a quick shareable video export."),
-        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
         .init(.init(.export), on: "export", "Export your video", "Click Export to render the stabilised clip.")
     ]
 
@@ -264,7 +268,7 @@ public enum TutorialGuide: String, CaseIterable, Identifiable, Sendable {
         .init(.init(.freeze), on: "media", "Insert a freeze frame", "Click the Freeze Frame snowflake icon (or press ⇧F) to hold the current frame."),
         .init(.init(.tab, "export"), "Open Export", "Click Export in the sidebar to save your retimed clip."),
         .init(.init(.preset, "whatsapp-480p"), on: "export", "Choose a compact preset", "Click WhatsApp 480p to prepare a shareable video."),
-        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Media scope and choose Current Media."),
+        .init(.init(.exportScope), on: "export", "Export only the sample", "Open Export which files and choose Current file."),
         .init(.init(.export), on: "export", "Export your video", "Click Export to render the retimed sample.")
     ]
 

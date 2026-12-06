@@ -261,7 +261,7 @@ struct PaletteIndexTests {
         #expect(index.search("camera shake").first?.id == "control:stabilisation")
         #expect(index.search("single recording").first?.id == "control:compositeRegions")
         #expect(index.search("hide others").first?.id == "control:compositeRegions")
-        #expect(PaletteDestination.compositeRegions.pageName == "record")
+        #expect(PaletteDestination.compositeRegions.pageName == "unify")
         #expect(index.search("virtual display").first?.id == "control:recordStream")
         #expect(PaletteDestination.recordStream.pageName == "record")
         #expect(index.search("node editor").first?.id == "control:workflowGraph")

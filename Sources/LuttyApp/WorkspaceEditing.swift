@@ -125,6 +125,9 @@ extension Workspace {
         if page == .automation, automation.viewMode == .graph {
             return .workflowGraph
         }
+        if isCompositeActive {
+            return .composite
+        }
         return WorkspaceSurface.historyDocument(
             page: page.automationName,
             recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil,

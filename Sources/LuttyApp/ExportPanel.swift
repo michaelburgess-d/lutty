@@ -51,6 +51,8 @@ enum ExportTarget: String, CaseIterable, Identifiable {
     var category: ExportPresetCategory { definition?.category ?? .custom }
     var defaultIncludeLocation: Bool { definition?.defaultIncludeLocation ?? false }
     var isPrintPreset: Bool { category == .print }
+    var isSocialPreset: Bool { definition?.isSocialPreset ?? (category == .social) }
+    var isDualMedia: Bool { definition?.isDualMedia ?? (supportedKinds.count > 1) }
     var isCustomPreset: Bool { self == .custom || self == .customPhoto || self == .customVideo }
 
     var defaultPrintFormat: MediaFormats.StillFormat {
@@ -83,35 +85,7 @@ enum ExportTarget: String, CaseIterable, Identifiable {
     }
 
     func tileSubtitle(for kind: ExportMediaKind) -> String {
-        switch self {
-        case .instagramFeed: kind == .photo ? "1080 × 1350 · JPEG" : "1080 × 1350 · MP4"
-        case .instagramPortrait: "1080 × 1440 · JPEG"
-        case .instagramSquare: "1080 × 1080 · JPEG"
-        case .instagramReel: "1080 × 1920 · 60 fps"
-        case .instagramStory: kind == .photo ? "1080 × 1920 · JPEG" : "1080 × 1920 · MP4"
-        case .whatsapp: kind == .photo ? "1600 px · JPEG" : "1280 px · ≤ 16 MB"
-        case .whatsapp480p: "854 × 480 · MP4"
-        case .socialWide: "2048 px · JPEG"
-        case .web2048: "2048 px · 72 DPI"
-        case .webEmail: "1280 px · ≤ 500 KB"
-        case .portfolio4K: "3840 px · P3"
-        case .pngAlpha: "PNG · Alpha"
-        case .print4x6: "1800 × 1200 · 300 DPI"
-        case .print5x7: "2100 × 1500 · 300 DPI"
-        case .print8x10: "3000 × 2400 · 300 DPI"
-        case .printA4: "3508 × 2480 · 300 DPI"
-        case .highDefImage: "16-bit TIFF + JPEG"
-        case .archivalTIFF: "16-bit TIFF · P3"
-        case .hdrHEIF: "10-bit HDR HEIF"
-        case .verticalHD: "1080 × 1920 · 60 fps"
-        case .youtubeHD: "1920 × 1080 · MP4"
-        case .youtube4K: "3840 × 2160 · MP4"
-        case .highDefVideo: "ProRes / HEVC"
-        case .posterFrame: "JPEG / PNG still"
-        case .customPhoto: "JPEG / HEIF / PNG / TIFF"
-        case .customVideo: "MP4 / MOV / MKV"
-        case .custom: "Format and size"
-        }
+        definition?.tileSubtitle(for: kind) ?? summary
     }
 
     var icon: String {
@@ -159,11 +133,11 @@ enum ExportTarget: String, CaseIterable, Identifiable {
 }
 
 enum AppExportScope: String, CaseIterable {
-    case current = "Current Media"
-    case selected = "Selected Media"
-    case filtered = "Filtered Media"
+    case current = "current"
+    case selected = "selected"
+    case filtered = "filtered"
     /// Every library file marked Pick, as the CLI's `--scope picked` (plan 51).
-    case picked = "Picked Media"
+    case picked = "picked"
 
     /// The approved `UX-007` scope kind this persisted scope resolves through. Raw values,
     /// Automation fields and CLI `--scope` flags stay stable; only display text (produced by
@@ -227,6 +201,205 @@ struct AppExportJob: Identifiable {
     }
 }
 
+/// Merged `When shapes differ` framing choice (`UX-101`, `UX-001`) mapping 1:1 onto `ExportAspect` and `ProductionExport.FillMode`.
+enum ExportFramingChoice: String, CaseIterable, Identifiable {
+    case fillFrame = "fill-frame"
+    case fitWholePicture = "fit-whole"
+    case blurredBackdrop = "blurred-backdrop"
+    case matteColour = "matte-colour"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .fillFrame: "Fill Frame (crop)"
+        case .fitWholePicture: "Fit Whole Picture"
+        case .blurredBackdrop: "Blurred Backdrop"
+        case .matteColour: "Matte Colour"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .fillFrame: "Trims the picture to fill the output frame (reusing a matching crop variant if saved)."
+        case .fitWholePicture: "Solid bars — keeps your whole crop inside the output frame."
+        case .blurredBackdrop: "Blurred copy of the picture — fills empty space behind your crop."
+        case .matteColour: "Border frame — surrounds your picture with an even matte border."
+        }
+    }
+
+    static func from(aspect: ExportAspect, fill: ProductionExport.FillMode) -> Self {
+        guard aspect == .keep else { return .fillFrame }
+        switch fill {
+        case .color: return .fitWholePicture
+        case .blur: return .blurredBackdrop
+        case .matte: return .matteColour
+        }
+    }
+
+    @MainActor
+    func apply(to workspace: Workspace) {
+        switch self {
+        case .fillFrame:
+            workspace.exportAspect = .set
+        case .fitWholePicture:
+            workspace.exportAspect = .keep
+            workspace.exportFill = .color
+        case .blurredBackdrop:
+            workspace.exportAspect = .keep
+            workspace.exportFill = .blur
+        case .matteColour:
+            workspace.exportAspect = .keep
+            workspace.exportFill = .matte
+        }
+    }
+}
+
+/// Pinned UXP-2 primary action header for the Export tab (`UX-096`, `UX-097`, `UX-105`, `UX-107`, `UX-215`).
+struct ExportPrimaryActionHeader: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var tutorials: GuidedTutorials
+    @ObservedObject private var models: ModelStoreController
+
+    init(workspace: Workspace, tutorials: GuidedTutorials) {
+        self.workspace = workspace
+        self.tutorials = tutorials
+        _models = ObservedObject(wrappedValue: workspace.models)
+    }
+
+    var body: some View {
+        let blocked = workspace.exportHeaderBlockedReason
+        let modelReport = workspace.exportModelPreflightReport
+        let exportAllowed = blocked == nil && tutorials.run?.pendingExport == nil
+        let primaryTitle: String = modelReport.partialActionTitle(verb: "Export") ?? "Export"
+        VStack(alignment: .leading, spacing: 8) {
+            if workspace.exportScope == .current {
+                EditsSummaryLine(workspace: workspace, prefix: "Exports this file with:")
+            }
+
+            HStack(spacing: 8) {
+                LuttyIconButton(
+                    title: primaryTitle,
+                    systemImage: "square.and.arrow.up",
+                    detail: blocked?.detail
+                        ?? "Export \(workspace.exportMediaMode.title.lowercased()) using \(workspace.activeExportPresetTitle).",
+                    prominent: true,
+                    showsTitle: true,
+                    action: { workspace.export() }
+                )
+                .disabled(!exportAllowed)
+                .accessibilityIdentifier("lutty.export.primaryAction.button")
+                .tutorialTarget(.export, enabled: exportAllowed)
+
+                if let quickTitle = workspace.quickExportPayloadTitle {
+                    LuttyIconButton(
+                        title: quickTitle,
+                        systemImage: "bolt",
+                        detail: "Repeat \(quickTitle) · \(workspace.quickExportDestinationLabel).",
+                        shortcut: .quickExport,
+                        showsTitle: true,
+                        action: workspace.quickExport
+                    )
+                    .disabled(workspace.selection == nil)
+                    .accessibilityIdentifier("lutty.export.quickExport")
+                }
+
+                let lastOutputs = workspace.lastShareableExportOutputs
+                if !lastOutputs.isEmpty {
+                    ShareButton(urls: lastOutputs, showsTitle: false)
+                }
+            }
+
+            if let blocked {
+                Button {
+                    workspace.openInspectorSection(blocked.sectionID)
+                } label: {
+                    Text(blocked.message)
+                        .font(LuttyTheme.secondaryFont)
+                        .underline()
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityIdentifier("lutty.export.primaryAction.blockedReason")
+                .optionTooltip(blocked.message, detail: blocked.detail)
+            } else {
+                Text(workspace.exportHeaderConsequenceLine)
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.export.primaryAction.consequence")
+            }
+
+            if !modelReport.isReady {
+                let summaryShownInBlocker = modelReport.isFullyBlocked && blocked?.sectionID == "settings.models.available"
+                ModelPreflightHeaderBanner(report: modelReport, showsSummary: !summaryShownInBlocker) {
+                    workspace.downloadRequiredModels(from: modelReport)
+                }
+            }
+
+            if let divergence = workspace.quickExportDivergenceWarning {
+                Label(divergence, systemImage: "info.circle")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.export.quickExportDivergence")
+            } else if let last = workspace.workflow.lastExport {
+                Text("Quick Export · \(last.displayTitle) · \(workspace.quickExportDestinationLabel)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.export.primaryAction")
+        .task {
+            await models.refreshIfNeeded()
+        }
+    }
+}
+
+/// Shared inline header banner for `ModelPreflight` (`UX-215`) used in Export, Batch, and Workflows.
+struct ModelPreflightHeaderBanner: View {
+    let report: ModelPreflight.Report
+    var showsSummary: Bool = true
+    let onDownload: () -> Void
+
+    private var showsDownloadButton: Bool {
+        !report.isOffline && report.downloadButtonTitle != nil
+    }
+
+    @ViewBuilder
+    var body: some View {
+        let shouldShowSummary = showsSummary && report.headerSummary != nil
+        if shouldShowSummary || showsDownloadButton {
+            VStack(alignment: .leading, spacing: 5) {
+                if shouldShowSummary, let summary = report.headerSummary {
+                    Label(summary, systemImage: report.isOffline ? "wifi.slash" : "arrow.down.circle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if showsDownloadButton, let buttonTitle = report.downloadButtonTitle {
+                    LuttyIconButton(
+                        title: buttonTitle,
+                        systemImage: "arrow.down.circle",
+                        detail: "Download the required ML models so every file can process.",
+                        showsTitle: true,
+                        action: onDownload
+                    )
+                    .accessibilityIdentifier("lutty.modelPreflight.download")
+                }
+            }
+        }
+    }
+}
+
 struct ExportPanel: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var tutorials: GuidedTutorials
@@ -242,45 +415,57 @@ struct ExportPanel: View {
         _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
     }
 
+    private var exportSettingsDetail: String {
+        let scopeLabel = FileScopeLabel.label(for: workspace.exportScope.fileScope, counts: workspace.fileScopeCounts)
+        let dest = workspace.exportDestinationPhrase(
+            directory: workspace.exportDirectory,
+            scope: workspace.exportScope,
+            batch: false
+        ).label
+        if workspace.activeExportBaseTarget.isCustomPreset {
+            return "Custom — set format and size here · \(scopeLabel)"
+        }
+        return EditSummaryGenerator.configurationSummary(for: .exportSettings(
+            scopeLabel: scopeLabel,
+            destinationLabel: dest
+        ))
+    }
+
     var body: some View {
-        // section-inventory: header. Photo | Video is the Export inspector's top-level media mode, not a section.
-        ExportMediaModeHeader(workspace: workspace, tutorials: tutorials)
+        // section-inventory: header. Pinned UXP-2 Export primary action header (`UX-096`, `UX-097`).
+        ExportPrimaryActionHeader(workspace: workspace, tutorials: tutorials)
         // Tutorial steps hold the section they point into open, without changing what it returns to.
         LuttyDisclosure("Export Presets", id: "export.presets", systemImage: "square.grid.2x2",
                         detail: EditSummaryGenerator.configurationSummary(
-                            for: .exportPreset(title: workspace.selectedUserExportPreset?.name ?? workspace.exportTarget.title)
+                            for: .exportPreset(title: workspace.activeExportPresetTitle)
                         ),
                         revealed: revealsPresets) {
-            ExportPresetsGridView(workspace: workspace, tutorials: tutorials)
+            ExportPresetsGridView(workspace: workspace, tutorials: tutorials) {
+                LuttySectionRegistry.open("export.settings")
+                saveSheet.isPresented = true
+            }
+            exportReconciliationAndPreflightStrip
         }
         .paletteTarget(.exportPresets)
-        LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up") {
-            ExportSetsControls(workspace: workspace)
-        }
-        .paletteTarget(.exportSets)
         LuttyDisclosure("Output Settings", id: "export.settings", systemImage: "slider.horizontal.3",
-                        detail: EditSummaryGenerator.configurationSummary(for: .exportSettings(
-                            scopeLabel: FileScopeLabel.label(for: workspace.exportScope.fileScope,
-                                                              counts: workspace.fileScopeCounts),
-                            framingLabel: workspace.exportAspect == .keep ? workspace.exportFill.title : "Crop to Preset"
-                        )),
+                        detail: exportSettingsDetail,
                         revealed: tutorials.expected == .exportScope) {
+            if workspace.activeExportBaseTarget.isCustomPreset {
+                Text("Custom — set format and size here")
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.accent)
+            }
             outputPlanReadout
+            exportScopePicker
+                .tutorialTarget(.exportScope)
+            exportScopeNotices
+            destinationControls
+            framingSection
             if workspace.outputsStillInExportInspector {
                 PhotoOutputSettingsView(workspace: workspace)
             } else {
                 VideoOutputSettingsView(workspace: workspace)
             }
-            LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
-                        choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
-                .optionTooltip(
-                    "Safe-Zone Guide",
-                    detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
-                )
-            framingControls
-            exportScopePicker
-                .tutorialTarget(.exportScope)
-            destinationControls
             privacyControls
             LuttyIconButton(
                 title: "Save Current Settings as Preset…",
@@ -290,6 +475,7 @@ struct ExportPanel: View {
             ) {
                 saveSheet.isPresented = true
             }
+            .id("lutty.export.savePresetButton")
             .sheet(isPresented: $saveSheet.isPresented) {
                 SaveExportPresetSheet(workspace: workspace)
             }
@@ -300,11 +486,12 @@ struct ExportPanel: View {
             workspace.resetExportOutputSettings()
         }
         .paletteTarget(.exportSettings)
-        PostNotesSection(workspace: workspace)
-        LuttyDisclosure("Export", id: "export.deliver", systemImage: "square.and.arrow.up",
-                        revealed: tutorials.expected == .export) {
-            deliveryActions
+        LuttyDisclosure("Export Sets", id: "export.sets", systemImage: "square.stack.3d.up",
+                        detail: workspace.selectedExportSet?.name) {
+            ExportSetsControls(workspace: workspace)
         }
+        .paletteTarget(.exportSets)
+        PostNotesSection(workspace: workspace)
         if !workspace.exportJobs.isEmpty {
             LuttyDisclosure("Export Queue", id: "export.queue", systemImage: "tray.full",
                             detail: "\(workspace.exportJobs.count)") {
@@ -393,6 +580,100 @@ struct ExportPanel: View {
         return parts.map { " · " + $0 }.joined()
     }
 
+    /// Promoted crop-vs-preset reconciliation, Instagram preflight, and text-in-matte strip directly under `Export Presets` (`UX-107`).
+    @ViewBuilder
+    private var exportReconciliationAndPreflightStrip: some View {
+        let reconciliation = workspace.exportCropReconciliation
+        let preflight = workspace.exportPreviewPlan?.preflight ?? []
+        let overlaysInMatte = workspace.exportTextOverlaysInMatte
+        if reconciliation != nil || !preflight.isEmpty || !overlaysInMatte.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if let rec = reconciliation {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(
+                            "Crop \(rec.cropLabel) meets preset \(rec.presetTitle)",
+                            systemImage: "crop"
+                        )
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 6) {
+                            if let match = rec.matchingPreset {
+                                LuttyIconButton(
+                                    title: "Use \(match.tileTitle)",
+                                    systemImage: match.icon,
+                                    detail: "Switch to \(match.title), which matches your \(rec.cropLabel) crop.",
+                                    showsTitle: true
+                                ) {
+                                    workspace.selectBuiltInExportTarget(match)
+                                }
+                            }
+                            if workspace.exportAspect != .keep || workspace.exportFill != .color {
+                                LuttyIconButton(
+                                    title: "Fit Whole Picture",
+                                    systemImage: "rectangle.arrowtriangle.2.inward",
+                                    detail: "Keep your full \(rec.cropLabel) crop inside \(rec.presetTitle) with padding.",
+                                    showsTitle: true
+                                ) {
+                                    ExportFramingChoice.fitWholePicture.apply(to: workspace)
+                                }
+                            }
+                            LuttyIconButton(
+                                title: "Edit Crop in Picture",
+                                systemImage: "crop",
+                                detail: "Open Picture › Crop & Framing to adjust this file's crop.",
+                                showsTitle: true,
+                                action: workspace.openCropInPicture
+                            )
+                        }
+                    }
+                    .accessibilityIdentifier("lutty.export.cropReconciliation")
+                }
+
+                ForEach(preflight) { notice in
+                    Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if preflight.contains(where: { $0.code == "still-file-size" }),
+                   workspace.outputsStillInExportInspector, !workspace.isVideo, !workspace.instagramStillAutoFit {
+                    LuttyIconButton(title: "Fit under 8 MB", systemImage: "arrow.down.right.and.arrow.up.left",
+                                    detail: "Automatically fit this JPEG under Instagram's 8 MB upload ceiling.",
+                                    showsTitle: true) {
+                        workspace.instagramStillAutoFit = true
+                    }
+                }
+
+                if !overlaysInMatte.isEmpty {
+                    let isWatermark = overlaysInMatte.contains { $0.kind == .watermark }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label(
+                            isWatermark
+                                ? "Watermark sits in the padded area — it will move if you change framing"
+                                : "Text sits in the padded area — it will move if you change framing",
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        LuttyIconButton(
+                            title: "Re-anchor Text to Crop",
+                            systemImage: "text.viewfinder",
+                            detail: "Move text overlays inside the cropped picture. One Undo restores their previous positions.",
+                            showsTitle: true,
+                            action: workspace.reanchorTextOverlaysToCrop
+                        )
+                        .accessibilityIdentifier("lutty.export.reanchorText")
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+        }
+    }
+
     @ViewBuilder
     private var outputPlanReadout: some View {
         let selectedMediaKind: ExportMediaKind? = workspace.selection.map { GradeEngine.isVideo($0) ? .video : .photo }
@@ -411,20 +692,6 @@ struct ExportPanel: View {
             }
             .font(LuttyTheme.secondaryFont)
             let preflightMessages = Set(plan.preflight.map(\.message))
-            ForEach(plan.preflight) { notice in
-                Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if plan.preflight.contains(where: { $0.code == "still-file-size" }),
-               workspace.outputsStillInExportInspector, !workspace.isVideo, !workspace.instagramStillAutoFit {
-                LuttyIconButton(title: "Auto-fit ≤ 8 MB", systemImage: "arrow.down.right.and.arrow.up.left",
-                                detail: "Automatically fit this JPEG under Instagram's 8 MB upload ceiling.",
-                                showsTitle: true) {
-                    workspace.instagramStillAutoFit = true
-                }
-            }
             ForEach(plan.warnings.filter { !preflightMessages.contains($0) }, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle")
                     .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
@@ -448,15 +715,11 @@ struct ExportPanel: View {
         }
     }
 
-    /// Export Which Files (`UX-007`): the scope choices in the five approved phrases with live
-    /// counts from `Workspace.fileScopeCounts`. A scope resolving to zero files stays visible and
-    /// disabled, titled with its `FileScopeLabel` reason (`"Selected files (0) — …"`), so the
-    /// picker explains itself instead of failing at Export. `LuttyPicker` cannot disable single
-    /// choices, so this menu mirrors its field chrome; the persisted `AppExportScope` is unchanged.
+    /// Export which files (`UX-098`, `UX-007`): the scope choices with live counts from `exportScopedURLs(for:)`.
     private var exportScopePicker: some View {
         let counts = workspace.fileScopeCounts
         let currentTitle = FileScopeLabel.label(for: workspace.exportScope.fileScope, counts: counts)
-        return LuttyFormRow("Export Which Files", field: true) {
+        return LuttyFormRow("Export which files", field: true) {
             Menu {
                 ForEach(AppExportScope.allCases, id: \.self) { scope in
                     let availability = FileScopeLabel.availability(for: scope.fileScope, counts: counts)
@@ -489,31 +752,116 @@ struct ExportPanel: View {
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
-            .accessibilityLabel("Export Which Files")
+            .accessibilityLabel("Export which files")
             .accessibilityValue(currentTitle)
-            .help("Choose which files this export includes. Counts update as you select, pick and filter files.")
+            .optionTooltip(
+                "Export Which Files",
+                detail: "Choose whether to export only the current file or a broader set. Counts update live as you select, pick and filter files."
+            )
+        }
+    }
+
+    /// Cross-reference line and partial-skip compatibility notice directly under `Export which files` (`UX-098`).
+    @ViewBuilder
+    private var exportScopeNotices: some View {
+        if workspace.exportScope != .current {
+            let scopedCount = workspace.exportScopedURLs(for: workspace.exportScope).count
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Exports \(scopedCount) \(scopedCount == 1 ? "file" : "files") with \(workspace.activeExportPresetTitle). For separate photo and video presets, use Batch › Export.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                LuttyIconButton(
+                    title: "Go to Batch",
+                    systemImage: Page.batch.icon,
+                    detail: "Open Batch › Export to assign separate photo and video presets.",
+                    showsTitle: true
+                ) {
+                    workspace.openInspectorSection("batch.export")
+                }
+            }
+        }
+        if let skipNotice = workspace.exportPartialSkipNotice(for: workspace.exportTarget, scope: workspace.exportScope) {
+            Label(skipNotice, systemImage: "exclamationmark.triangle")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Unified `Framing` group in `Output Settings` (`UX-101`): When shapes differ, Safe-Zone Guide, Carousel split / Reel Cover.
+    @ViewBuilder
+    private var framingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Framing")
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+            framingControls
+            LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
+                        choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
+                .optionTooltip(
+                    "Safe-Zone Guide",
+                    detail: "Shows where Instagram's buttons and captions will cover your picture. One setting for every tab; never exported."
+                )
+            if workspace.outputsStillInExportInspector {
+                CarouselSplitControls(workspace: workspace)
+            } else {
+                ReelCoverControls(workspace: workspace)
+            }
         }
     }
 
     @ViewBuilder
     private var framingControls: some View {
-        if !(workspace.outputsStillInExportInspector && workspace.isCarouselSplitActive) {
-            LuttyPicker("Framing", selection: $workspace.exportAspect,
-                        choices: [.init(.keep, "Keep Crop"), .init(.set, "Crop to Preset")])
-            Text(workspace.exportAspect == .keep
-                 ? "Keeps your crop inside the output frame. Fill pads any remaining space."
-                 : "Trims the image to fill the output frame (reusing a saved crop variant if one matches).")
-                .font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
+        if workspace.outputsStillInExportInspector && workspace.isCarouselSplitActive {
+            HStack(spacing: 6) {
+                Image(systemName: "rectangle.split.3x1")
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .accessibilityHidden(true)
+                Text("Framing is set by Carousel split")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: LuttyTheme.formControlHeight, alignment: .leading)
+            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
+            .opacity(0.65)
+            .accessibilityLabel("Framing is set by Carousel split")
+        } else {
+            let framingChoice = Binding<ExportFramingChoice>(
+                get: { ExportFramingChoice.from(aspect: workspace.exportAspect, fill: workspace.exportFill) },
+                set: { $0.apply(to: workspace) }
+            )
+            LuttyPicker(
+                "When shapes differ",
+                selection: framingChoice,
+                choices: ExportFramingChoice.allCases.map { .init($0, $0.title) }
+            )
+            .optionTooltip(
+                "When Shapes Differ",
+                detail: "Controls how Lutty fits your crop into a preset of another aspect ratio. Does not modify your crop in Picture."
+            )
+            HStack(alignment: .top, spacing: 8) {
+                Text(framingDetail)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("Edit Crop in Picture →") {
+                    workspace.openCropInPicture()
+                }
+                .buttonStyle(.plain)
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.accent)
+                .optionTooltip("Edit Crop in Picture", detail: "Open Picture › Crop & Framing to adjust this file's crop directly.")
+            }
             if workspace.exportAspect == .keep {
-                LuttyPicker("Fill", selection: $workspace.exportFill,
-                            choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) })
-                Text(fillDetail).font(LuttyTheme.secondaryFont).foregroundStyle(.secondary)
                 if workspace.exportFill == .color,
                    !(workspace.outputsStillInExportInspector && workspace.exportPreviewPlan?.preservesAlpha == true) {
-                    LuttyFormRow("Fill color") {
-                        ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).labelsHidden()
+                    LuttyFormRow("Fill colour") {
+                        ColorPicker("Fill colour", selection: fillColor, supportsOpacity: false).labelsHidden()
                     }
-                    .help("The color around the picture when its shape differs from the output frame.")
+                    .optionTooltip("Fill Colour", detail: "The colour around the picture when its shape differs from the output frame.")
                 }
                 if workspace.exportFill == .matte {
                     VStack(alignment: .leading, spacing: 2) {
@@ -525,10 +873,10 @@ struct ExportPanel: View {
                             .sliderReset("Matte border", value: $workspace.exportMatteWidth,
                                          to: ProductionExport.defaultMatteWidth)
                     }
-                    LuttyFormRow("Matte color") {
-                        ColorPicker("Matte color", selection: matteColor, supportsOpacity: false).labelsHidden()
+                    LuttyFormRow("Matte colour") {
+                        ColorPicker("Matte colour", selection: matteColor, supportsOpacity: false).labelsHidden()
                     }
-                    .help("The color of the border around the picture.")
+                    .optionTooltip("Matte Colour", detail: "The colour of the border around the picture.")
                 }
             }
         }
@@ -547,20 +895,14 @@ struct ExportPanel: View {
         }
     }
 
-    private var fillDetail: String {
-        if workspace.outputsStillInExportInspector, workspace.exportPreviewPlan?.preservesAlpha == true {
-            return workspace.exportFill == .matte
-                ? "Frames the picture with a border. Inside the matte, PNG and TIFF keep transparency."
-                : "PNG and TIFF keep empty space transparent. Colour and Blur apply to JPEG."
+    private var framingDetail: String {
+        let choice = ExportFramingChoice.from(aspect: workspace.exportAspect, fill: workspace.exportFill)
+        if choice != .fillFrame, workspace.outputsStillInExportInspector, workspace.exportPreviewPlan?.preservesAlpha == true {
+            return choice == .matteColour
+                ? "Border frame — inside the matte, PNG and TIFF keep transparency."
+                : "PNG and TIFF keep empty space transparent. Solid bars and Blurred Backdrop apply to JPEG."
         }
-        switch workspace.exportFill {
-        case .color:
-            return workspace.outputsStillInExportInspector
-                ? "Pads empty space with the fill colour. Black pads a custom JPEG with its background."
-                : "Pads empty space with the fill colour around the video frame."
-        case .blur: return "Pads empty space with a blurred, darkened copy of the picture."
-        case .matte: return "Frames the picture with a border, sized as a share of the output’s short edge."
-        }
+        return choice.detail
     }
 
     /// Whole percent steps, matching the readout and the value the export receives.
@@ -606,22 +948,37 @@ struct ExportPanel: View {
     }
 
     private var destinationControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let dest = workspace.exportDestinationPhrase(
+            directory: workspace.exportDirectory,
+            scope: workspace.exportScope,
+            batch: false
+        )
+        return VStack(alignment: .leading, spacing: 5) {
             Text("Destination")
-            if workspace.exportDirectory == nil && workspace.exportScope != .current {
-                Text("Each source’s export folder")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.secondary)
-            } else if let directory = workspace.mainExportDestination {
-                Text(directory.path())
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.secondary)
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
+            Text(dest.label)
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(dest.tooltip)
+                .accessibilityIdentifier("lutty.export.destination")
+            if let example = workspace.exportExampleFilenameLine {
+                Text(example)
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
-                    .truncationMode(.head)
-                    .help(directory.path())
+                    .truncationMode(.middle)
+                    .help(example)
+                    .accessibilityIdentifier("lutty.export.exampleFilename")
             }
+            Text(Workspace.exportCollisionRuleDescription)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                LuttyIconButton(title: "Choose Folder", systemImage: "folder", detail: "Choose an export destination.",
+                LuttyIconButton(title: "Choose Folder", systemImage: "folder", detail: "Choose an export destination folder.",
                                 showsTitle: true, action: workspace.chooseExportFolder)
                 if workspace.exportDirectory != nil {
                     LuttyIconButton(title: "Use Default", systemImage: "arrow.counterclockwise",
@@ -632,56 +989,4 @@ struct ExportPanel: View {
             }
         }
     }
-
-    private var deliveryActions: some View {
-        let unavailableReason = workspace.exportUnavailableReason(preset: workspace.exportTarget, scope: workspace.exportScope)
-        let exportAllowed = unavailableReason == nil
-        return VStack(alignment: .leading, spacing: 6) {
-            // The same derived Edits line as the editing tabs and the info area (`UX-004`):
-            // what this file exports with, each segment jumping to its owning section.
-            if workspace.exportScope == .current {
-                EditsSummaryLine(workspace: workspace, prefix: "Exports this file with:")
-            }
-            HStack(spacing: 8) {
-                LuttyIconButton(title: "Export", systemImage: "square.and.arrow.up",
-                                detail: unavailableReason
-                                    ?? "Export \(workspace.exportMediaMode.title.lowercased()) using \(workspace.activeExportPresetTitle).",
-                                prominent: true, showsTitle: true, action: { workspace.export() })
-                    .disabled(!exportAllowed || tutorials.run?.pendingExport != nil)
-                    .tutorialTarget(.export, enabled: exportAllowed)
-                if workspace.workflow.lastExport != nil {
-                    LuttyIconButton(title: "Quick Export", systemImage: "bolt",
-                                    detail: "Export using your last settings.", shortcut: .quickExport,
-                                    showsTitle: true, action: workspace.quickExport)
-                        .disabled(workspace.selection == nil)
-                }
-            }
-            if let unavailableReason {
-                Label(unavailableReason, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let skipNotice = workspace.exportPartialSkipNotice(for: workspace.exportTarget, scope: workspace.exportScope) {
-                Label(skipNotice, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let last = workspace.workflow.lastExport {
-                HStack(spacing: 6) {
-                    Text("Quick Export · \(last.displayTitle) · \(last.destination?.path ?? "Beside source")")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    let lastOutputs = workspace.lastShareableExportOutputs
-                    if !lastOutputs.isEmpty {
-                        Spacer(minLength: 4)
-                        ShareButton(urls: lastOutputs, showsTitle: false)
-                    }
-                }
-            }
-        }
-    }
-
-
 }

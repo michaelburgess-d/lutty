@@ -1230,6 +1230,129 @@ struct WorkflowGraphTests {
         )
         #expect(burstGraph.usesBurstGrouping)
     }
+
+    // MARK: - 9. UX-241 / UX-242 Core Sentence Formatter, Switch Port Summary & Batch Consequence
+
+    @Test func conditionSentenceFormatterAndLiveEvaluationSummary() throws {
+        // Core plain-English sentences using UX-001 glossary terms.
+        #expect(WorkflowPredicate.orientation(.equals, .portrait).sentence == "Orientation is Portrait")
+        #expect(WorkflowPredicate.duration(.lt(60)).sentence == "Duration is under 60 s")
+        #expect(WorkflowPredicate.cullMark(.equals, [.pick]).sentence == "Cull Mark is Pick")
+        #expect(WorkflowPredicate.dynamicRange(.inSet, [.hdrHLG, .hdrPQ]).sentence == "Input Profile is HDR HLG or HDR PQ")
+        #expect(WorkflowPredicate.cullQualityScore(.gte(0.7)).sentence == "Score is at least 0.70")
+        #expect(WorkflowPredicate.integratedLoudnessLUFS(.lt(-24)).sentence == "Audio Loudness is under -24 LUFS")
+        #expect(WorkflowPredicate.isRAW(true).sentence == "Is RAW")
+
+        // Group headers match UX-241 wording.
+        #expect(WorkflowCondition.allGroupHeader == "Match all of these")
+        #expect(WorkflowCondition.anyGroupHeader == "Match any of these")
+        #expect(WorkflowCondition.noneGroupHeader == "Match none of these")
+
+        let compound: WorkflowCondition = .all([
+            .predicate(.orientation(.equals, .portrait)),
+            .predicate(.duration(.lt(60))),
+        ])
+        #expect(compound.sentence == "Orientation is Portrait and Duration is under 60 s")
+        #expect(compound.summary == compound.sentence)
+        #expect(WorkflowCondition.not(.predicate(.cullMark(.equals, [.reject]))).sentence == "not (Cull Mark is Reject)")
+
+        // Analysis-dependent field metadata flags.
+        #expect(WorkflowPredicate.integratedLoudnessLUFS(.lt(-20)).needsAnalysis)
+        #expect(WorkflowPredicate.hasSpeech(true).needsAnalysis)
+        #expect(WorkflowPredicate.cullQualityScore(.gte(0.5)).needsAnalysis)
+        #expect(WorkflowPredicate.momentsCount(.gt(0)).needsAnalysis)
+        #expect(WorkflowPredicate.cameraModel(.contains("A7")).needsAnalysis)
+        #expect(WorkflowPredicate.placeName(.contains("Kyoto")).needsAnalysis)
+        #expect(!WorkflowPredicate.orientation(.equals, .portrait).needsAnalysis)
+        #expect(!WorkflowPredicate.duration(.lt(60)).needsAnalysis)
+        #expect(WorkflowPredicate.integratedLoudnessLUFS(.lt(-20)).missingExplanation.contains("evaluates as unavailable"))
+
+        // Live current-file evaluation summary format.
+        let landscapeLongVideo = WorkflowMediaContext(
+            url: URL(fileURLWithPath: "/tmp/clip.mov"),
+            metadata: Self.makeMetadata(width: 1920, height: 1080, duration: 134)
+        )
+        let evalLine = compound.liveEvaluationSummary(for: landscapeLongVideo)
+        #expect(evalLine == "This file: Landscape · 2:14 → False (goes to the False branch)")
+
+        let shortPortrait = WorkflowMediaContext(
+            url: URL(fileURLWithPath: "/tmp/reel.mov"),
+            metadata: Self.makeMetadata(width: 1080, height: 1920, duration: 30)
+        )
+        let trueLine = compound.liveEvaluationSummary(for: shortPortrait)
+        #expect(trueLine == "This file: Portrait · 30 s → True (goes to the True branch)")
+    }
+
+    @Test func switchPortSummaryReplacesGenericCaseLabelsAndFormatsBatchConsequence() throws {
+        let genericCase1 = WorkflowRouteCase(
+            label: "Case 1",
+            condition: .predicate(.orientation(.equals, .portrait))
+        )
+        let genericCase2 = WorkflowRouteCase(
+            label: "  ",
+            condition: .predicate(.isRAW(true))
+        )
+        let customCase = WorkflowRouteCase(
+            label: "Portrait",
+            condition: .predicate(.orientation(.equals, .portrait))
+        )
+        let landscapeCase = WorkflowRouteCase(
+            label: "Landscape",
+            condition: .predicate(.orientation(.equals, .landscape))
+        )
+
+        #expect(genericCase1.hasGenericLabel)
+        #expect(genericCase1.portSummary == "Orientation is Portrait")
+        #expect(genericCase2.hasGenericLabel)
+        #expect(genericCase2.portSummary == "Is RAW")
+        #expect(!customCase.hasGenericLabel)
+        #expect(customCase.portSummary == "Portrait")
+
+        let switchGenericNode = WorkflowNode(kind: .switchRoute([genericCase1, genericCase2]))
+        #expect(switchGenericNode.portDisplayLabel(for: .route(0)) == "Orientation is Portrait")
+        #expect(switchGenericNode.portDisplayLabel(for: .route(1)) == "Is RAW")
+        #expect(switchGenericNode.portDisplayLabel(for: .elseBranch) == "Else")
+
+        // Build a branched graph and verify nodeSentenceSummaries, branchDryRunSummary, and Batch consequence line.
+        let input = WorkflowNode(kind: .input)
+        let router = WorkflowNode(kind: .switchRoute([customCase, landscapeCase]), title: "Shape Router")
+        let reelExport = WorkflowNode(kind: .exportPreset(.init(presetID: "instagram-reel", kind: .video)))
+        let ytExport = WorkflowNode(kind: .exportPreset(.init(presetID: "youtube-4k", kind: .video)))
+        let graph = WorkflowGraph(
+            nodes: [input, router, reelExport, ytExport],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: router.id),
+                WorkflowEdge(fromNode: router.id, fromPort: .route(0), toNode: reelExport.id),
+                WorkflowEdge(fromNode: router.id, fromPort: .route(1), toNode: ytExport.id),
+            ]
+        )
+        let workflow = AutomationWorkflow(name: "Sort by Shape", graph: graph)
+        #expect(graph.nodeSentenceSummaries[router.id] == "Portrait · Landscape · Else")
+
+        let portrait = WorkflowMediaContext(
+            url: URL(fileURLWithPath: "/tmp/p.mov"),
+            metadata: Self.makeMetadata(width: 1080, height: 1920, duration: 20)
+        )
+        let landscape = WorkflowMediaContext(
+            url: URL(fileURLWithPath: "/tmp/l.mov"),
+            metadata: Self.makeMetadata(width: 3840, height: 2160, duration: 90)
+        )
+        let report = try WorkflowGraphEvaluator.dryRun(workflow: workflow, items: [portrait, landscape])
+
+        #expect(graph.branchDryRunSummary(for: router, in: report) == "2 in → Portrait 1 · Landscape 1")
+        let consequence = graph.batchBranchConsequenceSummary(
+            workflowName: workflow.name,
+            report: report,
+            presetTitle: { id in
+                switch id {
+                case "instagram-reel": "Reel"
+                case "youtube-4k": "YouTube 4K"
+                default: id
+                }
+            }
+        )
+        #expect(consequence == "Apply 'Sort by Shape' to 2: Portrait (1) → Reel · Landscape (1) → YouTube 4K")
+    }
 }
 
 // MARK: - Media Inspection & End-to-End Branched Execution Test

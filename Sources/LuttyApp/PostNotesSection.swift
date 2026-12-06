@@ -36,26 +36,45 @@ struct PostNotesSection: View {
         }
     }
 
+    private func headerDetail(for notes: PostNotes) -> String? {
+        let hasCaption = !notes.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAltText = !notes.altText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch (hasCaption, hasAltText) {
+        case (true, true): return "Caption · Alt text"
+        case (true, false): return "Caption"
+        case (false, true): return "Alt text"
+        case (false, false): return nil
+        }
+    }
+
     var body: some View {
         let notes = workspace.currentPostNotes
         let metrics = notes.metrics
         let hasSelection = workspace.selection != nil
+        let isSocialPreset = workspace.activeExportBaseTarget.isSocialPreset
         LuttyDisclosure("Post Notes", id: "export.notes", systemImage: "text.quote",
-                        detail: notes.isEmpty ? nil : "\(metrics.characterCount)") {
+                        detail: headerDetail(for: notes)) {
             if !hasSelection {
                 Text("Select a photo or video to draft a caption and alt text.")
                     .font(LuttyTheme.secondaryFont)
                     .foregroundStyle(LuttyTheme.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
+                    Text("Notes are saved per file. With several files, each keeps its own notes and gets its own sidecar.")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("Caption")
                                 .font(LuttyTheme.bodyFont.weight(.medium))
                             Spacer(minLength: 4)
-                            Text("\(metrics.characterCount.formatted()) / 2,200")
-                                .font(LuttyTheme.secondaryFont.monospacedDigit())
-                                .foregroundStyle(metrics.exceedsCaptionLimit ? Color.red : LuttyTheme.secondary)
+                            if isSocialPreset {
+                                Text("\(metrics.characterCount.formatted()) / 2,200")
+                                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                                    .foregroundStyle(metrics.exceedsCaptionLimit ? Color.red : LuttyTheme.secondary)
+                            }
                         }
                         TextEditor(text: captionBinding)
                             .font(LuttyTheme.bodyFont)
@@ -63,27 +82,29 @@ struct PostNotesSection: View {
                             .padding(6)
                             .frame(minHeight: 74, maxHeight: 140)
                             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
-                            .accessibilityLabel("Instagram caption")
-                        HStack(spacing: 8) {
-                            Text("\(metrics.hashtagCount) \(metrics.hashtagCount == 1 ? "hashtag" : "hashtags")")
-                                .foregroundStyle(
-                                    metrics.exceedsHashtagGuidance ? Color.red
-                                        : (metrics.exceedsRecommendedHashtags ? Color.orange : LuttyTheme.secondary)
-                                )
-                            if metrics.exceedsHashtagGuidance {
-                                Text("Over 30 limit")
-                                    .foregroundStyle(.red)
-                            } else if metrics.exceedsRecommendedHashtags {
-                                Text("3–5 recommended")
-                                    .foregroundStyle(.orange)
+                            .accessibilityLabel(isSocialPreset ? "Instagram caption" : "Caption")
+                        if isSocialPreset {
+                            HStack(spacing: 8) {
+                                Text("\(metrics.hashtagCount) \(metrics.hashtagCount == 1 ? "hashtag" : "hashtags")")
+                                    .foregroundStyle(
+                                        metrics.exceedsHashtagGuidance ? Color.red
+                                            : (metrics.exceedsRecommendedHashtags ? Color.orange : LuttyTheme.secondary)
+                                    )
+                                if metrics.exceedsHashtagGuidance {
+                                    Text("Over 30 limit")
+                                        .foregroundStyle(.red)
+                                } else if metrics.exceedsRecommendedHashtags {
+                                    Text("3–5 recommended")
+                                        .foregroundStyle(.orange)
+                                }
+                                if metrics.foldsBeforeEnd {
+                                    Spacer(minLength: 4)
+                                    Text("Folds ~125 chars")
+                                        .foregroundStyle(LuttyTheme.secondary)
+                                }
                             }
-                            if metrics.foldsBeforeEnd {
-                                Spacer(minLength: 4)
-                                Text("Folds ~125 chars")
-                                    .foregroundStyle(LuttyTheme.secondary)
-                            }
+                            .font(LuttyTheme.secondaryFont)
                         }
-                        .font(LuttyTheme.secondaryFont)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -91,12 +112,14 @@ struct PostNotesSection: View {
                             Text("Alt Text")
                                 .font(LuttyTheme.bodyFont.weight(.medium))
                             Spacer(minLength: 4)
-                            Text("\(metrics.altTextCount.formatted()) / 100")
-                                .font(LuttyTheme.secondaryFont.monospacedDigit())
-                                .foregroundStyle(
-                                    metrics.exceedsAltTextLimit ? Color.red
-                                        : (metrics.exceedsRecommendedAltText ? Color.orange : LuttyTheme.secondary)
-                                )
+                            if isSocialPreset {
+                                Text("\(metrics.altTextCount.formatted()) / 100")
+                                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                                    .foregroundStyle(
+                                        metrics.exceedsAltTextLimit ? Color.red
+                                            : (metrics.exceedsRecommendedAltText ? Color.orange : LuttyTheme.secondary)
+                                    )
+                            }
                         }
                         TextEditor(text: altTextBinding)
                             .font(LuttyTheme.bodyFont)
@@ -104,15 +127,17 @@ struct PostNotesSection: View {
                             .padding(6)
                             .frame(minHeight: 48, maxHeight: 96)
                             .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
-                            .accessibilityLabel("Instagram alt text")
-                        if metrics.exceedsAltTextLimit {
-                            Text("Exceeds Instagram's 1,000-character alt-text limit.")
-                                .font(LuttyTheme.secondaryFont)
-                                .foregroundStyle(.red)
-                        } else if metrics.exceedsRecommendedAltText {
-                            Text("Keep alt text concise (~100 characters recommended; 1,000 max).")
-                                .font(LuttyTheme.secondaryFont)
-                                .foregroundStyle(.orange)
+                            .accessibilityLabel(isSocialPreset ? "Instagram alt text" : "Alt text")
+                        if isSocialPreset {
+                            if metrics.exceedsAltTextLimit {
+                                Text("Exceeds Instagram's 1,000-character alt-text limit.")
+                                    .font(LuttyTheme.secondaryFont)
+                                    .foregroundStyle(.red)
+                            } else if metrics.exceedsRecommendedAltText {
+                                Text("Keep alt text concise (~100 characters recommended; 1,000 max).")
+                                    .font(LuttyTheme.secondaryFont)
+                                    .foregroundStyle(.orange)
+                            }
                         }
                     }
 

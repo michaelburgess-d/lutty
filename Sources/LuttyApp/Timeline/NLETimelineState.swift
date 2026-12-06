@@ -51,30 +51,18 @@ final class NLETimelineViewState: ObservableObject {
     var isFitted: Bool { pixelsPerSecond == nil }
     var canZoomOut: Bool { !isFitted }
 
-    /// Resolves **Compact** vs **Standard** timeline height class for the given window height (`UX-243`).
+    /// Always resolves to `.standard` timeline height (Compact Timeline mode has been retired).
     func effectiveHeightClass(windowHeight: CGFloat) -> NLELane.HeightClass {
-        let isSmall = windowHeight > 0 && windowHeight < Self.compactWindowHeightThreshold
-        if isSmall {
-            return smallWindowHeightOverride ?? .compact
-        }
-        return largeWindowHeightOverride ?? .standard
+        .standard
     }
 
-    /// Toggles between Compact and Standard timeline heights for the current window size class (`UX-243`).
+    /// Retained for source compatibility; Compact Timeline mode has been retired.
     func toggleHeightClass(windowHeight: CGFloat) {
-        let isSmall = windowHeight > 0 && windowHeight < Self.compactWindowHeightThreshold
-        let current = effectiveHeightClass(windowHeight: windowHeight)
-        let next: NLELane.HeightClass = (current == .compact) ? .standard : .compact
-        if isSmall {
-            smallWindowHeightOverride = next
-            UserDefaults.standard.set(next.rawValue, forKey: Self.smallHeightDefaultsKey)
-        } else {
-            largeWindowHeightOverride = next
-            UserDefaults.standard.set(next.rawValue, forKey: Self.largeHeightDefaultsKey)
-        }
+        smallWindowHeightOverride = nil
+        largeWindowHeightOverride = nil
     }
 
-    /// Clears persisted height overrides back to automatic window-height defaults (`UX-243`).
+    /// Clears any legacy persisted height overrides.
     func resetHeightClassOverrides() {
         smallWindowHeightOverride = nil
         largeWindowHeightOverride = nil

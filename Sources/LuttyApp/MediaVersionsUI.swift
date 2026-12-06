@@ -1,16 +1,23 @@
 import LuttyCore
 import SwiftUI
 
-/// Compact relation pill drawn on expanded non-keeper version stack tiles (e.g. `Dup`, `Trim 0:08–0:45`).
+/// Compact relation pill drawn on expanded non-keeper version stack tiles (e.g. `Duplicate`, `Trim 0:08–0:45`).
 struct MediaVersionMemberPill: View {
     let member: MediaVersions.Member
 
+    private var pillText: String {
+        switch member.relation {
+        case .duplicate: "Duplicate"
+        case .duplicateCandidate: "Duplicate?"
+        case .trim, .trimCandidate: MediaVersions.memberBadgeText(member)
+        }
+    }
+
     var body: some View {
-        let text = MediaVersions.memberBadgeText(member)
         let color: Color = member.isConfirmedDuplicate || member.relation == .duplicateCandidate
             ? .orange
             : LuttyTheme.accent
-        Text(text)
+        Text(pillText)
             .font(.system(size: 9, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white)
             .lineLimit(1)

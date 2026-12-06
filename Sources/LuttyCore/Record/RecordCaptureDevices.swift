@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -22,6 +23,26 @@ public enum RecordCaptureAuthorizationStatus: String, Codable, CaseIterable, Has
             self = .restricted
         @unknown default:
             self = .denied
+        }
+    }
+
+    /// Unified display label across Camera, Microphone, and Screen (UX-110).
+    public var displayTitle: String {
+        switch self {
+        case .authorized: "Allowed"
+        case .notDetermined: "Not yet allowed"
+        case .denied: "Denied"
+        case .restricted: "Restricted"
+        }
+    }
+
+    /// Concise tooltip explanation for the permission state.
+    public var tooltipDetail: String {
+        switch self {
+        case .authorized: "macOS has allowed Lutty to use this input."
+        case .notDetermined: "Lutty hasn’t asked macOS yet."
+        case .denied: "Denied in System Settings › Privacy & Security."
+        case .restricted: "Restricted by system or Screen Time settings."
         }
     }
 }
@@ -85,6 +106,10 @@ public struct RecordCaptureDeviceDescriptor: Equatable, Hashable, Sendable {
     public let activeHeight: Int?
     /// Active or maximum supported frame rate for the device's active format (populated for `.camera` devices when available).
     public let activeFrameRate: Double?
+    /// Real CoreAudio HAL input channel count (populated for `.microphone` devices when available; UX-290).
+    public let inputChannelCount: Int?
+    /// True when a `.camera` device advertises 10-bit HDR / HLG capture capability (UX-290).
+    public let supportsHDR: Bool
 
     public init(
         id: String,
@@ -99,7 +124,9 @@ public struct RecordCaptureDeviceDescriptor: Equatable, Hashable, Sendable {
         isDeskViewCamera: Bool = false,
         activeWidth: Int? = nil,
         activeHeight: Int? = nil,
-        activeFrameRate: Double? = nil
+        activeFrameRate: Double? = nil,
+        inputChannelCount: Int? = nil,
+        supportsHDR: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -114,6 +141,13 @@ public struct RecordCaptureDeviceDescriptor: Equatable, Hashable, Sendable {
         self.activeWidth = activeWidth
         self.activeHeight = activeHeight
         self.activeFrameRate = activeFrameRate
+        self.inputChannelCount = inputChannelCount
+        self.supportsHDR = supportsHDR
+    }
+
+    /// True when a microphone exposes 2 or more hardware input channels and should show the `Channels` picker (UX-290).
+    public var supportsMultiChannelRouting: Bool {
+        kind == .microphone && (inputChannelCount ?? 1) >= 2
     }
 
     public var deviceMetadata: RecordDeviceMetadata {
@@ -189,7 +223,8 @@ public enum RecordCameraFormatScorer {
     public static func selectBestNativeFormat(
         from candidates: [RecordCameraFormatCandidate],
         preferredMaxLongEdge: Int = 1920,
-        preferredFrameRate: Double = 30
+        preferredFrameRate: Double = 30,
+        preferHDR: Bool = false
     ) -> Int? {
         let safeMaxEdge = max(2, preferredMaxLongEdge)
         let safePreferredFPS = (preferredFrameRate.isFinite && preferredFrameRate > 0) ? preferredFrameRate : 30.0
@@ -220,7 +255,7 @@ public enum RecordCameraFormatScorer {
                 resolutionTier = 0
             }
 
-            let pixelScore = pixelFormatScore(candidate.mediaSubType)
+            let pixelScore = pixelFormatScore(candidate.mediaSubType, preferHDR: preferHDR)
             let pixels = candidate.width * candidate.height
             let resolutionScore = (longEdge <= safeMaxEdge) ? pixels : -pixels
             let exactFPS = (candidate.minFrameRate <= (safePreferredFPS + 0.5)
@@ -256,7 +291,8 @@ public enum RecordCameraFormatScorer {
         from candidates: [RecordCameraFormatCandidate],
         targetWidth: Int,
         targetHeight: Int,
-        targetFrameRate: Double?
+        targetFrameRate: Double?,
+        preferHDR: Bool = false
     ) -> Int? {
         let desiredFPS: Double
         if let targetFrameRate, targetFrameRate.isFinite, targetFrameRate > 0 {
@@ -281,7 +317,7 @@ public enum RecordCameraFormatScorer {
             let exactFPSInRange = (candidate.minFrameRate <= (desiredFPS + 0.5)
                 && candidate.maxFrameRate >= (desiredFPS - 0.5)) ? 1 : 0
             let lowFPSScore = meetsFPS == 0 ? Int((candidate.maxFrameRate * 10.0).rounded()) : 0
-            let pixelScore = pixelFormatScore(candidate.mediaSubType)
+            let pixelScore = pixelFormatScore(candidate.mediaSubType, preferHDR: preferHDR)
             let dimCloseness = -(abs(candidate.width - targetWidth) + abs(candidate.height - targetHeight))
             let headroomFPS = Int((min(candidate.maxFrameRate, 120.0) * 10.0).rounded())
 
@@ -307,8 +343,17 @@ public enum RecordCameraFormatScorer {
         return bestIndex
     }
 
-    private static func pixelFormatScore(_ subType: FourCharCode) -> Int {
+    public static func isHDRPixelFormat(_ subType: FourCharCode) -> Bool {
+        subType == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || subType == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+    }
+
+    private static func pixelFormatScore(_ subType: FourCharCode, preferHDR: Bool) -> Int {
         switch subType {
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+            return preferHDR ? 430 : 350
+        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+            return preferHDR ? 420 : 345
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
             return 400
         case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
@@ -317,9 +362,6 @@ public enum RecordCameraFormatScorer {
             return 370
         case kCVPixelFormatType_422YpCbCr8_yuvs:
             return 360
-        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
-             kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
-            return 350
         case kCVPixelFormatType_32BGRA:
             return 200
         case kCMVideoCodecType_JPEG_OpenDML,
@@ -351,10 +393,20 @@ public struct SystemRecordCaptureDeviceDiscovery: RecordCaptureDeviceDiscovering
 
         return discovered.map { device in
             let activeFormatInfo: (width: Int?, height: Int?, frameRate: Double?)
+            let supportsHDR: Bool
+            let inputChannels: Int?
             if kind == .camera {
                 activeFormatInfo = Self.activeVideoFormat(for: device)
+                supportsHDR = Self.deviceSupportsHDR(device)
+                inputChannels = nil
+            } else if kind == .microphone {
+                activeFormatInfo = (nil, nil, nil)
+                supportsHDR = false
+                inputChannels = Self.halInputChannelCount(forUID: device.uniqueID)
             } else {
                 activeFormatInfo = (nil, nil, nil)
+                supportsHDR = false
+                inputChannels = nil
             }
             return RecordCaptureDeviceDescriptor(
                 id: device.uniqueID,
@@ -369,9 +421,68 @@ public struct SystemRecordCaptureDeviceDiscovery: RecordCaptureDeviceDiscovering
                 isDeskViewCamera: device.deviceType == .deskViewCamera,
                 activeWidth: activeFormatInfo.width,
                 activeHeight: activeFormatInfo.height,
-                activeFrameRate: activeFormatInfo.frameRate
+                activeFrameRate: activeFormatInfo.frameRate,
+                inputChannelCount: inputChannels,
+                supportsHDR: supportsHDR
             )
         }
+    }
+
+    private static func deviceSupportsHDR(_ device: AVCaptureDevice) -> Bool {
+        for format in device.formats {
+            let subType = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            if RecordCameraFormatScorer.isHDRPixelFormat(subType) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Queries CoreAudio HAL for the real hardware input channel count of an audio device UID (UX-290).
+    private static func halInputChannelCount(forUID uid: String) -> Int? {
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfUID: CFString = uid as CFString
+        var outSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let translateStatus = withUnsafePointer(to: &cfUID) { uidPtr in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                UInt32(MemoryLayout<CFString>.size),
+                uidPtr,
+                &outSize,
+                &deviceID
+            )
+        }
+        guard translateStatus == noErr, deviceID != kAudioObjectUnknown else { return nil }
+
+        var streamConfigAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &streamConfigAddress, 0, nil, &dataSize) == noErr,
+              dataSize >= UInt32(MemoryLayout<AudioBufferList>.size) else {
+            return nil
+        }
+
+        let rawPtr = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(dataSize),
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawPtr.deallocate() }
+        guard AudioObjectGetPropertyData(deviceID, &streamConfigAddress, 0, nil, &dataSize, rawPtr) == noErr else {
+            return nil
+        }
+
+        let bufferList = UnsafeMutableAudioBufferListPointer(rawPtr.assumingMemoryBound(to: AudioBufferList.self))
+        let totalChannels = bufferList.reduce(0) { $0 + Int($1.mNumberChannels) }
+        return totalChannels > 0 ? totalChannels : nil
     }
 
     internal static func formatCandidates(for device: AVCaptureDevice) -> [RecordCameraFormatCandidate] {

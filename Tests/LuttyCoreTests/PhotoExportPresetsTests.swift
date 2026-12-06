@@ -1383,4 +1383,39 @@ struct PhotoExportPresetsTests {
         // CarouselFrame(presetOrFrame: "instagram-square")
         #expect(CarouselFrame(presetOrFrame: "instagram-square") == .square1x1)
     }
+
+    @Test(.fastTest) func plan74DecidingSubtitlesAndCompactPrintSizeMapping() throws {
+        // UX-099: deciding-attribute subtitles distinguish Reel, Story, and Shorts / TikTok without hovering.
+        let reel = try #require(ExportPresetCatalog.definition(for: "instagram-reel"))
+        let story = try #require(ExportPresetCatalog.definition(for: "instagram-story"))
+        let shorts = try #require(ExportPresetCatalog.definition(for: "vertical-hd"))
+        let whatsapp480 = try #require(ExportPresetCatalog.definition(for: "whatsapp-480p"))
+        let webEmail = try #require(ExportPresetCatalog.definition(for: "web-email"))
+        let poster = try #require(ExportPresetCatalog.definition(for: "poster-frame"))
+
+        #expect(reel.tileSubtitle(for: .video) == "9:16 · up to 60 fps · HDR option")
+        #expect(story.tileSubtitle(for: .video) == "9:16 · 30 fps · photo or video")
+        #expect(shorts.tileSubtitle(for: .video) == "9:16 · high bitrate")
+        #expect(reel.tileSubtitle(for: .video) != shorts.tileSubtitle(for: .video))
+        #expect(reel.tileSubtitle(for: .video) != story.tileSubtitle(for: .video))
+        #expect(whatsapp480.tileSubtitle(for: .video) == "480p · longer clips · ≤16 MB")
+        #expect(webEmail.tileSubtitle(for: .photo) == "≤500 KB")
+        #expect(poster.tileSubtitle(for: .video) == "JPEG / PNG still")
+
+        // UX-099: ExportPrintSize maps 1:1 to existing print-* preset IDs.
+        let expectedPrintIDs = ["print-4x6", "print-5x7", "print-8x10", "print-a4"]
+        #expect(ExportPrintSize.allCases.map(\.presetID) == expectedPrintIDs)
+        for size in ExportPrintSize.allCases {
+            let def = try #require(ExportPresetCatalog.definition(for: size.presetID))
+            #expect(def.isPrintPreset)
+            #expect(def.tileSubtitle(for: .photo) == "300 DPI · auto orientation")
+            #expect(ExportPrintSize(presetID: def.id) == size)
+        }
+
+        // UX-100 & UX-105 helpers: dual-media and social flags.
+        #expect(story.isDualMedia)
+        #expect(story.isSocialPreset)
+        #expect(!webEmail.isSocialPreset)
+        #expect(!reel.isDualMedia)
+    }
 }

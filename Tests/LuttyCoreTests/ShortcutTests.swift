@@ -218,14 +218,14 @@ import Testing
 }
 
 /// Plan 82 + Plan 57 UX-024: Go to Record (⌘6, with hidden ⇧⌘R compatibility alias) works everywhere;
-/// ⌘Return and ⌃1–⌃3 act only on the Record tab and take free chords.
+/// ⌘Return, ⌃1, and ⌃3 act only on the Record tab while ⌃2 (Show Composite) is global so it works from Compose and Record.
 @Test(.fastTest, .timeLimit(.minutes(1))) func recordShortcutsTakeFreeChordsScopedToTheRecordTab() throws {
     let profile = ShortcutProfile()
     #expect(profile.validationProblems().isEmpty)
     #expect(ShortcutAction.recordTab.defaults == [ShortcutChord("6", .command)])
     #expect(ShortcutAction.recordTab.scope == .global && ShortcutAction.recordTab.group == .navigation)
     #expect(ShortcutAction.startRecording.defaults == [ShortcutChord("return", .command)])
-    for action in [ShortcutAction.startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab] {
+    for action in [ShortcutAction.startRecording, .recordCaptureTab, .recordStreamTab] {
         #expect(action.scope == .record && action.group == .record)
         for chord in action.defaults {
             #expect(chord.isValid && !chord.isReserved)
@@ -233,6 +233,13 @@ import Testing
             #expect(profile.matching(chord, in: [.record, .browser, .video]) == action)
             #expect(profile.matching(chord, in: [.media, .browser, .video, .asset]) == nil)
         }
+    }
+    #expect(ShortcutAction.recordCompositeTab.scope == .global && ShortcutAction.recordCompositeTab.group == .record)
+    for chord in ShortcutAction.recordCompositeTab.defaults {
+        #expect(chord.isValid && !chord.isReserved)
+        #expect(profile.conflicts(for: chord, assigning: .recordCompositeTab).isEmpty)
+        #expect(profile.matching(chord, in: [.record, .browser, .video]) == .recordCompositeTab)
+        #expect(profile.matching(chord, in: [.global, .browser]) == .recordCompositeTab)
     }
     for action in [ShortcutAction.recordTab] {
         for chord in action.defaults { #expect(profile.conflicts(for: chord, assigning: action).isEmpty) }
@@ -389,6 +396,39 @@ import Testing
     let encodedGraphDoc = try JSONEncoder().encode(HistoryDocument.workflowGraph)
     let decodedGraphDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedGraphDoc)
     #expect(decodedGraphDoc == .workflowGraph)
+
+    // Compose › Composite (`page == "unify"` + `recordCompositeActive == true`) resolves `.composite` transport & scope.
+    let composeComposite = ShortcutContext(
+        page: "unify",
+        unifyHasPlan: true,
+        recordCompositeActive: true,
+        compositeHasDuration: true,
+        hasCompositeReturnTarget: true
+    )
+    #expect(composeComposite.activeTrayTransport == .composite)
+    let composeCompositeScopes = composeComposite.activeScopes()
+    #expect(composeCompositeScopes.contains(.composite))
+    #expect(!composeCompositeScopes.contains(.video))
+    for (action, key) in expected {
+        #expect(profile.matching(ShortcutChord(key), in: composeCompositeScopes) == action)
+    }
+    #expect(composeComposite.canPerformHeadlessShortcut(.returnToComposite) == false)
+    #expect(composeComposite.canPerformAppShortcut(.returnToComposite) == false)
+    #expect(composeComposite.canPerformHeadlessShortcut(.switchTrayToTakes) == true)
+    #expect(composeComposite.canPerformAppShortcut(.switchTrayToTakes) == true)
+
+    let composeUnify = ShortcutContext(
+        page: "unify",
+        unifyHasPlan: true,
+        recordCompositeActive: false,
+        hasCompositeReturnTarget: true
+    )
+    #expect(composeUnify.activeTrayTransport == .storyboard)
+    #expect(!composeUnify.activeScopes().contains(.composite))
+    #expect(composeUnify.canPerformHeadlessShortcut(.returnToComposite) == true)
+    #expect(composeUnify.canPerformAppShortcut(.returnToComposite) == true)
+    #expect(composeUnify.canPerformHeadlessShortcut(.switchTrayToTakes) == false)
+    #expect(composeUnify.canPerformAppShortcut(.switchTrayToTakes) == false)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func autoMomentsShortcutsHaveNoConflictsAndRespectMigrationGuard() throws {

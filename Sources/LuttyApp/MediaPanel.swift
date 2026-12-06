@@ -34,7 +34,9 @@ enum MediaKind: String, CaseIterable {
 }
 enum MediaSort: String, CaseIterable {
     case name = "Name", modified = "Modified", captured = "Captured", duration = "Duration", size = "Size",
-         interest = "Interest", moments = "Moments"
+         interest = "Score", burst = "Burst", moments = "Moments"
+
+    static var score: MediaSort { .interest }
 }
 
 struct MediaPanel: View {
@@ -49,6 +51,8 @@ struct MediaPanel: View {
     @ObservedObject private var versions: MediaVersionsController
     /// Automatic Moments (plan 54): cached signal lookup, analysis progress, and heat strips.
     @ObservedObject private var moments: MomentsController
+    /// Observed so Selection's Copy / Paste Edits buttons reflect pasteboard availability live (`UX-039`).
+    @ObservedObject private var clipboard = EditClipboard.shared
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace) {
@@ -61,8 +65,51 @@ struct MediaPanel: View {
     }
 
     var body: some View {
-        // section-inventory: header. Browse | Cull is the Media inspector's mode, not a section.
-        CullModeSwitch(workspace: workspace, cull: cull)
+        // section-inventory: header. Primary import actions stay pinned directly below the masthead (UX-034 / UXP-2).
+        HStack(spacing: 8) {
+            LuttyIconButton(
+                title: "Open Folder…",
+                systemImage: "folder",
+                detail: "Open a folder of photos and videos to browse, cull and edit.",
+                shortcut: .openFolder,
+                showsTitle: true,
+                action: workspace.openFolder
+            )
+            .accessibilityIdentifier("lutty.media.header.openFolder")
+            LuttyIconButton(
+                title: "Add Files…",
+                systemImage: "plus",
+                detail: "Choose individual photos or videos from disk to add to the library.",
+                shortcut: .importMedia,
+                showsTitle: true,
+                action: workspace.importMedia
+            )
+            .accessibilityIdentifier("lutty.media.header.addFiles")
+            Spacer(minLength: 0)
+        }
+        if !workspace.missingFiles.isEmpty {
+            LuttyDisclosure("Missing Media", id: "media.missing", systemImage: "exclamationmark.triangle.fill",
+                            detail: "\(workspace.missingFiles.count)") {
+                HStack(spacing: 8) {
+                    LuttyIconButton(
+                        title: workspace.checkingMissingFiles ? "Checking…" : "Check Missing Media",
+                        systemImage: "magnifyingglass",
+                        detail: "Scan all tracked library entries for missing or moved files, skipping unmounted volumes.",
+                        showsTitle: true,
+                        action: workspace.checkAllMissingFiles
+                    )
+                    .disabled(workspace.checkingMissingFiles || !workspace.saveEnabled)
+                    .accessibilityIdentifier("lutty.media.missing.checkAll")
+                    Spacer(minLength: 0)
+                    if workspace.missingFiles.count > 1 {
+                        ClearMissingMediaButton(workspace: workspace)
+                    }
+                }
+                ForEach(workspace.missingFiles, id: \.self) { url in
+                    MissingMediaRow(workspace: workspace, url: url)
+                }
+            }
+        }
         if cull.isCullMode {
             LuttyDisclosure("Cull", id: "media.cull", systemImage: "checkmark.rectangle.stack",
                             detail: cull.progress.running ? "\(cull.progress.completed)/\(cull.progress.total)" : nil,
@@ -70,26 +117,18 @@ struct MediaPanel: View {
                 CullInspectorControls(workspace: workspace, cull: cull)
             }
         }
-        LuttyDisclosure("Library", id: "media.library", revealed: workspace.matroskaOpenFailed) {
+        LuttyDisclosure("Library", id: "media.library", detail: librarySummaryDetail,
+                        revealed: workspace.matroskaOpenFailed) {
             PhotosImportControl(workspace: workspace) {
-                LuttyIconButton(title: "Open Folder", systemImage: "folder", shortcut: .openFolder,
-                                action: workspace.openFolder)
-                LuttyIconButton(title: "Add Media Files", systemImage: "plus",
-                                detail: "Choose photos or videos from disk.",
-                                shortcut: .importMedia, action: workspace.importMedia)
                 if !workspace.recentFolders.isEmpty {
-                    LuttyIconMenu(title: "Recent Folders", systemImage: "clock.arrow.circlepath") {
+                    LuttyIconMenu(title: "Recent Folders", systemImage: "clock.arrow.circlepath",
+                                  detail: "Reopen a recently used folder.") {
                         ForEach(workspace.recentFolders, id: \.self) { url in
                             Button(url.lastPathComponent) { workspace.openFolder(url) }
                         }
                     }
                 }
                 Spacer(minLength: 0)
-                PreviewFullscreenButton(workspace: workspace)
-                LuttyIconButton(title: "Quick Export", systemImage: "bolt", detail: workspace.workflow.lastExport.map {
-                    "\($0.displayTitle) · \($0.destination?.path ?? "Beside source")"
-                } ?? "Choose an export preset first.", shortcut: .quickExport, action: workspace.quickExport)
-                    .disabled(workspace.selection == nil)
             }
             if workspace.matroskaOpenFailed {
                 LuttyIconButton(title: "Retry Opening MKV", systemImage: "arrow.clockwise", action: workspace.retryMatroska)
@@ -123,31 +162,41 @@ struct MediaPanel: View {
                           choices: MediaKind.allCases.map { .init($0, $0.rawValue) }, symbol: { $0.symbol })
             MediaFilterControls(workspace: workspace)
                 .paletteTarget(.mediaFilter)
-            LuttyPicker("Sort", selection: $workspace.mediaSort,
-                        choices: MediaSort.allCases.map { .init($0, $0.rawValue) })
+            MediaSortPicker(workspace: workspace)
                 .paletteTarget(.mediaSort)
-            LuttyPicker("Group", selection: $workspace.mediaGroup,
-                        choices: MediaGroup.allCases.map { .init($0, $0.rawValue) })
+            MediaGroupPicker(workspace: workspace)
                 .paletteTarget(.mediaGroup)
             if workspace.mediaGroup == .place && !settings.lookUpPlaceNames {
                 PlaceNameLookupPrompt(settings: settings)
             } else if workspace.mediaGroup == .place && placeNames.isResolving {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Looking up place names…").foregroundStyle(.secondary)
+                    Text("Looking up place names…").foregroundStyle(LuttyTheme.secondary)
                 }
                 .font(LuttyTheme.secondaryFont)
                 .accessibilityElement(children: .combine)
             }
-            LuttyPicker("Mark", selection: Binding(
-                get: { workspace.workflow.mediaMarkFilter },
-                set: { workspace.workflow.mediaMarkFilter = $0 }
-            ), choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) })
+            if cull.isCullMode {
+                Text("Marks are filtered by the Cull pills above.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                MediaHighlightedPicker(
+                    title: "Mark",
+                    selection: Binding(
+                        get: { workspace.workflow.mediaMarkFilter },
+                        set: { workspace.workflow.mediaMarkFilter = $0 }
+                    ),
+                    choices: [.init(nil, "All")] + MediaMark.allCases.map { .init($0, $0.title) },
+                    isActive: workspace.workflow.mediaMarkFilter != nil
+                )
+            }
         }
-        .resetAction(title: "Reset Search & Filter",
-                     detail: "Clear search text, filters, sort, grouping and mark filter.",
-                     disabled: !workspace.canResetMediaSearchAndFilter) {
-            workspace.resetMediaSearchAndFilter()
+        .resetAction(title: "Clear Filters",
+                     detail: "Clear search text, kind, mark, metadata filters and Cull filter.",
+                     disabled: !workspace.activeFiltersIncludeCull) {
+            workspace.clearAllMediaFilters()
         }
         .onChange(of: workspace.searchFocusRequest, initial: true) { _, request in
             guard request?.target == .mediaInspector else { return }
@@ -161,7 +210,66 @@ struct MediaPanel: View {
                 LuttySectionRegistry.open("media.filter")
             }
         }
-        LuttyDisclosure("Selection", id: "media.selection") {
+        let exampleSet = Set(workspace.examples)
+        let allFolderMedia = workspace.media.filter { !exampleSet.contains($0) }
+        let folderMedia = workspace.visibleMedia.filter { !exampleSet.contains($0) }
+        let filtering = !workspace.mediaFilter.isEmpty
+        let hasFolderMedia = !allFolderMedia.isEmpty
+        let folderShown = workspace.cullActive
+            ? cull.tiles(for: folderMedia).map(\.url)
+            : workspace.versionStackedURLs(for: folderMedia)
+        let folderMatchedCount = workspace.cullActive
+            ? cull.tiles(for: folderMedia, stacksEnabled: false).count
+            : folderMedia.count
+        let folderTitle = hasFolderMedia
+            ? (workspace.currentFolder?.lastPathComponent ?? "Opened Media")
+            : "Folder Catalogue"
+        let folderDetail: String? = if !hasFolderMedia {
+            nil
+        } else if folderMatchedCount != allFolderMedia.count {
+            "\(folderMatchedCount) of \(allFolderMedia.count)"
+        } else {
+            "\(allFolderMedia.count)"
+        }
+        let showsEmptyStatus = hasFolderMedia && (folderMedia.isEmpty || (workspace.cullActive && folderShown.isEmpty))
+        LuttyDisclosure(folderTitle, id: "media.folder", detail: folderDetail) {
+            if !hasFolderMedia {
+                Text("No folder open — Open Folder… or drag files here. Examples are below.")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { LuttyTheme.optionSurface(selected: false) }
+                    .accessibilityIdentifier("lutty.media.folder.empty")
+            } else {
+                if workspace.mediaCatalogMetadataNeeded {
+                    MediaCatalogStatus(catalog: workspace.mediaCatalog,
+                                       files: filtering ? allFolderMedia : folderMedia,
+                                       filtering: filtering)
+                }
+                MediaVersionsBar(workspace: workspace, versions: versions, hideStacksToggle: workspace.cullActive)
+                if showsEmptyStatus {
+                    MediaFilterEmptyStatus(
+                        workspace: workspace,
+                        catalog: workspace.mediaCatalog,
+                        cull: cull,
+                        flagFilter: workspace.mediaFilter.flag
+                    )
+                } else if let sections = workspace.mediaSections(folderMedia) {
+                    ForEach(sections) { section in
+                        MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
+                                           unreadable: section.urls.filter { workspace.mediaCatalog.unreadable.contains($0) }.count)
+                        MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
+                                         shown: folderShown)
+                    }
+                } else {
+                    MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: folderMedia, shown: folderShown)
+                }
+            }
+        }
+        LuttyDisclosure("Selection", id: "media.selection",
+                        detail: "\(workspace.batchSelection.count) of \(workspace.shownMedia.count) shown") {
             selectionControls
         }
         .resetAction(title: "Clear Selection",
@@ -180,10 +288,22 @@ struct MediaPanel: View {
             ?? visibleExamples
         let librarySet = Set(workspace.media)
         if !workspace.examples.isEmpty || workspace.hasBundledExamples {
+            let cullExampleTiles = workspace.cullActive ? cull.tiles(for: examples) : []
+            let matchedExampleCount = workspace.cullActive
+                ? examples.count { cull.includes($0) }
+                : examples.count
+            let hiddenExamplesByCull = workspace.cullActive ? max(0, examples.count - matchedExampleCount) : 0
+            let examplesDetail: String? = if workspace.examples.isEmpty {
+                nil
+            } else if workspace.cullActive && hiddenExamplesByCull > 0 {
+                "\(hiddenExamplesByCull) hidden by the Cull filter"
+            } else {
+                "\(workspace.examples.count) bundled \(workspace.examples.count == 1 ? "example" : "examples")"
+            }
             // Whether the section is open is a layout choice; whether Unify and the palette offer the examples is
             // `showExamples`, the toggle inside, so Collapse All and Reset UI never change what they offer.
             LuttyDisclosure("Examples", id: "media.examples",
-                            detail: examples.isEmpty ? nil : "\(examples.count)",
+                            detail: examplesDetail,
                             revealed: guidedExample != nil) {
                 if workspace.examples.isEmpty {
                     Text("Try Lutty with bundled sample photos and videos. Examples stay out of your library until you load them.")
@@ -204,7 +324,52 @@ struct MediaPanel: View {
                     Toggle("Offer Examples in Unify and Search", isOn: $workspace.showExamples)
                         .optionTooltip("Offer Examples in Unify and Search",
                                        detail: "List these examples in Unify and in the command palette's results.")
-                    if examples.isEmpty {
+                    if workspace.cullActive {
+                        if cullExampleTiles.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("\(examples.count) \(examples.count == 1 ? "example" : "examples") hidden by the Cull filter.")
+                                    .font(LuttyTheme.secondaryFont)
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                LuttyIconButton(
+                                    title: "Clear Filters",
+                                    systemImage: "line.3.horizontal.decrease.circle",
+                                    detail: "Show every file in the library. The selection does not change.",
+                                    showsTitle: true,
+                                    action: workspace.clearAllMediaFilters
+                                )
+                            }
+                        } else {
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                                ForEach(cullExampleTiles, id: \.url) { tile in
+                                    let mark = workspace.workflow.mark(for: tile.url)
+                                    let analysis = cull.analyses[tile.url]
+                                    let isBest = cull.isBest(tile.url)
+                                    let selectable = librarySet.contains(tile.url)
+                                    if tile.isStackHead, let key = tile.groupKey {
+                                        MediaStackTile(count: tile.memberCount, badge: isBest ? .best : nil,
+                                                       expanded: tile.isExpanded,
+                                                       summary: CullBrowsing.stackSummary(count: tile.memberCount,
+                                                                                          isBest: isBest,
+                                                                                          mark: mark),
+                                                       kind: .burst,
+                                                       toggle: { cull.toggleExpanded(key) }) {
+                                            MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
+                                                      mark: mark, selectable: selectable, dimReject: mark == .reject,
+                                                      example: true,
+                                                      guidedKind: guidedExample?.url == tile.url ? guidedExample?.kind : nil,
+                                                      stackHead: true)
+                                        }
+                                    } else {
+                                        MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
+                                                  mark: mark, selectable: selectable, dimReject: mark == .reject,
+                                                  example: true,
+                                                  guidedKind: guidedExample?.url == tile.url ? guidedExample?.kind : nil)
+                                    }
+                                }
+                            }
+                        }
+                    } else if examples.isEmpty {
                         Text("No example files match the current filter.")
                             .font(LuttyTheme.secondaryFont)
                             .foregroundStyle(LuttyTheme.secondary)
@@ -215,7 +380,7 @@ struct MediaPanel: View {
                                 let mark = workspace.workflow.mark(for: file)
                                 MediaTile(workspace: workspace, url: file, analysis: cull.analyses[file],
                                           isBest: cull.isBest(file), mark: mark, selectable: librarySet.contains(file),
-                                          dimReject: workspace.cullActive && mark == .reject, example: true,
+                                          dimReject: false, example: true,
                                           guidedKind: guidedExample?.url == file ? guidedExample?.kind : nil)
                             }
                         }
@@ -223,76 +388,45 @@ struct MediaPanel: View {
                 }
             }
         }
-        let exampleSet = Set(workspace.examples)
-        let folderMedia = workspace.visibleMedia.filter { !exampleSet.contains($0) }
-        let filtering = !workspace.mediaFilter.isEmpty
-        let hasFolderMedia = workspace.media.contains { !exampleSet.contains($0) }
-        // While filtering, a folder can show nothing until its info is read, so keep the heading and status.
-        let filteredOut = folderMedia.isEmpty && filtering && hasFolderMedia
-        // A search matches saved place names through each file's location, so it can likewise match nothing until
-        // the folder's info is read.
-        let searchingPlaces = folderMedia.isEmpty && !workspace.mediaSearch.isEmpty && placeNames.savedCount > 0
-            && workspace.mediaCatalog.phase != .finished && hasFolderMedia
-        let showsEmptyStatus = filteredOut || searchingPlaces
-        if !folderMedia.isEmpty || showsEmptyStatus {
-            let folderShown = workspace.cullActive
-                ? cull.tiles(for: folderMedia).map(\.url)
-                : workspace.versionStackedURLs(for: folderMedia)
-            LuttyDisclosure(workspace.currentFolder?.lastPathComponent ?? "Opened media", id: "media.folder",
-                            detail: "\(folderMedia.count)") {
-                if workspace.mediaCatalogNeeded {
-                    MediaCatalogStatus(catalog: workspace.mediaCatalog,
-                                       files: filtering ? workspace.media.filter { !exampleSet.contains($0) } : folderMedia,
-                                       filtering: filtering)
-                }
-                MediaVersionsBar(workspace: workspace, versions: versions, hideStacksToggle: workspace.cullActive)
-                if showsEmptyStatus {
-                    MediaFilterEmptyStatus(
-                        catalog: workspace.mediaCatalog,
-                        cull: cull,
-                        flagFilter: workspace.mediaFilter.flag
-                    )
-                }
-                if let sections = workspace.mediaSections(folderMedia) {
-                    ForEach(sections) { section in
-                        MediaSectionHeader(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
-                                           unreadable: section.urls.filter { workspace.mediaCatalog.unreadable.contains($0) }.count)
-                        MediaSectionGrid(workspace: workspace, collapse: workspace.mediaCatalog.collapse, section: section,
-                                         shown: folderShown)
-                    }
-                } else {
-                    MediaTileGrid(workspace: workspace, cull: cull, versions: versions, urls: folderMedia, shown: folderShown)
-                }
-            }
-        }
-        if !workspace.missingFiles.isEmpty {
-            LuttyDisclosure("Missing Media", id: "media.missing", detail: "\(workspace.missingFiles.count)") {
-                HStack(spacing: 8) {
-                    LuttyIconButton(
-                        title: workspace.checkingMissingFiles ? "Checking…" : "Check Missing Media",
-                        systemImage: "magnifyingglass",
-                        detail: "Scan all tracked library entries for missing or moved files, skipping unmounted volumes.",
-                        showsTitle: true,
-                        action: workspace.checkAllMissingFiles
-                    )
-                    .disabled(workspace.checkingMissingFiles || !workspace.saveEnabled)
-                    .accessibilityIdentifier("lutty.media.missing.checkAll")
-                    Spacer(minLength: 0)
-                    if workspace.missingFiles.count > 1 {
-                        ClearMissingMediaButton(workspace: workspace)
-                    }
-                }
-                ForEach(workspace.missingFiles, id: \.self) { url in
-                    MissingMediaRow(workspace: workspace, url: url)
-                }
-            }
-        }
+    }
 
+    /// Library header count summary (`UX-034` / `UX-132`).
+    private var librarySummaryDetail: String? {
+        let exampleSet = Set(workspace.examples)
+        let userFileCount = workspace.media.count { !exampleSet.contains($0) }
+        let styleCount = workspace.looks.count
+        var parts: [String] = []
+        if userFileCount > 0 {
+            parts.append(userFileCount == 1 ? "1 file" : "\(userFileCount) files")
+        } else if !workspace.examples.isEmpty {
+            parts.append("\(workspace.examples.count) \(workspace.examples.count == 1 ? "example" : "examples")")
+        }
+        if styleCount > 0 {
+            parts.append(styleCount == 1 ? "1 imported style" : "\(styleCount) imported styles")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// The one selection: its count, including files the filters hide, and the commands that change it. Batch,
     /// Copy and Paste Edits, recipes, styles and workflows use the same selection.
     @ViewBuilder private var selectionControls: some View {
+        let _ = clipboard.pasteboardChangeCount
+        let pasteTargets = workspace.editPasteTargets
+        let canPaste = workspace.canPasteEdits && !pasteTargets.isEmpty
+        let pasteDetail: String = if !workspace.canPasteEdits {
+            "Copy edits from a photo or video first."
+        } else if pasteTargets.isEmpty {
+            "Select a file to paste edits onto."
+        } else if !workspace.batchSelection.isEmpty,
+                  let current = workspace.selection,
+                  !workspace.batchSelection.contains(current) {
+            "Paste copied edits to current file only (not in selection)."
+        } else if pasteTargets.count == 1 {
+            "Paste copied edits to the current file."
+        } else {
+            "Paste copied edits to \(pasteTargets.count) selected files."
+        }
+
         Text(workspace.selectionSummary)
             .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
             .accessibilityIdentifier("lutty.media.selection")
@@ -312,6 +446,33 @@ struct MediaPanel: View {
                                 detail: "Show every file in the library. The selection does not change.",
                                 action: workspace.clearAllMediaFilters)
             }
+        }
+        HStack(spacing: 8) {
+            LuttyIconButton(
+                title: "Copy Edits",
+                systemImage: "doc.on.doc",
+                detail: workspace.selection == nil
+                    ? "Select a file first."
+                    : "Copy the current file's edits to paste onto other files.",
+                shortcut: .copyEdits,
+                showsTitle: true
+            ) {
+                workspace.copyEdits()
+            }
+            .disabled(workspace.selection == nil)
+            .accessibilityIdentifier("lutty.media.selection.copyEdits")
+
+            LuttyIconButton(
+                title: "Paste Edits",
+                systemImage: "doc.on.clipboard",
+                detail: pasteDetail,
+                shortcut: .pasteEdits,
+                showsTitle: true
+            ) {
+                workspace.pasteEdits()
+            }
+            .disabled(!canPaste)
+            .accessibilityIdentifier("lutty.media.selection.pasteEdits")
         }
     }
 
@@ -362,6 +523,7 @@ private struct MediaTileGrid: View {
                                        summary: CullBrowsing.stackSummary(count: tile.memberCount,
                                                                           isBest: isBest,
                                                                           mark: mark),
+                                       kind: .burst,
                                        toggle: { cull.toggleExpanded(key) }) {
                             MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
                                       mark: mark, selectable: selectable, dimReject: mark == .reject, stackHead: true,
@@ -398,6 +560,7 @@ private struct MediaTileGrid: View {
                                 confirmedTrims: confirmedTrims,
                                 duplicates: duplicates
                             ),
+                            kind: .version,
                             toggle: { versions.toggleExpanded(key) }
                         ) {
                             MediaTile(workspace: workspace, url: tile.url, analysis: analysis, isBest: isBest,
@@ -473,10 +636,31 @@ private struct MediaTile: View {
                 .opacity(dimReject ? 0.55 : 1)
                 .frame(height: 55)
                 .overlay(alignment: .bottomLeading) {
-                    if !stackHead, let versionMember {
-                        MediaVersionMemberPill(member: versionMember)
-                            .padding(3)
+                    HStack(spacing: 3) {
+                        if workspace.cullActive {
+                            if let analysis, !analysis.analysisFailed {
+                                Text(CullBrowsing.displayScore(analysis))
+                                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
+                                    .accessibilityHidden(true)
+                            } else if analysis == nil && workspace.cull.progress.running {
+                                Text("…")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(LuttyTheme.secondary)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
+                                    .accessibilityLabel("Analysing")
+                            }
+                        }
+                        if !stackHead, let versionMember {
+                            MediaVersionMemberPill(member: versionMember)
+                        }
                     }
+                    .padding(3)
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if GradeEngine.isVideo(url) { MediaDurationBadge(catalog: workspace.mediaCatalog, url: url) }
@@ -498,9 +682,23 @@ private struct MediaTile: View {
                     if selectable && !example { checkBadge(selected: selected) }
                 }
                 .overlay(alignment: .topLeading) {
-                    CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest,
-                                      compact: true)
-                        .padding(3)
+                    HStack(spacing: 3) {
+                        if current {
+                            HStack(spacing: 2) {
+                                Image(systemName: "eye.fill")
+                                Text("Current")
+                            }
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(LuttyTheme.primary, in: Capsule())
+                            .accessibilityHidden(true)
+                        }
+                        CullQualityBadges(analysis: analysis, isBest: !stackHead && isBest,
+                                          compact: true)
+                    }
+                    .padding(3)
                 }
                 HStack(spacing: 3) {
                     Text(workspace.mediaTitle(url)).lineLimit(2)
@@ -511,7 +709,10 @@ private struct MediaTile: View {
                             .accessibilityLabel(mark.title)
                     }
                     if workspace.isEdited(url) {
-                        Circle().fill(Color.accentColor).frame(width: 4, height: 4)
+                        Circle()
+                            .fill(LuttyTheme.accent)
+                            .frame(width: 5, height: 5)
+                            .accessibilityLabel("Edited")
                     }
                 }
                 .font(LuttyTheme.secondaryFont.weight(.medium))
@@ -529,15 +730,11 @@ private struct MediaTile: View {
             workspace.page = .picture
         })
         .luttyContextMenu {
-            MediaTileNativeMenu.chooseMenu(
+            CanonicalMediaThumbnailMenu.nsMenu(
                 workspace: workspace,
-                cull: workspace.cull,
-                versions: workspace.versions,
                 url: url,
-                selectable: selectable,
-                selected: selected,
-                current: current,
-                includeTrayActions: false
+                inCull: workspace.cullActive,
+                selectable: selectable
             )
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -545,7 +742,9 @@ private struct MediaTile: View {
                                     moments: workspace.moments,
                                     committedMoments: workspace.clipMoments(for: url),
                                     url: url, title: workspace.mediaTitle(url),
-                                    detail: url.lastPathComponent, value: ([selected ? "Selected" : ""]
+                                    detail: "\(url.lastPathComponent) · Double-click to open in Picture.",
+                                    value: ([current ? "Current" : "", selected ? "Selected" : "",
+                                             workspace.isEdited(url) ? "Edited" : ""]
                                         + (mark == .unmarked ? [] : [mark.title])
                                         + (analysis.map {
                                             [CullQualityBadges.description($0, isBest: isBest)]

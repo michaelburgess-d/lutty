@@ -49,6 +49,14 @@ public enum SelectorSize: String, Codable, CaseIterable, Sendable {
 
     /// Whether the selector has a fixed height (`PreviewLayout.mediaSelectorHeight`).
     public var hasFixedHeight: Bool { self == .strip || self == .rows }
+
+    /// Selector sizes offered in the app UI (`UX-037`: `rows` is retired in the UI and migrates to `strip`).
+    public static let appCases: [SelectorSize] = [.hidden, .strip, .grid]
+
+    /// Migrates retired app UI sizes (`.rows` → `.strip`) while keeping `.rows` decodable for CLI/JSON compatibility (`UX-037`).
+    public var resolvedAppSize: SelectorSize {
+        self == .rows ? .strip : self
+    }
 }
 
 /// What the shared preview shows: the current file, or a page of the selection.
@@ -212,6 +220,14 @@ public struct LayoutPreferences: Codable, Equatable, Sendable {
         for overlay in PreviewOverlay.allCases where result.overlays[overlay] == nil {
             result.overlays[overlay] = overlay.defaultPlacement
         }
+        return result
+    }
+
+    /// Normalises preferences for the app UI (`UX-037`): applies `normalized()` and migrates retired `.rows` to `.strip`
+    /// while leaving `Codable` / CLI `.rows` round-trip compatibility intact.
+    public func appNormalized() -> LayoutPreferences {
+        var result = normalized()
+        result.selector = result.selector.resolvedAppSize
         return result
     }
 

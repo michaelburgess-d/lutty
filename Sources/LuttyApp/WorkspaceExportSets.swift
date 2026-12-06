@@ -47,7 +47,7 @@ extension Workspace {
         guard !set.members.isEmpty else { return "This export set has no presets." }
         guard selection != nil else { return "Select media to export." }
         if scope == .selected, batchSelection.isEmpty {
-            return "Select files to export, or choose Current Media."
+            return "Select files to export, or choose Current file."
         }
         if scope == .picked, !media.contains(where: { workflow.mark(for: $0) == .pick }) {
             return "Mark files Pick to export them, or choose another scope."
@@ -74,23 +74,73 @@ extension Workspace {
         return count
     }
 
+    /// Export sets containing at least one preset compatible with `mediaKind` (`UX-106`).
+    func exportSets(matching mediaKind: ExportMediaKind) -> [ExportSet] {
+        exportSets.filter { set in
+            set.members.contains { member in
+                ExportPresetCatalog.supports(presetID: member.preset, isVideo: mediaKind == .video)
+            }
+        }
+    }
+
+    /// Exact named compatibility summary for an Export Set (`UX-106`), e.g.
+    /// `"Poster Frame will export. Skipped for photos: YouTube 1080p, Instagram Reel."`
     func exportSetSkipSummary(_ set: ExportSet, in sources: [URL]) -> String? {
         guard !sources.isEmpty else { return nil }
-        var compatible = 0
-        var skippedMembers = 0
-        for source in sources {
-            for member in set.members {
+        var exportedNames: [String] = []
+        var skippedForPhotos: [String] = []
+        var skippedForVideos: [String] = []
+        var compatibleOutputs = 0
+
+        let hasPhotos = sources.contains(where: GradeEngine.isStill)
+        let hasVideos = sources.contains(where: GradeEngine.isVideo)
+
+        for member in set.members {
+            let title = exportPresetTitle(for: member.preset)
+            var memberExported = false
+            var memberSkippedPhoto = false
+            var memberSkippedVideo = false
+            for source in sources {
                 let settings = member.resolvedSettings(for: source)
                 let formats = (try? ProductionExport.outputExtensions(source: source, preset: member.preset, settings: settings)) ?? []
                 if formats.isEmpty {
-                    skippedMembers += 1
+                    if GradeEngine.isVideo(source) { memberSkippedVideo = true } else { memberSkippedPhoto = true }
                 } else {
-                    compatible += formats.count
+                    compatibleOutputs += formats.count
+                    memberExported = true
                 }
             }
+            if memberExported && !exportedNames.contains(title) {
+                exportedNames.append(title)
+            }
+            if memberSkippedPhoto && !skippedForPhotos.contains(title) {
+                skippedForPhotos.append(title)
+            }
+            if memberSkippedVideo && !skippedForVideos.contains(title) {
+                skippedForVideos.append(title)
+            }
         }
-        guard skippedMembers > 0, compatible > 0 else { return nil }
-        return "\(skippedMembers) incompatible \(skippedMembers == 1 ? "output" : "outputs") will be skipped; \(compatible) will export."
+
+        guard compatibleOutputs > 0, (!skippedForPhotos.isEmpty || !skippedForVideos.isEmpty) else { return nil }
+
+        let exportPhrase = exportedNames.isEmpty
+            ? "\(compatibleOutputs) \(compatibleOutputs == 1 ? "output" : "outputs") will export."
+            : "\(exportedNames.joined(separator: ", ")) will export."
+
+        if hasPhotos && !hasVideos && !skippedForPhotos.isEmpty {
+            return "\(exportPhrase) Skipped for photos: \(skippedForPhotos.joined(separator: ", "))."
+        }
+        if hasVideos && !hasPhotos && !skippedForVideos.isEmpty {
+            return "\(exportPhrase) Skipped for video: \(skippedForVideos.joined(separator: ", "))."
+        }
+        var skipParts: [String] = []
+        if !skippedForPhotos.isEmpty {
+            skipParts.append("for photos: \(skippedForPhotos.joined(separator: ", "))")
+        }
+        if !skippedForVideos.isEmpty {
+            skipParts.append("for video: \(skippedForVideos.joined(separator: ", "))")
+        }
+        return "\(exportPhrase) Skipped \(skipParts.joined(separator: "; "))."
     }
 
     @discardableResult

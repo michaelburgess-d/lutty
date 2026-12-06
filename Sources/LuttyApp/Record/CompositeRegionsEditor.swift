@@ -52,7 +52,6 @@ struct CompositeRegionsCanvasOverlay: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
 
             ZStack {
                 Color.black.opacity(0.92)
@@ -138,55 +137,40 @@ struct CompositeRegionsCanvasOverlay: View {
     // MARK: - Top Bar & Stretch Switcher
 
     private var topBar: some View {
-        HStack(spacing: 10) {
+        PreviewTopStripBar {
             HStack(spacing: 6) {
                 Image(systemName: "viewfinder.rectangular")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LuttyTheme.accent)
+                    .accessibilityHidden(true)
                 Text("Regions")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize()
                 if let url = composite.regionDraftRecordingURL {
                     Text(url.lastPathComponent)
                         .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .layoutPriority(-1)
                 }
                 if composite.regionDraftNaturalSize.width > 0 && composite.regionDraftNaturalSize.height > 0 {
                     Text("\(Int(composite.regionDraftNaturalSize.width.rounded()))×\(Int(composite.regionDraftNaturalSize.height.rounded()))")
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize()
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 4))
+                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                 }
             }
 
             if composite.regionDraftStretches.count > 1 {
-                Divider().frame(height: 16)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(composite.regionDraftStretches.enumerated()), id: \.element.id) { idx, stretch in
-                            let selected = idx == composite.selectedStretchIndex
-                            Button {
-                                composite.selectRegionStretch(index: idx)
-                            } label: {
-                                Text("Stretch \(idx + 1) (\(CompositeWorkspace.shortTime(stretch.startSeconds))–\(CompositeWorkspace.shortTime(stretch.endSeconds)))")
-                                    .font(.system(size: 11, weight: selected ? .semibold : .regular).monospacedDigit())
-                                    .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 5) }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+                PreviewTopStripDivider()
+                stretchSwitcher
             }
-
-            Spacer(minLength: 0)
-
+        } trailing: {
             if composite.isDetectingRegions {
                 HStack(spacing: 6) {
                     ProgressView(value: composite.regionDetectionProgress)
@@ -194,16 +178,66 @@ struct CompositeRegionsCanvasOverlay: View {
                     Text("Detecting… \(Int((composite.regionDetectionProgress * 100).rounded()))%")
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(LuttyTheme.secondary)
-                    Button("Stop") {
+                        .fixedSize()
+                    PreviewTopStripButton("Stop", isDestructive: true) {
                         composite.cancelRegionDetection()
                     }
-                    .buttonStyle(LuttyButtonStyle())
+                    .fixedSize()
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(LuttyTheme.inspector)
+    }
+
+    @ViewBuilder
+    private var stretchSwitcher: some View {
+        let stretches = composite.regionDraftStretches
+        if stretches.count > 3 {
+            stretchSwitcherMenu(stretches: stretches)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: PreviewTopStripMetrics.itemSpacing) {
+                    ForEach(Array(stretches.enumerated()), id: \.element.id) { idx, stretch in
+                        let selected = idx == composite.selectedStretchIndex
+                        PreviewTopStripButton(
+                            "Stretch \(idx + 1) (\(CompositeWorkspace.shortTime(stretch.startSeconds))–\(CompositeWorkspace.shortTime(stretch.endSeconds)))",
+                            isSelected: selected
+                        ) {
+                            composite.selectRegionStretch(index: idx)
+                        }
+                        .fixedSize()
+                    }
+                }
+                stretchSwitcherMenu(stretches: stretches)
+            }
+        }
+    }
+
+    private func stretchSwitcherMenu(stretches: [CompositeRegionStretch]) -> some View {
+        let activeIndex = min(max(0, composite.selectedStretchIndex), stretches.count - 1)
+        let active = stretches[activeIndex]
+        let activeTitle = "Stretch \(activeIndex + 1) (\(CompositeWorkspace.shortTime(active.startSeconds))–\(CompositeWorkspace.shortTime(active.endSeconds)))"
+        return Menu {
+            ForEach(Array(stretches.enumerated()), id: \.element.id) { idx, stretch in
+                let label = "Stretch \(idx + 1) (\(CompositeWorkspace.shortTime(stretch.startSeconds))–\(CompositeWorkspace.shortTime(stretch.endSeconds)))"
+                Button {
+                    composite.selectRegionStretch(index: idx)
+                } label: {
+                    if idx == composite.selectedStretchIndex {
+                        Label(label, systemImage: "checkmark")
+                    } else {
+                        Text(label)
+                    }
+                }
+            }
+        } label: {
+            PreviewTopStripMenuLabel(title: activeTitle, systemImage: nil)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Region Stretch")
+        .accessibilityValue(activeTitle)
     }
 
     // MARK: - Frame Backdrop & Draw Gesture
@@ -512,14 +546,12 @@ struct CompositeRegionsCanvasOverlay: View {
                     composite.addDraftRegion(rect: CompositeRect(x: 0.74, y: 0.44, width: 0.22, height: 0.28), role: .ignore)
                 }
             } label: {
-                Label("Add Region", systemImage: "plus.rectangle.on.rectangle")
-                    .font(.system(size: 12, weight: .medium))
+                PreviewTopStripMenuLabel(title: "Add Region", systemImage: "plus.rectangle.on.rectangle")
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
             .fixedSize()
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
 
             if let selectedID = composite.selectedRegionID {
                 Button(role: .destructive) {
@@ -1153,9 +1185,10 @@ struct CompositeRegionsSectionContent: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 10))
-                        .foregroundStyle(LuttyTheme.secondary)
+                        .foregroundStyle(.red)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Delete \(title)")
                 .help("Delete region")
             }
         }
@@ -1280,9 +1313,10 @@ struct CompositeRegionsSectionContent: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 10))
-                        .foregroundStyle(LuttyTheme.secondary)
+                        .foregroundStyle(.red)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Delete \(CompositeWorkspace.displayLabel(for: source))")
                 .help("Remove region source")
             }
         }
@@ -1321,9 +1355,10 @@ struct CompositeRegionsSectionContent: View {
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 10))
-                    .foregroundStyle(LuttyTheme.secondary)
+                    .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Delete \(ignore.label ?? "Ignore")")
             .help("Remove ignored region")
         }
         .padding(7)

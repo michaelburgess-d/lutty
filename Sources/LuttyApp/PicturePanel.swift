@@ -407,42 +407,40 @@ struct PicturePanel: View {
         let active = workspace.activeCropPreset
         return VStack(alignment: .leading, spacing: 5) {
             groupLabel("Destinations")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(Self.destinations) { dest in
-                        let selected = active == dest.preset
-                        let hasSaved = workspace.hasSavedCropVariant(for: dest.preset)
-                        Button {
-                            workspace.selectFramingDestination(preset: dest.preset, safeZoneGuide: dest.safeZoneGuide)
-                            if workspace.selection == tutorials.run?.source {
-                                tutorials.perform(.crop(dest.preset))
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(dest.title)
-                                    .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
-                                    .lineLimit(1)
-                                if hasSaved {
-                                    Circle()
-                                        .fill(LuttyTheme.accent)
-                                        .frame(width: 5, height: 5)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: LuttyTheme.segmentMinHeight)
-                            .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
-                            .contentShape(Rectangle())
+            LuttyFlowLayout(spacing: 5, rowSpacing: 5) {
+                ForEach(Self.destinations) { dest in
+                    let selected = active == dest.preset
+                    let hasSaved = workspace.hasSavedCropVariant(for: dest.preset)
+                    Button {
+                        workspace.selectFramingDestination(preset: dest.preset, safeZoneGuide: dest.safeZoneGuide)
+                        if workspace.selection == tutorials.run?.source {
+                            tutorials.perform(.crop(dest.preset))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(hasSaved ? "\(dest.title), has saved crop" : dest.title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .optionTooltip(
-                            dest.title,
-                            detail: hasSaved ? "\(dest.detail) Saved crop · Click to load it." : dest.detail
-                        )
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(dest.title)
+                                .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .regular))
+                                .lineLimit(1)
+                            if hasSaved {
+                                Circle()
+                                    .fill(LuttyTheme.accent)
+                                    .frame(width: 5, height: 5)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: LuttyTheme.segmentMinHeight)
+                        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hasSaved ? "\(dest.title), has saved crop" : dest.title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .optionTooltip(
+                        dest.title,
+                        detail: hasSaved ? "\(dest.detail) Saved crop · Click to load it." : dest.detail
+                    )
                 }
             }
             Text("Export will offer the matching preset.")

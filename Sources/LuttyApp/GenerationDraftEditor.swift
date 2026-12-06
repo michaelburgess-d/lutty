@@ -176,7 +176,7 @@ extension GenerationPromptField {
 }
 
 /// The current output's reference files as one compact block for the narrow inspector: a header with the count
-/// and add actions, the reason Use Selected Media is unavailable, a row of file chips with their role and remove
+/// and add actions, the reason Use Current File is unavailable, wrapping file chips with their role and remove
 /// buttons, then Strip Metadata.
 struct GenerationReferences: View {
     @ObservedObject var workspace: Workspace
@@ -229,17 +229,13 @@ struct GenerationReferences: View {
                     }
                 }
                 if !draft.references.isEmpty {
-                    // One row however many files there are; it scrolls sideways and keyboard focus scrolls with it.
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(draft.references, id: \.file) { reference in
-                                chip(reference.file, details: details)
-                            }
+                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                        ForEach(draft.references, id: \.file) { reference in
+                            chip(reference.file, details: details)
                         }
-                        .padding(.bottom, 2)
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .scrollIndicators(.never)
+                    .padding(.bottom, 2)
+                    .accessibilityElement(children: .contain)
                     .accessibilityLabel("Reference files")
                 }
                 if !draft.references.isEmpty, details.maximumReferences > 0 {
@@ -257,7 +253,7 @@ struct GenerationReferences: View {
                         draft.choosingReferences = true
                     }
                     .disabled(draft.references.count >= details.maximumReferences)
-                    LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus",
+                    LuttyIconButton(title: "Use Current File", systemImage: "photo.badge.plus",
                                     detail: useSelectedBlocker ?? "Add the selected photo as a reference.",
                                     shortcut: .addGenerationReference) {
                         if let selected = workspace.selection { model.addReferences([selected], to: draft) }
@@ -279,7 +275,6 @@ struct GenerationReferences: View {
             Image(systemName: "photo").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
             Text(file.lastPathComponent)
                 .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 140, alignment: .leading)
             if details.referenceRoles.count > 1 {
                 LuttyPicker("Reference role", selection: role(for: file),
                             choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)

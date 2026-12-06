@@ -105,30 +105,23 @@ struct TutorialPanel: View {
 
     var body: some View {
         LuttyDisclosure("Tutorials", id: "help.tutorials") {
-            Text("Choose a tutorial to practice with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
+            Text("Choose a tutorial to practise with Lutty’s bundled media. The guide highlights one control at a time and advances when you use it.")
                 .fixedSize(horizontal: false, vertical: true)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+            LargeIconMenu(columns: 2, spacing: 8) {
                 ForEach(TutorialGuide.allCases) { guide in
-                    Button {
+                    LargeIconButton(
+                        title: guide.title,
+                        subtitle: guide.subtitle,
+                        systemImage: guide.symbol,
+                        isSelected: tutorials.run?.guide == guide,
+                        size: .regular,
+                        badge: tutorialBadge(for: guide),
+                        iconTint: LuttyTheme.accent
+                    ) {
                         OptionTooltips.dismissAll()
                         workspace.beginTutorial(guide)
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: guide.symbol)
-                                .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(LuttyTheme.accent)
-                            LuttyOptionLabel(title: guide.title, subtitle: guide.subtitle)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 94)
-                        .background { LuttyTheme.optionSurface(selected: tutorials.run?.guide == guide) }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                     .optionTooltip(guide.title, detail: "\(guide.steps.count) steps · \(guide.subtitle)")
-                    .accessibilityLabel(guide.title)
-                    .accessibilityHint(guide.subtitle)
                 }
             }
             Text("Tutorials that end with an export write new files to an export folder. The bundled samples are never overwritten.")
@@ -143,6 +136,14 @@ struct TutorialPanel: View {
             if let completion = tutorials.completion {
                 feedback(completion)
             }
+        }
+    }
+
+    private func tutorialBadge(for guide: TutorialGuide) -> String? {
+        switch guide {
+        case .batch: "Batch"
+        case .workflows: "Workflows"
+        default: nil
         }
     }
 

@@ -932,4 +932,76 @@ struct WorkflowNodeCanvasTests {
         #expect(capped.count == 64)
         #expect(capped.first == "ext1" && capped.last == "ext64")
     }
+
+    // MARK: - 10. Dry-Run Stale Invalidation & Inspector Masthead (`UX-240`, `UX-242`)
+
+    @Test func dryRunStateTracksPartialScanAndStaleCountInvalidation() throws {
+        let stepA = try Self.exposureStep(title: "Denoise", value: 0.3)
+        let input = WorkflowNode(kind: .input)
+        let branch = WorkflowNode(kind: .ifElse(.predicate(.isRAW(true))), title: "RAW?")
+        let stepNode = WorkflowNode(kind: .step(stepA))
+        let originalGraph = WorkflowGraph(
+            nodes: [input, branch, stepNode],
+            edges: [
+                WorkflowEdge(fromNode: input.id, fromPort: .out, toNode: branch.id),
+                WorkflowEdge(fromNode: branch.id, fromPort: .trueBranch, toNode: stepNode.id),
+            ]
+        )
+        let workflow = AutomationWorkflow(name: "Stale Check", graph: originalGraph)
+        let rawItem = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/a.arw"))
+        let jpgItem = WorkflowMediaContext(url: URL(fileURLWithPath: "/tmp/b.jpg"))
+
+        let partialReport = try WorkflowGraphEvaluator.dryRun(workflow: workflow, items: [rawItem])
+        let fullReport = try WorkflowGraphEvaluator.dryRun(workflow: workflow, items: [rawItem, jpgItem])
+
+        var state = WorkflowDryRunState()
+        #expect(!state.isRunning && !state.isStale && state.partialScanNotice == nil)
+
+        state.begin(workflowID: workflow.id, graph: originalGraph, targetCount: 2)
+        #expect(state.isRunning)
+        #expect(!state.isStale)
+        #expect(state.partialScanNotice == "Reading 2 files… counts are partial")
+
+        state.updateProgress(workflowID: workflow.id, report: partialReport)
+        #expect(state.isRunning)
+        #expect(state.processedCount == 1)
+        #expect(state.report == partialReport)
+
+        state.finish(workflowID: workflow.id, report: fullReport)
+        #expect(!state.isRunning)
+        #expect(!state.isStale)
+        #expect(state.processedCount == 2)
+        #expect(state.partialScanNotice == nil)
+        #expect(state.report == fullReport)
+
+        // Mutating the graph marks existing counts stale while keeping them visible for "Preview again".
+        var mutatedGraph = originalGraph
+        try mutatedGraph.setEnabled(false, forNode: stepNode.id)
+        state.invalidateIfGraphChanged(workflowID: workflow.id, updatedGraph: mutatedGraph)
+        #expect(state.isStale)
+        #expect(state.report == fullReport)
+
+        // Undoing back to the evaluated graph restores fresh state.
+        state.invalidateIfGraphChanged(workflowID: workflow.id, updatedGraph: originalGraph)
+        #expect(!state.isStale)
+
+        // Different workflow ID does not affect this workflow's state.
+        state.invalidateIfGraphChanged(workflowID: UUID(), updatedGraph: mutatedGraph)
+        #expect(!state.isStale)
+
+        // Clear resets all fields.
+        state.clear()
+        #expect(state.report == nil && !state.isStale && !state.isRunning && state.workflowID == nil)
+    }
+
+    @Test func nodeInspectorMastheadAndKindNoun() throws {
+        let styleStep = try Self.styleStep(title: "Style · Warm")
+        #expect(WorkflowNode(kind: .step(styleStep)).inspectorMastheadTitle == "Step: Style · Warm")
+        #expect(WorkflowNode(kind: .ifElse(.predicate(.isRAW(true)))).inspectorMastheadTitle == "Branch: If / Else")
+        #expect(WorkflowNode(kind: .filter(.predicate(.isRAW(true))), title: "RAW Only").inspectorMastheadTitle == "Filter: RAW Only")
+        #expect(WorkflowNode(kind: .merge).inspectorMastheadTitle == "Merge: Merge")
+        #expect(WorkflowNode(kind: .input).inspectorMastheadTitle == "Input Media")
+        #expect(WorkflowNode(kind: .step(styleStep)).kindNoun == "Step")
+        #expect(WorkflowNode(kind: .ifElse(.predicate(.isRAW(true)))).kindNoun == "Branch")
+    }
 }

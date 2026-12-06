@@ -118,6 +118,53 @@ extension WorkspaceOperation {
         return result
     }
 
+    private static func throwIfMissingModels(_ report: ModelPreflight.Report) throws {
+        guard !report.missingModelIDs.isEmpty, let cliError = report.cliError else { return }
+        let data = try JSONEncoder().encode(cliError)
+        throw CLIError.structuredFailure(cliError.code, cliError.message, data)
+    }
+
+    private func preflightWorkflowModels(_ workflow: AutomationWorkflow, fileCount: Int) async throws {
+        guard fileCount > 0 else { return }
+        let req = ModelPreflight.requiredModels(for: workflow)
+        guard !req.modelIDs.isEmpty else { return }
+        let store = ModelStore()
+        var statuses: [String: ModelStatus] = [:]
+        statuses.reserveCapacity(req.modelIDs.count)
+        for modelID in req.modelIDs {
+            statuses[modelID] = await store.status(for: modelID)
+        }
+        let report = ModelPreflight.evaluateWorkflow(
+            workflow,
+            fileCount: fileCount,
+            statusForModel: { statuses[$0] ?? .notInstalled },
+            isOffline: ModelStore.defaultIsOffline()
+        )
+        try Self.throwIfMissingModels(report)
+    }
+
+    private func preflightGradeModels(_ items: [(fileID: String, grade: Grade)]) async throws {
+        guard !items.isEmpty else { return }
+        var neededModelIDs: Set<String> = []
+        for item in items {
+            let req = ModelPreflight.requiredModels(for: item.grade)
+            neededModelIDs.formUnion(req.modelIDs)
+        }
+        guard !neededModelIDs.isEmpty else { return }
+        let store = ModelStore()
+        var statuses: [String: ModelStatus] = [:]
+        statuses.reserveCapacity(neededModelIDs.count)
+        for modelID in neededModelIDs {
+            statuses[modelID] = await store.status(for: modelID)
+        }
+        let report = ModelPreflight.evaluateGrades(
+            items,
+            statusForModel: { statuses[$0] ?? .notInstalled },
+            isOffline: ModelStore.defaultIsOffline()
+        )
+        try Self.throwIfMissingModels(report)
+    }
+
     private func exportSettings() throws -> [String: Any] {
         guard let value = try BatchInput.jsonOption(command, name: "settings") else { return [:] }
         guard let settings = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] else {
@@ -671,6 +718,9 @@ extension WorkspaceOperation {
                 referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
             )
         }
+        if batch, let automation {
+            try await preflightWorkflowModels(automation.workflow, fileCount: files.count)
+        }
         struct PreparedOutput {
             let entry: ResolvedMember
             let formats: [String]
@@ -952,6 +1002,24 @@ extension WorkspaceOperation {
                 decision: preparedDecision,
                 ranAudioMatch: ranAudioMatch
             ))
+        }
+        if batch, !preparedItems.isEmpty {
+            var gradeTargets: [(fileID: String, grade: Grade)] = []
+            for item in preparedItems {
+                let outputDecisions = item.outputs.compactMap(\.decision)
+                if outputDecisions.isEmpty {
+                    if let grade = try? item.decision.grade(library: library) {
+                        gradeTargets.append((fileID: item.file, grade: grade))
+                    }
+                } else {
+                    for outputDecision in outputDecisions {
+                        if let grade = try? outputDecision.grade(library: library) {
+                            gradeTargets.append((fileID: item.file, grade: grade))
+                        }
+                    }
+                }
+            }
+            try await preflightGradeModels(gradeTargets)
         }
         if command["export-cover"] != nil {
             if preset.id == "prototype" || preset.id == "poster-frame" {
@@ -1496,6 +1564,9 @@ extension WorkspaceOperation {
                 referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
             )
         }
+        if id == "export batch", let automation {
+            try await preflightWorkflowModels(automation.workflow, fileCount: files.count)
+        }
 
         let chosenDirectory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
         let fallbackDirectory = files.first.map {
@@ -1583,6 +1654,13 @@ extension WorkspaceOperation {
                 decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
             }
             prepared.append(PreparedCarouselSource(file: file, input: input, decision: decision, ranAudioMatch: ranAudioMatch))
+        }
+        if id == "export batch", !prepared.isEmpty {
+            let gradeTargets: [(fileID: String, grade: Grade)] = prepared.compactMap { item in
+                guard let grade = try? item.decision.grade(library: library) else { return nil }
+                return (fileID: item.file, grade: grade)
+            }
+            try await preflightGradeModels(gradeTargets)
         }
 
         var audioMatchSummary: [String: Any]?

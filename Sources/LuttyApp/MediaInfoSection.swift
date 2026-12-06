@@ -69,7 +69,8 @@ struct MediaInfoSection: View {
                         let versionSummary = key.file.flatMap { file in
                             versions.stack(for: file).map { MediaVersionsInfoFormatting.summary(for: file, in: $0) }
                         }
-                        MediaInfoRows(metadata: metadata, placeName: savedPlace, versionInfo: versionSummary,
+                        MediaInfoRows(metadata: metadata, file: key.file, placeName: savedPlace,
+                                      versionInfo: versionSummary,
                                       editedDuration: editedDuration(for: metadata),
                                       editedDimensions: editedDimensions(for: metadata))
                         // A saved name shows whether lookups are on or off, so the opt-in is only for unnamed places.
@@ -164,13 +165,14 @@ struct MediaInfoSection: View {
 
 private struct MediaInfoRows: View {
     let metadata: MediaMetadata
+    var file: URL?
     var placeName: String?
     var versionInfo: String?
     var editedDuration: Double?
     var editedDimensions: String?
 
     var body: some View {
-        let rows = MediaInfoFormatting.rows(metadata, placeName: placeName, versionInfo: versionInfo,
+        let rows = MediaInfoFormatting.rows(metadata, file: file, placeName: placeName, versionInfo: versionInfo,
                                             editedDuration: editedDuration, editedDimensions: editedDimensions)
         if rows.isEmpty {
             Text("No details available for this file.").foregroundStyle(.secondary)
@@ -203,28 +205,31 @@ enum MediaInfoFormatting {
         var note: String?
     }
 
-    /// `placeName` is a saved place name, shown as a Place row above Coordinates when it is not empty.
-    /// `editedDuration` and `editedDimensions` split the Duration and Dimensions rows into
-    /// Source → Edited (`"8.0 s → 10.0 s"`) when the file's committed edits change them (`UX-004`).
-    static func rows(_ metadata: MediaMetadata, placeName: String? = nil, versionInfo: String? = nil,
-                     editedDuration: Double? = nil, editedDimensions: String? = nil,
-                     currentZone: TimeZone = .current) -> [Row] {
+    /// Leads with shot-identifying facts (`UX-040`, `UX-095`): Capture date (with UTC offset and place name),
+    /// Filename, Folder, Camera, Dimensions and Source → Edited Duration, demoting File Created and codec rows below.
+    static func rows(_ metadata: MediaMetadata, file: URL? = nil, placeName: String? = nil,
+                     versionInfo: String? = nil, editedDuration: Double? = nil,
+                     editedDimensions: String? = nil, currentZone: TimeZone = .current) -> [Row] {
         var rows: [Row] = []
+        let cleanPlace = placeName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
         if let date = metadata.captureDate {
-            rows.append(captured(date, offset: metadata.utcOffsetSeconds,
-                                 assumedLocalZone: metadata.captureTimeAssumesLocalZone == true, currentZone: currentZone))
-        } else if let date = metadata.fileCreationDate {
-            rows.append(Row(title: "File Created", value: dateText(date, zone: currentZone),
-                            note: "No capture date stored"))
-        }
-        if let duration = metadata.duration {
-            if let editedDuration, editedDuration.isFinite, abs(editedDuration - duration) > 0.05 {
-                rows.append(Row(title: "Duration",
-                                value: "\(durationText(duration)) → \(durationText(editedDuration))",
-                                note: "Source → Edited"))
-            } else {
-                rows.append(Row(title: "Duration", value: durationText(duration)))
+            var capturedRow = captured(date, offset: metadata.utcOffsetSeconds,
+                                       assumedLocalZone: metadata.captureTimeAssumesLocalZone == true,
+                                       currentZone: currentZone)
+            if let cleanPlace {
+                capturedRow.note = [capturedRow.note, cleanPlace].compactMap { $0 }.joined(separator: " · ")
             }
+            rows.append(capturedRow)
+        }
+        if let file {
+            rows.append(Row(title: "Filename", value: file.lastPathComponent))
+            let folderName = file.deletingLastPathComponent().lastPathComponent
+            if !folderName.isEmpty {
+                rows.append(Row(title: "Folder", value: folderName))
+            }
+        }
+        if let camera = cameraText(make: metadata.make, model: metadata.model) {
+            rows.append(Row(title: "Camera", value: camera))
         }
         if let size = metadata.pixelSize {
             let orientation = metadata.orientation.map { " · \($0.rawValue.capitalized)" } ?? ""
@@ -236,25 +241,36 @@ enum MediaInfoFormatting {
                 rows.append(Row(title: "Dimensions", value: "\(source)\(orientation)"))
             }
         }
+        if let duration = metadata.duration {
+            if let editedDuration, editedDuration.isFinite, abs(editedDuration - duration) > 0.05 {
+                rows.append(Row(title: "Duration",
+                                value: "\(durationText(duration)) → \(durationText(editedDuration))",
+                                note: "Source → Edited"))
+            } else {
+                rows.append(Row(title: "Duration", value: durationText(duration)))
+            }
+        }
+        if let versions = versionInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !versions.isEmpty {
+            rows.append(Row(title: "Versions", value: versions))
+        }
+        // Demoted filesystem & technical codec rows below.
+        if let date = metadata.fileCreationDate {
+            rows.append(Row(title: "File Created", value: dateText(date, zone: currentZone),
+                            note: metadata.captureDate == nil ? "No capture date stored" : nil))
+        }
         if let fps = metadata.frameRate {
             rows.append(Row(title: "Frame Rate", value: "\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps"))
         }
         if let transfer = metadata.transfer { rows.append(Row(title: "Transfer", value: transferText(transfer))) }
         if let tracks = metadata.audioTracks { rows.append(Row(title: "Audio", value: audioText(tracks))) }
-        if let camera = cameraText(make: metadata.make, model: metadata.model) {
-            rows.append(Row(title: "Camera", value: camera))
-        }
         if let bytes = metadata.fileSize {
             rows.append(Row(title: "File Size", value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))
         }
-        if let place = placeName?.trimmingCharacters(in: .whitespacesAndNewlines), !place.isEmpty {
-            rows.append(Row(title: "Place", value: place))
+        if let cleanPlace, metadata.captureDate == nil {
+            rows.append(Row(title: "Place", value: cleanPlace))
         }
         if let latitude = metadata.latitude, let longitude = metadata.longitude {
             rows.append(Row(title: "Coordinates", value: coordinateText(latitude: latitude, longitude: longitude)))
-        }
-        if let versions = versionInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !versions.isEmpty {
-            rows.append(Row(title: "Versions", value: versions))
         }
         return rows
     }

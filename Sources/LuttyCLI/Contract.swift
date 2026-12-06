@@ -35,12 +35,12 @@ struct Command {
     private static let unifyWorkflow = "[--workflow WORKFLOW [--saved] [--library PATH]]"
     private static let recordPlanValues = [
         "camera", "microphone", "display", "window", "app", "background", "content",
-        "layout", "screen-fps", "camera-codec", "screen-codec", "folder", "name",
+        "layout", "screen-fps", "camera-codec", "screen-codec", "mic-channels", "hdr", "folder", "name",
     ]
     private static let recordPlanFlags = [
         "system-audio", "voice-wav", "copy-attachments", "full-retina", "pointer-log", "hide-cursor",
     ]
-    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
+    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
     static let all: [Command] = [
         .init("workspace init"),
@@ -52,7 +52,7 @@ struct Command {
         .init("media open FOLDER [--recursive]", 1...1, flags: ["recursive"]),
         .init("media add PATH...", 1...5_000),
         .init("media drop PATH...", 1...5_000),
-        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified|captured|duration|size|interest|moments] [--group day|event|place|camera|orientation] [--mark all|pick|reject|unmarked] [--orientation landscape|portrait|square] [--min-seconds N] [--max-seconds N] [--has-audio] [--hdr] [--has-location] [--flag too-short|duplicate|accidental] [--moments has-moments|no-moments|not-analyzed]",
+        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified|captured|duration|size|score|burst|interest|moments] [--group day|event|place|camera|orientation] [--mark all|pick|reject|unmarked] [--orientation landscape|portrait|square] [--min-seconds N] [--max-seconds N] [--has-audio] [--hdr] [--has-location] [--flag too-short|duplicate|accidental] [--moments has-moments|no-moments|not-analyzed]",
               values: ["kind", "search", "sort", "group", "mark", "orientation", "min-seconds", "max-seconds", "flag", "moments"],
               flags: ["has-audio", "hdr", "has-location"]),
         .init("media filter [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]",
@@ -467,9 +467,9 @@ struct Command {
               values: ["project"],
               flags: ["fit-layout"],
               nameWords: 3),
-        .init("composite scene PROJECT.json --action add|update|remove|cut|focus|title-card|cut-redo [--id ID] [--time SECONDS] [--duration SECONDS] [--layout ID] [--focus ID] [--secondary ID] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX] [--redo-id ID]",
+        .init("composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo [--id ID] [--time SECONDS] [--duration SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX] [--redo-id ID]",
               1...1,
-              values: ["action", "id", "time", "duration", "layout", "focus", "secondary", "name", "transition", "transition-seconds", "title", "subtitle", "speaker", "date", "background-hex", "redo-id"]),
+              values: ["action", "id", "time", "duration", "layout", "focus", "secondary", "content", "focus-region", "name", "transition", "transition-seconds", "title", "subtitle", "speaker", "date", "background-hex", "redo-id"]),
         .init("composite audio PROJECT.json [--primary-voice ID] [--music-duck-db DB] [--fade-in SECONDS] [--fade-out SECONDS] [--ceiling-db DB]",
               1...1,
               values: ["primary-voice", "music-duck-db", "fade-in", "fade-out", "ceiling-db"]),
@@ -572,6 +572,7 @@ enum CLIError: Error {
     case pending(String)
     case failed(String, String)
     case partialFailure(String, String, Data)
+    case structuredFailure(String, String, Data)
 
     var details: (String, String, Int32) {
         switch self {
@@ -579,6 +580,7 @@ enum CLIError: Error {
         case .pending(let feature): ("E_NOT_IMPLEMENTED", feature, 3)
         case .failed(let code, let message): (code, message, 1)
         case .partialFailure(let code, let message, _): (code, message, 1)
+        case .structuredFailure(let code, let message, _): (code, message, 1)
         }
     }
 }
