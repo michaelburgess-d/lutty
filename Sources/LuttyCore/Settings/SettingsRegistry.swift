@@ -14,6 +14,36 @@ public enum SettingsRegistry {
             kind: .int(min: 0, max: 50, allowed: nil, unit: nil),
             defaultValue: .int(10)
         ),
+        SettingDescriptor(
+            key: "general.startPage",
+            section: .general,
+            order: 20,
+            title: "Start page",
+            summary: "Tab shown when Lutty opens without a file or folder argument.",
+            searchTerms: ["start", "startup", "launch", "page", "tab", "landing", "media", "last used", "styles", "picture", "audio", "text", "batch", "export", "compose", "unify"],
+            kind: .choice([
+                SettingChoice(value: "media", title: "Media", summary: "Open Media as the default front door."),
+                SettingChoice(value: "lastUsed", title: "Last Used Tab", summary: "Reopen the tab used last time, excluding Record and Settings."),
+                SettingChoice(value: "looks", title: "Styles"),
+                SettingChoice(value: "picture", title: "Picture"),
+                SettingChoice(value: "audio", title: "Audio"),
+                SettingChoice(value: "text", title: "Text"),
+                SettingChoice(value: "batch", title: "Batch"),
+                SettingChoice(value: "export", title: "Export"),
+                SettingChoice(value: "unify", title: "Unify"),
+            ]),
+            defaultValue: .string("media")
+        ),
+        SettingDescriptor(
+            key: "general.reopenLastFolder",
+            section: .general,
+            order: 30,
+            title: "Reopen last folder",
+            summary: "Automatically reopens the most recently opened folder when Lutty launches.",
+            searchTerms: ["reopen", "last", "folder", "launch", "startup", "library", "open"],
+            kind: .bool,
+            defaultValue: .bool(true)
+        ),
 
         // MARK: - Media
         SettingDescriptor(
@@ -39,18 +69,22 @@ public enum SettingsRegistry {
             searchTerms: ["enhance", "photos", "stills", "auto", "colour", "color", "frame"],
             kind: .stringList(allowedValues: ["colour", "frame"], maxItems: 2),
             defaultValue: .stringList(["colour"]),
-            legacyStorage: .userDefaults("LuttyEnhanceStepsStill")
+            flags: [.appliesToNewEdits],
+            legacyStorage: .userDefaults("LuttyEnhanceStepsStill"),
+            appliesToNote: "Applies to new Enhance runs — existing edits stay unchanged."
         ),
         SettingDescriptor(
             key: "editing.enhance.videoSteps",
             section: .editing,
             order: 20,
             title: "Enhance steps for video",
-            summary: "Automatic corrections that one-press Enhance runs on video clips.",
+            summary: "Automatic corrections that one-press Enhance runs on video files.",
             searchTerms: ["enhance", "video", "clips", "auto", "colour", "color", "frame", "audio"],
             kind: .stringList(allowedValues: ["colour", "frame", "audio"], maxItems: 3),
             defaultValue: .stringList(["colour", "audio"]),
-            legacyStorage: .userDefaults("LuttyEnhanceStepsVideo")
+            flags: [.appliesToNewEdits],
+            legacyStorage: .userDefaults("LuttyEnhanceStepsVideo"),
+            appliesToNote: "Applies to new Enhance runs — existing edits stay unchanged."
         ),
         SettingDescriptor(
             key: "editing.stylePreviewDelay",
@@ -68,10 +102,12 @@ public enum SettingsRegistry {
             section: .editing,
             order: 32,
             title: "Default brush size",
-            summary: "Sets the radius new mask brushes start with, as a fraction of the picture's shorter side.",
-            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "size", "radius"],
+            summary: "Sets the diameter new mask brushes start with, as a fraction of the picture's shorter side.",
+            searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "size", "diameter", "radius"],
             kind: .double(min: 0.005, max: 0.2, step: 0.005, unit: nil),
-            defaultValue: .double(0.05)
+            defaultValue: .double(0.05),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new brush strokes — existing masks stay unchanged."
         ),
         SettingDescriptor(
             key: "editing.brush.defaultHardness",
@@ -81,7 +117,9 @@ public enum SettingsRegistry {
             summary: "Sets how much of a new mask brush is solid before its edge softens.",
             searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "hardness", "hard", "soft", "edge"],
             kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
-            defaultValue: .double(0.75)
+            defaultValue: .double(0.75),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new brush strokes — existing masks stay unchanged."
         ),
         SettingDescriptor(
             key: "editing.brush.defaultFeather",
@@ -91,22 +129,26 @@ public enum SettingsRegistry {
             summary: "Sets how far a new mask brush's soft edge extends beyond its size.",
             searchTerms: ["brush", "default", "mask", "paint", "adjustment brush", "style layer", "feather", "soft", "falloff"],
             kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
-            defaultValue: .double(0.20)
+            defaultValue: .double(0.20),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new brush strokes — existing masks stay unchanged."
         ),
         SettingDescriptor(
             key: "editing.styleAuto.method",
             section: .editing,
             order: 40,
-            title: "Auto style controls method",
-            summary: "Default heuristic used when running Auto on Style Controls.",
-            searchTerms: ["auto", "style", "controls", "method", "balanced", "subtle", "levels"],
+            title: "Auto Adjust method",
+            summary: "Default heuristic used when running Auto Adjust on the Adjustments sliders.",
+            searchTerms: ["auto", "auto adjust", "auto style", "adjustments", "style", "style controls", "controls", "method", "balanced", "subtle", "levels"],
             kind: .choice([
                 SettingChoice(value: "balanced", title: "Balanced", summary: "Key-aware exposure, neutral white balance, and tone repair."),
                 SettingChoice(value: "subtle", title: "Subtle", summary: "The Balanced estimate at half strength."),
-                SettingChoice(value: "levels", title: "Levels", summary: "Histogram stretch to middle gray with white-patch balance."),
+                SettingChoice(value: "levels", title: "Levels", summary: "Histogram stretch to middle grey with white-patch balance."),
             ]),
             defaultValue: .string("balanced"),
-            legacyStorage: .userDefaults("LuttyStyleAutoMethod")
+            flags: [.appliesToNewEdits],
+            legacyStorage: .userDefaults("LuttyStyleAutoMethod"),
+            appliesToNote: "Applies to new Auto Adjust runs — existing adjustments stay unchanged."
         ),
         SettingDescriptor(
             key: "editing.crop.guide",
@@ -131,9 +173,9 @@ public enum SettingsRegistry {
             key: "editing.timeline.rippleDelete",
             section: .editing,
             order: 60,
-            title: "Ripple delete",
-            summary: "Closes the gap automatically when deleting a timeline section.",
-            searchTerms: ["timeline", "ripple", "delete", "gap", "cuts", "trim"],
+            title: "Close Gap",
+            summary: "Closes the gap automatically when deleting a timeline range.",
+            searchTerms: ["timeline", "ripple", "ripple delete", "close gap", "delete", "gap", "cuts", "trim"],
             kind: .bool,
             defaultValue: .bool(true),
             legacyStorage: .userDefaults("rippleDelete")
@@ -146,17 +188,21 @@ public enum SettingsRegistry {
             summary: "Hold duration used when inserting a freeze frame with the default action.",
             searchTerms: ["timeline", "freeze", "frame", "hold", "duration", "seconds"],
             kind: .double(min: 0.2, max: 30.0, step: 0.1, unit: "s"),
-            defaultValue: .double(2.0)
+            defaultValue: .double(2.0),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new freeze frames — existing freeze frames keep their duration."
         ),
         SettingDescriptor(
             key: "text.title.defaultDurationSeconds",
             section: .editing,
             order: 80,
             title: "Default title duration",
-            summary: "Initial duration assigned when adding a title overlay to a video clip.",
+            summary: "Initial duration assigned when adding a title overlay to a video file.",
             searchTerms: ["text", "title", "overlay", "duration", "seconds", "video"],
             kind: .double(min: 0.5, max: 30.0, step: 0.5, unit: "s"),
-            defaultValue: .double(3.0)
+            defaultValue: .double(3.0),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new titles — existing titles keep their duration."
         ),
         SettingDescriptor(
             key: "editing.history.maxEntries",
@@ -168,6 +214,141 @@ public enum SettingsRegistry {
             kind: .int(min: 10, max: 1000, allowed: nil, unit: nil),
             defaultValue: .int(100),
             flags: [.needsRestart]
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.heal.size",
+            section: .editing,
+            order: 100,
+            title: "Heal & Clone default brush size",
+            summary: "Default diameter for Heal, Spot Heal, Clone, Patch, and Red-Eye brushes as a share of the picture's shorter side.",
+            searchTerms: ["retouch", "brush", "default", "heal", "spot heal", "clone", "size", "diameter"],
+            kind: .double(min: 0.005, max: 0.30, step: 0.005, unit: nil),
+            defaultValue: .double(0.05),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.heal.hardness",
+            section: .editing,
+            order: 101,
+            title: "Heal & Clone default brush hardness",
+            summary: "Default edge hardness for Heal and Clone retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "heal", "clone", "hardness", "edge", "soft"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.60),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.heal.opacity",
+            section: .editing,
+            order: 102,
+            title: "Heal & Clone default brush opacity",
+            summary: "Default stroke opacity for Heal and Clone retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "heal", "clone", "opacity", "strength"],
+            kind: .double(min: 0.05, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(1.0),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.tone.size",
+            section: .editing,
+            order: 103,
+            title: "Dodge, Burn & Sponge default brush size",
+            summary: "Default diameter for Dodge, Burn, and Sponge retouch brushes as a share of the picture's shorter side.",
+            searchTerms: ["retouch", "brush", "default", "dodge", "burn", "sponge", "tone", "size", "diameter"],
+            kind: .double(min: 0.005, max: 0.30, step: 0.005, unit: nil),
+            defaultValue: .double(0.08),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.tone.hardness",
+            section: .editing,
+            order: 104,
+            title: "Dodge, Burn & Sponge default brush hardness",
+            summary: "Default edge hardness for Dodge, Burn, and Sponge retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "dodge", "burn", "sponge", "tone", "hardness", "edge"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.35),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.tone.opacity",
+            section: .editing,
+            order: 105,
+            title: "Dodge, Burn & Sponge default brush opacity",
+            summary: "Default stroke opacity for Dodge, Burn, and Sponge retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "dodge", "burn", "sponge", "tone", "opacity"],
+            kind: .double(min: 0.05, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.60),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.detail.size",
+            section: .editing,
+            order: 106,
+            title: "Smooth, Blur & Sharpen default brush size",
+            summary: "Default diameter for Smooth, Blur, Sharpen, and Clarity retouch brushes as a share of the picture's shorter side.",
+            searchTerms: ["retouch", "brush", "default", "smooth", "blur", "sharpen", "clarity", "detail", "size", "diameter"],
+            kind: .double(min: 0.005, max: 0.30, step: 0.005, unit: nil),
+            defaultValue: .double(0.06),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.detail.hardness",
+            section: .editing,
+            order: 107,
+            title: "Smooth, Blur & Sharpen default brush hardness",
+            summary: "Default edge hardness for Smooth, Blur, Sharpen, and Clarity retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "smooth", "blur", "sharpen", "clarity", "detail", "hardness"],
+            kind: .double(min: 0, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.50),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.retouch.detail.opacity",
+            section: .editing,
+            order: 108,
+            title: "Smooth, Blur & Sharpen default brush opacity",
+            summary: "Default stroke opacity for Smooth, Blur, Sharpen, and Clarity retouch brushes.",
+            searchTerms: ["retouch", "brush", "default", "smooth", "blur", "sharpen", "clarity", "detail", "opacity"],
+            kind: .double(min: 0.05, max: 1, step: 0.05, unit: nil),
+            defaultValue: .double(0.80),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new retouch strokes — existing edits stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.shotMatch.defaultMode",
+            section: .editing,
+            order: 110,
+            title: "Shot Match default mode",
+            summary: "Whether Shot Match includes the reference's colour grade or matches its ungraded source by default.",
+            searchTerms: ["shot", "match", "reference", "grade", "graded", "source", "colour", "color", "mode", "default"],
+            kind: .choice([
+                SettingChoice(value: "graded", title: "Include Reference Grade", summary: "Match exposure and colour to the reference's graded appearance."),
+                SettingChoice(value: "source", title: "Source Only", summary: "Match exposure and colour to the reference's ungraded source frame."),
+            ]),
+            defaultValue: .string("graded"),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new Shot Matches — existing matches stay unchanged."
+        ),
+        SettingDescriptor(
+            key: "editing.shotMatch.skinAwareWhenFacesFound",
+            section: .editing,
+            order: 112,
+            title: "Skin-Aware when faces are found",
+            summary: "Automatically enables Skin-Aware protection during Shot Match when Vision detects faces in the target or reference.",
+            searchTerms: ["shot", "match", "skin", "skin-aware", "faces", "portrait", "auto", "colour", "color"],
+            kind: .bool,
+            defaultValue: .bool(true),
+            flags: [.appliesToNewEdits],
+            appliesToNote: "Applies to new Shot Matches — existing matches stay unchanged."
         ),
 
         // MARK: - Export
@@ -201,11 +382,46 @@ public enum SettingsRegistry {
             section: .models,
             order: 10,
             title: "Analysis cache size",
-            summary: "Maximum disk space reserved for cached on-device model analysis results.",
-            searchTerms: ["cache", "analysis", "models", "ml", "disk", "storage", "mb"],
-            kind: .int(min: 256, max: 65536, allowed: nil, unit: "MB"),
+            summary: "Maximum disk space reserved for cached on-device model analysis results (0 = No limit).",
+            searchTerms: ["cache", "analysis", "models", "ml", "disk", "storage", "mb", "no limit", "unlimited"],
+            kind: .int(min: 0, max: 65536, allowed: nil, unit: "MB"),
             defaultValue: .int(4096),
             flags: [.needsRestart]
+        ),
+        SettingDescriptor(
+            key: "models.computeUnits",
+            section: .models,
+            order: 20,
+            title: "Compute units",
+            summary: "Hardware preference used when loading on-device Core ML models; applies the next time a model loads.",
+            searchTerms: ["models", "compute", "units", "neural engine", "ane", "gpu", "cpu", "performance", "core ml", "ml", "automatic", "hardware"],
+            kind: .choice([
+                SettingChoice(value: "automatic", title: "Automatic (recommended)", summary: "Uses the Neural Engine and GPU when supported, falling back automatically."),
+                SettingChoice(value: "cpuAndNeuralEngine", title: "CPU & Neural Engine"),
+                SettingChoice(value: "cpuAndGPU", title: "CPU & GPU"),
+                SettingChoice(value: "cpuOnly", title: "CPU Only"),
+            ]),
+            defaultValue: .string("automatic")
+        ),
+        SettingDescriptor(
+            key: "models.pauseOnLowPowerMode",
+            section: .models,
+            order: 30,
+            title: "Pause background analysis on Low Power Mode",
+            summary: "Pauses background on-device model analysis while macOS Low Power Mode is active.",
+            searchTerms: ["models", "pause", "low power", "battery", "background", "analysis", "performance", "ml"],
+            kind: .bool,
+            defaultValue: .bool(true)
+        ),
+        SettingDescriptor(
+            key: "models.removeOlderVersionsAfterUpdate",
+            section: .models,
+            order: 40,
+            title: "Remove older model versions after update",
+            summary: "Deletes superseded on-device model versions automatically after a model update finishes.",
+            searchTerms: ["models", "remove", "older", "versions", "update", "cleanup", "storage", "disk", "ml"],
+            kind: .bool,
+            defaultValue: .bool(true)
         ),
 
         // MARK: - AI
@@ -355,8 +571,18 @@ public enum SettingsRegistry {
             summary: "Seconds a timed tooltip remains visible before fading out.",
             searchTerms: ["tooltips", "duration", "fade", "timing"],
             kind: .double(min: 0.5, max: 5, step: 0.1, unit: "s"),
-            defaultValue: .double(1.0),
+            defaultValue: .double(3.0),
             legacyStorage: .preferencesV1("tooltips.duration")
+        ),
+        SettingDescriptor(
+            key: "appearance.tips.enabled",
+            section: .appearance,
+            order: 55,
+            title: "Show timely tips",
+            summary: "Shows brief contextual tips in the info area when a helpful shortcut or next step applies.",
+            searchTerms: ["tips", "hints", "timely", "guidance", "help", "info", "suggestions"],
+            kind: .bool,
+            defaultValue: .bool(true)
         ),
         SettingDescriptor(
             key: "appearance.layout.selector",
@@ -406,6 +632,20 @@ public enum SettingsRegistry {
             kind: .bool,
             defaultValue: .bool(true),
             legacyStorage: .preferencesV1("layout.inspector")
+        ),
+        SettingDescriptor(
+            key: "appearance.layout.side",
+            section: .appearance,
+            order: 95,
+            title: "Inspector side",
+            summary: "Places the Inspector and navigation rail on the right or left side of the window.",
+            searchTerms: ["layout", "side", "left", "right", "inspector", "rail", "bias", "handedness"],
+            kind: .choice([
+                SettingChoice(value: LayoutSide.right.rawValue, title: "Right", summary: "Preview on the left, Inspector and rail on the right."),
+                SettingChoice(value: LayoutSide.left.rawValue, title: "Left", summary: "Rail and Inspector on the left, preview on the right."),
+            ]),
+            defaultValue: .string(LayoutSide.right.rawValue),
+            legacyStorage: .preferencesV1("layout.side")
         ),
         SettingDescriptor(
             key: "appearance.layout.previewArrangement",
@@ -499,6 +739,16 @@ public enum SettingsRegistry {
             defaultValue: .string("standard"),
             legacyStorage: .userDefaults("LuttyViewingTransform")
         ),
+        SettingDescriptor(
+            key: "appearance.notifications.longJobs",
+            section: .appearance,
+            order: 150,
+            title: "Notify When Long Jobs Finish",
+            summary: "Posts a macOS notification when a background job running longer than 10 seconds finishes or fails while Lutty is inactive.",
+            searchTerms: ["notifications", "notify", "alerts", "banner", "long", "jobs", "background", "export", "dock", "finish"],
+            kind: .bool,
+            defaultValue: .bool(true)
+        ),
 
         // MARK: - Advanced
         SettingDescriptor(
@@ -509,7 +759,7 @@ public enum SettingsRegistry {
             summary: "Overrides the Metal drawable pixel format and EDR mode used by the preview.",
             searchTerms: ["viewer", "surface", "metal", "edr", "hdr", "sdr", "10bit", "8bit", "float"],
             kind: .choice([
-                SettingChoice(value: "auto", title: "Automatic", summary: "Half-float surface with EDR for HDR clips on capable displays."),
+                SettingChoice(value: "auto", title: "Automatic", summary: "Half-float surface with EDR for HDR files on capable displays."),
                 SettingChoice(value: "sdr", title: "Half-Float SDR", summary: "Half-float surface without requesting EDR headroom."),
                 SettingChoice(value: "10bit", title: "10-Bit SDR", summary: "10-bit integer sRGB surface."),
                 SettingChoice(value: "8bit", title: "8-Bit Dithered", summary: "Legacy dithered 8-bit sRGB surface."),
@@ -548,6 +798,145 @@ public enum SettingsRegistry {
     public static var privacyDescriptors: [SettingDescriptor] {
         all.filter { $0.flags.contains(.usesNetwork) || $0.flags.contains(.requiresPermission) }
             .sorted { ($0.section.order, $0.order, $0.key) < ($1.section.order, $1.order, $1.key) }
+    }
+
+    /// Resolves either a canonical `SettingSection` raw name (e.g. `appearance`, `models`, `keyboard`)
+    /// or a visible Settings UI tab alias (e.g. `interface`, `ui`, `edit`, `plugins`, `on-device-models`,
+    /// `ai-generation`, `shortcuts`, `keys`).
+    public static func section(matchingAlias rawName: String) -> SettingSection? {
+        let normalized = rawName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+            .replacingOccurrences(of: " ", with: "-")
+        if let exact = SettingSection(rawValue: normalized) {
+            return exact
+        }
+        switch normalized {
+        case "interface", "ui":
+            return .appearance
+        case "edit":
+            return .editing
+        case "plugins", "on-device-models", "on-device", "ml":
+            return .models
+        case "ai-generation", "generation":
+            return .ai
+        case "shortcuts", "keys":
+            return .keyboard
+        default:
+            return nil
+        }
+    }
+
+    /// Canonical visible Settings UI tab ID (`interface`, `editing`, `models`, `ai`, `privacy`, `shortcuts`)
+    /// shared by `LuttyApp`, `LuttyCLI`, and `PaletteIndex` so all surfaces agree on every setting key.
+    public static func uiSectionID(forKey key: String, descriptor: SettingDescriptor? = nil) -> String {
+        switch key {
+        case "cache.preview.maxMB", "cache.mkv.maxMB":
+            return "interface"
+        case "cache.analysis.maxMB":
+            return "models"
+        case "tools.developerMode", "tools.ffmpegPath", "tools.ffprobePath":
+            return "editing"
+        default:
+            break
+        }
+        if key.hasPrefix("general.") || key.hasPrefix("appearance.") {
+            return "interface"
+        }
+        if key.hasPrefix("editing.") || key.hasPrefix("export.") || key.hasPrefix("media.placeNames.")
+            || key.hasPrefix("timeline.") || key.hasPrefix("text.") {
+            return "editing"
+        }
+        if key.hasPrefix("models.") {
+            return "models"
+        }
+        if key.hasPrefix("ai.") {
+            return "ai"
+        }
+        if key.hasPrefix("privacy.") {
+            return "privacy"
+        }
+        if key.hasPrefix("keyboard.") || key.hasPrefix("shortcuts.") {
+            return "shortcuts"
+        }
+        let resolvedDescriptor = descriptor ?? byKey[key]
+        switch resolvedDescriptor?.section {
+        case .general, .appearance:
+            return "interface"
+        case .models:
+            return "models"
+        case .ai:
+            return "ai"
+        case .privacy:
+            return "privacy"
+        case .keyboard:
+            return "shortcuts"
+        case .editing, .media, .audio, .export, .record, .unify, .tools, .advanced, nil:
+            return "editing"
+        }
+    }
+
+    /// Display title for a visible Settings UI tab ID (`interface`, `editing`, `models`, `ai`, `privacy`, `shortcuts`).
+    public static func uiSectionTitle(forID id: String) -> String {
+        switch id {
+        case "interface": "Interface"
+        case "editing": "Editing"
+        case "models": "On-Device Models"
+        case "ai": "AI Generation"
+        case "privacy": "Privacy"
+        case "shortcuts": "Shortcuts"
+        default: id
+        }
+    }
+
+    /// Returns descriptors belonging to a visible Settings UI tab ID (`interface`, `editing`, `models`,
+    /// `ai`, `privacy`, `shortcuts`), or `nil` when `uiSectionID` is unknown.
+    public static func descriptors(inUISection uiSectionID: String) -> [SettingDescriptor]? {
+        let normalized = uiSectionID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "privacy":
+            let direct = entries(in: .privacy)
+            let privacy = privacyDescriptors
+            var seen: Set<String> = []
+            return (direct + privacy).filter { seen.insert($0.key).inserted }
+        case "interface", "editing", "models", "ai", "shortcuts":
+            return all
+                .filter { Self.uiSectionID(forKey: $0.key, descriptor: $0) == normalized }
+                .sorted { ($0.section.order, $0.order, $0.key) < ($1.section.order, $1.order, $1.key) }
+        default:
+            return nil
+        }
+    }
+
+    /// Returns descriptors for a canonical `SettingSection` name or visible Settings UI tab alias,
+    /// or `nil` when `sectionName` is unknown.
+    public static func descriptors(matchingSectionName sectionName: String) -> [SettingDescriptor]? {
+        let normalized = sectionName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+            .replacingOccurrences(of: " ", with: "-")
+        if let exact = SettingSection(rawValue: normalized) {
+            if exact == .privacy {
+                return descriptors(inUISection: "privacy")
+            }
+            return entries(in: exact)
+        }
+        switch normalized {
+        case "interface", "ui":
+            return descriptors(inUISection: "interface")
+        case "edit":
+            return descriptors(inUISection: "editing")
+        case "plugins", "on-device-models", "on-device", "ml":
+            return descriptors(inUISection: "models")
+        case "ai-generation", "generation":
+            return descriptors(inUISection: "ai")
+        case "shortcuts", "keys":
+            return descriptors(inUISection: "shortcuts")
+        default:
+            return nil
+        }
     }
 
     public static func validate(_ value: SettingValue, for key: String) throws -> SettingValue {
@@ -639,7 +1028,7 @@ public enum SettingsRegistry {
         case .top: "Top"
         case .topTrailing: "Top Right"
         case .leading: "Left"
-        case .center: "Center"
+        case .center: "Centre"
         case .trailing: "Right"
         case .bottomLeading: "Bottom Left"
         case .bottom: "Bottom"

@@ -84,7 +84,13 @@ enum RecordPhase: Equatable {
 /// invalidate the Review transport bar and cue strip without re-rendering `RecordWorkspace`.
 @MainActor
 final class RecordReviewPlaybackController: ObservableObject {
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            if oldValue != isPlaying {
+                AnalysisPlaybackTracker.shared.setActive(isPlaying, for: .recordReview(ObjectIdentifier(self)))
+            }
+        }
+    }
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var playbackRate: Double = 1.0
@@ -162,6 +168,10 @@ final class RecordReviewPlaybackController: ObservableObject {
     private var isReverseShuttling = false
 
     deinit {
+        let id = ObjectIdentifier(self)
+        Task { @MainActor in
+            AnalysisPlaybackTracker.shared.setActive(false, for: .recordReview(id))
+        }
         teardownBox.tearDown()
     }
 
@@ -190,7 +200,7 @@ final class RecordReviewPlaybackController: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, self.player === newPlayer else { return }
                 let secs = time.seconds
-                if secs.isFinite, secs >= 0 {
+                if secs.isFinite, secs >= 0, abs(self.currentTime - secs) > 0.0005 {
                     self.currentTime = secs
                 }
                 if let itemDur = newPlayer.currentItem?.duration,
@@ -471,6 +481,89 @@ struct RecordUnfinishedTake: Identifiable, Equatable, Sendable {
     let sessionFolderName: String
 }
 
+/// Blocking reason shown as a tappable link in the Capture readiness header (UX-109).
+struct RecordBlockingReason: Equatable, Sendable {
+    let message: String
+    let targetSectionID: String
+    let targetSectionName: String
+
+    var linkLabel: String { "\(message) — \(targetSectionName)" }
+}
+
+/// Recent persistent screen target shown below `Choose Screen…` once Screen Recording is granted (UX-290).
+struct RecordRecentScreenTarget: Codable, Equatable, Identifiable, Sendable {
+    let savedValue: String
+    let title: String
+
+    var id: String { savedValue }
+    var selection: RecordScreenSelection { RecordScreenSelection(saved: savedValue) }
+}
+
+/// Per-device Capture preferences (`Channels` per mic, `HDR (HLG)` per camera, recent screen targets,
+/// and first-take completion state) stored in `UserDefaults` so they persist without touching shared Settings files.
+enum RecordDevicePreferenceStore {
+    private static let micChannelKey = "LuttyRecordMicChannelModes.v1"
+    private static let cameraHDRKey = "LuttyRecordCameraHDRByDevice.v1"
+    private static let recentScreensKey = "LuttyRecordRecentScreens.v1"
+    private static let completedTakeKey = "LuttyRecordHasCompletedTake.v1"
+
+    static func microphoneChannelMode(for deviceID: String?) -> RecordMicrophoneChannelMode {
+        guard let deviceID,
+              let dict = UserDefaults.standard.dictionary(forKey: micChannelKey) as? [String: String],
+              let raw = dict[deviceID],
+              let mode = RecordMicrophoneChannelMode(rawValue: raw) else {
+            return .monoMix
+        }
+        return mode
+    }
+
+    static func setMicrophoneChannelMode(_ mode: RecordMicrophoneChannelMode, for deviceID: String?) {
+        guard let deviceID else { return }
+        var dict = (UserDefaults.standard.dictionary(forKey: micChannelKey) as? [String: String]) ?? [:]
+        dict[deviceID] = mode.rawValue
+        UserDefaults.standard.set(dict, forKey: micChannelKey)
+    }
+
+    static func cameraHDR(for deviceID: String?) -> Bool {
+        guard let deviceID,
+              let dict = UserDefaults.standard.dictionary(forKey: cameraHDRKey) as? [String: Bool],
+              let value = dict[deviceID] else {
+            return false
+        }
+        return value
+    }
+
+    static func setCameraHDR(_ enabled: Bool, for deviceID: String?) {
+        guard let deviceID else { return }
+        var dict = (UserDefaults.standard.dictionary(forKey: cameraHDRKey) as? [String: Bool]) ?? [:]
+        dict[deviceID] = enabled
+        UserDefaults.standard.set(dict, forKey: cameraHDRKey)
+    }
+
+    static func recentScreens() -> [RecordRecentScreenTarget] {
+        guard let data = UserDefaults.standard.data(forKey: recentScreensKey),
+              let decoded = try? JSONDecoder().decode([RecordRecentScreenTarget].self, from: data) else {
+            return []
+        }
+        return Array(decoded.prefix(3))
+    }
+
+    static func recordRecentScreen(_ target: RecordRecentScreenTarget) -> [RecordRecentScreenTarget] {
+        var list = recentScreens().filter { $0.savedValue != target.savedValue }
+        list.insert(target, at: 0)
+        if list.count > 3 { list = Array(list.prefix(3)) }
+        if let encoded = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(encoded, forKey: recentScreensKey)
+        }
+        return list
+    }
+
+    static var hasCompletedTake: Bool {
+        get { UserDefaults.standard.bool(forKey: completedTakeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: completedTakeKey) }
+    }
+}
+
 /// Producer-side audio meter throttle (20 Hz / 50 ms) that coalesces readings synchronously on the
 /// capture callback thread before hopping to `@MainActor`. Preserves peak levels across coalesced
 /// callbacks and forwards clipping transitions immediately.
@@ -482,6 +575,11 @@ final class RecordAudioMeterThrottle: Sendable {
         var pendingPeakDBFS: Float = RecordAudioMeterReading.silenceFloorDBFS
         var pendingRMSLinear: Float = 0
         var pendingRMSDBFS: Float = RecordAudioMeterReading.silenceFloorDBFS
+        var pendingLeftPeakDBFS: Float?
+        var pendingLeftRMSDBFS: Float?
+        var pendingRightPeakDBFS: Float?
+        var pendingRightRMSDBFS: Float?
+        var pendingChannelCount: Int = 1
         var hasPending = false
     }
 
@@ -498,6 +596,11 @@ final class RecordAudioMeterThrottle: Sendable {
             let mergedPeakDBFS = state.hasPending ? max(state.pendingPeakDBFS, reading.peakDBFS) : reading.peakDBFS
             let mergedRMSLinear = state.hasPending ? max(state.pendingRMSLinear, reading.rmsLinear) : reading.rmsLinear
             let mergedRMSDBFS = state.hasPending ? max(state.pendingRMSDBFS, reading.rmsDBFS) : reading.rmsDBFS
+            let mergedLeftPeak: Float? = Self.mergeOptional(state.hasPending ? state.pendingLeftPeakDBFS : nil, reading.leftPeakDBFS)
+            let mergedLeftRMS: Float? = Self.mergeOptional(state.hasPending ? state.pendingLeftRMSDBFS : nil, reading.leftRMSDBFS)
+            let mergedRightPeak: Float? = Self.mergeOptional(state.hasPending ? state.pendingRightPeakDBFS : nil, reading.rightPeakDBFS)
+            let mergedRightRMS: Float? = Self.mergeOptional(state.hasPending ? state.pendingRightRMSDBFS : nil, reading.rightRMSDBFS)
+            let mergedChannels = state.hasPending ? max(state.pendingChannelCount, reading.channelCount) : reading.channelCount
 
             let clippingTransition = reading.isClipping && !state.lastWasClipping
             let elapsedEnough = state.lastDeliveredHostNS == .min
@@ -512,21 +615,45 @@ final class RecordAudioMeterThrottle: Sendable {
                 state.pendingPeakDBFS = RecordAudioMeterReading.silenceFloorDBFS
                 state.pendingRMSLinear = 0
                 state.pendingRMSDBFS = RecordAudioMeterReading.silenceFloorDBFS
+                state.pendingLeftPeakDBFS = nil
+                state.pendingLeftRMSDBFS = nil
+                state.pendingRightPeakDBFS = nil
+                state.pendingRightRMSDBFS = nil
+                state.pendingChannelCount = 1
                 return RecordAudioMeterReading(
                     peakLinear: mergedPeakLinear,
                     rmsLinear: mergedRMSLinear,
                     peakDBFS: mergedPeakDBFS,
                     rmsDBFS: mergedRMSDBFS,
-                    hostNanoseconds: reading.hostNanoseconds
+                    hostNanoseconds: reading.hostNanoseconds,
+                    leftPeakDBFS: mergedLeftPeak,
+                    leftRMSDBFS: mergedLeftRMS,
+                    rightPeakDBFS: mergedRightPeak,
+                    rightRMSDBFS: mergedRightRMS,
+                    channelCount: mergedChannels
                 )
             } else {
                 state.pendingPeakLinear = mergedPeakLinear
                 state.pendingPeakDBFS = mergedPeakDBFS
                 state.pendingRMSLinear = mergedRMSLinear
                 state.pendingRMSDBFS = mergedRMSDBFS
+                state.pendingLeftPeakDBFS = mergedLeftPeak
+                state.pendingLeftRMSDBFS = mergedLeftRMS
+                state.pendingRightPeakDBFS = mergedRightPeak
+                state.pendingRightRMSDBFS = mergedRightRMS
+                state.pendingChannelCount = mergedChannels
                 state.hasPending = true
                 return nil
             }
+        }
+    }
+
+    private static func mergeOptional(_ lhs: Float?, _ rhs: Float?) -> Float? {
+        switch (lhs, rhs) {
+        case let (.some(a), .some(b)): max(a, b)
+        case let (.some(a), .none): a
+        case let (.none, .some(b)): b
+        case (.none, .none): nil
         }
     }
 }
@@ -662,6 +789,8 @@ final class RecordWorkspace: ObservableObject {
     let stream: StreamWorkspace
     /// Isolated playback controller for `Record › Capture › Review` (plan 64).
     let reviewPlayback = RecordReviewPlaybackController()
+    /// High-frequency audio meters, elapsed timer, and disk telemetry isolated from `RecordWorkspace.objectWillChange`.
+    let meters: RecordMeterStore
     /// Called whenever Capture transitions into preparing, countdown, starting, or recording so the workspace
     /// can silence any background library clip playback immediately.
     var onCaptureStarting: (() -> Void)?
@@ -724,19 +853,59 @@ final class RecordWorkspace: ObservableObject {
     @Published private(set) var microphones: [RecordCaptureDeviceDescriptor] = []
     @Published private(set) var screenTargets: RecordScreenShareableTargets?
     @Published private(set) var loadingScreenTargets = false
-    @Published private(set) var screenTargetsError: String?
     /// Ephemeral filter delivered by `SCContentSharingPicker` for the current session.
     @Published private(set) var pickerScreenFilter: RecordPrebuiltScreenFilter?
     @Published private(set) var pickerScreenError: String?
 
     /// Nil is None.
-    @Published var cameraID: String? { didSet { setupChanged(cameraID != oldValue) } }
-    @Published var microphoneID: String? { didSet { setupChanged(microphoneID != oldValue) } }
+    @Published var cameraID: String? {
+        didSet {
+            if cameraID != oldValue {
+                let savedHDR = RecordDevicePreferenceStore.cameraHDR(for: cameraID)
+                if cameraHDR != savedHDR { cameraHDR = savedHDR }
+                if !loadingSetup { autoMatchLayoutIfNeeded() }
+            }
+            setupChanged(cameraID != oldValue)
+        }
+    }
+    @Published var microphoneID: String? {
+        didSet {
+            if microphoneID != oldValue {
+                let savedMode = RecordDevicePreferenceStore.microphoneChannelMode(for: microphoneID)
+                if microphoneChannelMode != savedMode { microphoneChannelMode = savedMode }
+                micMeterBallistics.reset()
+            }
+            setupChanged(microphoneID != oldValue)
+        }
+    }
+    @Published var microphoneChannelMode: RecordMicrophoneChannelMode = .monoMix {
+        didSet {
+            guard microphoneChannelMode != oldValue else { return }
+            RecordDevicePreferenceStore.setMicrophoneChannelMode(microphoneChannelMode, for: microphoneID)
+            micMeterBallistics.reset()
+            if !loadingSetup {
+                stopMicMonitor()
+                setupChanged(true)
+            }
+        }
+    }
+    @Published var cameraHDR: Bool = false {
+        didSet {
+            guard cameraHDR != oldValue else { return }
+            RecordDevicePreferenceStore.setCameraHDR(cameraHDR, for: cameraID)
+            if !loadingSetup { setupChanged(true) }
+        }
+    }
+    @Published private(set) var recentScreenTargets: [RecordRecentScreenTarget] = []
     @Published var screen = RecordScreenSelection.none {
         didSet {
             if screen != .picker {
                 if pickerScreenFilter != nil { pickerScreenFilter = nil }
                 if pickerScreenError != nil { pickerScreenError = nil }
+            }
+            if screen != oldValue, !loadingSetup {
+                recordRecentScreenIfPersistent(screen)
+                autoMatchLayoutIfNeeded()
             }
             setupChanged(screen != oldValue)
         }
@@ -758,6 +927,7 @@ final class RecordWorkspace: ObservableObject {
             if layoutID != oldValue {
                 composite.syncLayoutFromCapture(layoutID)
                 if !loadingSetup, let builtIn = CompositeLayout.builtIn(id: layoutID) {
+                    hasUserChosenLayout = true
                     applyTemplateLayoutSelection(builtIn, previousLayoutID: oldValue)
                 }
             }
@@ -784,11 +954,25 @@ final class RecordWorkspace: ObservableObject {
     /// What the current setup would record, or nil when nothing is chosen or the setup is invalid.
     @Published private(set) var plan: RecordPlan?
     @Published private(set) var planError: String?
-    @Published private(set) var freeBytes: Int64?
+    private(set) var freeBytes: Int64? {
+        get { meters.freeBytes }
+        set {
+            if meters.freeBytes != newValue {
+                meters.freeBytes = newValue
+            }
+        }
+    }
     /// The Save To folder is on a volume that is not mounted, such as an unplugged drive.
     @Published private(set) var saveVolumeMissing = false
     /// Rolling observed write rate in bytes/min during active recording, guarding against bitrates exceeding plan.
-    @Published private(set) var observedBytesPerMinute: Double?
+    private(set) var observedBytesPerMinute: Double? {
+        get { meters.observedBytesPerMinute }
+        set {
+            if meters.observedBytesPerMinute != newValue {
+                meters.observedBytesPerMinute = newValue
+            }
+        }
+    }
 
     // MARK: Recovery
 
@@ -798,7 +982,40 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Live meter and preview
 
-    @Published private(set) var micLevel: RecordAudioMeterReading?
+    private(set) var micLevel: RecordAudioMeterReading? {
+        get { meters.micLevel }
+        set {
+            if meters.micLevel != newValue {
+                meters.micLevel = newValue
+            }
+        }
+    }
+    private(set) var micMeterBallistics: RecordAudioMeterBallistics {
+        get { meters.micMeterBallistics }
+        set {
+            if meters.micMeterBallistics != newValue {
+                meters.micMeterBallistics = newValue
+            }
+        }
+    }
+    private(set) var systemAudioLevel: RecordAudioMeterReading? {
+        get { meters.systemAudioLevel }
+        set {
+            if meters.systemAudioLevel != newValue {
+                meters.systemAudioLevel = newValue
+            }
+        }
+    }
+    private(set) var systemAudioMeterBallistics: RecordAudioMeterBallistics {
+        get { meters.systemAudioMeterBallistics }
+        set {
+            if meters.systemAudioMeterBallistics != newValue {
+                meters.systemAudioMeterBallistics = newValue
+            }
+        }
+    }
+    @Published private(set) var frozenCameraFrame: NSImage?
+    @Published private(set) var frozenScreenFrame: NSImage?
     @Published private(set) var monitorError: String?
     /// Explicit user Pause Live Preview toggle (keeps sources intact while pausing monitors).
     @Published var previewPaused = false { didSet { if previewPaused != oldValue { refreshMonitors() } } }
@@ -817,6 +1034,19 @@ final class RecordWorkspace: ObservableObject {
     private var screenStopTask: Task<Void, Never>?
     private var cameraMonitorEpoch: UInt64 = 0
     private var screenMonitorEpoch: UInt64 = 0
+
+    // MARK: Simple vs Studio & Readiness UX (Plan 64 Overhaul)
+
+    /// Simple mode is the Capture default; entering Studio reveals canvas editing, Layout Parts, and Styles
+    /// without pushing an undo entry (UX-111).
+    @Published var isLayoutStudioOpen = false
+    @Published var highlightedSectionID: String?
+    @Published var readinessFocusTrigger: Int = 0
+    @Published private(set) var hasCompletedTake: Bool = RecordDevicePreferenceStore.hasCompletedTake
+    /// Optional status-notice hook wired by Batch 2 so discard/readiness notices appear in the info area.
+    var onStatusNotice: ((String) -> Void)?
+    private var hasUserChosenLayout = false
+    private var sectionHighlightGeneration: UInt64 = 0
 
     // MARK: Layout Studio (Plan 89)
 
@@ -862,7 +1092,14 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Recording
 
-    @Published private(set) var elapsed: TimeInterval = 0
+    var elapsed: TimeInterval {
+        get { meters.elapsed }
+        set {
+            if meters.elapsed != newValue {
+                meters.elapsed = newValue
+            }
+        }
+    }
     @Published private(set) var faults: [RecordFault] = []
     @Published private(set) var marks: [RecordMark] = []
     @Published private(set) var cueCount = 0
@@ -873,7 +1110,12 @@ final class RecordWorkspace: ObservableObject {
     @Published private(set) var review: RecordTakeSummary?
     @Published private(set) var reviewFile: RecordTakeFile?
     @Published private(set) var reviewPlayer: AVPlayer?
+    @Published private(set) var reviewAudioWaveform: StereoWaveform?
     @Published private(set) var reviewError: String?
+    private var reviewLoadTask: Task<Void, Never>?
+    private var reviewLoadGeneration: UInt64 = 0
+    private var reviewWaveformTask: Task<Void, Never>?
+    private var reviewWaveformGeneration: UInt64 = 0
     /// Discard Take's confirmation is showing. (The app avoids `@State`: Command Line Tools lack SwiftUI's macros.)
     @Published var confirmingDiscard = false
 
@@ -1023,6 +1265,7 @@ final class RecordWorkspace: ObservableObject {
 
     init(jobs: BackgroundJobs) {
         self.jobs = jobs
+        self.meters = RecordMeterStore()
         let saved = LuttySettings.shared.record
         let initialLayout = saved.layoutID.flatMap { id in Self.layoutOptions.contains { $0.id == id } ? id : nil } ?? "presenter"
         self.composite = CompositeWorkspace(jobs: jobs, initialLayoutID: initialLayout)
@@ -1070,6 +1313,13 @@ final class RecordWorkspace: ObservableObject {
         }
         refreshPermissions()
         refreshDevices(saved: saved)
+        recentScreenTargets = RecordDevicePreferenceStore.recentScreens()
+        cameraHDR = RecordDevicePreferenceStore.cameraHDR(for: cameraID)
+        microphoneChannelMode = RecordDevicePreferenceStore.microphoneChannelMode(for: microphoneID)
+        hasUserChosenLayout = saved.layoutID != nil || hasCustomizedActiveLayout
+        if !hasUserChosenLayout {
+            autoMatchLayoutIfNeeded()
+        }
         loadingSetup = false
         stream.syncFromRecordState()
         refreshPlan()
@@ -1210,10 +1460,10 @@ final class RecordWorkspace: ObservableObject {
         }
     }
 
-    /// Compact badge for `MediaSelector` tiles when `role == .recordAttachments`.
+    /// Compact badge for `MediaSelector` tiles when `role == .recordAttachments` (UX-115).
     func attachmentBadge(for url: URL) -> String? {
         let targetPath = url.standardizedFileURL.path
-        if background?.standardizedFileURL.path == targetPath { return "BG" }
+        if background?.standardizedFileURL.path == targetPath { return "Background" }
         if content1?.standardizedFileURL.path == targetPath || content2?.standardizedFileURL.path == targetPath {
             return "Content"
         }
@@ -1312,6 +1562,204 @@ final class RecordWorkspace: ObservableObject {
 
     var selectedCamera: RecordCaptureDeviceDescriptor? { cameras.first { $0.id == cameraID } }
     var selectedMicrophone: RecordCaptureDeviceDescriptor? { microphones.first { $0.id == microphoneID } }
+    var selectedMicrophoneSupportsMultiChannel: Bool { selectedMicrophone?.supportsMultiChannelRouting == true }
+    var selectedCameraSupportsHDR: Bool { selectedCamera?.supportsHDR == true }
+    var microphoneUsesStereoMeter: Bool {
+        selectedMicrophoneSupportsMultiChannel && microphoneChannelMode == .stereo
+    }
+
+    /// Plain Simple-mode layout choices mapped onto built-in presets (UX-111).
+    static let simpleLayoutOptions: [(id: String, title: String)] = [
+        ("camera", "Camera only"),
+        ("presenter", "Me + screen"),
+        ("screen", "Screen only"),
+    ]
+
+    func enterLayoutStudio() {
+        guard phase == .idle else { return }
+        if !isLayoutStudioOpen {
+            isLayoutStudioOpen = true
+        }
+    }
+
+    func exitLayoutStudio() {
+        if isLayoutStudioOpen {
+            isLayoutStudioOpen = false
+        }
+        selectedStudioPartID = nil
+    }
+
+    func selectSimpleLayout(_ id: String) {
+        hasUserChosenLayout = true
+        if layoutID != id {
+            layoutID = id
+        }
+    }
+
+    /// On a fresh setup with no user override yet, matches layout to chosen sources (UX-111).
+    private func autoMatchLayoutIfNeeded() {
+        guard !hasUserChosenLayout, !hasCustomizedActiveLayout else { return }
+        let target: String
+        if cameraID != nil && !hasSelectedScreen {
+            target = "camera"
+        } else if cameraID == nil && hasSelectedScreen {
+            target = "screen"
+        } else if cameraID != nil && hasSelectedScreen {
+            target = "presenter"
+        } else {
+            return
+        }
+        if layoutID != target {
+            let previousLoading = loadingSetup
+            loadingSetup = true
+            layoutID = target
+            if let builtIn = CompositeLayout.builtIn(id: target) {
+                activeLayout = builtIn
+                composite.syncLayoutFromCapture(target)
+            }
+            loadingSetup = previousLoading
+        }
+    }
+
+    /// Live cue profile read from Settings (never hard-coded; UX-116).
+    var liveGlobalCueProfile: RecordGlobalCueProfile {
+        LuttySettings.shared.record.globalCues ?? RecordGlobalCueProfile()
+    }
+
+    /// Trailing cue key label (`⌃⌥1` … `⌃⌥9`) for a built-in layout number (UX-111).
+    func cueKeyDisplay(forLayoutNumber number: Int) -> String? {
+        let action: RecordCueAction? = switch number {
+        case 1: .layout1
+        case 2: .layout2
+        case 3: .layout3
+        case 4: .layout4
+        case 5: .layout5
+        case 6: .layout6
+        case 7: .layout7
+        case 8: .layout8
+        case 9: .layout9
+        default: nil
+        }
+        guard let action else { return nil }
+        return liveGlobalCueProfile.binding(for: action)?.display
+    }
+
+    var stopCueKeyDisplay: String {
+        liveGlobalCueProfile.binding(for: .stop)?.display ?? "⌃⌥."
+    }
+
+    /// Expands and briefly highlights an inspector section when clicked from the readiness header or Studio toolbar.
+    func revealAndHighlightSection(_ sectionID: String) {
+        LuttySettings.shared.setSections([sectionID], expanded: true)
+        sectionHighlightGeneration &+= 1
+        let generation = sectionHighlightGeneration
+        highlightedSectionID = sectionID
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard let self, self.sectionHighlightGeneration == generation else { return }
+            self.highlightedSectionID = nil
+        }
+    }
+
+    /// Records a persistent screen target in the Recent list (max 3; UX-290).
+    private func recordRecentScreenIfPersistent(_ selection: RecordScreenSelection) {
+        guard selection != .none, selection != .picker else { return }
+        let saved = selection.saved
+        guard saved != RecordPreferences.none else { return }
+        let title = screenDisplayLabel
+        recentScreenTargets = RecordDevicePreferenceStore.recordRecentScreen(
+            RecordRecentScreenTarget(savedValue: saved, title: title)
+        )
+    }
+
+    /// Idle identity string for the info area under UXP-6 (Batch 2 hook for `StatusTrayModel`).
+    var statusTrayIdleIdentity: String {
+        switch section {
+        case .capture:
+            return "Record · Capture · \(takeText ?? "Take 1")"
+        case .composite:
+            return "Record · Composite · \(composite.project.name)"
+        case .stream:
+            return "Record · Stream · \(stream.isOnAir ? "On Air" : "Off Air")"
+        }
+    }
+
+    /// Top-precedence status line while recording under UXP-6 (Batch 2 hook for `StatusTrayModel`).
+    var statusTrayActiveRecordingStatus: String? {
+        guard phase == .recording else { return nil }
+        return "Recording · \(activeTakeTitle) · \(elapsedText) — ⌘↩ or \(stopCueKeyDisplay) stops"
+    }
+
+    /// Name of the most recent committed Capture layout action (UXP-7).
+    var lastCommittedActionLabel: String? {
+        layoutUndoStack.last?.label
+    }
+
+    /// Tappable blocking reason for the pinned readiness header (UX-109).
+    var blockingReason: RecordBlockingReason? {
+        guard phase == .idle else { return nil }
+        if recoveringTakePath != nil {
+            return RecordBlockingReason(
+                message: "Finishing take recovery…",
+                targetSectionID: "record.recording",
+                targetSectionName: "Record"
+            )
+        }
+        if !hasAnySource {
+            return RecordBlockingReason(
+                message: "Choose a camera, microphone or screen",
+                targetSectionID: "record.sources",
+                targetSectionName: "Sources"
+            )
+        }
+        if let blocked = requiredStreams.first(where: { [.denied, .restricted].contains(permission($0)) }) {
+            return RecordBlockingReason(
+                message: "Allow \(Self.streamName(blocked).lowercased()) access",
+                targetSectionID: "record.permissions",
+                targetSectionName: "Permissions"
+            )
+        }
+        if saveVolumeMissing {
+            return RecordBlockingReason(
+                message: "Save To disk isn’t connected",
+                targetSectionID: "record.save",
+                targetSectionName: "Save To"
+            )
+        }
+        if diskStatus == .stop {
+            return RecordBlockingReason(
+                message: "Not enough free disk space",
+                targetSectionID: "record.save",
+                targetSectionName: "Save To"
+            )
+        }
+        if plan == nil {
+            return RecordBlockingReason(
+                message: planError ?? "Check the setup",
+                targetSectionID: "record.sources",
+                targetSectionName: "Sources"
+            )
+        }
+        return nil
+    }
+
+    /// Live readiness consequence line (`"Ready · Take 1 · About 55 MB/min · Over 10 hours left"`; UX-109).
+    var readinessConsequenceLine: String? {
+        guard phase == .idle, canRecord, let plan else { return nil }
+        return RecordReadinessSummary.consequenceLine(
+            takeNumber: plan.nextTakeNumber,
+            estimatedBytesPerMinute: plan.estimatedBytesPerMinute,
+            minutesRemaining: minutesLeft
+        )
+    }
+
+    func clearMicClipLatch() {
+        micMeterBallistics.clearClip()
+    }
+
+    func clearSystemAudioClipLatch() {
+        systemAudioMeterBallistics.clearClip()
+    }
 
     /// The streams the setup needs permission for. Picker-selected screens use per-session Control Center consent
     /// and do not require persistent Screen Recording permission.
@@ -1659,28 +2107,45 @@ final class RecordWorkspace: ObservableObject {
         setupChanged(true)
     }
 
+    private func studioPartName(for id: String, in layout: CompositeLayout? = nil) -> String {
+        let target = layout ?? activeLayout
+        if let part = target.customPart(id: id) {
+            return part.name
+        }
+        if let slot = target.slot(id: id, aspectClass: .landscape) {
+            switch slot.role {
+            case .background: return "Background"
+            case .focus: return "Screen"
+            case .secondary: return "Content"
+            case .camera: return "Camera"
+            case .card: return "Title Card"
+            }
+        }
+        return id
+    }
+
     func bringToFront(partID: String? = nil) {
         guard let id = partID ?? selectedStudioPartID else { return }
         let updated = activeLayout.bringingToFront(id: id)
-        commitLayoutChange(updated, label: "Bring to Front")
+        commitLayoutChange(updated, label: "Bring Part to Front · \(studioPartName(for: id))")
     }
 
     func bringForward(partID: String? = nil) {
         guard let id = partID ?? selectedStudioPartID else { return }
         let updated = activeLayout.bringingForward(id: id)
-        commitLayoutChange(updated, label: "Bring Forward")
+        commitLayoutChange(updated, label: "Bring Part Forward · \(studioPartName(for: id))")
     }
 
     func sendBackward(partID: String? = nil) {
         guard let id = partID ?? selectedStudioPartID else { return }
         let updated = activeLayout.sendingBackward(id: id)
-        commitLayoutChange(updated, label: "Send Backward")
+        commitLayoutChange(updated, label: "Send Part Backward · \(studioPartName(for: id))")
     }
 
     func sendToBack(partID: String? = nil) {
         guard let id = partID ?? selectedStudioPartID else { return }
         let updated = activeLayout.sendingToBack(id: id)
-        commitLayoutChange(updated, label: "Send to Back")
+        commitLayoutChange(updated, label: "Send Part to Back · \(studioPartName(for: id))")
     }
 
     func applyStyle(_ style: RecordPartStyle, to partID: String) {
@@ -1688,10 +2153,12 @@ final class RecordWorkspace: ObservableObject {
         let baseline = dragBaselineLayout ?? activeLayout
         dragBaselineLayout = nil
         guard updated != baseline else { return }
-        pushLayoutUndoSnapshot(label: "Apply Style \(style.name)", layout: baseline)
+        let partName = studioPartName(for: partID)
+        let actionLabel = "Apply Style · \(partName)"
+        pushLayoutUndoSnapshot(label: actionLabel, layout: baseline)
         activeLayout = updated
         composite.syncStudioLayoutFromCapture(updated)
-        composite.recordStudioAutomationStep("Apply Style \(style.name)", change: .partStyle(targetID: partID, style: style))
+        composite.recordStudioAutomationStep(actionLabel, change: .partStyle(targetID: partID, style: style))
         persistCaptureActiveLayout()
     }
 
@@ -1728,19 +2195,31 @@ final class RecordWorkspace: ObservableObject {
             return
         }
         userStyles.append(captured)
-        try? RecordLayoutAssetStore.saveUserStyles(userStyles)
+        do {
+            try RecordLayoutAssetStore.saveUserStyles(userStyles)
+        } catch {
+            onStatusNotice?("Couldn’t save style: \(Self.describe(error))")
+        }
     }
 
     func renameCustomStyle(id: String, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let idx = userStyles.firstIndex(where: { $0.id == id }) else { return }
         userStyles[idx].name = trimmed
-        try? RecordLayoutAssetStore.saveUserStyles(userStyles)
+        do {
+            try RecordLayoutAssetStore.saveUserStyles(userStyles)
+        } catch {
+            onStatusNotice?("Couldn’t rename style: \(Self.describe(error))")
+        }
     }
 
     func deleteCustomStyle(id: String) {
         userStyles.removeAll { $0.id == id }
-        try? RecordLayoutAssetStore.saveUserStyles(userStyles)
+        do {
+            try RecordLayoutAssetStore.saveUserStyles(userStyles)
+        } catch {
+            onStatusNotice?("Couldn’t delete style: \(Self.describe(error))")
+        }
     }
 
     func saveNamedLayout(name: String, from sourceLayout: CompositeLayout? = nil) -> CompositeLayout? {
@@ -1753,7 +2232,11 @@ final class RecordWorkspace: ObservableObject {
         saved.number = nextNumber
         guard (try? saved.validate()) != nil else { return nil }
         userLayouts.append(saved)
-        try? RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+        do {
+            try RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+        } catch {
+            onStatusNotice?("Couldn’t save layout: \(Self.describe(error))")
+        }
         return saved
     }
 
@@ -1764,7 +2247,11 @@ final class RecordWorkspace: ObservableObject {
 
     func deleteNamedLayout(id: String) {
         userLayouts.removeAll { $0.id == id }
-        try? RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+        do {
+            try RecordLayoutAssetStore.saveUserLayouts(userLayouts)
+        } catch {
+            onStatusNotice?("Couldn’t delete layout: \(Self.describe(error))")
+        }
     }
 
     private func captureSourceSize(for partID: String) -> CGSize? {
@@ -1855,7 +2342,13 @@ final class RecordWorkspace: ObservableObject {
 
     func addImagePart(from url: URL, at normalizedCenter: CGPoint? = nil) {
         let standardized = url.standardizedFileURL
-        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: standardized) else { return }
+        let importedPath: String
+        do {
+            importedPath = try RecordLayoutAssetStore.importBorderImage(from: standardized)
+        } catch {
+            onStatusNotice?("Couldn’t import image: \(Self.describe(error))")
+            return
+        }
         overlaySourcePathsByImportedPath[importedPath] = standardized.path
         let existingIDs = Set(activeLayout.slots.map(\.id) + (activeLayout.customParts ?? []).map(\.id))
         let newID = Self.uniqueOverlayPartID(prefix: "image", existing: existingIDs)
@@ -1886,7 +2379,13 @@ final class RecordWorkspace: ObservableObject {
     }
 
     func importVisualBorderImage(from url: URL, for partID: String) {
-        guard let importedPath = try? RecordLayoutAssetStore.importBorderImage(from: url) else { return }
+        let importedPath: String
+        do {
+            importedPath = try RecordLayoutAssetStore.importBorderImage(from: url)
+        } catch {
+            onStatusNotice?("Couldn’t import visual border image: \(Self.describe(error))")
+            return
+        }
         let updated: CompositeLayout
         if activeLayout.slot(id: partID) != nil {
             updated = activeLayout.updatingSlot(id: partID) { slot in
@@ -1911,7 +2410,13 @@ final class RecordWorkspace: ObservableObject {
     }
 
     func importCustomFont(from url: URL, for partID: String) {
-        guard let imported = try? RecordLayoutAssetStore.importFont(from: url) else { return }
+        let imported: (relativePath: String, postScriptName: String?)
+        do {
+            imported = try RecordLayoutAssetStore.importFont(from: url)
+        } catch {
+            onStatusNotice?("Couldn’t import custom font: \(Self.describe(error))")
+            return
+        }
         let updated = activeLayout.updatingCustomPart(id: partID) { part in
             guard case var .text(spec) = part.content else { return }
             spec.fontAssetPath = imported.relativePath
@@ -1988,6 +2493,12 @@ final class RecordWorkspace: ObservableObject {
             sourceSizeForPart: { [weak self] id in self?.captureSourceSize(for: id) },
             onDropMediaOnSlot: { [weak self] urls, slot, normPoint in
                 self?.dropCaptureMedia(urls, on: slot, at: normPoint)
+            },
+            onRevealLayoutSection: { [weak self] in
+                self?.revealAndHighlightSection("record.layout")
+            },
+            onExitStudio: { [weak self] in
+                self?.exitLayoutStudio()
             }
         )
     }
@@ -2084,6 +2595,15 @@ final class RecordWorkspace: ObservableObject {
                 } else {
                     comp.addSourceFilesWithSmartRoles(urls, fitStarterLayout: comp.project.sources.isEmpty)
                 }
+            },
+            onRevealLayoutSection: { [weak self] in
+                self?.revealAndHighlightSection("record.composite.layouts")
+            },
+            onEnterFocusRegionMode: { [weak comp] in
+                comp?.enterFocusRegionEditing()
+            },
+            onFixSourceInEditor: { [weak comp] slotRole, targetPage in
+                comp?.requestFixSlotSourceInEditor(slotRole: slotRole, targetPage: targetPage)
             }
         )
     }
@@ -2352,7 +2872,9 @@ final class RecordWorkspace: ObservableObject {
             copyAttachments: copyAttachments,
             layoutID: layoutID,
             sessionsFolder: sessionsFolder,
-            name: name)
+            name: name,
+            microphoneChannelMode: selectedMicrophoneSupportsMultiChannel ? microphoneChannelMode : .monoMix,
+            cameraHDR: selectedCameraSupportsHDR && cameraHDR)
     }
 
     /// Plans the next take off `@MainActor`, numbering it after the takes already in the session folder.
@@ -2691,15 +3213,19 @@ final class RecordWorkspace: ObservableObject {
         refreshPermissions()
         guard permission(.screen) == .authorized, !loadingScreenTargets else { return }
         loadingScreenTargets = true
-        Task { [weak self] in
+        let task = Task { [weak self] in
+            defer { self?.cleanupStorage.setTask(nil, forKey: "screenTargets") }
             do {
                 let found = try await SystemRecordScreenTargetDiscovery().discoverTargets()
+                guard !Task.isCancelled else { return }
                 self?.receiveScreenTargets(found)
             } catch {
+                guard !Task.isCancelled else { return }
                 self?.loadingScreenTargets = false
-                self?.screenTargetsError = Self.describe(error)
+                self?.onStatusNotice?("Couldn’t refresh screen targets: \(Self.describe(error))")
             }
         }
+        cleanupStorage.setTask(task, forKey: "screenTargets")
     }
 
     /// Lists the screen targets again before a take, so it is sized from the window or display as it is now.
@@ -2772,7 +3298,6 @@ final class RecordWorkspace: ObservableObject {
         let apps = found.applications.filter { $0.processID != pid && $0.bundleIdentifier != bundle }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         screenTargets = RecordScreenShareableTargets(displays: found.displays, windows: windows, applications: apps)
-        screenTargetsError = nil
         loadingScreenTargets = false
         // A saved window from an earlier launch is gone; a display that is not connected or an app that is not
         // running reads as None.
@@ -3113,7 +3638,13 @@ final class RecordWorkspace: ObservableObject {
         monitor = controller
         monitoredMicrophone = deviceID
         monitorError = nil
-        let configuration = RecordAVMonitorConfiguration(microphone: RecordCaptureAudioConfig(),
+        let effectiveMode = selectedMicrophoneSupportsMultiChannel ? microphoneChannelMode : .monoMix
+        let audioConfig = RecordCaptureAudioConfig(
+            sampleRate: RecordPlanner.audioSampleRate,
+            channels: effectiveMode.outputChannelCount,
+            selectedInputChannel: effectiveMode.selectedInputChannelIndex
+        )
+        let configuration = RecordAVMonitorConfiguration(microphone: audioConfig,
                                                          microphoneDeviceID: deviceID)
         let meterThrottle = RecordAudioMeterThrottle()
         trackMicTask { [weak self] in
@@ -3163,7 +3694,11 @@ final class RecordWorkspace: ObservableObject {
     }
 
     private func receiveLevel(_ reading: RecordAudioMeterReading) {
-        micLevel = reading
+        meters.ingestMicLevel(reading, elapsedSeconds: phase == .recording ? currentElapsedSeconds() : nil)
+    }
+
+    private func receiveSystemAudioLevel(_ reading: RecordAudioMeterReading) {
+        meters.ingestSystemAudioLevel(reading, elapsedSeconds: phase == .recording ? currentElapsedSeconds() : nil)
     }
 
     // MARK: Recording
@@ -3191,6 +3726,11 @@ final class RecordWorkspace: ObservableObject {
     private func startRecordingFlow(skipCountdown: Bool) {
         flushPendingNameEdit()
         guard canRecord else { return }
+        reviewLoadGeneration &+= 1
+        reviewLoadTask?.cancel()
+        reviewLoadTask = nil
+        cleanupStorage.setTask(nil, forKey: "reviewLoad")
+        LuttySettings.shared.markRecordUsed()
         startError = nil
         diskWarning = nil
         phase = .preparing
@@ -3217,9 +3757,19 @@ final class RecordWorkspace: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
+            // Freeze the last live preview frames before tearing down monitors so 3-2-1 never flashes black (UX-291).
+            frozenScreenFrame = screenPreview.surfaceHub.snapshotImage()
+            frozenCameraFrame = await cameraPreview.captureLastFrameSnapshot()
+            guard !Task.isCancelled else {
+                frozenCameraFrame = nil
+                frozenScreenFrame = nil
+                return
+            }
             await releaseMonitors()
             // Cancelled while the monitors were closing: they may have closed the ones setup just restarted.
             guard !Task.isCancelled else {
+                frozenCameraFrame = nil
+                frozenScreenFrame = nil
                 refreshMonitors()
                 return
             }
@@ -3268,6 +3818,8 @@ final class RecordWorkspace: ObservableObject {
         updatePickerWindowExclusion()
         globalHotKeys.stop()
         globalHotKeyWarning = nil
+        frozenCameraFrame = nil
+        frozenScreenFrame = nil
         phase = .idle
         refreshMonitors()
     }
@@ -3380,14 +3932,23 @@ final class RecordWorkspace: ObservableObject {
                 pointerSampler: configuration.pointerLogConfiguration != nil ? SystemRecordPointerSampler() : nil
             )
             self.coordinator = coordinator
-            let meterThrottle = RecordAudioMeterThrottle()
+            micMeterBallistics.reset()
+            systemAudioMeterBallistics.reset()
+            systemAudioLevel = nil
+            let micMeterThrottle = RecordAudioMeterThrottle()
+            let systemMeterThrottle = RecordAudioMeterThrottle()
             let streamRef = self.stream
             try await coordinator.start(
                 configuration: configuration,
                 onAudioLevel: { [weak self] source, reading in
-                    guard source == .microphone else { return }
-                    guard let delivered = meterThrottle.filter(reading) else { return }
-                    Task { @MainActor [weak self] in self?.receiveLevel(delivered) }
+                    switch source {
+                    case .microphone:
+                        guard let delivered = micMeterThrottle.filter(reading) else { return }
+                        Task { @MainActor [weak self] in self?.receiveLevel(delivered) }
+                    case .systemAudio:
+                        guard let delivered = systemMeterThrottle.filter(reading) else { return }
+                        Task { @MainActor [weak self] in self?.receiveSystemAudioLevel(delivered) }
+                    }
                 },
                 onStreamFault: { [weak self] stream, interruption in
                     Task { @MainActor [weak self] in self?.receiveFault(stream, interruption) }
@@ -3407,6 +3968,8 @@ final class RecordWorkspace: ObservableObject {
             marks = []
             cueCount = 0
             lastCueFeedback = nil
+            frozenCameraFrame = nil
+            frozenScreenFrame = nil
             phase = .recording
             beginSleepGuard()
             let cueProfile = LuttySettings.shared.record.globalCues ?? RecordGlobalCueProfile()
@@ -3442,6 +4005,8 @@ final class RecordWorkspace: ObservableObject {
             observedBytesPerMinute = nil
             diskWriteSamples = []
             faults = []
+            frozenCameraFrame = nil
+            frozenScreenFrame = nil
             phase = .idle
             if usedPickerScreen && Self.isScreenStartFailure(error) {
                 let message = "The chosen screen is no longer available or its sharing session expired. Choose a screen again in Sources."
@@ -3521,7 +4086,17 @@ final class RecordWorkspace: ObservableObject {
             self.observedBytesPerMinute = nil
             self.diskWriteSamples = []
             self.lastFaultInterruption = nil
-            self.selectReviewFile(summary.files.first { $0.kind == .camera && $0.hasVideo } ?? summary.files.first(where: \.hasVideo))
+            self.systemAudioLevel = nil
+            self.systemAudioMeterBallistics.reset()
+            if !summary.files.isEmpty && !self.hasCompletedTake {
+                self.hasCompletedTake = true
+                RecordDevicePreferenceStore.hasCompletedTake = true
+            }
+            self.selectReviewFile(
+                summary.files.first { $0.kind == .camera && $0.hasVideo }
+                    ?? summary.files.first(where: \.hasVideo)
+                    ?? summary.files.first
+            )
             self.phase = .review
             self.refreshSessionTakes()
         }
@@ -3819,9 +4394,16 @@ final class RecordWorkspace: ObservableObject {
 
     // MARK: Review
 
-    private func makeSummary(session: RecordSession?, problem: String?) async -> RecordTakeSummary {
-        let folder = activePlan?.sessionFolder ?? plan?.sessionFolder ?? sessionsFolder
-        var directory = takeDirectory
+    private func makeSummary(
+        session: RecordSession?,
+        in explicitDirectory: URL? = nil,
+        problem: String?
+    ) async -> RecordTakeSummary {
+        let folder = explicitDirectory?.deletingLastPathComponent()
+            ?? activePlan?.sessionFolder
+            ?? plan?.sessionFolder
+            ?? sessionsFolder
+        var directory = explicitDirectory ?? takeDirectory
         if directory == nil, let number = session?.takeNumber,
            let folderName = try? RecordTakeNaming.takeFolderName(for: number) {
             directory = folder.appending(path: folderName, directoryHint: .isDirectory)
@@ -3922,11 +4504,34 @@ final class RecordWorkspace: ObservableObject {
     func selectReviewFile(_ file: RecordTakeFile?) {
         reviewPlayback.attach(nil)
         reviewPlayer?.pause()
+        reviewWaveformTask?.cancel()
+        reviewWaveformTask = nil
+        cleanupStorage.setTask(nil, forKey: "reviewWaveform")
+        reviewWaveformGeneration &+= 1
+        reviewAudioWaveform = nil
         reviewFile = file
         let nextPlayer = file.map { AVPlayer(url: $0.url) }
         reviewPlayer = nextPlayer
         if let nextPlayer {
             reviewPlayback.attach(nextPlayer)
+        }
+        if let file, !file.hasVideo {
+            let generation = reviewWaveformGeneration
+            let url = file.url
+            let task = Task { @MainActor [weak self] in
+                defer {
+                    if let self, self.reviewWaveformGeneration == generation {
+                        self.reviewWaveformTask = nil
+                        self.cleanupStorage.setTask(nil, forKey: "reviewWaveform")
+                    }
+                }
+                let asset = AVURLAsset(url: url)
+                let waveform = try? await AudioEditing.waveform(for: asset, bins: 320)
+                guard !Task.isCancelled, let self, self.reviewWaveformGeneration == generation else { return }
+                self.reviewAudioWaveform = waveform
+            }
+            reviewWaveformTask = task
+            cleanupStorage.setTask(task, forKey: "reviewWaveform")
         }
     }
 
@@ -3968,43 +4573,59 @@ final class RecordWorkspace: ObservableObject {
     func openTakeInReview(takeDirectory directory: URL) {
         guard phase == .idle || phase == .review else { return }
         let standardizedDir = directory.standardizedFileURL
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let loaded: (session: RecordSession?, fallbackFiles: [URL]) = await Task.detached(priority: .userInitiated) {
+        reviewLoadGeneration &+= 1
+        let generation = reviewLoadGeneration
+        reviewLoadTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.reviewLoadGeneration == generation {
+                    self.reviewLoadTask = nil
+                    self.cleanupStorage.setTask(nil, forKey: "reviewLoad")
+                }
+            }
+            let loaded: (session: RecordSession?, fallbackFiles: [(url: URL, bytes: Int64?)], hasPointerLog: Bool) = await Task.detached(priority: .userInitiated) {
                 let session = try? RecordSession.load(fromTakeDirectory: standardizedDir)
                 let fm = FileManager.default
+                if session != nil {
+                    return (session, [], false)
+                }
                 let items = (try? fm.contentsOfDirectory(
                     at: standardizedDir,
                     includingPropertiesForKeys: [.isRegularFileKey],
                     options: [.skipsHiddenFiles]
                 )) ?? []
-                let media = items.filter { url in
+                let media: [(url: URL, bytes: Int64?)] = items.compactMap { url in
                     let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                    guard isFile else { return false }
-                    return MediaFormats.isVideo(url) || Self.isAudioTakeFile(url)
+                    guard isFile, MediaFormats.isVideo(url) || Self.isAudioTakeFile(url) else { return nil }
+                    let bytes = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+                    return (url, bytes)
                 }
-                return (session, media)
+                let hasPointerLog = fm.fileExists(atPath: standardizedDir.appendingPathComponent("pointer.ndjson").path)
+                return (nil, media, hasPointerLog)
             }.value
 
-            guard self.phase == .idle || self.phase == .review else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.reviewLoadGeneration == generation,
+                  self.phase == .idle || self.phase == .review else { return }
             let summary: RecordTakeSummary
             if let session = loaded.session {
-                let savedDirectory = self.takeDirectory
-                self.takeDirectory = standardizedDir
-                summary = await self.makeSummary(session: session, problem: nil)
-                self.takeDirectory = savedDirectory
+                summary = await self.makeSummary(session: session, in: standardizedDir, problem: nil)
+                guard !Task.isCancelled,
+                      self.reviewLoadGeneration == generation,
+                      self.phase == .idle || self.phase == .review else { return }
             } else {
-                let files: [RecordTakeFile] = loaded.fallbackFiles.map { url in
+                let files: [RecordTakeFile] = loaded.fallbackFiles.map { entry in
+                    let url = entry.url
                     let lower = url.lastPathComponent.lowercased()
                     let kind: RecordStreamKind = lower.contains("screen") ? .screen
                         : (lower.contains("voice") || Self.isAudioTakeFile(url) ? .microphone : .camera)
-                    let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
                     return RecordTakeFile(
                         kind: kind,
                         fileName: url.lastPathComponent,
                         url: url,
                         duration: nil,
-                        bytes: bytes,
+                        bytes: entry.bytes,
                         status: "Saved",
                         problem: nil,
                         hasVideo: MediaFormats.isVideo(url)
@@ -4021,7 +4642,7 @@ final class RecordWorkspace: ObservableObject {
                     totalCueCount: 0,
                     layoutCueCount: 0,
                     redoCueCount: 0,
-                    hasPointerLog: FileManager.default.fileExists(atPath: standardizedDir.appendingPathComponent("pointer.ndjson").path),
+                    hasPointerLog: loaded.hasPointerLog,
                     layoutName: nil,
                     attachments: [],
                     faults: [],
@@ -4035,6 +4656,8 @@ final class RecordWorkspace: ObservableObject {
             self.selectReviewFile(summary.files.first { $0.kind == .camera && $0.hasVideo } ?? summary.files.first(where: \.hasVideo) ?? summary.files.first)
             self.phase = .review
         }
+        reviewLoadTask = task
+        cleanupStorage.setTask(task, forKey: "reviewLoad")
     }
 
     private nonisolated static func isAudioTakeFile(_ url: URL) -> Bool {
@@ -4148,6 +4771,7 @@ final class RecordWorkspace: ObservableObject {
     func recordAnotherTake() {
         guard phase == .review, !discardingTake else { return }
         closeReview()
+        readinessFocusTrigger &+= 1
     }
 
     /// Hands the finished take directly into Record › Composite via `CompositeProject.fromSession(at:)`,
@@ -4227,7 +4851,8 @@ final class RecordWorkspace: ObservableObject {
 
     /// Moves the take's folder to the Bin off `@MainActor`. The view asks first.
     func discardTake() {
-        guard phase == .review, !discardingTake, let directory = review?.takeDirectory else { return }
+        guard phase == .review, !discardingTake, let review, let directory = review.takeDirectory else { return }
+        let discardedTitle = review.title
         discardingTake = true
         // Let go of the open file before moving its folder.
         let file = reviewFile
@@ -4246,6 +4871,9 @@ final class RecordWorkspace: ObservableObject {
             case .success:
                 if self.phase == .review {
                     self.closeReview()
+                    self.readinessFocusTrigger &+= 1
+                    let notice = "\(discardedTitle) moved to the Bin"
+                    self.onStatusNotice?(notice)
                 }
             case .failure(let error):
                 // The take is still there, so it plays again.
@@ -4258,9 +4886,17 @@ final class RecordWorkspace: ObservableObject {
     }
 
     private func closeReview() {
+        reviewLoadGeneration &+= 1
+        reviewLoadTask?.cancel()
+        reviewLoadTask = nil
+        cleanupStorage.setTask(nil, forKey: "reviewLoad")
         reviewPlayback.attach(nil)
         reviewPlayer?.pause()
         reviewPlayer = nil
+        reviewWaveformTask?.cancel()
+        reviewWaveformTask = nil
+        cleanupStorage.setTask(nil, forKey: "reviewWaveform")
+        reviewAudioWaveform = nil
         reviewFile = nil
         reviewError = nil
         review = nil

@@ -1943,4 +1943,19 @@ struct StabilisationTests {
         #expect(cachedHit.cached)
         #expect(cachedHit.track == res2.track)
     }
+
+    @Test func defaultMaxCropInConstantAndSummaryContract() {
+        // UX-060 / UX-069: idle feedforward copy derives directly from defaultMaxZoom (1.25 -> 125%).
+        #expect(abs(StabilisationSettings.defaultMaxZoom - 1.25) < 1e-9)
+        #expect(Int((StabilisationSettings.defaultMaxZoom * 100).rounded()) == 125)
+
+        let neutral = EditSummaryInput(grade: Grade())
+        #expect(EditSummaryGenerator.sectionSummary(for: .stabilisation, in: neutral) == nil)
+
+        var active = Grade()
+        active.stabilisation.enabled = true
+        active.stabilisation.mode = .smooth
+        active.stabilisation.strength = 0.5
+        #expect(EditSummaryGenerator.sectionSummary(for: .stabilisation, in: EditSummaryInput(grade: active)) == "Smooth · 50%")
+    }
 }

@@ -3,8 +3,70 @@ import CoreImage
 import LuttyCore
 import SwiftUI
 
-/// Settings for the active Retouch brush or tool. Size is shown as a diameter, a fraction of the long edge;
-/// `RetouchStroke` and `RetouchSpot` store the radius.
+/// Tool families for Retouch brush defaults in Settings (`UX-214`, `UX-281`).
+enum RetouchBrushFamily: String, CaseIterable, Identifiable, Sendable {
+    case healAndClone = "heal"
+    case dodgeBurnSponge = "tone"
+    case detail = "detail"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .healAndClone: "Heal and Clone"
+        case .dodgeBurnSponge: "Dodge, Burn and Sponge"
+        case .detail: "Smooth, Blur and Sharpen"
+        }
+    }
+
+    var sizeKey: String { "editing.retouch.\(rawValue).size" }
+    var hardnessKey: String { "editing.retouch.\(rawValue).hardness" }
+    var opacityKey: String { "editing.retouch.\(rawValue).opacity" }
+}
+
+/// Default Size (in unified shorter-side diameter units, UX-214), Hardness, and Opacity for one Retouch tool family.
+struct RetouchBrushFamilyDefaults: Equatable, Sendable {
+    var size: Double
+    var hardness: Double
+    var opacity: Double
+
+    static func factory(for family: RetouchBrushFamily) -> Self {
+        switch family {
+        case .healAndClone: Self(size: 0.05, hardness: 0.60, opacity: 1.0)
+        case .dodgeBurnSponge: Self(size: 0.08, hardness: 0.35, opacity: 0.60)
+        case .detail: Self(size: 0.06, hardness: 0.50, opacity: 0.80)
+        }
+    }
+
+    /// Live-rebase helper (Plan 34 / UX-214): updates untouched parameters when Settings defaults change.
+    static func rebase(_ current: Double, from oldDefault: Double, to newDefault: Double) -> Double {
+        abs(current - oldDefault) < 1e-6 ? newDefault : current
+    }
+}
+
+/// Per-family Retouch brush defaults keyed by `RetouchBrushFamily` (`Settings › Editing › Brushes`).
+typealias RetouchBrushDefaults = [RetouchBrushFamily: RetouchBrushFamilyDefaults]
+
+extension RetouchToolKind {
+    var brushFamily: RetouchBrushFamily {
+        switch self {
+        case .spotHeal, .heal, .clone, .patch, .redEye: .healAndClone
+        case .dodge, .burn, .sponge: .dodgeBurnSponge
+        case .smooth, .blur, .sharpen, .clarity: .detail
+        }
+    }
+}
+
+/// Identifies a placed circular Retouch spot that supports direct on-canvas move/resize (UX-281):
+/// either a legacy `RetouchSpot` in `grade.retouch` or a single-point heal/clone/spot-heal item in `grade.retouchOperations`.
+enum EditableRetouchSpotTarget: Equatable, Hashable, Sendable {
+    case legacy(UUID)
+    case operation(UUID)
+}
+
+/// Settings for the active Retouch brush or tool. Stored `diameter` is a fraction of the long edge (matching
+/// `RetouchStroke` / `RetouchSpot` stored radius = long-edge fraction); UI display helpers convert cleanly to
+/// the unified brush Size unit (`diameter / shorter side`, UX-214) shared with Style brushes.
 struct RetouchBrush: Equatable {
     static let diameterRange: ClosedRange<Double> =
         (RetouchStroke.radiusRange.lowerBound * 2)...(RetouchStroke.radiusRange.upperBound * 2)
@@ -12,6 +74,70 @@ struct RetouchBrush: Equatable {
         (RetouchSpot.radiusRange.lowerBound * 2)...(RetouchSpot.radiusRange.upperBound * 2)
     static let defaultDiameter = 0.04
     static let sourceScaleRange: ClosedRange<Double> = 0.80...1.25
+
+    /// Ratio of long edge to short edge (`>= 1.0`) for converting between stored long-edge diameter and the
+    /// unified display Size unit (diameter as a share of the picture's shorter side, UX-214).
+    static func shortEdgeAspectFactor(for sourceSize: CGSize) -> Double {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return 1.0 }
+        let longEdge = max(sourceSize.width, sourceSize.height)
+        let shortEdge = min(sourceSize.width, sourceSize.height)
+        guard shortEdge > 0 else { return 1.0 }
+        return Double(longEdge / shortEdge)
+    }
+
+    /// Converts stored long-edge diameter into the unified display Size (diameter / shorter side, UX-214).
+    static func displayedSize(fromStoredDiameter diameter: Double, sourceSize: CGSize) -> Double {
+        diameter * shortEdgeAspectFactor(for: sourceSize)
+    }
+
+    /// Converts unified display Size (diameter / shorter side) back to stored long-edge diameter (UX-214).
+    static func storedDiameter(fromDisplayedSize displayed: Double, sourceSize: CGSize) -> Double {
+        displayed / shortEdgeAspectFactor(for: sourceSize)
+    }
+
+    /// Converts stored long-edge radius into unified display Size (diameter / shorter side, UX-214).
+    static func displayedSize(fromStoredRadius radius: Double, sourceSize: CGSize) -> Double {
+        (radius * 2.0) * shortEdgeAspectFactor(for: sourceSize)
+    }
+
+    /// Converts unified display Size (diameter / shorter side) back to stored long-edge radius (UX-214).
+    static func storedRadius(fromDisplayedSize displayed: Double, sourceSize: CGSize) -> Double {
+        (displayed / shortEdgeAspectFactor(for: sourceSize)) * 0.5
+    }
+
+    static func displayedSizeRange(for sourceSize: CGSize, forLegacySpot: Bool = false) -> ClosedRange<Double> {
+        let base = forLegacySpot ? spotDiameterRange : diameterRange
+        let factor = shortEdgeAspectFactor(for: sourceSize)
+        return (base.lowerBound * factor)...(base.upperBound * factor)
+    }
+
+    func displayedSize(for sourceSize: CGSize) -> Double {
+        Self.displayedSize(fromStoredDiameter: diameter, sourceSize: sourceSize)
+    }
+
+    mutating func setDisplayedSize(_ displayed: Double, for sourceSize: CGSize, forLegacySpot: Bool = false) {
+        let range = forLegacySpot ? Self.spotDiameterRange : Self.diameterRange
+        let stored = Self.storedDiameter(fromDisplayedSize: displayed, sourceSize: sourceSize)
+        diameter = min(range.upperBound, max(range.lowerBound, stored))
+    }
+
+    /// Applies family defaults for `tool` (UX-214 / UX-281).
+    mutating func apply(_ defaults: RetouchBrushFamilyDefaults, sourceSize: CGSize) {
+        setDisplayedSize(defaults.size, for: sourceSize)
+        hardness = min(1, max(0, defaults.hardness))
+        opacity = min(1, max(0.01, defaults.opacity))
+    }
+
+    /// Rebases untouched parameters when Settings defaults change live (UX-214 / UX-281).
+    mutating func rebase(from old: RetouchBrushFamilyDefaults, to new: RetouchBrushFamilyDefaults, sourceSize: CGSize) {
+        let currentDisplayed = displayedSize(for: sourceSize)
+        let rebasedDisplayed = RetouchBrushFamilyDefaults.rebase(currentDisplayed, from: old.size, to: new.size)
+        if abs(rebasedDisplayed - currentDisplayed) > 1e-9 {
+            setDisplayedSize(rebasedDisplayed, for: sourceSize)
+        }
+        hardness = RetouchBrushFamilyDefaults.rebase(hardness, from: old.hardness, to: new.hardness)
+        opacity = RetouchBrushFamilyDefaults.rebase(opacity, from: old.opacity, to: new.opacity)
+    }
 
     var tool: RetouchToolKind = .spotHeal
     /// Last-chosen Detail sub-mode so clicking the Detail palette button restores it.
@@ -99,16 +225,33 @@ struct RetouchBrush: Equatable {
 @MainActor
 final class RetouchSession: ObservableObject {
     struct DonorDrag: Equatable {
-        let spot: UUID
+        let target: EditableRetouchSpotTarget
         /// The proposed donor centre, in source fractions from the lower left.
         var donor: CGPoint
     }
 
+    struct SpotDrag: Equatable {
+        enum Kind: Equatable {
+            case move
+            case resize
+        }
+
+        let target: EditableRetouchSpotTarget
+        let kind: Kind
+        /// Live centre in oriented source fractions (`0...1`, lower-left origin).
+        var center: CGPoint
+        /// Live radius in stored long-edge fractions.
+        var radius: Double
+    }
+
     /// A press on the Retouch canvas, from mouse-down to mouse-up.
     enum Press {
-        /// Dragging a legacy selected spot's source circle. `grab` is the pointer's offset from the donor centre.
-        case donor(spot: UUID, grab: CGPoint)
-        case spot(UUID)
+        /// Dragging a spot's donor source (`⌥`-drag or donor handle). `grab` is the pointer's offset from the donor centre.
+        case donor(target: EditableRetouchSpotTarget, grab: CGPoint)
+        /// Direct drag-to-move on a placed spot's centre (UX-281).
+        case moveSpot(target: EditableRetouchSpotTarget, grab: CGPoint, startCenter: CGPoint, radius: Double)
+        /// Direct edge-drag-to-resize on a placed spot's perimeter/edge handle (UX-281).
+        case resizeSpot(target: EditableRetouchSpotTarget, center: CGPoint, startRadius: Double)
         /// Temporary pan while Space is held.
         case pan
         /// Active brush stroke or patch lasso/drag driven through `RetouchPointerReducer`.
@@ -149,6 +292,11 @@ final class RetouchSession: ObservableObject {
     /// The pointer over the canvas, in view points from the top left.
     @Published var hover: CGPoint?
     @Published var donorDrag: DonorDrag?
+    @Published var spotDrag: SpotDrag?
+    @Published var hoveredSpotTarget: EditableRetouchSpotTarget?
+    /// One-time inline hint after the user's first Retouch stroke on a video clip (UX-067).
+    @Published var showVideoRangeHint = false
+    var videoRangeHintDismissed = false
     /// The centre of a click whose source search is still running.
     @Published var pendingCenter: CGPoint?
     @Published var searching = false
@@ -228,6 +376,7 @@ final class RetouchSession: ObservableObject {
         pressLast = nil
         pressMoved = false
         if donorDrag != nil { donorDrag = nil }
+        if spotDrag != nil { spotDrag = nil }
         if pointerState.activeStroke != nil || pointerState.patchDragStart != nil {
             _ = RetouchPointerReducer.reduce(state: &pointerState, event: .cancel)
         }
@@ -271,6 +420,7 @@ final class RetouchSession: ObservableObject {
         )
         if !dustCandidates.isEmpty { dustCandidates = [] }
         if hover != nil { hover = nil }
+        if hoveredSpotTarget != nil { hoveredSpotTarget = nil }
         if sliderActive { sliderActive = false }
         if optionKeyHeld { optionKeyHeld = false }
         if spacePanHeld { spacePanHeld = false }
@@ -323,9 +473,21 @@ extension Workspace {
 
     func beginRetouch() {
         guard !retouchEditing, canRetouch else { return }
-        // Retouch and crop editing share the viewer. Settle the crop draft the way leaving Picture does.
-        if cropEditing { finishCrop() }
+        // O-4: starting Retouch while a changed crop draft is pending prompts Apply / Discard / Keep Editing.
+        leaveCropOrConfirm { [weak self] in
+            self?.enterRetouchNow()
+        }
+    }
+
+    private func enterRetouchNow() {
+        guard !retouchEditing, canRetouch else { return }
+        if depthSession.isPickingFocus { endPickingDepthFocus() }
+        if depthSession.cinematicFocus.isPickingSubject { endChoosingCinematicFocus() }
         retouchSession.reset()
+        retouchBrush.apply(
+            LuttySettings.shared.retouchBrushDefaults(for: retouchBrush.tool.brushFamily),
+            sourceSize: sourceSize
+        )
         retouchSession.syncBrush(retouchBrush)
         selectedRetouchSpot = nil
         selectedRetouchOperation = nil
@@ -336,9 +498,33 @@ extension Workspace {
             : "Retouch: drag across blemishes with Spot Healing, or Option-click / Right-click to pick a source.")
     }
 
-    /// Leaves Retouch, keeping every committed spot and operation. `resumeCrop` returns the Picture tab to crop
-    /// editing, as opening Picture does; leaving the tab does not.
-    func endRetouch(resumeCrop: Bool) {
+    /// Applies or live-rebases `retouchBrush` from `LuttySettings.shared.retouchBrushDefaults` for the active tool's family
+    /// (`UX-214`, `UX-281`). When `previous` is provided (from `LuttySettings.shared.$retouchBrushDefaults`), untouched
+    /// parameters matching the old default follow the new default; when `previous` is `nil`, the current defaults apply.
+    func applyRetouchDefaultsFromSettings(rebaseFrom previous: RetouchBrushDefaults? = nil) {
+        let family = retouchBrush.tool.brushFamily
+        let current = LuttySettings.shared.retouchBrushDefaults(for: family)
+        let before = retouchBrush
+        if let previous {
+            let old = previous[family] ?? RetouchBrushFamilyDefaults.factory(for: family)
+            guard old != current else { return }
+            retouchBrush.rebase(from: old, to: current, sourceSize: sourceSize)
+        } else {
+            retouchBrush.apply(current, sourceSize: sourceSize)
+        }
+        guard retouchBrush != before else { return }
+        retouchSession.syncBrush(retouchBrush)
+        retouchSession.clearSourceOverlayPreview()
+        retouchSession.revision &+= 1
+        if retouchEditing {
+            requestViewerRedraw()
+        }
+    }
+
+    /// Leaves Retouch, keeping every committed spot and operation. Always returns to the calm Picture view
+    /// (O-3, UX-059, UX-066): `resumeCrop` is retained for signature compatibility and never auto-enters crop.
+    func endRetouch(resumeCrop: Bool = false) {
+        _ = resumeCrop
         let wasComparing = retouchSession.temporaryCompareActive
         retouchSession.reset()
         selectedRetouchSpot = nil
@@ -346,7 +532,6 @@ extension Workspace {
         guard retouchEditing else { return }
         retouchEditing = false
         if wasComparing { requestViewerRedraw() }
-        if resumeCrop, page == .picture { beginCrop() }
     }
 
     /// Called when the selected media changes. Candidates, dust scans, drafts, and selection belong to the previous file.
@@ -369,8 +554,15 @@ extension Workspace {
             retouchBrush.detailTool = tool
         }
         guard retouchBrush.tool != tool else { return }
+        let previousFamily = retouchBrush.tool.brushFamily
         retouchBrush.tool = tool
+        if tool.brushFamily != previousFamily {
+            let defaults = LuttySettings.shared.retouchBrushDefaults(for: tool.brushFamily)
+            retouchBrush.apply(defaults, sourceSize: sourceSize)
+        }
         retouchSession.syncBrush(retouchBrush)
+        retouchSession.clearSourceOverlayPreview()
+        retouchSession.revision &+= 1
         requestViewerRedraw()
         reportRetouch("Retouch tool: \(tool.title).")
     }
@@ -457,7 +649,265 @@ extension Workspace {
         edit(label, scope: .picture, grade: next)
         selectedRetouchSpot = nil
         selectedRetouchOperation = committed.id
+        if isVideo && !retouchSession.videoRangeHintDismissed {
+            retouchSession.showVideoRangeHint = true
+        }
         reportRetouch("\(committed.tool.title) applied.")
+    }
+
+    /// Reveals Retouch overlays and centres the zoomed canvas on `normalizedSourcePoint` (UX-066).
+    func focusRetouchEditOnCanvas(at normalizedSourcePoint: CGPoint) {
+        if !showRetouchSpots { showRetouchSpots = true }
+        if zoom > 1, sourceSize.width > 0, sourceSize.height > 0, viewportSize.width > 0, viewportSize.height > 0 {
+            let bounds = CGRect(origin: .zero, size: sourceSize)
+            let framing = PictureFraming(source: bounds, geometry: grade.geometry)
+            let crop = grade.cropBounds(in: bounds)
+            if crop.width > 0, crop.height > 0 {
+                let sourcePx = CGPoint(x: normalizedSourcePoint.x * sourceSize.width,
+                                       y: normalizedSourcePoint.y * sourceSize.height)
+                let warp = currentStabilisationWarp(for: bounds, bypassForCropOrCompare: true)
+                let stack = FrameTransformStack(
+                    sourceExtent: bounds,
+                    stabilisation: warp,
+                    pictureTransform: framing,
+                    cropBounds: crop
+                )
+                let out = stack.sourceToOutput(sourcePx)
+                let relX = (out.x / crop.width) - 0.5
+                let relY = (out.y / crop.height) - 0.5
+                if relX.isFinite, relY.isFinite {
+                    let scale = min(viewportSize.width / crop.width, viewportSize.height / crop.height) * zoom
+                    pan = CGSize(width: -relX * crop.width * scale, height: -relY * crop.height * scale)
+                }
+            }
+        }
+        retouchSession.revision &+= 1
+        requestViewerRedraw()
+    }
+
+    // MARK: Direct On-Canvas Spot Editing (UX-281)
+
+    struct EditableSpotDescriptor {
+        let target: EditableRetouchSpotTarget
+        let center: CGPoint
+        let radius: Double
+        let donor: CGPoint?
+        let number: Int
+        let selected: Bool
+        let radiusRange: ClosedRange<Double>
+    }
+
+    /// Returns true if `operation` is a placed circular Spot Heal / Heal / Clone spot editable by direct move/resize.
+    static func isEditableSpotOperation(_ operation: RetouchOperation) -> Bool {
+        switch operation {
+        case .spot:
+            return true
+        case .stroke(let stroke):
+            return stroke.points.count == 1
+                && (stroke.tool == .spotHeal || stroke.tool == .heal || stroke.tool == .clone)
+        case .patch:
+            return false
+        }
+    }
+
+    /// Lists every directly editable placed spot in display order, numbered identically to `Retouch Layers (n)`.
+    func editableRetouchSpots() -> [EditableSpotDescriptor] {
+        var list: [EditableSpotDescriptor] = []
+        let ops = grade.retouchOperations
+        for (idx, op) in ops.enumerated() {
+            let number = idx + 1
+            switch op {
+            case .spot(let spot):
+                let donor = CGPoint(x: spot.center.x + spot.sourceOffset.x, y: spot.center.y + spot.sourceOffset.y)
+                list.append(EditableSpotDescriptor(
+                    target: .operation(op.id),
+                    center: spot.center,
+                    radius: spot.radius,
+                    donor: donor,
+                    number: number,
+                    selected: selectedRetouchOperation == op.id,
+                    radiusRange: RetouchSpot.radiusRange
+                ))
+            case .stroke(let stroke) where Self.isEditableSpotOperation(op):
+                guard let first = stroke.points.first else { continue }
+                let donor = stroke.sourceOffset.map { CGPoint(x: first.x + Double($0.x), y: first.y + Double($0.y)) }
+                list.append(EditableSpotDescriptor(
+                    target: .operation(op.id),
+                    center: first.cgPoint,
+                    radius: stroke.radius,
+                    donor: donor,
+                    number: number,
+                    selected: selectedRetouchOperation == op.id,
+                    radiusRange: RetouchStroke.radiusRange
+                ))
+            default:
+                continue
+            }
+        }
+        for (idx, spot) in grade.retouch.enumerated() {
+            let number = ops.count + idx + 1
+            let donor = CGPoint(x: spot.center.x + spot.sourceOffset.x, y: spot.center.y + spot.sourceOffset.y)
+            list.append(EditableSpotDescriptor(
+                target: .legacy(spot.id),
+                center: spot.center,
+                radius: spot.radius,
+                donor: donor,
+                number: number,
+                selected: selectedRetouchSpot == spot.id,
+                radiusRange: RetouchSpot.radiusRange
+            ))
+        }
+        return list
+    }
+
+    func editableSpotDescriptor(for target: EditableRetouchSpotTarget) -> EditableSpotDescriptor? {
+        editableRetouchSpots().first { $0.target == target }
+    }
+
+    func selectEditableSpot(_ target: EditableRetouchSpotTarget) {
+        switch target {
+        case .legacy(let id):
+            selectRetouchSpot(id)
+        case .operation(let id):
+            selectRetouchOperation(id)
+        }
+    }
+
+    /// Commits a direct on-canvas spot move as one undo step named `"Move Spot N"` (UX-281).
+    func commitSpotMove(_ target: EditableRetouchSpotTarget, to proposedCenter: CGPoint) {
+        guard let descriptor = editableSpotDescriptor(for: target) else { return }
+        let clamped = CGPoint(x: min(1, max(0, proposedCenter.x)), y: min(1, max(0, proposedCenter.y)))
+        guard hypot(clamped.x - descriptor.center.x, clamped.y - descriptor.center.y) > 1e-6 else { return }
+        let label = "Move Spot \(descriptor.number)"
+        switch target {
+        case .legacy(let id):
+            updateRetouchSpot(id, label: label) { spot in
+                spot.center = clamped
+                // Keep donor inside frame when moving near an edge.
+                let donor = CGPoint(
+                    x: min(1, max(0, clamped.x + spot.sourceOffset.x)),
+                    y: min(1, max(0, clamped.y + spot.sourceOffset.y))
+                )
+                let newOffset = CGPoint(x: donor.x - clamped.x, y: donor.y - clamped.y)
+                if newOffset != .zero { spot.sourceOffset = newOffset }
+            }
+        case .operation(let id):
+            guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+            var next = grade
+            switch next.retouchOperations[index] {
+            case .spot(var spot):
+                spot.center = clamped
+                let donor = CGPoint(
+                    x: min(1, max(0, clamped.x + spot.sourceOffset.x)),
+                    y: min(1, max(0, clamped.y + spot.sourceOffset.y))
+                )
+                let newOffset = CGPoint(x: donor.x - clamped.x, y: donor.y - clamped.y)
+                if newOffset != .zero { spot.sourceOffset = newOffset }
+                guard (try? spot.validate()) != nil else { return }
+                next.retouchOperations[index] = .spot(spot)
+            case .stroke(var stroke) where stroke.points.count == 1:
+                let pressure = stroke.points[0].pressure
+                stroke.points = [RetouchPoint(point: clamped, pressure: pressure)]
+                if let offset = stroke.sourceOffset {
+                    stroke.sourceOrigin = CGPoint(x: clamped.x + offset.x, y: clamped.y + offset.y)
+                }
+                guard (try? stroke.validate()) != nil else { return }
+                next.retouchOperations[index] = .stroke(stroke)
+            default:
+                return
+            }
+            edit(label, scope: .picture, grade: next)
+        }
+        retouchSession.revision &+= 1
+        requestViewerRedraw()
+    }
+
+    /// Commits a direct on-canvas spot resize as one undo step named `"Resize Spot N"` (UX-281).
+    func commitSpotResize(_ target: EditableRetouchSpotTarget, to proposedRadius: Double) {
+        guard let descriptor = editableSpotDescriptor(for: target), proposedRadius.isFinite else { return }
+        let clamped = min(descriptor.radiusRange.upperBound, max(descriptor.radiusRange.lowerBound, proposedRadius))
+        guard abs(clamped - descriptor.radius) > 1e-6 else { return }
+        let label = "Resize Spot \(descriptor.number)"
+        switch target {
+        case .legacy(let id):
+            updateRetouchSpot(id, label: label) { spot in
+                spot.radius = clamped
+            }
+        case .operation(let id):
+            guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+            var next = grade
+            switch next.retouchOperations[index] {
+            case .spot(var spot):
+                spot.radius = clamped
+                guard (try? spot.validate()) != nil else { return }
+                next.retouchOperations[index] = .spot(spot)
+            case .stroke(var stroke) where stroke.points.count == 1:
+                stroke.radius = clamped
+                guard (try? stroke.validate()) != nil else { return }
+                next.retouchOperations[index] = .stroke(stroke)
+            default:
+                return
+            }
+            edit(label, scope: .picture, grade: next)
+        }
+        retouchSession.revision &+= 1
+        requestViewerRedraw()
+    }
+
+    /// Commits an `⌥`-drag or donor-handle drag on an editable spot as one undo step (UX-281).
+    func commitSpotDonorMove(_ target: EditableRetouchSpotTarget, to donor: CGPoint) {
+        let clampedDonor = CGPoint(x: min(1, max(0, donor.x)), y: min(1, max(0, donor.y)))
+        switch target {
+        case .legacy(let id):
+            moveRetouchSource(id, toDonor: clampedDonor)
+        case .operation(let id):
+            guard let index = grade.retouchOperations.firstIndex(where: { $0.id == id }) else { return }
+            var next = grade
+            switch next.retouchOperations[index] {
+            case .spot(var spot):
+                let offset = CGPoint(x: clampedDonor.x - spot.center.x, y: clampedDonor.y - spot.center.y)
+                guard offset != .zero else { return }
+                spot.sourceOffset = offset
+                guard (try? spot.validate()) != nil else { return }
+                next.retouchOperations[index] = .spot(spot)
+            case .stroke(var stroke) where stroke.points.count == 1:
+                let first = stroke.points[0].cgPoint
+                let offset = CGPoint(x: clampedDonor.x - first.x, y: clampedDonor.y - first.y)
+                guard offset != .zero else { return }
+                stroke.sourceOrigin = clampedDonor
+                stroke.sourceOffset = offset
+                guard (try? stroke.validate()) != nil else { return }
+                next.retouchOperations[index] = .stroke(stroke)
+            default:
+                return
+            }
+            edit("Move Retouch Source", scope: .picture, grade: next)
+            retouchSession.revision &+= 1
+            requestViewerRedraw()
+        }
+    }
+
+    /// Nudges the currently selected editable spot with Arrow / `⇧`-Arrow keys (UX-281).
+    @discardableResult
+    func nudgeSelectedRetouchSpot(dxSteps: Double, dySteps: Double) -> Bool {
+        let selectedTarget: EditableRetouchSpotTarget? = if let spotID = selectedRetouchSpot {
+            .legacy(spotID)
+        } else if let opID = selectedRetouchOperation,
+                  let op = grade.retouchOperations.first(where: { $0.id == opID }),
+                  Self.isEditableSpotOperation(op) {
+            .operation(opID)
+        } else {
+            nil
+        }
+        guard let target = selectedTarget, let descriptor = editableSpotDescriptor(for: target) else { return false }
+        let stepX = sourceSize.width > 0 ? 1.0 / Double(sourceSize.width) : 0.002
+        let stepY = sourceSize.height > 0 ? 1.0 / Double(sourceSize.height) : 0.002
+        let destination = CGPoint(
+            x: descriptor.center.x + dxSteps * stepX,
+            y: descriptor.center.y + dySteps * stepY
+        )
+        commitSpotMove(target, to: destination)
+        return true
     }
 
     func selectRetouchOperation(_ id: UUID?) {
@@ -503,6 +953,10 @@ extension Workspace {
         guard candidate != grade.retouchOperations[index], (try? candidate.validate()) != nil else { return }
         var next = grade
         next.retouchOperations[index] = candidate
+        if retouchSession.showVideoRangeHint {
+            retouchSession.showVideoRangeHint = false
+            retouchSession.videoRangeHintDismissed = true
+        }
         if coalesce {
             grade = next
         } else {
@@ -767,7 +1221,7 @@ extension Workspace {
     func acceptDustCandidate(_ id: UUID) {
         guard let idx = retouchSession.dustCandidates.firstIndex(where: { $0.id == id }) else { return }
         let candidate = retouchSession.dustCandidates[idx]
-        guard let op = dustCandidateOperation(candidate) else {
+        guard let op = RetouchDustDetector.makeSpotHealOperation(from: candidate) else {
             retouchSession.dustCandidates.remove(at: idx)
             return
         }
@@ -793,14 +1247,10 @@ extension Workspace {
             reportRetouch("This item has reached its limit of \(RetouchOperation.maximumCount) retouch edits.")
             return
         }
+        let addedOps = RetouchDustDetector.makeSpotHealOperations(from: candidates, limit: room)
         var next = grade
-        var added = 0
-        for candidate in candidates.prefix(room) {
-            if let op = dustCandidateOperation(candidate) {
-                next.retouchOperations.append(op)
-                added += 1
-            }
-        }
+        next.retouchOperations.append(contentsOf: addedOps)
+        let added = addedOps.count
         retouchSession.dustCandidates = []
         retouchSession.revision &+= 1
         guard added > 0 else { return }
@@ -818,34 +1268,6 @@ extension Workspace {
         retouchSession.dustCandidates = []
         retouchSession.revision &+= 1
         reportRetouch("Dismissed dust suggestions.")
-    }
-
-    private func dustCandidateOperation(_ candidate: RetouchDustCandidate) -> RetouchOperation? {
-        let radius = min(RetouchStroke.radiusRange.upperBound, max(RetouchStroke.radiusRange.lowerBound, candidate.radius))
-        var origin: CGPoint?
-        var offset = candidate.sourceOffset
-        if let off = offset {
-            let donor = CGPoint(x: candidate.center.x + off.x, y: candidate.center.y + off.y)
-            if off != .zero, (0...1).contains(donor.x), (0...1).contains(donor.y) {
-                origin = donor
-            } else {
-                offset = nil
-            }
-        }
-        guard let stroke = try? RetouchStroke(
-            tool: .spotHeal,
-            points: [RetouchPoint(point: candidate.center)],
-            radius: radius,
-            hardness: 0.6,
-            spacing: 0.15,
-            opacity: 1.0,
-            flow: 1.0,
-            aligned: false,
-            blendMode: .normal,
-            sourceOrigin: origin,
-            sourceOffset: offset
-        ) else { return nil }
-        return .stroke(stroke)
     }
 
     // MARK: Legacy Spots
@@ -1189,7 +1611,7 @@ extension Workspace {
             return true
         case 36, 76: // Return, Enter
             guard !shifted, !focusedControl else { return false }
-            if !event.isARepeat { endRetouch(resumeCrop: true) }
+            if !event.isARepeat { endRetouch(resumeCrop: false) }
             return true
         case 51, 117: // Delete, Forward Delete
             guard !shifted, !focusedControl else { return false }
@@ -1202,6 +1624,13 @@ extension Workspace {
                 return true
             }
             return false
+        case 123, 124, 125, 126: // Left, Right, Down, Up arrows: nudge selected spot (⇧ = 10×, UX-281)
+            guard !focusedControl else { return false }
+            let multiplier = shifted ? 10.0 : 1.0
+            let dx: Double = event.keyCode == 123 ? -multiplier : (event.keyCode == 124 ? multiplier : 0)
+            // Source normalised Y increases upward.
+            let dy: Double = event.keyCode == 126 ? multiplier : (event.keyCode == 125 ? -multiplier : 0)
+            return nudgeSelectedRetouchSpot(dxSteps: dx, dySteps: dy)
         case 49: // Space: temporary pan when zoomed in (or on stills); video Play/Pause when fitted at zoom <= 1
             guard !shifted, !focusedControl else { return false }
             if zoom > 1 || !isVideo {
@@ -1276,7 +1705,7 @@ extension Workspace {
             selectedRetouchOperation = nil
             selectedRetouchSpot = nil
         } else {
-            endRetouch(resumeCrop: true)
+            endRetouch(resumeCrop: false)
         }
     }
 }

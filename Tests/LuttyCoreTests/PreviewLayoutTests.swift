@@ -102,8 +102,11 @@ struct PreviewLayoutTests {
             #expect(WorkspaceSurface.keepsPlayback(for: page), "\(page)")
         }
 
-        // historyDocument(page:recordSection:recordPhase:)
+        // historyDocument(page:recordSection:recordPhase:) & transport(video:page:recordSection:recordPhase:)
         #expect(WorkspaceSurface.historyDocument(page: "unify") == .reel)
+        #expect(WorkspaceSurface.historyDocument(page: "unify", recordSection: .composite) == .composite)
+        #expect(WorkspaceSurface.resolved(page: "unify").transport(video: true, page: "unify", recordSection: nil) == .storyboard)
+        #expect(WorkspaceSurface.resolved(page: "unify").transport(video: true, page: "unify", recordSection: .composite) == .composite)
         #expect(WorkspaceSurface.historyDocument(page: "media") == .edits)
         #expect(WorkspaceSurface.historyDocument(page: "looks") == .edits)
         #expect(WorkspaceSurface.historyDocument(page: "record", recordSection: .composite) == .composite)
@@ -520,5 +523,213 @@ struct PreviewLayoutTests {
                 }
             }
         }
+    }
+
+    // MARK: - UX-020: Per-surface tray starting state & Media/Styles still style shelf
+
+    @Test func photoStyleShelfShowsForStillsInSinglePreviewOnMediaAndStylesOnly() {
+        let size = CGSize(width: 840, height: 700)
+
+        for page in WorkspaceSurface.allPages {
+            let expectedPageEligible = (page == "media" || page == "looks")
+            #expect(WorkspaceSurface.hasPhotoStyleShelf(page: page) == expectedPageEligible, "\(page)")
+
+            for media in PreviewMediaKind.allCases {
+                for arrangement in PreviewArrangement.allCases {
+                    let expected = expectedPageEligible && media == .still && arrangement == .single
+                    #expect(
+                        WorkspaceSurface.hasPhotoStyleShelf(page: page, media: media, arrangement: arrangement) == expected,
+                        "\(page) \(media) \(arrangement)"
+                    )
+
+                    let layout = PreviewLayout(
+                        in: size,
+                        inputs: PreviewLayout.Inputs(
+                            page: page,
+                            preferences: LayoutPreferences(arrangement: arrangement),
+                            mode: .editor,
+                            media: media,
+                            hasLibraryMedia: true
+                        )
+                    )
+                    #expect(layout.showsStyleCarousel == expected, "\(page) \(media) \(arrangement)")
+                    #expect(
+                        layout.styleCarouselHeight == (expected ? PreviewLayout.videoShelfHeight : 0),
+                        "\(page) \(media) \(arrangement)"
+                    )
+                }
+            }
+        }
+
+        // Fullscreen preview always suppresses the photo style shelf on both Media and Styles.
+        for page in ["media", "looks"] {
+            let fullscreen = PreviewLayout(
+                in: size,
+                inputs: PreviewLayout.Inputs(
+                    page: page,
+                    preferences: LayoutPreferences(arrangement: .single),
+                    mode: .fullscreen,
+                    media: .still,
+                    hasLibraryMedia: true
+                )
+            )
+            #expect(!fullscreen.showsStyleCarousel && fullscreen.styleCarouselHeight == 0, "\(page)")
+        }
+    }
+
+    @Test func settingsAndHelpStartWithClipLanesHiddenWithoutMutatingPreferences() {
+        let size = CGSize(width: 840, height: 700)
+        let globalPrefs = LayoutPreferences(selector: .strip, lanes: true)
+
+        // Media -> Settings -> Help -> Styles round-trip with untouched global preferences.
+        let media = PreviewLayout(
+            in: size,
+            inputs: PreviewLayout.Inputs(
+                page: "media",
+                preferences: globalPrefs,
+                mode: .editor,
+                media: .video,
+                hasLibraryMedia: true,
+                hasStoredMoments: true,
+                durationReady: true
+            )
+        )
+        #expect(media.effectiveLanes && media.showsLanes && !media.lanesCollapsed)
+        #expect(media.showsMomentsLane && media.lanesHeight == 122)
+
+        for destination in ["settings", "help"] {
+            #expect(WorkspaceSurface.lanesStartHidden(page: destination), "\(destination)")
+            #expect(!WorkspaceSurface.effectiveLanes(for: destination, storedLanes: true), "\(destination)")
+
+            let arrival = PreviewLayout(
+                in: size,
+                inputs: PreviewLayout.Inputs(
+                    page: destination,
+                    preferences: globalPrefs,
+                    mode: .editor,
+                    media: .video,
+                    hasLibraryMedia: true,
+                    hasStoredMoments: true,
+                    durationReady: true
+                )
+            )
+            // Clip lanes start hidden without mutating stored preferences.lanes; transport row stays visible.
+            #expect(arrival.preferences.lanes == true, "\(destination)")
+            #expect(!arrival.effectiveLanes && !arrival.showsLanes && arrival.lanesCollapsed, "\(destination)")
+            #expect(arrival.showsTransport && arrival.transport == .clip, "\(destination)")
+            #expect(arrival.lanesHeight == 0 && arrival.videoControlsHeight == PreviewLayout.transportHeight, "\(destination)")
+            #expect(!arrival.showsMomentsLane && arrival.momentsReady, "\(destination)")
+            #expect(arrival.pictureAnchor == .bottom, "\(destination)") // selector is shown
+
+            // With selector hidden too, hidden lanes centre the picture.
+            let hiddenSelector = PreviewLayout(
+                in: size,
+                inputs: PreviewLayout.Inputs(
+                    page: destination,
+                    preferences: LayoutPreferences(selector: .hidden, lanes: true),
+                    mode: .editor,
+                    media: .video,
+                    hasLibraryMedia: true
+                )
+            )
+            #expect(!hiddenSelector.showsLanes && hiddenSelector.pictureAnchor == .center, "\(destination)")
+
+            // Explicit per-visit override shows lanes cleanly on Settings / Help.
+            let overriddenOn = PreviewLayout(
+                in: size,
+                inputs: PreviewLayout.Inputs(
+                    page: destination,
+                    preferences: globalPrefs,
+                    mode: .editor,
+                    media: .video,
+                    hasLibraryMedia: true,
+                    hasStoredMoments: true,
+                    durationReady: true,
+                    lanesOverride: true
+                )
+            )
+            #expect(overriddenOn.effectiveLanes && overriddenOn.showsLanes && !overriddenOn.lanesCollapsed, "\(destination)")
+            #expect(overriddenOn.showsMomentsLane && overriddenOn.lanesHeight == 122, "\(destination)")
+            #expect(overriddenOn.videoControlsHeight == PreviewLayout.transportHeight + 122, "\(destination)")
+        }
+
+        // Returning to Styles with untouched globalPrefs restores clip lanes cleanly.
+        let styles = PreviewLayout(
+            in: size,
+            inputs: PreviewLayout.Inputs(
+                page: "looks",
+                preferences: globalPrefs,
+                mode: .editor,
+                media: .video,
+                hasLibraryMedia: true,
+                hasStoredMoments: true,
+                durationReady: true
+            )
+        )
+        #expect(styles.preferences.lanes && styles.effectiveLanes && styles.showsLanes && styles.lanesHeight == 122)
+    }
+
+    @Test func customTimelineLanesHeightAndExtraTrayHeightConserveHeightAndRespectMinimumCanvas() {
+        let size = CGSize(width: 840, height: 700)
+        let inputs = PreviewLayout.Inputs(
+            page: "media",
+            preferences: LayoutPreferences(selector: .strip, lanes: true),
+            mode: .editor,
+            media: .video,
+            hasLibraryMedia: true,
+            hasStoredMoments: true,
+            durationReady: true
+        )
+
+        // Default remains unchanged.
+        let baseline = PreviewLayout(in: size, inputs: inputs)
+        #expect(baseline.lanesHeight == 122)
+        #expect(baseline.extraTrayHeight == 0)
+        #expect(baseline.videoControlsHeight == PreviewLayout.transportHeight + 122)
+        #expect(abs(baseline.canvasHeight + baseline.trayHeight - size.height) < 0.001)
+
+        // Custom clip lanes height (e.g. Standard NLE stack with ruler + moments + 2 text rows + video + audio = 194 pt)
+        // plus extra tray banners/pills (e.g. 52 pt).
+        let expanded = PreviewLayout(
+            in: size,
+            inputs: inputs,
+            timelineLanesHeight: 194,
+            extraTrayHeight: 52
+        )
+        #expect(expanded.lanesHeight == 194)
+        #expect(expanded.extraTrayHeight == 52)
+        #expect(expanded.videoControlsHeight == PreviewLayout.transportHeight + 194)
+        #expect(expanded.trayHeight == PreviewLayout.transportHeight + 194 + 52 + expanded.filmstripHeight)
+        #expect(abs(expanded.canvasHeight + expanded.trayHeight - size.height) < 0.001)
+        #expect(abs(expanded.mediaSelectorTop + expanded.filmstripHeight - size.height) < 0.001)
+        #expect(expanded.canvasHeight < baseline.canvasHeight)
+
+        // Custom timelineLanesHeight is ignored when lanes are hidden, while extraTrayHeight (e.g. hidden-edits trace) still applies.
+        let collapsedInputs = PreviewLayout.Inputs(
+            page: "media",
+            preferences: LayoutPreferences(selector: .strip, lanes: false),
+            mode: .editor,
+            media: .video,
+            hasLibraryMedia: true
+        )
+        let collapsed = PreviewLayout(
+            in: size,
+            inputs: collapsedInputs,
+            timelineLanesHeight: 194,
+            extraTrayHeight: 24
+        )
+        #expect(!collapsed.showsLanes && collapsed.lanesHeight == 0)
+        #expect(collapsed.extraTrayHeight == 24)
+        #expect(collapsed.trayHeight == PreviewLayout.transportHeight + 24 + collapsed.filmstripHeight)
+        #expect(abs(collapsed.canvasHeight + collapsed.trayHeight - size.height) < 0.001)
+
+        // Short window still respects minimum canvas floor (>= 1 pt).
+        let short = PreviewLayout(
+            in: CGSize(width: 400, height: 260),
+            inputs: inputs,
+            timelineLanesHeight: 194,
+            extraTrayHeight: 52
+        )
+        #expect(short.canvasHeight >= 1)
     }
 }

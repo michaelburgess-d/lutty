@@ -65,7 +65,7 @@ enum DepthCommands {
             let scope = DepthTrackScope(rawValue: scopeName) ?? .frame
             let decision = state.decision(file)
             let grade = try decision.grade(library: state.styleURLs)
-            let sourceTime = try await resolveSourceTime(command: command, source: source, file: file, decision: decision, state: state)
+            let sourceTime = try await state.resolveSourceTime(command: command, source: source, file: file, decision: decision)
             let force = command["force"] != nil
 
             let report: DepthAnalysisReport
@@ -235,7 +235,7 @@ enum DepthCommands {
             try Render.requireNewFile(outputURL)
             let decision = state.decision(file)
             let grade = try decision.grade(library: state.styleURLs)
-            let sourceTime = try await resolveSourceTime(command: command, source: source, file: file, decision: decision, state: state)
+            let sourceTime = try await state.resolveSourceTime(command: command, source: source, file: file, decision: decision)
 
             let map: DepthMap
             let cacheHit: Bool
@@ -290,28 +290,5 @@ enum DepthCommands {
             throw CLIError.usage("--focus-point must be formatted as X,Y with normalized coordinates in 0...1.")
         }
         return CGPoint(x: x, y: y)
-    }
-
-    private static func resolveSourceTime(
-        command: Invocation,
-        source: URL,
-        file: String,
-        decision: Decision,
-        state: WorkspaceState
-    ) async throws -> Double? {
-        guard GradeEngine.isVideo(source) else { return nil }
-        let info = try await GradeEngine.videoInfo(source)
-        let timeline = decision.timeline ?? TimelineEdits()
-        if let rawTime = command["time"] {
-            let editedTime = try command.number(rawTime, in: 0...86_400, label: "time")
-            guard let mapped = timeline.sourceTime(at: editedTime, sourceDuration: info.duration) else {
-                throw CLIError.usage("The requested time falls outside playable video or inside a gap.")
-            }
-            return mapped
-        }
-        let editedTime = file == state.current ? state.transport.time : 0
-        return timeline.sourceTime(at: editedTime, sourceDuration: info.duration)
-            ?? timeline.segments(sourceDuration: info.duration).first(where: { !$0.isGap })?.sourceStart
-            ?? 0
     }
 }

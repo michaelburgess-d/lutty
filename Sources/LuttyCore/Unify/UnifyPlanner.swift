@@ -3,8 +3,15 @@ import Foundation
 public extension Unify {
     /// Plan a reel from analyzed items. Pure and deterministic: the same inputs always give the same plan.
     /// Pass the soundtrack's beat analysis when Beat Sync is wanted.
-    static func plan(items: [UnifyItem], options: UnifyOptions, soundtrack: UnifySoundtrack? = nil) throws -> UnifyPlan {
-        try UnifyPlanner(items: items, options: options, soundtrack: soundtrack).plan()
+    static func plan(items: [UnifyItem], options: UnifyOptions, soundtrack: UnifySoundtrack? = nil,
+                     itemIssues: [UnifyPlan.ItemIssue] = []) throws -> UnifyPlan {
+        try UnifyPlanner(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues).plan()
+    }
+
+    /// Reports when a strict majority of at least two items clashes with the active canvas orientation (UX-045).
+    static func orientationMismatch(items: [UnifyItem], canvas: UnifyCanvas)
+        -> (mismatchedCount: Int, totalCount: Int, suggestedCanvas: UnifyCanvas)? {
+        UnifyPlan.orientationMismatch(items: items, canvas: canvas)
     }
 }
 
@@ -20,12 +27,14 @@ private struct UnifyPlanner {
     let items: [UnifyItem]
     let options: UnifyOptions
     let soundtrack: UnifySoundtrack?
+    let itemIssues: [UnifyPlan.ItemIssue]
     let recipe: UnifyRecipe
 
-    init(items: [UnifyItem], options: UnifyOptions, soundtrack: UnifySoundtrack?) {
+    init(items: [UnifyItem], options: UnifyOptions, soundtrack: UnifySoundtrack?, itemIssues: [UnifyPlan.ItemIssue] = []) {
         self.items = items
         self.options = options
         self.soundtrack = soundtrack
+        self.itemIssues = itemIssues
         recipe = options.recipe
     }
 
@@ -140,7 +149,8 @@ private struct UnifyPlanner {
         return UnifyPlan(style: options.style, width: Int(size.width), height: Int(size.height), fps: options.fps,
                          duration: duration, frameCount: frameCount, segments: segments, warnings: warnings,
                          hasAudio: options.audio.soundtrack != nil || segments.contains(where: \.playsAudio),
-                         letterbox: recipe.letterbox, tempo: soundtrack?.tempo, beatSynced: beatSynced)
+                         letterbox: recipe.letterbox, tempo: soundtrack?.tempo, beatSynced: beatSynced,
+                         itemIssues: itemIssues)
     }
 
     // MARK: Pacing
@@ -412,18 +422,29 @@ private struct UnifyPlanner {
 public extension UnifyPlan.Comparison {
     /// The shortest time the original is shown on its own, when the segment has room for it.
     static let minimumBeforeHold = 0.6
+    /// Minimum "Before" hold after the incoming transition on short shots (UX-292).
+    static let shortBeforeHold = 0.5
+    /// Below this total shot duration, the short-shot hold scales down smoothly with the clear span.
+    static let shortShotThreshold = 0.8
     /// The shortest and longest wipe.
     static let wipeSeconds = 0.4...1.5
 
     /// A reveal placed inside `clearIn...clearOut`, the seconds of a `duration`-long segment that no transition
-    /// covers. The original holds for about 30% of that span, the wipe takes about 25%, and the finished grade
-    /// keeps the rest, at least 30%. Short spans scale every part down rather than overlap a transition.
+    /// covers. The original holds for at least `shortBeforeHold` (0.5 s) on shots ≥ 0.8 s when the clear span has
+    /// room, scaling up to ~30% on longer shots; the wipe takes up to ~25% and the finished grade keeps at least 30%.
+    /// Short spans scale every part down cleanly rather than overlap a transition.
     static func fitted(duration: Double, clearIn: Double, clearOut: Double) -> Self {
         let start = min(max(0, clearIn), max(0, duration))
         let end = max(start, min(duration, clearOut))
         let visible = end - start
-        let hold = min(max(minimumBeforeHold, visible * 0.3), visible * 0.4)
-        let wipe = min(max(wipeSeconds.lowerBound, visible * 0.25), visible * 0.3, wipeSeconds.upperBound)
+        guard visible > 0 else { return Self(beforeEnd: start, wipeEnd: start) }
+        let maxReveal = visible * 0.7
+        let baseHold = min(max(minimumBeforeHold, visible * 0.3), visible * 0.4)
+        let hold = duration >= shortShotThreshold && maxReveal > shortBeforeHold + 1e-3
+            ? max(shortBeforeHold, baseHold)
+            : baseHold
+        let maxWipe = max(0, maxReveal - hold)
+        let wipe = min(max(wipeSeconds.lowerBound, visible * 0.25), visible * 0.3, wipeSeconds.upperBound, maxWipe)
         return Self(beforeEnd: start + hold, wipeEnd: start + hold + wipe)
     }
 }

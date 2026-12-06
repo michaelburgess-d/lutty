@@ -9,19 +9,25 @@ import os
 
 struct Viewer: NSViewRepresentable {
     @ObservedObject var workspace: Workspace
+    /// When true (`UX-252` second-display clean viewing), always renders at Zoom to Fit with zero
+    /// interactive overlays, hover outlines, or metrics reporting.
+    var cleanExternalOutput: Bool = false
     @ObservedObject private var stabilisationSession: StabilisationSession
     @ObservedObject private var retouchSession: RetouchSession
+    @ObservedObject private var settings = LuttySettings.shared
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, cleanExternalOutput: Bool = false) {
         self.workspace = workspace
+        self.cleanExternalOutput = cleanExternalOutput
         _stabilisationSession = ObservedObject(wrappedValue: workspace.stabilisationSession)
         _retouchSession = ObservedObject(wrappedValue: workspace.retouchSession)
     }
 
-    func makeCoordinator() -> Renderer { Renderer(workspace: workspace) }
+    func makeCoordinator() -> Renderer { Renderer(workspace: workspace, cleanExternalOutput: cleanExternalOutput) }
 
     func makeNSView(context: Context) -> CanvasView {
         let view = CanvasView(frame: .zero, device: context.coordinator.device)
+        view.cleanExternalOutput = cleanExternalOutput
         view.renderer = context.coordinator
         view.delegate = context.coordinator
         context.coordinator.view = view
@@ -30,19 +36,28 @@ struct Viewer: NSViewRepresentable {
         view.isPaused = true
         view.enableSetNeedsDisplay = true
         context.coordinator.updateDrawing(in: view)
-        let decoration = view.textInteraction.decoration
-        decoration.frame = view.bounds
-        decoration.autoresizingMask = [.width, .height]
-        decoration.outlineChanged = { [weak view] in
-            guard let view else { return }
-            view.window?.invalidateCursorRects(for: view)
-        }
-        // Its own layer, above the Metal layer, so the selection draws on top of the rendered frame.
-        decoration.wantsLayer = true
-        decoration.layer?.zPosition = 1
-        view.addSubview(decoration)
-        view.textInteraction.requestEdit = { [weak view] id, bounds in
-            view?.showTextAdjustments(for: id, at: bounds)
+        if !cleanExternalOutput {
+            let hoverDeco = view.hoverDecoration
+            hoverDeco.frame = view.bounds
+            hoverDeco.autoresizingMask = [.width, .height]
+            hoverDeco.wantsLayer = true
+            hoverDeco.layer?.zPosition = 0.5
+            view.addSubview(hoverDeco)
+
+            let decoration = view.textInteraction.decoration
+            decoration.frame = view.bounds
+            decoration.autoresizingMask = [.width, .height]
+            decoration.outlineChanged = { [weak view] in
+                guard let view else { return }
+                view.window?.invalidateCursorRects(for: view)
+            }
+            // Its own layer, above the Metal layer, so the selection draws on top of the rendered frame.
+            decoration.wantsLayer = true
+            decoration.layer?.zPosition = 1
+            view.addSubview(decoration)
+            view.textInteraction.requestEdit = { [weak view] id, bounds in
+                view?.showTextAdjustments(for: id, at: bounds)
+            }
         }
         return view
     }
@@ -50,15 +65,18 @@ struct Viewer: NSViewRepresentable {
     func updateNSView(_ view: CanvasView, context: Context) {
         _ = workspace.activeGeometry // Observe draft-only geometry while the canvas is open.
         _ = workspace.cropRegion.rect // Text is laid out in the draft crop while the whole canvas is shown.
+        _ = settings.expandedSections // Observe Batch › Export disclosure for Batch export preview (`UX-101`).
+        _ = workspace.exportPreviewPlan // Observe async Export and Batch export preview plans (`UX-101`).
         _ = stabilisationSession.solutionRevision
         _ = retouchSession.liveStrokeRevision
         _ = retouchSession.temporaryCompareActive
-        view.showCaptureSnapshot(workspace.captureImage)
+        if !cleanExternalOutput {
+            view.showCaptureSnapshot(workspace.captureImage)
+        }
         context.coordinator.updateDrawing(in: view)
     }
 
     static func dismantleNSView(_ view: CanvasView, coordinator: Renderer) {
-        view.cancelPreviewClick()
         view.closeTextAdjustments()
         coordinator.invalidateDisplayLink()
         coordinator.clearMetrics()
@@ -67,21 +85,65 @@ struct Viewer: NSViewRepresentable {
 
 final class CanvasView: MTKView {
     weak var renderer: Renderer?
+    var cleanExternalOutput = false
     let textInteraction = TextCanvasInteraction()
-    private var speedScrollDistance = 0.0
+    let hoverDecoration = TextHoverDecoration(frame: .zero)
+    fileprivate var hoverTextTargets: [TextOverlayHitTarget] = []
+    private var hoverTrackingArea: NSTrackingArea?
     private var previewPress: (location: CGPoint, source: URL)?
-    private var pendingPreviewClick: Task<Void, Never>?
 
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { !cleanExternalOutput }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+            hoverTrackingArea = nil
+        }
+        guard !cleanExternalOutput else { return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !cleanExternalOutput,
+              let workspace = renderer?.workspace,
+              !isCanvasModalToolActive(workspace),
+              !hoverTextTargets.isEmpty else {
+            hoverDecoration.hoverOutline = nil
+            return
+        }
+        let point = textPoint(for: event)
+        if let hit = TextOverlayHitTest.topmost(at: point, in: hoverTextTargets),
+           workspace.page != .text || hit.overlay.id != workspace.selectedTextOverlay {
+            hoverDecoration.hoverOutline = hit.bounds
+        } else {
+            hoverDecoration.hoverOutline = nil
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverDecoration.hoverOutline = nil
+    }
 
     override func layout() {
         super.layout()
-        renderer?.scheduleMetricsUpdate(for: self)
+        if !cleanExternalOutput {
+            renderer?.scheduleMetricsUpdate(for: self)
+        }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        renderer?.scheduleMetricsUpdate(for: self)
+        if !cleanExternalOutput {
+            renderer?.scheduleMetricsUpdate(for: self)
+        }
         needsDisplay = true
     }
 
@@ -90,7 +152,7 @@ final class CanvasView: MTKView {
     private var captureSnapshot: CaptureSnapshotView?
 
     func showCaptureSnapshot(_ image: NSImage?) {
-        guard let image = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        guard !cleanExternalOutput, let image = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             captureSnapshot?.removeFromSuperview()
             captureSnapshot = nil
             return
@@ -105,54 +167,90 @@ final class CanvasView: MTKView {
         captureSnapshot = snapshot
     }
 
+    private func isCanvasModalToolActive(_ workspace: Workspace) -> Bool {
+        workspace.cropEditing || workspace.retouchEditing || workspace.brushEditing
+            || workspace.depthFocusOverlayActive || workspace.depthMaskPickOverlayActive
+            || workspace.cinematicFocusOverlayActive || workspace.clickMaskOverlayActive
+    }
+
+    /// Uniform canvas click precedence (`UX-030`, `UXP-12`):
+    /// active canvas mode (crop / brush / retouch / pick focus) > text layer hit (or double-click on any tab)
+    /// > double-click active overlay config / zoom reset > immediate playback toggle.
     override func mouseDown(with event: NSEvent) {
-        if let workspace = renderer?.workspace, workspace.page == .media {
-            previewPress = nil
-            if event.clickCount >= 2 {
-                cancelPreviewClick()
-                if event.clickCount == 2 { workspace.doubleClickPreview() }
-            } else if let source = workspace.selection, workspace.isVideo {
-                previewPress = (event.locationInWindow, source)
-            }
+        guard !cleanExternalOutput, let workspace = renderer?.workspace else {
+            super.mouseDown(with: event)
             return
         }
-        if let workspace = renderer?.workspace,
+        previewPress = nil
+        if event.modifierFlags.contains(.control) {
+            super.mouseDown(with: event)
+            return
+        }
+        guard !isCanvasModalToolActive(workspace) else {
+            super.mouseDown(with: event)
+            return
+        }
+        if (workspace.page == .text || event.clickCount == 2),
            textInteraction.begin(at: textPoint(for: event), clickCount: event.clickCount, workspace: workspace) {
+            hoverDecoration.hoverOutline = nil
             window?.makeFirstResponder(self)
             redrawText()
-        } else {
-            super.mouseDown(with: event)
+            return
         }
+        if event.clickCount == 2 {
+            if workspace.viewerMaskOverlay != nil {
+                workspace.openInspectorSection("styles.mask")
+                return
+            }
+            if workspace.viewerDepthOverlay != nil {
+                workspace.openInspectorSection("picture.depth")
+                return
+            }
+            if workspace.page == .export {
+                workspace.openInspectorSection("export.settings")
+                return
+            }
+            if workspace.zoom > 1.001 {
+                workspace.zoom = 1
+                workspace.pan = .zero
+                needsDisplay = true
+                return
+            }
+            if !workspace.isVideo, workspace.selection != nil,
+               let actual = workspace.actualPixelsZoomFactor, actual > 1.05 {
+                workspace.zoomViewerToActualPixels()
+                return
+            }
+        }
+        if event.clickCount == 1, let source = workspace.selection, workspace.isVideo {
+            previewPress = (event.locationInWindow, source)
+            return
+        }
+        super.mouseDown(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let workspace = renderer?.workspace, workspace.page == .media {
-            let press = previewPress
-            previewPress = nil
-            guard let press, workspace.selection == press.source,
-                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-            cancelPreviewClick()
-            pendingPreviewClick = Task { [weak self, weak workspace] in
-                try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
-                guard !Task.isCancelled, let self else { return }
-                pendingPreviewClick = nil
-                guard let workspace, workspace.page == .media, workspace.selection == press.source else { return }
-                workspace.togglePlayback()
-            }
+        guard !cleanExternalOutput, let workspace = renderer?.workspace else {
+            super.mouseUp(with: event)
             return
         }
-        if let workspace = renderer?.workspace,
-           textInteraction.end(at: textPoint(for: event), shift: event.modifierFlags.contains(.shift),
+        if let press = previewPress {
+            previewPress = nil
+            guard !isCanvasModalToolActive(workspace),
+                  workspace.selection == press.source,
+                  workspace.isVideo,
+                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            // Immediate click-to-play across all non-modal tabs with zero doubleClickInterval delay (`UX-030`).
+            workspace.togglePlayback()
+            CanvasPlaybackGlyphNotifier.shared.flash(playing: workspace.playing)
+            return
+        }
+        if textInteraction.end(at: textPoint(for: event), shift: event.modifierFlags.contains(.shift),
                                workspace: workspace) {
             redrawText()
         } else {
             super.mouseUp(with: event)
         }
-    }
-
-    func cancelPreviewClick() {
-        pendingPreviewClick?.cancel()
-        pendingPreviewClick = nil
     }
 
     /// Right-click or Control-click on text in the Text tab opens the same menu as its Text Layers row;
@@ -180,7 +278,11 @@ final class CanvasView: MTKView {
         textAdjustmentPopover?.close()
         let popover = NSPopover()
         popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: TextOverlayEditor(workspace: workspace, overlayID: id))
+        popover.contentViewController = NSHostingController(
+            rootView: ViewerTextAdjustPopover(workspace: workspace, overlayID: id) { [weak popover] in
+                popover?.close()
+            }
+        )
         // Text frames use a bottom-left origin; convert if this view is ever flipped.
         let frame = isFlipped ? CGRect(x: bounds.minX, y: self.bounds.height - bounds.maxY,
                                        width: bounds.width, height: bounds.height) : bounds
@@ -257,48 +359,27 @@ final class CanvasView: MTKView {
         renderer?.updateDrawing(in: self)
     }
 
+    /// Trackpad pinch zooms the viewer even while crop editing (`UX-030`).
     override func magnify(with event: NSEvent) {
-        if let workspace = renderer?.workspace, !workspace.cropEditing {
-            workspace.zoom = min(8, max(1, workspace.zoom * (1 + event.magnification)))
-        }
+        guard !cleanExternalOutput, let workspace = renderer?.workspace else { return }
+        workspace.zoom = min(8, max(1, workspace.zoom * (1 + event.magnification)))
     }
 
+    /// `⌘`-scroll zooms the viewer (including while crop editing, `UX-030`); plain vertical scroll
+    /// never alters Preview Speed (`UX-030`). Two-finger scroll pans when zoomed.
     override func scrollWheel(with event: NSEvent) {
-        guard let workspace = renderer?.workspace else { return }
+        guard !cleanExternalOutput, let workspace = renderer?.workspace else { return }
         if event.modifierFlags.contains(.command) {
-            if !workspace.cropEditing {
-                workspace.zoom = min(8, max(1, workspace.zoom * exp(event.scrollingDeltaY / 150)))
-            }
-        } else if workspace.isVideo, abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
-            handleSpeedScroll(event, workspace: workspace)
-        } else if !workspace.cropEditing, workspace.zoom > 1, event.hasPreciseScrollingDeltas {
+            workspace.zoom = min(8, max(1, workspace.zoom * exp(event.scrollingDeltaY / 150)))
+        } else if workspace.zoom > 1, event.hasPreciseScrollingDeltas {
             workspace.pan.width += event.scrollingDeltaX
             workspace.pan.height -= event.scrollingDeltaY
             needsDisplay = true
         }
     }
 
-    private func handleSpeedScroll(_ event: NSEvent, workspace: Workspace) {
-        guard event.momentumPhase.isEmpty else { return }
-        if event.phase == .began { speedScrollDistance = 0 }
-        let delta = Double(event.scrollingDeltaY)
-        if event.hasPreciseScrollingDeltas {
-            if (speedScrollDistance > 0 && delta < 0) || (speedScrollDistance < 0 && delta > 0) {
-                speedScrollDistance = 0
-            }
-            speedScrollDistance += delta
-            let step = Int(speedScrollDistance / 32)
-            if step != 0 {
-                workspace.changePreviewSpeed(by: step)
-                speedScrollDistance -= Double(step) * 32
-            }
-        } else if delta != 0 {
-            workspace.changePreviewSpeed(by: delta > 0 ? 1 : -1)
-        }
-        if event.phase == .ended || event.phase == .cancelled { speedScrollDistance = 0 }
-    }
-
     override func mouseDragged(with event: NSEvent) {
+        guard !cleanExternalOutput else { return }
         if let press = previewPress,
            hypot(press.location.x - event.locationInWindow.x, press.location.y - event.locationInWindow.y) > 4 {
             previewPress = nil
@@ -307,10 +388,65 @@ final class CanvasView: MTKView {
             redrawText()
             return
         }
-        guard let workspace = renderer?.workspace, !workspace.cropEditing, workspace.zoom > 1 else { return }
+        guard let workspace = renderer?.workspace, workspace.zoom > 1 else { return }
         workspace.pan.width += event.deltaX
         workspace.pan.height -= event.deltaY
         needsDisplay = true
+    }
+}
+
+/// Hosts `TextOverlayEditor` in the canvas popover and offers a one-click jump to the Text tab when opened from another tab.
+private struct ViewerTextAdjustPopover: View {
+    @ObservedObject var workspace: Workspace
+    let overlayID: UUID
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TextOverlayEditor(workspace: workspace, overlayID: overlayID)
+            if workspace.page != .text {
+                Divider()
+                HStack {
+                    Spacer()
+                    LuttyIconButton(
+                        title: "Open in Text Tab",
+                        systemImage: Page.text.icon,
+                        detail: "Switch to the Text tab to access presets, fonts and all text layers.",
+                        showsTitle: true
+                    ) {
+                        onDismiss()
+                        workspace.selectedTextOverlay = overlayID
+                        workspace.openInspectorSection("text.layers")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+}
+
+/// Faint bounding outline drawn on hover over text layers on the preview canvas (`UX-031`).
+/// Viewer chrome only — never reaches export or Save Frame rendering.
+final class TextHoverDecoration: NSView {
+    var hoverOutline: CGRect? {
+        didSet {
+            guard hoverOutline != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let hoverOutline else { return }
+        let frame = hoverOutline.insetBy(dx: -1, dy: -1)
+        let path = NSBezierPath(roundedRect: frame, xRadius: 2, yRadius: 2)
+        path.lineWidth = 1.25
+        let pattern: [CGFloat] = [4, 3]
+        path.setLineDash(pattern, count: pattern.count, phase: 0)
+        NSColor.white.withAlphaComponent(0.55).setStroke()
+        path.stroke()
     }
 }
 
@@ -334,6 +470,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     let queue: MTLCommandQueue
     let engine: GradeEngine
     unowned let workspace: Workspace
+    let cleanExternalOutput: Bool
 
     fileprivate weak var view: MTKView?
     private var controlsChanged = true
@@ -473,11 +610,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let referenceCompare: ViewerReferenceCompare?
     }
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, cleanExternalOutput: Bool = false) {
         device = MTLCreateSystemDefaultDevice()!
         queue = device.makeCommandQueue()!
         engine = GradeEngine(context: CIContext(mtlCommandQueue: queue, options: GradeEngine.contextOptions))
         self.workspace = workspace
+        self.cleanExternalOutput = cleanExternalOutput
         super.init()
         sourceChange = workspace.$selection.removeDuplicates().dropFirst().sink { [renderVersion] _ in
             renderVersion.withLock { $0.source &+= 1 }
@@ -560,6 +698,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     func clearMetrics() {
+        guard !cleanExternalOutput else { return }
         pendingMetricsUpdate?.cancel()
         pendingMetricsUpdate = nil
         let owner = ObjectIdentifier(self)
@@ -569,6 +708,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     fileprivate func scheduleMetricsUpdate(for view: MTKView) {
+        guard !cleanExternalOutput else { return }
         let owner = ObjectIdentifier(self)
         let pointSize = view.bounds.size
         let drawableSize = view.drawableSize
@@ -623,8 +763,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        workspace.viewportSize = size
-        scheduleMetricsUpdate(for: view)
+        if !cleanExternalOutput {
+            workspace.viewportSize = size
+            scheduleMetricsUpdate(for: view)
+        }
         view.needsDisplay = true
     }
 
@@ -654,7 +796,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
         }
-        let capture = workspace.awaitingCapture
+        let capture = !cleanExternalOutput && workspace.awaitingCapture
         let time = workspace.overlayTime
         let pictureOwner = resolvedPictureOwner(for: workspace.grade)
         let shotPictureDelta = workspace.grade.shotGrades.pictureDelta(for: pictureOwner)
@@ -666,7 +808,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         scheduleMetricsUpdate(for: view)
         let referenceCompare = workspace.viewerReferenceComparison
         let maskTrackRevision = workspace.smartMaskSession.maskTrackRevision
-        let hoverPreviewRevision = workspace.smartMaskSession.hoverPreviewRevision
+        let textHoverHost = TextPresetHoverPreviewHost.shared
+        let hoverPreviewRevision = (workspace.smartMaskSession.hoverPreviewRevision &<< 32)
+            | (textHoverHost.revision & 0xFFFF_FFFF)
         let hasTrackedSmartMask = workspace.hasTrackedSmartMask
         let sourceTime = workspace.isVideo ? workspace.currentStabilisationSourceTime() : nil
         let stabRevision = workspace.stabilisationSession.solutionRevision
@@ -694,7 +838,7 @@ final class Renderer: NSObject, MTKViewDelegate {
            lastRender.depthRevision == depthRevision,
            lastRender.depthOverlay == activeDepthOverlay,
            lastRender.interactiveDepth == interactiveDepthNow,
-           (workspace.grade.textOverlays.isEmpty && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
+           (workspace.grade.textOverlays.isEmpty && !textHoverHost.hasActivePreview && !hasTrackedSmartMask && !hasTrackedDepthMap && !hasTimedRetouch) || lastOverlayTime == time { return }
         controlsChanged = true
         var grade = workspace.grade
         if !workspace.isVideo {
@@ -709,6 +853,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.textOverlays[index] = preview
         }
         workspace.applyHoverStyle(to: &grade)
+        textHoverHost.applyHoverOverlay(
+            to: &grade, page: workspace.page, hasSelection: workspace.selection != nil
+        )
         if workspace.compareMode != nil {
             grade.look = nil
             grade.styleLayers = []
@@ -724,15 +871,22 @@ final class Renderer: NSObject, MTKViewDelegate {
             grade.stabilisationSolution = nil
         }
         grade.autoAdjustment = workspace.compareMode == "normalized" ? nil : workspace.currentAutoAdjustment
-        let exportPlan = workspace.page == .export ? workspace.exportPreviewPlan : nil
-        var zoom = workspace.zoom
-        var pan = pixelPan
-        if workspace.cropEditing || workspace.brushEditing {
-            // The rectangle only places text in the frame it will be delivered in; the whole canvas is still shown.
-            // Without visible text it stays nil, so moving the crop does not re-render the picture.
+        let exportPreviewOn = workspace.page == .export || workspace.batchExportPreviewActive
+        let exportPlan = (exportPreviewOn && workspace.exportPreviewSource == workspace.selection)
+            ? workspace.exportPreviewPlan
+            : nil
+        var zoom = cleanExternalOutput ? 1.0 : workspace.zoom
+        var pan = cleanExternalOutput ? CGSize.zero : pixelPan
+        if !cleanExternalOutput, workspace.cropEditing {
+            // Keep viewer zoom & pan working while cropEditing == true (`UX-030`), while showing the full canvas.
             let showsText = grade.textOverlays.contains { $0.isVisible(at: time) }
-            let textFrame = workspace.cropEditing ? workspace.cropRegion.rect : workspace.grade.normalizedCrop(for: workspace.sourceSize)
-            if workspace.cropEditing { grade.geometry = workspace.activeGeometry }
+            let textFrame = workspace.cropRegion.rect
+            grade.geometry = workspace.activeGeometry
+            grade.crop = .original
+            grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
+        } else if !cleanExternalOutput, workspace.brushEditing {
+            let showsText = grade.textOverlays.contains { $0.isVisible(at: time) }
+            let textFrame = workspace.grade.normalizedCrop(for: workspace.sourceSize)
             grade.crop = .original
             grade.cropRectangle = showsText && CropGeometry.isValid(textFrame) ? textFrame : nil
             zoom = 1
@@ -789,20 +943,46 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         grade.textTokenContext = tokenContext
         // One placement for the frame, the text hit targets and the render key, read once per draw.
-        let anchor = workspace.pictureAnchor
-        if let canvasView {
-            if workspace.page == .text, let source, let asset = workspace.selection {
-                let canvas = CGRect(origin: .zero, size: grade.cropBounds(in: source.extent).size)
+        let anchor = cleanExternalOutput ? PictureAnchor.center : workspace.pictureAnchor
+        let hoverOverlayID = textHoverHost.activeOverlay?.id
+        let interactiveOverlays = hoverOverlayID.map { id in overlays.filter { $0.id != id } } ?? overlays
+        if let canvasView, !cleanExternalOutput {
+            let allowsTextInteraction = !workspace.cropEditing && !workspace.retouchEditing && !workspace.brushEditing
+                && !workspace.depthFocusOverlayActive && !workspace.depthMaskPickOverlayActive
+                && !workspace.cinematicFocusOverlayActive && !workspace.clickMaskOverlayActive
+                && workspace.compareMode == nil && activeReferenceCompare == nil
+            if allowsTextInteraction, (workspace.page == .text || !interactiveOverlays.isEmpty),
+               let source, let asset = workspace.selection {
+                let canvas: CGRect = if let exportSize {
+                    CGRect(origin: .zero, size: exportSize)
+                } else {
+                    CGRect(origin: .zero, size: grade.cropBounds(in: source.extent).size)
+                }
                 if let fit = PictureFit(extent: canvas, in: bounds.size, zoom: zoom, pan: pan, anchor: anchor),
                    let projected = fit.projected(to: canvasView.bounds.size) {
-                    canvasView.textInteraction.update(asset: asset, overlays: overlays, canvas: canvas,
+                    canvasView.textInteraction.update(asset: asset, overlays: interactiveOverlays, canvas: canvas,
                                                       transform: projected.transform,
                                                       selected: workspace.selectedTextOverlay,
-                                                      tokenContext: tokenContext)
-                } else { canvasView.textInteraction.clear() }
-            } else { canvasView.textInteraction.clear() }
+                                                      tokenContext: tokenContext,
+                                                      showSelectionDecoration: workspace.page == .text)
+                    canvasView.hoverTextTargets = TextOverlayHitTest.targets(
+                        for: interactiveOverlays,
+                        canvas: canvas,
+                        transform: projected.transform,
+                        context: tokenContext
+                    )
+                } else {
+                    canvasView.textInteraction.clear()
+                    canvasView.hoverTextTargets = []
+                    canvasView.hoverDecoration.hoverOutline = nil
+                }
+            } else {
+                canvasView.textInteraction.clear()
+                canvasView.hoverTextTargets = []
+                canvasView.hoverDecoration.hoverOutline = nil
+            }
         }
-        let maskOverlay = exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
+        let maskOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
             ? workspace.viewerMaskOverlay : nil
         if retouchCompare {
             let savedAuto = grade.autoAdjustment
@@ -813,16 +993,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         let activeStabilisationWarp = source.map {
             grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: $0.extent)
         } ?? .identity
-        let depthOverlay = exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
+        let depthOverlay = !cleanExternalOutput && exportPlan == nil && workspace.compareMode == nil && activeReferenceCompare == nil
             ? activeDepthOverlay : nil
         let interactiveDepth = exportPlan == nil && interactiveDepthNow
+        let showFullCanvas = !cleanExternalOutput && (workspace.cropEditing || workspace.brushEditing)
         let key = RenderKey(frame: workspace.frameRevision, size: bounds.size, zoom: zoom, pan: pan,
                             profile: grade.input, rendering: grade.rendering, usesLanczos: usesLanczos,
                             autoMode: grade.autoMode,
                             auto: grade.autoAdjustment, technical: grade.technicalLook?.id,
                             look: grade.look?.id, strength: grade.strength, crop: grade.crop,
                             area: grade.cropRectangle, customCropRatio: grade.customCropRatio,
-                            showFullCanvas: workspace.cropEditing || workspace.brushEditing,
+                            showFullCanvas: showFullCanvas,
                             geometry: grade.geometry.normalized,
                             stabilisation: grade.stabilisation,
                             stabilisationSolutionRevision: stabRevision,
@@ -921,7 +1102,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                       grade: renderGrade,
                                       time: time, bounds: bounds, zoom: zoom, pan: pan,
                                       usesLanczos: usesLanczos, exportPlan: exportPlan,
-                                      showFullCanvas: workspace.cropEditing || workspace.brushEditing,
+                                      showFullCanvas: showFullCanvas,
                                       sourceScale: workspace.isVideo || fullResolution ? 1 : workspace.stillSourceScale,
                                       pictureAnchor: anchor,
                                       pictureOwner: pictureOwner,
@@ -1131,5 +1312,156 @@ private extension ViewerSurface.Depth {
         case .tenBit: .bgr10a2Unorm
         case .eightBit: .bgra8Unorm
         }
+    }
+}
+
+/// Preview-only SwiftUI hairline legends for Export and Batch export previews (`UX-107`).
+/// Draws a subtle hairline along the cropped picture edge (`Your crop <ratio>`) and labels the
+/// padded margin (`Fill`) whenever `exportPreviewContentRect` is inset from `plan.width × plan.height`.
+/// Strictly SwiftUI overlay chrome — never renders into exports or Save Frame.
+struct ExportFramingLegendOverlay: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var settings = LuttySettings.shared
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        _ = settings.expandedSections
+        return GeometryReader { proxy in
+            if let layout = legendLayout(in: proxy.size) {
+                Canvas { context, canvasSize in
+                    draw(layout: layout, in: &context, canvasSize: canvasSize)
+                }
+            }
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private struct LegendLayout {
+        let frame: CGRect
+        let cropRect: CGRect
+        let cropLabel: String
+    }
+
+    private func legendLayout(in pointSize: CGSize) -> LegendLayout? {
+        guard workspace.page == .export || workspace.batchExportPreviewActive,
+              workspace.selection != nil,
+              workspace.exportPreviewSource == workspace.selection,
+              let plan = workspace.exportPreviewPlan,
+              let contentRect = workspace.exportPreviewContentRect,
+              plan.width > 0, plan.height > 0,
+              pointSize.width > 0, pointSize.height > 0 else { return nil }
+
+        let planWidth = CGFloat(plan.width)
+        let planHeight = CGFloat(plan.height)
+        let tolerance: CGFloat = 1.5
+        let isInset = contentRect.minX > tolerance
+            || contentRect.minY > tolerance
+            || (planWidth - contentRect.maxX) > tolerance
+            || (planHeight - contentRect.maxY) > tolerance
+        guard isInset else { return nil }
+
+        let drawable = workspace.viewerMetrics.resolvedDrawableSize(for: pointSize, displayScale: displayScale)
+        guard let fit = PictureFit(
+            extent: CGRect(x: 0, y: 0, width: planWidth, height: planHeight),
+            in: drawable,
+            zoom: 1,
+            pan: .zero,
+            anchor: workspace.pictureAnchor
+        ),
+            let projected = fit.projected(to: pointSize) else { return nil }
+
+        let frame = projected.flippedFrame
+        guard frame.width > 4, frame.height > 4 else { return nil }
+
+        let scaleX = frame.width / planWidth
+        let scaleY = frame.height / planHeight
+        // `contentRect` uses a bottom-left origin; convert to SwiftUI's top-left coordinates.
+        let cropRect = CGRect(
+            x: frame.minX + contentRect.minX * scaleX,
+            y: frame.minY + (planHeight - contentRect.maxY) * scaleY,
+            width: contentRect.width * scaleX,
+            height: contentRect.height * scaleY
+        )
+        let cropLabel: String = if let ratio = workspace.currentCommittedCropLabel {
+            "Your crop \(ratio)"
+        } else {
+            "Your crop"
+        }
+        return LegendLayout(frame: frame, cropRect: cropRect, cropLabel: cropLabel)
+    }
+
+    private func draw(layout: LegendLayout, in context: inout GraphicsContext, canvasSize: CGSize) {
+        let visibleBounds = CGRect(origin: .zero, size: canvasSize)
+        let frame = layout.frame
+        let cropRect = layout.cropRect
+        guard cropRect.width > 4, cropRect.height > 4 else { return }
+
+        // Subtle dashed hairline along the cropped picture edge separating picture from padded fill.
+        let outlinePath = Path(cropRect.insetBy(dx: 0.5, dy: 0.5))
+        context.stroke(
+            outlinePath,
+            with: .color(Color.black.opacity(0.45)),
+            style: StrokeStyle(lineWidth: 2.0, dash: [4, 3])
+        )
+        context.stroke(
+            outlinePath,
+            with: .color(Color.white.opacity(0.65)),
+            style: StrokeStyle(lineWidth: 1.0, dash: [4, 3])
+        )
+
+        // Legend 1: `Your crop <ratio>` anchored cleanly along the cropped picture's lower-leading edge
+        // so it never collides with the top-centre passive stage pill.
+        let cropPillSize = measurePill(layout.cropLabel, in: &context)
+        if cropRect.width >= cropPillSize.width + 12, cropRect.height >= cropPillSize.height + 12 {
+            let x = max(visibleBounds.minX + 6, cropRect.minX + 8)
+            let y = min(visibleBounds.maxY - cropPillSize.height - 6, cropRect.maxY - cropPillSize.height - 8)
+            let pillRect = CGRect(origin: CGPoint(x: x, y: max(cropRect.minY + 6, y)), size: cropPillSize)
+            drawPill(layout.cropLabel, in: pillRect, context: &context)
+        }
+
+        // Legend 2: `Fill` placed inside the largest padded margin around `cropRect`.
+        let fillPillSize = measurePill("Fill", in: &context)
+        let margins: [CGRect] = [
+            CGRect(x: cropRect.maxX, y: frame.minY, width: max(0, frame.maxX - cropRect.maxX), height: frame.height),
+            CGRect(x: frame.minX, y: cropRect.maxY, width: frame.width, height: max(0, frame.maxY - cropRect.maxY)),
+            CGRect(x: frame.minX, y: frame.minY, width: max(0, cropRect.minX - frame.minX), height: frame.height),
+            CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: max(0, cropRect.minY - frame.minY)),
+        ]
+        if let bestMargin = margins
+            .filter({ $0.width >= fillPillSize.width + 6 && $0.height >= fillPillSize.height + 6 })
+            .max(by: { ($0.width * $0.height) < ($1.width * $1.height) }) {
+            let isSideMargin = bestMargin.height > bestMargin.width * 1.5
+            let pillX = bestMargin.midX - fillPillSize.width / 2
+            let pillY = isSideMargin
+                ? min(bestMargin.maxY - fillPillSize.height - 8, max(bestMargin.minY + 8, cropRect.maxY - fillPillSize.height - 8))
+                : bestMargin.midY - fillPillSize.height / 2
+            let clampedX = min(visibleBounds.maxX - fillPillSize.width - 4, max(visibleBounds.minX + 4, pillX))
+            let clampedY = min(visibleBounds.maxY - fillPillSize.height - 4, max(visibleBounds.minY + 4, pillY))
+            drawPill("Fill", in: CGRect(origin: CGPoint(x: clampedX, y: clampedY), size: fillPillSize), context: &context)
+        }
+    }
+
+    private func measurePill(_ text: String, in context: inout GraphicsContext) -> CGSize {
+        let resolved = context.resolve(
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.92))
+        )
+        let measured = resolved.measure(in: CGSize(width: 240, height: 24))
+        return CGSize(width: ceil(measured.width) + 12, height: max(18, ceil(measured.height) + 4))
+    }
+
+    private func drawPill(_ text: String, in rect: CGRect, context: inout GraphicsContext) {
+        let resolved = context.resolve(
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white.opacity(0.92))
+        )
+        let capsule = Path(roundedRect: rect, cornerRadius: rect.height / 2)
+        context.fill(capsule, with: .color(Color.black.opacity(0.60)))
+        context.stroke(capsule, with: .color(Color.white.opacity(0.24)), lineWidth: 0.75)
+        context.draw(resolved, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
     }
 }

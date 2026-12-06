@@ -32,6 +32,32 @@ public enum WorkspaceNavigationError: Error, Equatable, Sendable {
     }
 }
 
+/// Tab navigation classification used for Inspector auto-reveal (`UX-289`).
+public enum WorkspaceTabKind: String, Codable, CaseIterable, Sendable {
+    /// Preview tabs (Media, Styles, Picture, Audio, Text, Export, Record, Batch, Unify, AI Generation,
+    /// Workflows, Help, Updates) preserve a hidden Inspector on arrival.
+    case preview
+    /// Inspector-only tabs (currently Settings) automatically reveal a hidden Inspector on arrival and
+    /// restore the previous hidden state when leaving for a preview tab.
+    case inspectorOnly
+}
+
+/// Pure Inspector visibility transition computed when navigating between pages (`UX-289`).
+public struct InspectorRevealTransition: Equatable, Sendable {
+    /// Effective Inspector visibility after navigation completes.
+    public let inspectorShown: Bool
+    /// Updated temporary auto-reveal flag to hold until departure or an explicit Inspector change.
+    public let inspectorAutoRevealed: Bool
+    /// Whether `inspectorShown` changed from its pre-navigation value.
+    public let inspectorChanged: Bool
+
+    public init(inspectorShown: Bool, inspectorAutoRevealed: Bool, inspectorChanged: Bool) {
+        self.inspectorShown = inspectorShown
+        self.inspectorAutoRevealed = inspectorAutoRevealed
+        self.inspectorChanged = inspectorChanged
+    }
+}
+
 /// Pure, value-type UI navigation, layout, selection, draft, mode, and status-tray state.
 public struct WorkspaceNavigationState: Equatable, Sendable {
     public var page: String
@@ -56,6 +82,12 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
     public var jobsTrayOpen: Bool
     public var recordSection: RecordSection?
     public var recordPhase: RecordPhaseKind?
+    /// Whether the Inspector was hidden before arriving on an inspector-only tab (e.g. Settings) and
+    /// temporarily auto-revealed (`UX-289`). Cleared on departure, explicit Inspector toggle, or `resetLayout()`.
+    public var inspectorAutoRevealed: Bool
+    /// Optional explicit per-visit lanes override while on a surface whose lanes start hidden (`UX-020`).
+    /// Cleared on tab switches and `resetLayout()`.
+    public var surfaceLanesOverride: Bool?
 
     public init(
         page: String = "media",
@@ -79,7 +111,9 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         historyTrayOpen: Bool = false,
         jobsTrayOpen: Bool = false,
         recordSection: RecordSection? = nil,
-        recordPhase: RecordPhaseKind? = nil
+        recordPhase: RecordPhaseKind? = nil,
+        inspectorAutoRevealed: Bool = false,
+        surfaceLanesOverride: Bool? = nil
     ) {
         self.page = page
         self.previewMode = previewMode
@@ -103,6 +137,8 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         self.jobsTrayOpen = jobsTrayOpen
         self.recordSection = recordSection
         self.recordPhase = recordPhase
+        self.inspectorAutoRevealed = inspectorAutoRevealed
+        self.surfaceLanesOverride = surfaceLanesOverride
     }
 
     /// Active Undo/Redo history document for the current page, Record subtab, and Capture phase.
@@ -114,8 +150,39 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         )
     }
 
+    /// Navigation kind (`.preview` vs `.inspectorOnly`) for the active page (`UX-289`).
+    public var tabKind: WorkspaceTabKind {
+        WorkspaceNavigationReducer.tabKind(for: page)
+    }
+
+    /// Whether the active page is inspector-only while the Inspector is explicitly hidden, so the app
+    /// should render its interactive recovery line instead of an empty canvas (`UX-289`).
+    public var showsInspectorOnlyEmptyState: Bool {
+        tabKind == .inspectorOnly && !layout.inspector
+    }
+
+    /// Effective lanes visibility for the active page, accounting for per-surface starting state on
+    /// Settings and Help without mutating `layout.lanes` (`UX-020`).
+    public var effectiveLanes: Bool {
+        WorkspaceSurface.effectiveLanes(
+            for: page,
+            storedLanes: layout.lanes,
+            lanesOverride: surfaceLanesOverride
+        )
+    }
+
     public mutating func navigate(to destination: String) {
-        if page != destination { previewMode = nil }
+        guard page != destination else { return }
+        previewMode = nil
+        surfaceLanesOverride = nil
+        let transition = WorkspaceNavigationReducer.inspectorTransition(
+            from: page,
+            to: destination,
+            inspectorShown: layout.inspector,
+            inspectorAutoRevealed: inspectorAutoRevealed
+        )
+        layout.inspector = transition.inspectorShown
+        inspectorAutoRevealed = transition.inspectorAutoRevealed
         page = destination
     }
 
@@ -125,10 +192,18 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
     }
 
     public mutating func updateLayout(_ change: (inout LayoutPreferences) -> Void) {
+        let previousInspector = layout.inspector
+        let previousLanes = layout.lanes
         var next = layout.normalized()
         change(&next)
         next = next.normalized()
         layout = next
+        if next.inspector != previousInspector {
+            inspectorAutoRevealed = false
+        }
+        if next.lanes != previousLanes {
+            surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page) ? next.lanes : nil
+        }
         if let gallery = next.selector.gallery { previewGallery = gallery }
     }
 
@@ -136,6 +211,8 @@ public struct WorkspaceNavigationState: Equatable, Sendable {
         layout = .defaults
         previewGallery = nil
         multiPage = nil
+        inspectorAutoRevealed = false
+        surfaceLanesOverride = nil
     }
 }
 
@@ -158,7 +235,11 @@ public enum WorkspaceNavigationAction: Equatable, Sendable {
     case cycleSelector
     case toggleSelector
     case toggleLanes
+    case setLanes(Bool)
     case toggleInspector
+    case setInspector(Bool)
+    case setSide(LayoutSide)
+    case setInspectorWidth(Double?)
     case setSafeZoneGuide(SafeZoneGuide)
     case cycleSafeZoneGuide
     case setProfileGrid(String)
@@ -209,19 +290,83 @@ public struct PaletteJumpPlan: Equatable, Sendable {
 
 /// Pure, deterministic reducer for workspace navigation, layout, selection, draft, mode, and tray state.
 public enum WorkspaceNavigationReducer {
+    /// Classifies a canonical page name into `.preview` or `.inspectorOnly` (`UX-289`).
+    public static func tabKind(for page: String) -> WorkspaceTabKind {
+        WorkspaceSurface.isInspectorOnly(page: page) ? .inspectorOnly : .preview
+    }
+
+    /// Computes the Inspector auto-reveal / restore transition when navigating between pages (`UX-289`).
+    public static func inspectorTransition(
+        from fromPage: String,
+        to toPage: String,
+        inspectorShown: Bool,
+        inspectorAutoRevealed: Bool
+    ) -> InspectorRevealTransition {
+        guard fromPage != toPage else {
+            return InspectorRevealTransition(
+                inspectorShown: inspectorShown,
+                inspectorAutoRevealed: inspectorAutoRevealed,
+                inspectorChanged: false
+            )
+        }
+        switch tabKind(for: toPage) {
+        case .inspectorOnly:
+            if !inspectorShown {
+                return InspectorRevealTransition(
+                    inspectorShown: true,
+                    inspectorAutoRevealed: true,
+                    inspectorChanged: true
+                )
+            }
+            return InspectorRevealTransition(
+                inspectorShown: true,
+                inspectorAutoRevealed: inspectorAutoRevealed,
+                inspectorChanged: false
+            )
+        case .preview:
+            if inspectorAutoRevealed {
+                return InspectorRevealTransition(
+                    inspectorShown: false,
+                    inspectorAutoRevealed: false,
+                    inspectorChanged: inspectorShown
+                )
+            }
+            return InspectorRevealTransition(
+                inspectorShown: inspectorShown,
+                inspectorAutoRevealed: false,
+                inspectorChanged: false
+            )
+        }
+    }
+
     /// Computes the pure page/fullscreen/inspector plan for a palette destination jump.
+    ///
+    /// Accounts for temporary Inspector auto-reveal (`UX-289`): when jumping away from an inspector-only tab
+    /// (e.g. Settings) whose Inspector was only temporarily auto-revealed, switching pages restores the hidden
+    /// state, so the destination still needs the Inspector explicitly revealed after the page switch.
     public static func paletteJumpPlan(
         currentPage: String,
         targetPage: String,
         isFullscreen: Bool,
-        inspectorShown: Bool
+        inspectorShown: Bool,
+        inspectorAutoRevealed: Bool = false
     ) -> PaletteJumpPlan {
         let samePage = currentPage == targetPage
+        let postSwitchInspectorShown: Bool = if samePage {
+            inspectorShown
+        } else {
+            inspectorTransition(
+                from: currentPage,
+                to: targetPage,
+                inspectorShown: inspectorShown,
+                inspectorAutoRevealed: inspectorAutoRevealed
+            ).inspectorShown
+        }
         return PaletteJumpPlan(
             targetPageName: targetPage,
             shouldSwitchPage: !samePage,
             shouldLeaveFullscreen: samePage && isFullscreen,
-            shouldRevealInspector: !inspectorShown
+            shouldRevealInspector: !inspectorShown || !postSwitchInspectorShown
         )
     }
 
@@ -370,11 +515,32 @@ public enum WorkspaceNavigationReducer {
             return []
 
         case .toggleLanes:
-            state.updateLayout { $0.toggle(.lanes) }
+            let nextLanes = !state.effectiveLanes
+            state.updateLayout { $0.setShown(nextLanes, .lanes) }
+            state.surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: state.page) ? nextLanes : nil
+            return []
+
+        case .setLanes(let shown):
+            state.updateLayout { $0.setShown(shown, .lanes) }
+            state.surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: state.page) ? shown : nil
             return []
 
         case .toggleInspector:
+            state.inspectorAutoRevealed = false
             state.updateLayout { $0.toggle(.inspector) }
+            return []
+
+        case .setInspector(let shown):
+            state.inspectorAutoRevealed = false
+            state.updateLayout { $0.setShown(shown, .inspector) }
+            return []
+
+        case .setSide(let side):
+            state.updateLayout { $0.setSide(side) }
+            return []
+
+        case .setInspectorWidth(let width):
+            state.updateLayout { $0.setInspectorWidth(width) }
             return []
 
         case .setSafeZoneGuide(let guide):
@@ -433,7 +599,8 @@ public enum WorkspaceNavigationReducer {
                 currentPage: state.page,
                 targetPage: pageName,
                 isFullscreen: wasFullscreen,
-                inspectorShown: state.layout.isShown(.inspector)
+                inspectorShown: state.layout.isShown(.inspector),
+                inspectorAutoRevealed: state.inspectorAutoRevealed
             )
             if plan.shouldLeaveFullscreen {
                 state.setFullscreen(false)
@@ -444,7 +611,7 @@ public enum WorkspaceNavigationReducer {
                     state.playing = false
                 }
             }
-            if plan.shouldRevealInspector {
+            if !state.layout.isShown(.inspector) {
                 state.updateLayout { $0.setShown(true, .inspector) }
             }
             return [.paletteJumped(

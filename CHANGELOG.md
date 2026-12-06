@@ -1,89 +1,92 @@
 # Lutty Changelog
 
-Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — Short description.`
+Release notes shown in **Help | Updates** and `lutty-cli updates`. Each bullet uses `- **Feature** — One-sentence plain-English description.`
 
-## Unreleased
+## v1.0.0-rc1 — 2026-12-06
+
+- **Redesigned Workspace & Navigation Rail** — Navigate every editing and creation tab from a permanent labelled side rail with tab-coloured section subheadings, unified masthead subtabs, and a clean preview top strip with quick Add Media and Load Examples access. <!-- whats-new try:page:media -->
+- **Calm, Progressive Inspectors Across Every Tab** — Start each tab collapsed to a single obvious starting section without header `?` or inactive reset clutter, tucking secondary framing, mask, filter, export, and capture options into nested groups.
+- **Split Preview Tray & Info Area** — Keep show/hide toggles, live Undo/Redo readouts, file details, edit summaries, and background jobs cleanly aligned beneath their own columns.
+- **Direct Visual Timeline Editing** — Trim clip edges, roll cuts, close gaps, adjust shot speed, and drag text overlay lanes directly on a calmer timeline with labelled speed and edit menus. <!-- whats-new try:control:timeline tutorial:speed -->
+- **Streamlined Picture, Audio & Text Inspectors** — Frame everyday crops quickly with Destinations and Straighten up front, paint with unified brush sizes, start Audio with loudness and four task-based equaliser presets, and preview job-grouped Text presets on hover.
+- **Compose › Unify Reel Overhaul** — Build reels faster with starter template tiles, hover previews, single-button draft playback, per-card error recovery, and one-click Instagram 9:16 framing. <!-- whats-new try:page:unify tutorial:unify -->
+- **Overhauled Settings, Privacy & Shortcuts** — Search all settings with ⌘F, filter changed options, check macOS permissions in a read-only Privacy view, manage on-device model storage and performance, and export a printable shortcut cheat sheet. <!-- whats-new try:page:settings -->
+- **Shared Command Palette Search** — Press ⌘K to jump straight to any control, setting, tutorial, help topic, or release highlight, even when searching by older feature names.
+- **In-Place Help, Tutorials & What’s New** — Learn on bundled examples with Pause, Resume, Skip Step, Smart Masks and Depth Blur guides, a compact Quick Start checklist, and a What’s New card that keeps your work untouched. <!-- whats-new try:page:help tutorial:smart-masks -->
+- **Smarter Media, Culling, Batch, Workflows & Record** — Default libraries to capture date, preview Cull and Batch actions with model preflight checks, record steps cleanly into workflows, isolate microphone channels, and capture HDR hardware video.
 
 ## v0.10.0 — 2026-12-06
 
-- **Record, Composite & Stream Shared Tray & Timeline** — Unified Record Capture, Review, Composite, and Stream with the shared bottom tray, Plan 62 zoomable Composite timeline, Media Selector role badges, `Library | Takes` scope, drag-to-slot assignment, round-trip `Grade / Trim Source…` editing, unified transport shortcuts, and CLI parity (`view layout`, `composite sources add-selection`, `record attach`).
-- **Photo & Video Export Split and Photo Presets** — Split Export and Batch › Export into Photo and Video views with 18 curated Photo presets (Social, Web, 300 DPI auto-oriented Print, Transparent PNG, Archival TIFF, 10-bit HDR HEIF), DPI and EXIF/GPS privacy controls, mixed-batch routing, and reusable saved export presets.
-- **Visual NLE Timeline** — Zoomable multi-lane timeline with async filmstrip thumbnails, magnetic snapping, active-only effect badges with click-to-jump and ⌥-click bypass, and `timeline inspect` CLI output.
-- **Workflow Graphs & Visual Node Editor** — Switch Workflows or Batch › Workflow between List and an interactive Graph node canvas (`WorkflowNodeCanvas`) with If/Else, Switch, Filter, Merge, and per-branch Export routing, a visual 36-predicate condition builder, snap alignment, drop-on-wire insertion, live Preview Flow wire counts, mini-map, starter templates, dedicated graph Undo/Redo, and full CLI parity (v18).
-- **Per-Subheading Inspector Resets** — Added compact reset buttons to collapsible subheadings across Styles, Picture, Audio, Text, Media, Record, Export, Batch, AI Generation, and Settings to restore just each section's edits or controls.
-- **Stabilisation at End of Picture** — Moved Stabilisation to the bottom of Picture and kept it visible and greyed out for still photos.
-- **Three-Zone Status Bar with Undo/Redo** — Grouped Show/Hide toggles on the far left, centred status and progress in the middle, and placed Resets, Jobs, History, and live Undo/Redo on the far right.
-- **Record Tab Crash Fix** — Fixed a stack-overflow crash when opening the Record tab with a saved Composite project in the library.
-- **Live Stream & Virtual Display** — Go On Air in Record › Stream onto a dedicated `Lutty Stream` virtual display (or secondary display / output window fallback) with live layout switching, preview-only safe-area guides, Connect to… steps, and optional simultaneous raw recording.
-- **Default Brush Settings & Streamlined Styles Inspector** — Configure default mask brush size, hardness, and feather in Settings › Editing › Brushes, and edit layers, masks, and adjustments from a unified single-context Styles inspector.
-- **Single-Recording Composite & Regions** — Carve screen, camera, and ignored regions from one meeting or screen recording across stretches with shared playback, clean-up presets, resolution warnings, and Hide Others masking.
-- **Live Screen Share Preview & ⌘Tab Continuity** — Stream displays, windows, and apps live into Record › Capture slots while keeping previews alive across app switches.
-- **Interactive Layout Studio, Visual Borders & Part Styles** — Click, drag, and resize slots or custom image/text overlays directly on the canvas with magnetic guides, alpha-cutout visual frames, reusable part styles, and saved custom layouts.
-- **Manual Composite** — Combine screen, camera, microphone, audio, and title cards in Record › Composite with synced live preview and export.
-- **Global Recording Cues & Pointer Log** — Trigger layout and mark cues across apps with ⌃⌥ shortcuts and optionally log cursor coordinates alongside takes.
-- **Release Changelog** — Browse concise per-release summaries in Help | Updates or inspect them from `lutty-cli updates`.
+- **Shared Record, Composite & Stream Workspace** — Manage camera captures, multicam composites, and live streams with a shared media tray and zoomable timeline.
+- **Photo & Video Export Split** — Choose from 18 curated photo presets alongside video formats, with DPI, metadata privacy, and reusable custom presets.
+- **Visual Multi-Lane Timeline** — Scrub filmstrip thumbnails with magnetic snapping and clickable badges that jump straight to active effects.
+- **Visual Workflow Graph Editor** — Build branching workflows with If/Else, Switch, Filter, and Merge nodes on an interactive canvas with live preview counts.
+- **Live Streaming & Virtual Display** — Go On Air onto a virtual display for video calls with live layout switching, safe-area guides, and simultaneous recording.
+- **Single-Recording Regions & Interactive Layout Studio** — Carve screen and camera regions out of one meeting recording and arrange custom frames directly on the canvas.
+- **Per-Section Resets & Global Recording Cues** — Reset any single inspector section with one click and trigger layout or mark cues across apps with global shortcuts.
+- **Built-In Release Notes** — Read concise release summaries directly inside **Help | Updates** or from the command line.
 
 ## v0.9.0 — 2026-12-05
 
-- **Custom Adjustment Brushes** — Paint local edits with named brush layers alongside existing style stacks and masks.
-- **Tonal-Range RGB Controls** — Shape reds, greens, and blues across shadows, midtones, and highlights.
-- **Instagram Presets & Safe-Zone Guides** — Export Feed 4:5, Feed 3:4, Reel, and Story presets with preflight checks and overlay guides.
-- **Clip Stacks, Spotlight & Quick Look** — Stack clip trim versions cleanly, find media with Spotlight metadata, and inspect items with Quick Look.
-- **AI Generation & Workflows in Inspector** — Preview selected generation outputs and workflow sources on the shared stage with controls in the inspector.
-- **Typed Settings & CLI Parity** — Configure app settings cleanly through `SettingsRegistry` and matching CLI commands.
+- **Custom Adjustment Brushes** — Paint local edits with named brush layers alongside style stacks and masks.
+- **Tonal-Range RGB Controls** — Balance reds, greens, and blues independently across shadows, midtones, and highlights.
+- **Instagram Presets & Safe-Zone Guides** — Export Feed, Reel, and Story formats with preflight checks and on-canvas framing guides.
+- **Clip Stacks, Spotlight & Quick Look** — Group trimmed clip versions neatly, search media via Spotlight metadata, and preview files with Quick Look.
+- **Inspector-Integrated AI Generation & Workflows** — Review AI generation outputs and workflow previews directly on the main stage.
+- **Typed Settings & CLI Parity** — Configure preferences consistently from both the Settings panel and the command line.
 
 ## v0.8.0 — 2026-12-05
 
-- **Shot Match** — Match colour and exposure to a reference photo or frame with a side-by-side compare viewer and strength slider.
-- **Smart Masks** — Generate on-device Apple Vision subject and person mattes directly inside style layers.
-- **Batch Culling** — Group near-duplicate bursts automatically, review faces with the Eye Loupe, and auto-pick the best shots.
-- **Dynamic Text Tokens** — Insert clip, camera, date, and place tokens into text overlays with live issue hints.
-- **Compound CLI History & Capture Hardening** — Record multi-step CLI runs as single undoable transactions and harden Record capture durability and recovery.
-- **Retina Preview & System Share** — Align viewport scaling to device pixels, unify HDR/SDR compare compositing, and share exports with macOS Share.
+- **Shot Match** — Match colour and exposure to a reference photo or video frame with a side-by-side comparison and strength slider.
+- **Smart Masks** — Isolate subjects and people automatically on-device inside style layers.
+- **Batch Culling** — Group near-duplicate bursts automatically, inspect faces with the Face Loupe, and pick the sharpest shots.
+- **Dynamic Text Tokens** — Insert clip, camera, date, and place metadata directly into titles and captions.
+- **Retina Preview & macOS Share** — Render crisp device-pixel previews with unified HDR/SDR comparison and share exports through macOS Share.
+- **Compound CLI History & Capture Recovery** — Group multi-step command-line edits into single undoable actions and protect recordings against interruptions.
 
 ## v0.7.0 — 2026-12-05
 
-- **Collapsible Inspector Sections & Reset UI** — Collapse or expand every tab's sections together and restore the default workspace layout from the status line.
-- **Help Beside the Preview** — Keep the shared preview and tray visible while browsing guided tutorials and reviewing completion feedback.
-- **Synchronized Capture Recovery** — Write synchronized take manifests and recover interrupted camera, mic, and screen recordings cleanly.
-- **Audio Match & Per-Shot Picture** — Match dialogue tone across clips or Batch selections and adjust per-shot picture framing without destructive splits.
-- **Per-Camera My Auto & Place Names** — Store personal Auto adjustments per camera profile and group libraries by opt-in local place names.
+- **Collapsible Inspector Sections & Reset UI** — Collapse or expand inspector sections together and restore the default workspace layout in one click.
+- **Help Beside the Preview** — Browse guided tutorials while keeping your preview and media tray visible on the left.
+- **Synchronised Capture Recovery** — Save take manifests automatically so interrupted camera, microphone, and screen recordings can be recovered.
+- **Audio Match & Per-Shot Picture** — Match dialogue tone across files and adjust per-shot framing without splitting the timeline.
+- **Remembered Camera Tweaks & Place Names** — Save personal auto adjustments per camera and group libraries by opt-in local place names.
 
 ## v0.6.0 — 2026-12-04
 
-- **Unified Inspector Header & Form Alignment** — Standardize tabs around the 60 pt Lutty masthead, larger artwork, and aligned rows inside collapsible sections.
-- **Settings Section Switcher** — Switch Settings subsections directly with the plain-word **Keys | UI | Edit | AI** switcher.
-- **Inline Preview Controls & Compact Hiding** — Move preview actions below the stage and hide or restore Media, Timeline, and Inspector without empty gaps.
+- **Unified Inspector Masthead** — Give every tab a consistent header, clear section dividers, and neatly aligned controls.
+- **Plain-Word Settings Switcher** — Jump between Settings sections with a clean single-row text switcher.
+- **Compact Region Hiding** — Hide or restore Media, Timeline, and Inspector panes smoothly without leaving empty gaps.
 
 ## v0.5.0 — 2026-12-04
 
-- **Multi Preview** — Inspect up to 9 graded cells in a paged grid with synced playback, audio solo/mix, and click-to-focus.
-- **Expandable Media Selector** — Switch Media between Strip, Rows, and resizable Grid views with shared filtering across tabs.
-- **Unified Selection & Workflow Controls** — Keep one selection across Media, Batch, and Workflows and manage layout preferences inside Settings.
-- **Movable Info Overlay** — Move or hide the clip info overlay across viewer corners, edges, or center.
+- **Multi Preview Grid** — Compare up to nine graded files side by side with synchronised playback and per-cell audio soloing.
+- **Expandable Media Selector** — Browse libraries as a compact strip or a resizable grid with shared filters across tabs.
+- **Shared Selection Across Tabs** — Carry one selection seamlessly across Media, Batch, and Workflows.
+- **Movable Info Overlay** — Place or hide the file info overlay in any corner, edge, or centre of the viewer.
 
 ## v0.3.1 — 2026-12-04
 
-- **Command Palette (⌘K)** — Search tabs, actions, styles, recipes, export presets, and recent folders from anywhere outside text fields.
-- **One-Press Enhance (E)** — Run automatic picture, colour, framing, and audio improvements with undoable result chips and Enhance on Open.
-- **Copy/Paste Edits & Paste Special** — Copy edit groups across items with selective Paste Special.
-- **Make This My Auto** — Save personal adjustments on top of Source Auto for repeat use across shoots.
-- **Timeline Moments (M)** — Mark and adjust interesting clip ranges in source time across edits and automation.
+- **Command Palette (⌘K)** — Find and run any tab, action, style, recipe, export preset, or recent folder from the keyboard.
+- **One-Press Enhance (E)** — Improve picture, colour, framing, and audio in one press with undoable result chips.
+- **Copy, Paste & Paste Special** — Transfer chosen edit groups between files in seconds.
+- **Remember My Tweaks** — Save personal adjustments on top of automatic grading for consistent results across shoots.
+- **Timeline Moments (M)** — Mark favourite ranges on the timeline to review, keep, or automate later.
 
 ## v0.3.0 — 2026-12-04
 
-- **Grouped Tab Switchers & Right Rail** — Navigate Media, Styles, Picture, Audio, Text, Unify, Batch, and Export cleanly with **Media | AI** and **Batch | Workflows** titles.
-- **Log Input & SDR Viewing** — Adjust exposure in S-Log3 scene light, auto-detect Apple Log clips, and inspect standard or BT.1886 SDR output.
-- **AI Generation Model Shelf & Gallery** — Browse curated image/video models, adjust generation drafts, and review generated outputs.
-- **Photos Integration** — Import assets directly from the macOS Photos library and save finished exports back to Photos.
+- **Grouped Tab Switchers** — Switch cleanly between related tabs from the inspector header and side rail.
+- **Log Input & SDR Viewing** — Grade S-Log3 and Apple Log footage in scene light with standard or BT.1886 SDR previewing.
+- **AI Generation Model Shelf** — Browse curated image and video models, refine prompts, and inspect results in one place.
+- **macOS Photos Integration** — Import media from Photos and save finished exports straight back to an album.
 
 ## v0.2.0 — 2026-12-03
 
-- **Audio Tab & Stereo EQ** — Balance left, right, or linked stereo channels with a 5-band equalizer, loudness presets, and live visualizer.
-- **Still Photo Style Carousel** — Preview and audition creative looks directly beneath still images in Media.
-- **Guided Tutorials & AI Cleanup** — Follow step-by-step interactive tutorials in Help and remove unwanted objects with AI cleanup.
-- **gopass Credential Support** — Load OpenRouter API keys directly from `gopass` with clean shell-based credential storage.
+- **Audio Tab & 5-Band Equaliser** — Shape stereo audio with a 5-band equaliser, loudness presets, and a live visualiser.
+- **Still Photo Style Carousel** — Audition creative looks directly below still photos in Media.
+- **Guided Tutorials & AI Clean Up** — Learn with step-by-step tutorials in Help and remove distractions with AI Clean Up.
+- **gopass Credential Support** — Load OpenRouter API keys securely from `gopass`.
 
 ## v0.1.0 — 2026-12-03
 
-- **Initial macOS Release** — Edit photos and video across Media, Styles/LUTs, Picture framing, Text overlays, Timeline cuts, Unify reels, Batch, Workflows, and Export, with companion `lutty-cli` automation.
+- **Initial macOS Release** — Edit photos and videos across Media, Styles, Picture, Text, Timeline, Unify, Batch, Workflows, and Export, with companion command-line tools.

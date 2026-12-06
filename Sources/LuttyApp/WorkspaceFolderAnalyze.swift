@@ -15,6 +15,53 @@ import SwiftUI
 // writes edit decisions or history entries.
 
 @MainActor
+private final class FolderAnalyzeControlState {
+    var userPaused = false
+    var overridePause = false
+    var schedulerPauseReason: AnalysisScheduler.PauseReason?
+    var schedulerEventHandlerID: UUID?
+    let pauseSignal = PassthroughSubject<Void, Never>()
+
+    func cleanupHandler() {
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
+        }
+    }
+}
+
+@MainActor
+enum FolderAnalyzeControlRegistry {
+    fileprivate static var states: [ObjectIdentifier: FolderAnalyzeControlState] = [:]
+
+    fileprivate static func state(for workspace: Workspace) -> FolderAnalyzeControlState {
+        let key = ObjectIdentifier(workspace)
+        if let existing = states[key] { return existing }
+        let created = FolderAnalyzeControlState()
+        states[key] = created
+        workspace.teardownBag.storeCleanup("folderAnalyzeControl") {
+            Task { @MainActor in
+                FolderAnalyzeControlRegistry.remove(forKey: key)
+            }
+        }
+        return created
+    }
+
+    static func remove(for workspace: Workspace) {
+        workspace.teardownBag.removeCleanup("folderAnalyzeControl")
+        remove(forKey: ObjectIdentifier(workspace))
+    }
+
+    static func clear(for workspace: Workspace) {
+        remove(for: workspace)
+    }
+
+    private static func remove(forKey key: ObjectIdentifier) {
+        states.removeValue(forKey: key)?.cleanupHandler()
+    }
+}
+
+@MainActor
 extension Workspace {
     // MARK: Setting
 
@@ -88,6 +135,7 @@ extension Workspace {
         folderAnalyzeTask = nil
         folderAnalyzePendingURLs.removeAll()
         folderAnalyzeHasPendingFullScan = false
+        FolderAnalyzeControlRegistry.clear(for: self)
         releaseFolderAnalyzeWaiter(throwing: CancellationError())
         mediaCatalog.flushAdoptedMetadata()
         if stopWatcher {
@@ -157,13 +205,53 @@ extension Workspace {
 
     // MARK: Pausing
 
+    func pauseFolderAnalyze() {
+        guard folderAnalyzeTask != nil else { return }
+        let control = FolderAnalyzeControlRegistry.state(for: self)
+        control.userPaused = true
+        control.overridePause = false
+        if let job = folderAnalyzeJob {
+            jobs.markPaused(job, reason: .userPaused)
+        }
+        control.pauseSignal.send()
+    }
+
+    func resumeFolderAnalyze(overrideSystem: Bool = false) {
+        guard folderAnalyzeTask != nil else { return }
+        let control = FolderAnalyzeControlRegistry.state(for: self)
+        control.userPaused = false
+        if overrideSystem {
+            control.overridePause = true
+        }
+        if let job = folderAnalyzeJob {
+            if let reason = folderAnalyzeStructuredPauseReason() {
+                jobs.markPaused(job, reason: reason)
+            } else {
+                jobs.markResumed(job)
+            }
+        }
+        control.pauseSignal.send()
+    }
+
+    private func folderAnalyzeStructuredPauseReason() -> AnalysisScheduler.PauseReason? {
+        let control = FolderAnalyzeControlRegistry.states[ObjectIdentifier(self)]
+        if control?.userPaused == true { return .userPaused }
+        if control?.overridePause == true { return nil }
+        if let schedulerReason = control?.schedulerPauseReason { return schedulerReason }
+        if playing { return .playbackActive }
+        return nil
+    }
+
     /// Why Analyse on Open should pause before the next chunk of `step`, or nil when ready to proceed.
     func folderAnalyzePauseReason(for step: FolderAnalysisStep) -> String? {
-        if playing { return "Paused during playback" }
-        if exporting || exportPreparation != nil
-            || exportJobs.contains(where: { $0.status == .waiting || $0.status == .rendering }) {
-            return "Paused during export"
+        let control = FolderAnalyzeControlRegistry.states[ObjectIdentifier(self)]
+        if control?.userPaused == true { return "Paused" }
+        if control?.overridePause == true { return nil }
+        if let schedulerReason = control?.schedulerPauseReason {
+            return schedulerReason.statusLine
         }
+        if playing { return "Paused during playback" }
+        if isExportBusy { return "Paused during export" }
         if automation.running { return "Paused during workflow" }
         if step == .cull, cull.progress.running { return "Paused during Cull analysis" }
         if step == .moments, moments.running { return "Paused during Find Moments" }
@@ -171,11 +259,10 @@ extension Workspace {
     }
 
     private func folderAnalyzePauseTriggers(for step: FolderAnalysisStep) -> [AnyPublisher<Void, Never>] {
+        let control = FolderAnalyzeControlRegistry.state(for: self)
         var triggers: [AnyPublisher<Void, Never>] = [
-            $playing.map { _ in () }.eraseToAnyPublisher(),
-            $exporting.map { _ in () }.eraseToAnyPublisher(),
-            $exportJobs.map { _ in () }.eraseToAnyPublisher(),
-            $exportPreparation.map { _ in () }.eraseToAnyPublisher(),
+            control.pauseSignal.eraseToAnyPublisher(),
+        ] + backgroundAnalysisPauseTriggers + [
             automation.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
         ]
         if step == .cull {
@@ -209,6 +296,39 @@ extension Workspace {
         }
         let immutableProfiles = explicitProfiles
 
+        let control = FolderAnalyzeControlRegistry.state(for: self)
+        control.userPaused = false
+        control.overridePause = false
+        control.cleanupHandler()
+        control.schedulerPauseReason = await AnalysisScheduler.shared.currentSystemPauseReason()
+        let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] _, event in
+            switch event {
+            case .paused, .resumed:
+                Task { @MainActor [weak self] in
+                    guard let self, self.folderAnalyzeCurrent(request, scan: scan, folder: folder) else { return }
+                    let systemReason = await AnalysisScheduler.shared.currentSystemPauseReason()
+                    guard self.folderAnalyzeCurrent(request, scan: scan, folder: folder) else { return }
+                    let state = FolderAnalyzeControlRegistry.state(for: self)
+                    state.schedulerPauseReason = systemReason
+                    state.pauseSignal.send()
+                    if let job = self.folderAnalyzeJob {
+                        if let reason = self.folderAnalyzeStructuredPauseReason() {
+                            self.jobs.markPaused(job, reason: reason)
+                        } else {
+                            self.jobs.markResumed(job)
+                        }
+                    }
+                }
+            default:
+                break
+            }
+        }
+        guard folderAnalyzeCurrent(request, scan: scan, folder: folder) else {
+            await AnalysisScheduler.shared.removeEventHandler(handlerID)
+            return
+        }
+        control.schedulerEventHandlerID = handlerID
+
         let runner = FolderAnalysisRunner(
             cache: AnalysisCache.shared,
             steps: FolderAnalysisStep.allCases
@@ -238,14 +358,27 @@ extension Workspace {
                 await MainActor.run { [weak self] in
                     guard let self, self.folderAnalyzeCurrent(request, scan: scan, folder: folder),
                           self.folderAnalyzeJob == nil else { return }
-                    self.folderAnalyzeJob = self.jobs.start(
+                    let job = self.jobs.start(
                         "Analyse on Open",
                         kind: .analysis,
                         detail: "\(folder.lastPathComponent) · 0 of \(totalUnits)",
+                        scope: folder.lastPathComponent,
+                        resumable: true,
+                        sourceDestination: .media,
+                        deduplicationKey: "folder-analyze:\(folder.standardizedFileURL.path)",
+                        pauseControls: BackgroundJob.PauseControls(
+                            onPause: { [weak self] in self?.pauseFolderAnalyze() },
+                            onResume: { [weak self] in self?.resumeFolderAnalyze(overrideSystem: false) },
+                            onRunNow: { [weak self] in self?.resumeFolderAnalyze(overrideSystem: true) }
+                        ),
                         cancellation: { [weak self] in
                             self?.cancelFolderAnalyze(detail: "Stopped.")
                         }
                     )
+                    self.folderAnalyzeJob = job
+                    if let reason = self.folderAnalyzeStructuredPauseReason() {
+                        self.jobs.markPaused(job, reason: reason)
+                    }
                 }
             },
             onMetadataBatch: { [weak self] results, fingerprints in
@@ -267,18 +400,30 @@ extension Workspace {
                         self.mediaCatalog.flushAdoptedMetadata()
                     }
                     guard let job = self.folderAnalyzeJob else { return }
-                    let detail: String
                     if let pause = progress.pauseReason {
-                        detail = pause
-                    } else if let step = progress.step {
-                        detail = "\(folder.lastPathComponent) · \(step.title) (\(progress.completed)/\(progress.total))"
+                        if let reason = self.folderAnalyzeStructuredPauseReason() {
+                            self.jobs.markPaused(job, reason: reason)
+                        } else {
+                            self.jobs.update(job, detail: pause, completed: progress.completed, total: progress.total)
+                        }
                     } else {
-                        detail = "\(folder.lastPathComponent) · \(progress.completed)/\(progress.total)"
+                        let detail: String
+                        if let step = progress.step {
+                            detail = "\(folder.lastPathComponent) · \(step.title) (\(progress.completed)/\(progress.total))"
+                        } else {
+                            detail = "\(folder.lastPathComponent) · \(progress.completed)/\(progress.total)"
+                        }
+                        self.jobs.markResumed(job, detail: detail)
+                        self.jobs.update(job, detail: detail, completed: progress.completed, total: progress.total)
                     }
-                    self.jobs.update(job, detail: detail, completed: progress.completed, total: progress.total)
                 }
             }
         )
+
+        if control.schedulerEventHandlerID == handlerID {
+            control.schedulerEventHandlerID = nil
+        }
+        await AnalysisScheduler.shared.removeEventHandler(handlerID)
 
         guard folderAnalyzeRequest == request else { return }
         finishFolderAnalyzeRun(report, folder: folder)
@@ -286,6 +431,7 @@ extension Workspace {
 
     private func finishFolderAnalyzeRun(_ report: FolderAnalysisReport, folder: URL) {
         folderAnalyzeRequest += 1
+        FolderAnalyzeControlRegistry.clear(for: self)
         releaseFolderAnalyzeWaiter()
         folderAnalyzeTask = nil
         mediaCatalog.flushAdoptedMetadata()

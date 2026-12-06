@@ -1,5 +1,7 @@
 import CryptoKit
+import Darwin
 import Foundation
+import os
 
 /// Caches parsed table LUTs in memory and as binary files, keyed by the SHA-256 of the file's
 /// bytes together with the extension and the parser version.
@@ -47,12 +49,19 @@ final class LUTParseCache: @unchecked Sendable {
         let payloadDigest: String
     }
 
+    private struct Metrics: Sendable {
+        var diskHits = 0
+        var parses = 0
+    }
+
     let directory: URL?
     let byteLimit: Int
     private let memory = NSCache<NSString, Entry>()
-    private let lock = NSLock()
-    private(set) var diskHits = 0
-    private(set) var parses = 0
+    private let metrics = OSAllocatedUnfairLock(initialState: Metrics())
+    private let diskLock = NSLock()
+
+    var diskHits: Int { metrics.withLock { $0.diskHits } }
+    var parses: Int { metrics.withLock { $0.parses } }
 
     init(directory: URL?, byteLimit: Int = 512 * 1024 * 1024, memoryLimit: Int = 256 * 1024 * 1024) {
         self.directory = directory
@@ -61,7 +70,7 @@ final class LUTParseCache: @unchecked Sendable {
     }
 
     static func key(for data: Data, ext: String) -> String {
-        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let digest = Self.digest(data)
         return "\(digest)-\(ext)-p\(parserVersion)"
     }
 
@@ -70,12 +79,12 @@ final class LUTParseCache: @unchecked Sendable {
         let key = Self.key(for: data, ext: ext)
         if let entry = memory.object(forKey: key as NSString) { return entry.content }
         if let stored = read(key) {
-            count { $0.diskHits += 1 }
+            metrics.withLock { $0.diskHits += 1 }
             memory.setObject(Entry(stored), forKey: key as NSString, cost: Self.byteCount(stored))
             return stored
         }
         let fresh = try Cube.parseContent(data, ext: ext)
-        count { $0.parses += 1 }
+        metrics.withLock { $0.parses += 1 }
         memory.setObject(Entry(fresh), forKey: key as NSString, cost: Self.byteCount(fresh))
         write(fresh, key: key)
         return fresh
@@ -90,14 +99,37 @@ final class LUTParseCache: @unchecked Sendable {
         content.tables.reduce(0) { $0 + $1.storage.count }
     }
 
-    private func count(_ update: (LUTParseCache) -> Void) {
-        lock.lock()
-        update(self)
-        lock.unlock()
-    }
-
     func fileURL(for key: String) -> URL? {
         directory?.appending(path: key + ".lutcache")
+    }
+
+    private func withDiskLock<T>(in directory: URL, createDirectory: Bool, _ operation: () throws -> T) -> T? {
+        diskLock.withLock {
+            if createDirectory {
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                } catch {
+                    return nil
+                }
+            } else if !FileManager.default.fileExists(atPath: directory.path) {
+                return nil
+            }
+            let lockURL = directory.appending(path: ".lutcache.lock")
+            let descriptor = lockURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { errno = EINVAL; return -1 }
+                return open(path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
+            }
+            guard descriptor >= 0 else { return nil }
+            defer { close(descriptor) }
+            var info = stat()
+            guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                return nil
+            }
+            while flock(descriptor, LOCK_EX) != 0 {
+                if errno != EINTR { return nil }
+            }
+            return try? operation()
+        }
     }
 
     // MARK: Disk format: magic, version, header length, JSON header, payload.
@@ -120,25 +152,25 @@ final class LUTParseCache: @unchecked Sendable {
         withUnsafeBytes(of: UInt32(json.count).littleEndian) { file.append(contentsOf: $0) }
         file.append(json)
         file.append(payload)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = withDiskLock(in: directory, createDirectory: true) {
             try file.write(to: url, options: .atomic)
-        } catch {
-            return
+            pruneLocked(in: directory, keeping: url)
         }
-        prune(keeping: url)
     }
 
     private func read(_ key: String) -> LUTContent? {
-        guard let url = fileURL(for: key), let file = try? Data(contentsOf: url, options: .mappedIfSafe) else {
-            return nil
-        }
-        guard let stored = Self.decode(file, key: key) else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        return stored
+        guard let directory, let url = fileURL(for: key) else { return nil }
+        return withDiskLock(in: directory, createDirectory: false) { () -> LUTContent? in
+            guard let file = try? Data(contentsOf: url) else {
+                return nil
+            }
+            guard let stored = Self.decode(file, key: key) else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            return stored
+        } ?? nil
     }
 
     static func decode(_ file: Data, key: String) -> LUTContent? {
@@ -182,16 +214,27 @@ final class LUTParseCache: @unchecked Sendable {
         return (0..<3).allSatisfy { span[$0].isFinite && span[$0] > 0 && low[$0].isFinite }
     }
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     private static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).withUnsafeBytes { bytes in
+            let count = bytes.count * 2
+            return String(unsafeUninitializedCapacity: count) { utf8 in
+                for (index, byte) in bytes.enumerated() {
+                    utf8[index * 2] = hexDigits[Int(byte >> 4)]
+                    utf8[index * 2 + 1] = hexDigits[Int(byte & 0x0f)]
+                }
+                return count
+            }
+        }
     }
 
     /// Removes the least recently used entries once the folder exceeds `byteLimit`.
-    private func prune(keeping kept: URL) {
-        guard let directory,
-              let files = try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
-                options: .skipsHiddenFiles) else { return }
+    /// Must be called while holding `withDiskLock`.
+    private func pruneLocked(in directory: URL, keeping kept: URL) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: .skipsHiddenFiles) else { return }
         var entries = files.filter { $0.pathExtension == "lutcache" }.compactMap { url -> (URL, Int, Date)? in
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else {
                 return nil

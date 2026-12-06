@@ -1,3 +1,5 @@
+import AppKit
+import CoreMedia
 import Foundation
 import LuttyCore
 import SwiftUI
@@ -47,6 +49,8 @@ extension Workspace {
             )
         } ?? []
 
+        let windowHeight = NSApp.mainWindow?.frame.height ?? 900
+        let heightClass = nleTimelineState.effectiveHeightClass(windowHeight: windowHeight)
         let input = SingleClipNLEInput(
             sourceURL: selection,
             isVideo: isVideo,
@@ -65,7 +69,7 @@ extension Workspace {
             suggestedCutTimes: visibleShotSuggestions.map(\.editedTime),
             depthFocusKeyframes: focusKeyframes,
             showShotIndices: showsShotPictureScope,
-            heightClass: .compact
+            heightClass: heightClass
         )
         return SingleClipNLEAdapter.project(input)
     }
@@ -83,7 +87,7 @@ extension Workspace {
                 Self.runOnMain {
                     guard let self, let uuid = UUID(uuidString: id) else { return }
                     self.nleTimelineState.selectedTransitionID = nil
-                    self.deleteTimelineSegment(uuid)
+                    self.deleteTimelineShotWithConfirmation(uuid)
                 }
             },
             onSelectTransition: { [weak self] id in
@@ -111,6 +115,11 @@ extension Workspace {
                     }
                 }
             },
+            onTrimEdge: { [weak self] id, edge, delta in
+                Self.runOnMain {
+                    self?.trimSingleClipTimelineEdge(itemID: id, edge: edge, delta: delta)
+                }
+            },
             onSplitAtPlayhead: { [weak self] in
                 Self.runOnMain {
                     self?.splitTimeline()
@@ -129,6 +138,26 @@ extension Workspace {
                     }) {
                         self.selectShotSuggestion(nearest)
                     }
+                }
+            },
+            onRemoveCut: { [weak self] joinID in
+                Self.runOnMain {
+                    self?.removeTimelineCut(joinID: joinID)
+                }
+            },
+            onCloseGap: { [weak self] gapID in
+                Self.runOnMain {
+                    self?.closeTimelineGap(itemID: gapID)
+                }
+            },
+            onMoveOverlay: { [weak self] itemID, deltaSeconds in
+                Self.runOnMain {
+                    self?.moveTextOverlayOnTimeline(itemID: itemID, deltaSeconds: deltaSeconds)
+                }
+            },
+            onTrimOverlay: { [weak self] itemID, edge, deltaSeconds in
+                Self.runOnMain {
+                    self?.trimTextOverlayOnTimeline(itemID: itemID, edge: edge, deltaSeconds: deltaSeconds)
                 }
             }
         )
@@ -220,8 +249,8 @@ extension Workspace {
         if id.hasPrefix("overlay:"),
            let uuid = UUID(uuidString: String(id.dropFirst("overlay:".count))),
            grade.textOverlays.contains(where: { $0.id == uuid }) {
+            // UX-091: selecting a text bar selects that overlay in place without forcing a tab switch.
             selectedTextOverlay = uuid
-            page = .text
             return
         }
         if id.hasPrefix("moment:"),
@@ -236,12 +265,293 @@ extension Workspace {
         if let uuid = UUID(uuidString: id) {
             if grade.textOverlays.contains(where: { $0.id == uuid }) {
                 selectedTextOverlay = uuid
-                page = .text
             } else if let entry = momentLaneEntries.first(where: { $0.id == uuid }) {
                 selectMoment(uuid)
                 if let time = entry.navigationTime {
                     scrub(to: time, precise: true)
                 }
+            }
+        }
+    }
+
+    // MARK: - Single-Clip Direct Manipulation (UX-080, UX-082, UX-087, UX-091, UX-283)
+
+    /// Deletes a shot, freeze or retained gap with a UXP-6 status confirmation naming the target (`UX-082`, `UX-087`).
+    func deleteTimelineShotWithConfirmation(_ segmentID: UUID) {
+        let segments = timelineSegments
+        guard let segment = segments.first(where: { $0.id == segmentID }) else { return }
+        if segment.isFreeze {
+            selectedTimelineSegment = segmentID
+            removeSelectedFreezeFrame()
+            return
+        }
+        if segment.isGap {
+            closeTimelineGap(itemID: segmentID.uuidString)
+            return
+        }
+        let name = SingleClipShotNaming.shotTitle(for: segment, in: segments)
+        let span = max(0, segment.end - segment.start)
+        let spanText = SingleClipShotNaming.durationSeconds(span)
+        deleteTimelineSegment(segmentID)
+        let notice: String
+        if rippleDelete {
+            notice = "Deleted \(name); later shots moved \(spanText) earlier — ⌘Z restores it."
+        } else {
+            notice = "Deleted \(name) (\(spanText)) — left a black, silent gap. ⌘Z restores it."
+        }
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    /// Trims a shot's head/tail, rolls an interior cut, or resizes a freeze frame (`UX-080`).
+    func trimSingleClipTimelineEdge(itemID: String, edge: NLETrimEdge, delta: Double) {
+        guard let url = selection, isVideo, sourceDuration > 0,
+              let segmentID = UUID(uuidString: itemID),
+              delta.isFinite, abs(delta) > 1e-4 else { return }
+        let oldTimeline = grade.timeline
+        var inputTimeline = oldTimeline
+        inputTimeline.rippleDelete = rippleDelete
+        let segments = timelineSegments
+        guard let result = SingleClipTimelineOperations.trimEdge(
+            timeline: inputTimeline,
+            segments: segments,
+            segmentID: segmentID,
+            edge: edge,
+            deltaSeconds: delta,
+            sourceDuration: sourceDuration,
+            frameRate: effectiveTimelineFPS
+        ) else {
+            return
+        }
+        stopTransport()
+        var next = grade
+        next.timeline = result.timeline
+        next.timeline.rippleDelete = rippleDelete
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: oldTimeline, to: next.timeline)
+        if next.textOverlays.contains(where: { $0.start != nil || $0.end != nil }),
+           sourceDurationTime.isNumeric, sourceDurationTime > .zero {
+            let map = TimelineRetimingMap(from: oldTimeline, to: next.timeline, sourceDuration: sourceDurationTime)
+            next.textOverlays = map.remap(next.textOverlays)
+        }
+        edit(result.actionName, scope: .timeline, grade: next)
+        if let segment = segments.first(where: { $0.id == segmentID }), segment.isFreeze {
+            let updatedHold = next.timeline.segments(sourceDuration: sourceDurationTime)
+                .first(where: { $0.id == segmentID })
+                .map { $0.end - $0.start }
+            if let updatedHold, updatedHold >= 0.1 {
+                LuttySettings.shared.freezeFrameDefaultSeconds = updatedHold
+            }
+        }
+        selectedTimelineSegment = segmentID
+        let resume = min(max(0, result.editedPlayheadTime),
+                         max(0, next.timeline.duration(sourceDuration: sourceDuration)))
+        reloadTimeline(url, at: resume)
+        lastCommandNotice = result.confirmation
+        status = result.confirmation
+    }
+
+    /// Nudges the selected cut join or selected shot edge by `frames` (`,` / `.` keyboard trim, `UX-080`).
+    func nudgeSelectedTimelineEdge(frames: Int) {
+        guard frames != 0, isVideo, duration > 0 else { return }
+        let delta = Double(frames) / max(1, effectiveTimelineFPS)
+        if let joinID = nleTimelineState.selectedTransitionID,
+           let parsed = SingleClipTimelineOperations.parseJoinID(joinID) {
+            trimSingleClipTimelineEdge(itemID: parsed.afterID.uuidString, edge: .trailing, delta: delta)
+            return
+        }
+        if let selectedID = selectedTimelineSegment {
+            trimSingleClipTimelineEdge(itemID: selectedID.uuidString, edge: .trailing, delta: delta)
+        }
+    }
+
+    /// Heals a contiguous cut join between two shots (`UX-080`, `UX-081`).
+    func removeTimelineCut(joinID: String) {
+        guard let url = selection, isVideo, sourceDuration > 0 else { return }
+        let oldTimeline = grade.timeline
+        let segments = timelineSegments
+        guard let result = SingleClipTimelineOperations.removeCut(
+            timeline: oldTimeline,
+            segments: segments,
+            joinID: joinID,
+            sourceDuration: sourceDuration
+        ) else {
+            let message = "This cut cannot be removed because footage between the shots was deleted or retimed."
+            status = message
+            lastCommandNotice = message
+            return
+        }
+        stopTransport()
+        var next = grade
+        next.timeline = result.timeline
+        next.timeline.rippleDelete = rippleDelete
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: oldTimeline, to: next.timeline)
+        edit(result.actionName, scope: .timeline, grade: next)
+        nleTimelineState.selectedTransitionID = nil
+        selectedTimelineSegment = nil
+        reloadTimeline(url, at: min(max(0, result.editedPlayheadTime),
+                                    max(0, next.timeline.duration(sourceDuration: sourceDuration))))
+        lastCommandNotice = result.confirmation
+        status = result.confirmation
+    }
+
+    /// Closes a retained black gap on the timeline in one undoable step (`UX-087`).
+    func closeTimelineGap(itemID: String) {
+        guard let url = selection, isVideo, sourceDuration > 0,
+              let gapID = UUID(uuidString: itemID) else { return }
+        let oldTimeline = grade.timeline
+        let segments = timelineSegments
+        guard let result = SingleClipTimelineOperations.closeGap(
+            timeline: oldTimeline,
+            segments: segments,
+            gapSegmentID: gapID,
+            sourceDuration: sourceDuration
+        ) else {
+            return
+        }
+        stopTransport()
+        var next = grade
+        next.timeline = result.timeline
+        next.timeline.rippleDelete = rippleDelete
+        TimelineEdits.syncShotGrades(&next.shotGrades, from: oldTimeline, to: next.timeline)
+        if next.textOverlays.contains(where: { $0.start != nil || $0.end != nil }),
+           sourceDurationTime.isNumeric, sourceDurationTime > .zero {
+            let map = TimelineRetimingMap(from: oldTimeline, to: next.timeline, sourceDuration: sourceDurationTime)
+            next.textOverlays = map.remap(next.textOverlays)
+        }
+        edit(result.actionName, scope: .timeline, grade: next)
+        selectedTimelineSegment = nil
+        reloadTimeline(url, at: min(max(0, result.editedPlayheadTime),
+                                    max(0, next.timeline.duration(sourceDuration: sourceDuration))))
+        lastCommandNotice = result.confirmation
+        status = result.confirmation
+    }
+
+    // MARK: - Text Overlay Direct Manipulation on Timeline (UX-091)
+
+    func moveTextOverlayOnTimeline(itemID: String, deltaSeconds: Double) {
+        guard let uuid = parseOverlayUUID(itemID),
+              let idx = grade.textOverlays.firstIndex(where: { $0.id == uuid }),
+              duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
+        var next = grade
+        let overlay = next.textOverlays[idx]
+        let currentStart = overlay.start ?? 0
+        let currentEnd = overlay.end ?? duration
+        let span = max(0.2, currentEnd - currentStart)
+        let clampedStart = min(max(0, duration - span), max(0, currentStart + deltaSeconds))
+        let clampedEnd = min(duration, clampedStart + span)
+        next.textOverlays[idx].start = clampedStart
+        next.textOverlays[idx].end = clampedEnd
+        selectedTextOverlay = uuid
+        edit("Move Title", scope: .text, grade: next)
+        let title = overlayDisplayName(overlay)
+        let notice = "Moved '\(title)' to \(MomentsLaneFormat.timecode(clampedStart))–\(MomentsLaneFormat.timecode(clampedEnd)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    func trimTextOverlayOnTimeline(itemID: String, edge: NLETrimEdge, deltaSeconds: Double) {
+        guard let uuid = parseOverlayUUID(itemID),
+              let idx = grade.textOverlays.firstIndex(where: { $0.id == uuid }),
+              duration > 0, deltaSeconds.isFinite, abs(deltaSeconds) > 1e-4 else { return }
+        var next = grade
+        let overlay = next.textOverlays[idx]
+        var start = overlay.start ?? 0
+        var end = overlay.end ?? duration
+        let minSpan = 0.2
+        switch edge {
+        case .leading:
+            start = min(end - minSpan, max(0, start + deltaSeconds))
+        case .trailing:
+            end = max(start + minSpan, min(duration, end + deltaSeconds))
+        }
+        next.textOverlays[idx].start = start
+        next.textOverlays[idx].end = end
+        selectedTextOverlay = uuid
+        edit("Retimed Title", scope: .text, grade: next)
+        let title = overlayDisplayName(overlay)
+        let notice = "Retimed '\(title)' to \(MomentsLaneFormat.timecode(start))–\(MomentsLaneFormat.timecode(end)) — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    func setTextOverlayStartToPlayhead(_ id: UUID) {
+        guard let idx = grade.textOverlays.firstIndex(where: { $0.id == id }), duration > 0 else { return }
+        var next = grade
+        let end = next.textOverlays[idx].end ?? duration
+        let newStart = min(max(0, playhead), max(0, end - 0.2))
+        next.textOverlays[idx].start = newStart
+        if next.textOverlays[idx].end == nil { next.textOverlays[idx].end = end }
+        selectedTextOverlay = id
+        edit("Set Title Start", scope: .text, grade: next)
+    }
+
+    func setTextOverlayEndToPlayhead(_ id: UUID) {
+        guard let idx = grade.textOverlays.firstIndex(where: { $0.id == id }), duration > 0 else { return }
+        var next = grade
+        let start = next.textOverlays[idx].start ?? 0
+        let newEnd = max(min(duration, playhead), min(duration, start + 0.2))
+        if next.textOverlays[idx].start == nil { next.textOverlays[idx].start = start }
+        next.textOverlays[idx].end = newEnd
+        selectedTextOverlay = id
+        edit("Set Title End", scope: .text, grade: next)
+    }
+
+    func showTextOverlayThroughout(_ id: UUID) {
+        guard let idx = grade.textOverlays.firstIndex(where: { $0.id == id }) else { return }
+        var next = grade
+        next.textOverlays[idx].start = nil
+        next.textOverlays[idx].end = nil
+        selectedTextOverlay = id
+        edit("Show Title Throughout", scope: .text, grade: next)
+    }
+
+    func removeTextOverlayFromTimeline(_ id: UUID) {
+        guard let idx = grade.textOverlays.firstIndex(where: { $0.id == id }) else { return }
+        let title = overlayDisplayName(grade.textOverlays[idx])
+        var next = grade
+        next.textOverlays.remove(at: idx)
+        if selectedTextOverlay == id { selectedTextOverlay = nil }
+        edit("Delete Title '\(title)'", scope: .text, grade: next)
+        let notice = "Deleted Title '\(title)' — ⌘Z restores it."
+        lastCommandNotice = notice
+        status = notice
+    }
+
+    private func parseOverlayUUID(_ itemID: String) -> UUID? {
+        if itemID.hasPrefix("overlay:") {
+            return UUID(uuidString: String(itemID.dropFirst("overlay:".count)))
+        }
+        return UUID(uuidString: itemID)
+    }
+
+    private func overlayDisplayName(_ overlay: TextOverlay) -> String {
+        let trimmed = overlay.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Title" : String(trimmed.prefix(24))
+    }
+
+    // MARK: - Shot Detection Sensitivity Re-Thresholding (UX-283)
+
+    /// Re-thresholds shot suggestions against the cached detector scores without rescanning (`UX-283`).
+    func rethresholdShotSuggestions(to sensitivity: NLEShotSensitivity) {
+        nleTimelineState.shotSensitivity = sensitivity
+        guard let source = selection, isVideo, !MediaFormats.isMatroska(source),
+              shots.phase == .idle else { return }
+        let mapped: ShotDetection.Sensitivity = switch sensitivity {
+        case .low: .low
+        case .balanced: .balanced
+        case .high: .high
+        }
+        let fingerprint = shots.suggestions?.fingerprint ?? SourceFingerprint(source)
+        Task { [weak self] in
+            guard let result = try? await ShotDetection.detect(source, sensitivity: mapped) else { return }
+            guard let self, self.selection == source, self.shots.phase == .idle else { return }
+            let cuts = result.boundaries
+                .filter { $0.sourceTime.isNumeric && $0.sourceTime > .zero }
+                .sorted { $0.sourceTime < $1.sourceTime }
+                .map { ShotSuggestions.Cut(sourceTime: $0.sourceTime, score: $0.score) }
+            if let fp = fingerprint ?? SourceFingerprint(source) {
+                self.shots.suggestions = ShotSuggestions(source: source, fingerprint: fp, cuts: cuts)
+                self.shots.selected = nil
             }
         }
     }
@@ -385,7 +695,7 @@ extension Workspace {
             var next = grade
             next.audio.normalizeLoudness.toggle()
             edit(
-                next.audio.normalizeLoudness ? "Enable Normalize Loudness" : "Bypass Normalize Loudness",
+                next.audio.normalizeLoudness ? "Enable Normalise Loudness" : "Bypass Normalise Loudness",
                 scope: .audio,
                 grade: next
             )

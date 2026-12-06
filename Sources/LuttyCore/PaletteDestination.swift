@@ -1,6 +1,6 @@
 /// Destinations shared by the app's control links and headless palette navigation.
 package enum PaletteDestination: String, CaseIterable, Sendable {
-    // Styles › Style Controls
+    // Styles › Adjustments
     case exposure, brilliance, contrast, highlights, shadows, blackPoint
     case saturation, vibrance, warmth, tint, definition, noiseReduction, sharpness, vignette
     // Styles › Layers, RGB, Match, Source
@@ -22,7 +22,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
     // AI Generation & Workflows
     case generationJobs, workflowSteps, workflowGraph, workflowLastRun
     // Settings
-    case keyboardSettings, toolSettings, appearanceSettings, modelsSettings, generationSettings
+    case keyboardSettings, toolSettings, appearanceSettings, modelsSettings, generationSettings, privacySettings
 
     package var pageName: String {
         switch self {
@@ -40,7 +40,9 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
             "media"
         case .exportPresets, .exportSets, .exportSettings, .exportQueue:
             "export"
-        case .compositeRegions, .recordStream:
+        case .compositeRegions:
+            "unify"
+        case .recordStream:
             "record"
         case .batchApply, .batchExport:
             "batch"
@@ -48,7 +50,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
             "generation"
         case .workflowSteps, .workflowGraph, .workflowLastRun:
             "automation"
-        case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
+        case .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings, .privacySettings:
             "settings"
         }
     }
@@ -75,8 +77,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .styleLayers: "Style Layers"
         case .tonalRGB: "Tonal RGB"
         case .shotMatch: "Shot Match"
-        case .sourceAuto: "Source Auto"
-        case .personalAuto: "My Auto"
+        case .sourceAuto: "Normalise Source"
+        case .personalAuto: "Remember My Tweaks"
         case .cropPresets: "Crop Presets"
         case .autoFrame: "Auto Frame"
         case .stabilisation: "Video Stabilisation"
@@ -87,13 +89,13 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .lensCorrection: "Lens Correction"
         case .viewerZoom: "Viewer Zoom"
         case .safeZoneGuide: "Safe-Zone Guide"
-        case .audioEqualizer: "Audio Equalizer"
+        case .audioEqualizer: "Audio Equaliser"
         case .audioGain: "Audio Gain"
-        case .normalizeLoudness: "Normalize Loudness"
+        case .normalizeLoudness: "Normalise Loudness"
         case .audioDenoise: "Audio Denoise"
         case .voiceIsolation: "Voice Isolation"
         case .audioMatch: "Match Audio"
-        case .textPresets: "Text Presets"
+        case .textPresets: "Add Text"
         case .textLayers: "Text Layers"
         case .folderEnhance: "Enhance on Open"
         case .folderAnalyze: "Analyse on Open"
@@ -113,11 +115,12 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .workflowSteps: "Workflow Steps"
         case .workflowGraph: "Workflow Graph"
         case .workflowLastRun: "Workflow Last Run"
-        case .keyboardSettings: "Keyboard Shortcuts"
+        case .keyboardSettings: "Shortcuts"
         case .toolSettings: "Editing Settings"
-        case .appearanceSettings: "UI Settings"
-        case .modelsSettings: "Models Settings"
-        case .generationSettings: "AI Settings"
+        case .appearanceSettings: "Interface Settings"
+        case .modelsSettings: "On-Device Models Settings"
+        case .generationSettings: "AI Generation Settings"
+        case .privacySettings: "Privacy Settings"
         }
     }
 
@@ -130,7 +133,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
              .compositeRegions, .recordStream,
              .batchApply, .batchExport,
              .generationJobs, .workflowSteps, .workflowGraph, .workflowLastRun,
-             .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings:
+             .keyboardSettings, .toolSettings, .appearanceSettings, .modelsSettings, .generationSettings, .privacySettings:
             nil
         case .stabilisation, .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
             hasSelection && isVideo ? nil : "Needs a selected video"
@@ -145,7 +148,7 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
 
     package var synonyms: [String] {
         switch self {
-        case .exposure: ["brightness", "stops", "iso", "adjustments"]
+        case .exposure: ["brightness", "stops", "iso", "adjustments", "style controls", "auto adjust", "auto style"]
         case .brilliance: ["midtones", "dynamic range", "lift"]
         case .contrast: ["punch", "tone separation", "dynamic contrast"]
         case .highlights: ["bright areas", "specular", "whites"]
@@ -162,8 +165,8 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .styleLayers: ["layer stack", "mask", "brush layer"]
         case .tonalRGB: ["color balance", "shadows midtones highlights", "rgb channels", "adjustments"]
         case .shotMatch: ["match color", "reference frame", "color match"]
-        case .sourceAuto: ["auto normalize", "input auto", "auto white balance"]
-        case .personalAuto: ["personal auto", "make this my auto", "auto bias"]
+        case .sourceAuto: ["source auto", "normalize source", "auto normalize", "input auto", "auto white balance", "input profile"]
+        case .personalAuto: ["my auto", "remembered tweaks", "personal auto", "make this my auto", "auto bias"]
         case .cropPresets: ["aspect ratio", "framing ratios", "square vertical"]
         case .autoFrame: ["level", "reframe", "smart crop"]
         case .stabilisation: ["stabilise", "stabilize", "camera shake", "tripod", "rolling shutter"]
@@ -174,13 +177,13 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .lensCorrection: ["distortion", "anamorphic", "chromatic aberration"]
         case .viewerZoom: ["magnify", "preview zoom", "fit preview"]
         case .safeZoneGuide: ["instagram", "reel overlay", "story guide"]
-        case .audioEqualizer: ["eq", "frequency bands", "audio tone"]
+        case .audioEqualizer: ["audio equalizer", "equalizer", "eq", "frequency bands", "audio tone"]
         case .audioGain: ["volume", "audio level", "decibels"]
-        case .normalizeLoudness: ["volume", "lufs", "loudness target"]
+        case .normalizeLoudness: ["normalize loudness", "volume", "lufs", "loudness target"]
         case .audioDenoise: ["noise reduction", "background noise", "audio cleanup"]
         case .voiceIsolation: ["dialogue", "speech", "reduce voice"]
         case .audioMatch: ["loudness match", "reference audio", "match tone"]
-        case .textPresets: ["titles", "captions", "watermarks"]
+        case .textPresets: ["text presets", "titles", "captions", "watermarks"]
         case .textLayers: ["overlays", "text list", "tokens"]
         case .folderEnhance: ["auto enhance", "folder enhance", "open folder"]
         case .folderAnalyze: ["analyze on open", "background analysis", "watch folder"]
@@ -200,11 +203,12 @@ package enum PaletteDestination: String, CaseIterable, Sendable {
         case .workflowSteps: ["workflows", "steps", "draft"]
         case .workflowGraph: ["node editor", "workflow canvas", "branching", "if else", "flowchart"]
         case .workflowLastRun: ["workflows", "last run", "results", "report"]
-        case .keyboardSettings: ["shortcuts", "keys", "keybindings"]
-        case .toolSettings: ["ffmpeg", "ffprobe", "tools", "my auto", "style preview", "enhance", "place names", "locations", "brush", "brush defaults"]
-        case .appearanceSettings: ["appearance", "theme", "tooltips", "layout", "developer mode"]
-        case .modelsSettings: ["models", "on-device models", "downloads", "core ml", "licences"]
-        case .generationSettings: ["ai generation", "openrouter", "api key"]
+        case .keyboardSettings: ["keyboard shortcuts", "shortcuts", "keys", "keybindings"]
+        case .toolSettings: ["edit", "ffmpeg", "ffprobe", "tools", "my auto", "remembered tweaks", "style preview", "enhance", "place names", "locations", "brush", "brush defaults"]
+        case .appearanceSettings: ["ui settings", "ui", "interface", "appearance", "theme", "tooltips", "layout", "developer mode"]
+        case .modelsSettings: ["models settings", "models", "on-device models", "plugins", "downloads", "core ml", "licences"]
+        case .generationSettings: ["ai settings", "ai generation", "openrouter", "api key"]
+        case .privacySettings: ["privacy", "network", "permissions", "camera", "microphone", "screen recording", "photos", "tcc", "place names"]
         }
     }
 

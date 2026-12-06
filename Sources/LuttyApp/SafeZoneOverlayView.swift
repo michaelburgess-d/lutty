@@ -59,8 +59,8 @@ private struct SafeZoneCanvas: View {
 
     private func drawOverlay(in context: inout GraphicsContext, canvasSize: CGSize) {
         let frame = geometry.frame
-        let tintFill = Color(red: 0.96, green: 0.28, blue: 0.48).opacity(0.17)
-        let hatchColor = Color.white.opacity(0.14)
+        let tintFill = LuttyTheme.live.opacity(0.16)
+        let hatchColor = Color.white.opacity(0.12)
         let darkHalo = Color.black.opacity(0.55)
         let lightStroke = Color.white.opacity(0.74)
 
@@ -104,7 +104,7 @@ private struct SafeZoneCanvas: View {
         guard maxPillWidth >= 40 else { return }
         let resolved = context.resolve(
             Text(note)
-                .font(.system(size: 10, weight: .medium))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundColor(.white)
         )
         let maxTextWidth = max(0, maxPillWidth - 14)
@@ -156,7 +156,7 @@ private struct SafeZoneCanvas: View {
         let title = region.role.label(for: geometry.guide)
         let resolved = context.resolve(
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
+                .font(LuttyTheme.captionFont.weight(.semibold))
                 .foregroundColor(.white.opacity(0.92))
         )
         let textSize = resolved.measure(in: rect.size)

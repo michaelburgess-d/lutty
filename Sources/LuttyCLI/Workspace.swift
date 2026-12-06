@@ -198,9 +198,14 @@ struct WorkspaceState: Codable {
         var zoom = 1.0
         var zoomMode: String?
         var pan = [0.0, 0.0]
+        /// Whether Inspector was auto-revealed on arrival to an inspector-only tab (`UX-289`).
+        var inspectorAutoRevealed: Bool?
+        /// Optional per-visit lanes override while on a surface whose lanes start hidden (`UX-020`).
+        var surfaceLanesOverride: Bool?
 
         private enum CodingKeys: String, CodingKey {
             case page, recordSection, previewMode, previewGallery, layout, multiPage, zoom, zoomMode, pan
+            case inspectorAutoRevealed, surfaceLanesOverride
         }
 
         init() {}
@@ -217,6 +222,8 @@ struct WorkspaceState: Codable {
             zoom = try values.decode(Double.self, forKey: .zoom)
             zoomMode = try values.decodeIfPresent(String.self, forKey: .zoomMode)
             pan = try values.decode([Double].self, forKey: .pan)
+            inspectorAutoRevealed = (try? values.decodeIfPresent(Bool.self, forKey: .inspectorAutoRevealed)) ?? nil
+            surfaceLanesOverride = (try? values.decodeIfPresent(Bool.self, forKey: .surfaceLanesOverride)) ?? nil
         }
 
         static let editorPages = WorkspaceSurface.stagePages
@@ -229,7 +236,19 @@ struct WorkspaceState: Codable {
         static func page(named name: String) -> String { pageAliases[name] ?? name }
 
         mutating func navigate(to destination: String) {
-            if page != destination { previewMode = nil }
+            guard page != destination else { return }
+            previewMode = nil
+            surfaceLanesOverride = nil
+            let transition = WorkspaceNavigationReducer.inspectorTransition(
+                from: page,
+                to: destination,
+                inspectorShown: layoutPreferences.inspector,
+                inspectorAutoRevealed: inspectorAutoRevealed == true
+            )
+            if transition.inspectorChanged {
+                updateLayout { $0.setShown(transition.inspectorShown, .inspector) }
+            }
+            inspectorAutoRevealed = transition.inspectorAutoRevealed ? true : nil
             page = destination
         }
 
@@ -264,6 +283,8 @@ struct WorkspaceState: Codable {
             layout = preferences
             previewGallery = nil
             multiPage = nil
+            inspectorAutoRevealed = nil
+            surfaceLanesOverride = nil
         }
     }
 

@@ -1,0 +1,424 @@
+import LuttyCore
+import SwiftUI
+
+/// Responsive width tiers for `PreviewTray` (`UX-131`), measured against the preview tray's own width rather than
+/// the whole window so right-bias and left-bias layouts respond identically.
+enum PreviewTrayWidthTier: Equatable, Sendable {
+    /// `>= 760 pt`: full labels on all controls, Undo/Redo titles, full last-command read-out.
+    case wide
+    /// `600–759 pt`: last-command read-out middle-truncates first; compact `Jobs` note.
+    case medium
+    /// `< 600 pt`: icon-only Undo/Redo (keeping tooltips & accessibility labels) and tighter spacing (`8 pt`).
+    case compact
+
+    init(width: CGFloat) {
+        if width >= 760 {
+            self = .wide
+        } else if width >= 600 {
+            self = .medium
+        } else {
+            self = .compact
+        }
+    }
+
+    var showsUndoRedoTitles: Bool { self != .compact }
+    var compactJobsNote: Bool { self != .wide }
+    var itemSpacing: CGFloat { self == .compact ? LuttyTheme.rowSpacing : LuttyTheme.controlSpacing }
+}
+
+/// The preview tray under the preview column (`UX-131`, `UX-021`, `OA-1`, `OA-2`, `OA-4`).
+///
+/// Ends flush at the vertical divider between Preview and Inspector. When `appearance.layout.side` swaps Preview
+/// and Inspector (`OA-4`), `PreviewTray` moves under Preview while its internal Left / Middle / Right order
+/// **never mirrors**:
+///
+/// - **Left:** `Timeline` (`lutty.status.timeline`), `Media` (`lutty.status.media`, no file-count note), and while
+///   the Inspector is hidden (`OA-2`), `Show Inspector` (`lutty.status.inspector`).
+/// - **Middle:** Compact `Undo` (`lutty.status.undo`) + `Redo` (`lutty.status.redo`) + single-line live
+///   last-command read-out (`lutty.status.last-command`), plus condensed folded `Identity · Mode` / `Recovery`
+///   while the Inspector is hidden (`OA-2`, omitting `Version`).
+/// - **Right:** Fixed order `Reset UI · Jobs · History · Revert Edits` (`lutty.status.reset-ui`,
+///   `lutty.status.jobs`, `lutty.status.history`, `lutty.status.reset-edits`).
+/// CLT-safe state holder for `PreviewTray`'s width tier (no `@State` SwiftUI macro).
+@MainActor
+private final class PreviewTrayWidthTierBox: ObservableObject {
+    @Published var tier: PreviewTrayWidthTier = .wide
+}
+
+struct PreviewTray<JobsContent: View, HistoryContent: View>: View {
+    let model: PreviewTrayModel
+    /// Condensed info summary folded into the middle zone when `!model.inspectorShown` (`OA-2`).
+    var foldedInfo: InfoAreaModel.FoldedSummary? = nil
+    var onToggleTimeline: () -> Void = {}
+    var onToggleMedia: () -> Void = {}
+    var onShowInspector: () -> Void = {}
+    var onUndo: () -> Void = {}
+    var onRedo: () -> Void = {}
+    var onResetUI: () -> Void = {}
+    var onRevertEdits: () -> Void = {}
+    var onReturnToComposite: (() -> Void)? = nil
+    var onDismissCompositeReturn: (() -> Void)? = nil
+    var onTapRecording: (() -> Void)? = nil
+    var onRecoveryAction: (() -> Void)? = nil
+    @ViewBuilder var jobsItem: (PreviewTrayWidthTier) -> JobsContent
+    @ViewBuilder var historyItem: () -> HistoryContent
+
+    @StateObject private var widthTierBox = PreviewTrayWidthTierBox()
+
+    private var widthTier: PreviewTrayWidthTier { widthTierBox.tier }
+
+    init(
+        model: PreviewTrayModel,
+        foldedInfo: InfoAreaModel.FoldedSummary? = nil,
+        onToggleTimeline: @escaping () -> Void = {},
+        onToggleMedia: @escaping () -> Void = {},
+        onShowInspector: @escaping () -> Void = {},
+        onUndo: @escaping () -> Void = {},
+        onRedo: @escaping () -> Void = {},
+        onResetUI: @escaping () -> Void = {},
+        onRevertEdits: @escaping () -> Void = {},
+        onReturnToComposite: (() -> Void)? = nil,
+        onDismissCompositeReturn: (() -> Void)? = nil,
+        onTapRecording: (() -> Void)? = nil,
+        onRecoveryAction: (() -> Void)? = nil,
+        @ViewBuilder jobsItem: @escaping (PreviewTrayWidthTier) -> JobsContent,
+        @ViewBuilder historyItem: @escaping () -> HistoryContent
+    ) {
+        self.model = model
+        self.foldedInfo = foldedInfo
+        self.onToggleTimeline = onToggleTimeline
+        self.onToggleMedia = onToggleMedia
+        self.onShowInspector = onShowInspector
+        self.onUndo = onUndo
+        self.onRedo = onRedo
+        self.onResetUI = onResetUI
+        self.onRevertEdits = onRevertEdits
+        self.onReturnToComposite = onReturnToComposite
+        self.onDismissCompositeReturn = onDismissCompositeReturn
+        self.onTapRecording = onTapRecording
+        self.onRecoveryAction = onRecoveryAction
+        self.jobsItem = jobsItem
+        self.historyItem = historyItem
+    }
+
+    var body: some View {
+        let spacing = widthTier.itemSpacing
+        HStack(alignment: .center, spacing: spacing) {
+            leftZone(spacing: spacing)
+                .fixedSize(horizontal: true, vertical: false)
+
+            middleZone
+                .frame(maxWidth: .infinity, alignment: .center)
+                .layoutPriority(-1)
+
+            rightZone(spacing: spacing)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .font(LuttyTheme.secondaryFont)
+        .foregroundStyle(LuttyTheme.secondary)
+        .frame(maxWidth: .infinity, minHeight: 28)
+        .padding(.horizontal, LuttyTheme.controlSpacing)
+        .padding(.vertical, 5)
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { updateTier(for: proxy.size.width) }
+                    .onChange(of: proxy.size.width) { _, width in updateTier(for: width) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Preview Tray")
+        .accessibilityIdentifier("lutty.status.preview-tray")
+    }
+
+    private func updateTier(for width: CGFloat) {
+        let next = PreviewTrayWidthTier(width: width)
+        if next != widthTierBox.tier {
+            widthTierBox.tier = next
+        }
+    }
+
+    // MARK: Left zone (`OA-1`, `OA-2`)
+
+    private var effectiveLeftToggles: [TrayToggleState] {
+        var toggles = model.left.map { toggle -> TrayToggleState in
+            guard toggle.id == "media" else { return toggle }
+            // Never show library file-count trivia on the Media toggle (`UX-131`, `UX-132`).
+            var cleaned = toggle
+            cleaned.note = ""
+            return cleaned
+        }
+        if !model.inspectorShown, !toggles.contains(where: { $0.id == "inspector" }) {
+            toggles.append(.showInspector)
+        }
+        return toggles
+    }
+
+    private func leftZone(spacing: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(effectiveLeftToggles) { toggle in
+                let symbol = toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash")
+                let tooltip = toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title)
+                let detail = toggle.detail.isEmpty
+                    ? ((toggle.shown ? "Hide " : "Show ") + toggle.title + ".")
+                    : toggle.detail
+                let note = widthTier == .compact ? "" : toggle.note
+                StatusItem(
+                    id: toggle.id,
+                    symbol: symbol,
+                    title: toggle.title,
+                    note: note,
+                    active: toggle.shown,
+                    enabled: toggle.enabled,
+                    tooltip: tooltip,
+                    detail: detail,
+                    shortcut: toggle.shortcut,
+                    value: toggle.value ?? (toggle.shown ? "Shown" : "Hidden"),
+                    action: action(forToggleID: toggle.id)
+                )
+            }
+        }
+    }
+
+    private func action(forToggleID id: String) -> () -> Void {
+        switch id {
+        case "timeline": onToggleTimeline
+        case "media": onToggleMedia
+        case "inspector": onShowInspector
+        default: {}
+        }
+    }
+
+    // MARK: Middle zone (`OA-1`, `OA-2`, `UX-131`)
+
+    private var middleZone: some View {
+        let undoTooltip = model.middle.undoTitle ?? "Undo"
+        let undoDetail = model.middle.undoDetail
+            ?? model.middle.undoTitle.map { "\($0)." }
+            ?? "No edits to undo."
+        let redoTooltip = model.middle.redoTitle ?? "Redo"
+        let redoDetail = model.middle.redoDetail
+            ?? model.middle.redoTitle.map { "\($0)." }
+            ?? "No edits to redo."
+
+        let showFolded = !model.inspectorShown && (foldedInfo.map { !$0.isEmpty } ?? false)
+
+        return HStack(alignment: .center, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .center, spacing: widthTier == .compact ? 4 : LuttyTheme.rowSpacing) {
+                StatusItem(
+                    id: "undo",
+                    symbol: "arrow.uturn.backward",
+                    title: "Undo",
+                    showsTitle: widthTier.showsUndoRedoTitles,
+                    active: model.middle.canUndo,
+                    enabled: model.middle.canUndo,
+                    tooltip: undoTooltip,
+                    detail: undoDetail,
+                    shortcut: .undo,
+                    action: onUndo
+                )
+                StatusItem(
+                    id: "redo",
+                    symbol: "arrow.uturn.forward",
+                    title: "Redo",
+                    showsTitle: widthTier.showsUndoRedoTitles,
+                    active: model.middle.canRedo,
+                    enabled: model.middle.canRedo,
+                    tooltip: redoTooltip,
+                    detail: redoDetail,
+                    shortcut: .redo,
+                    action: onRedo
+                )
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            if showFolded, let folded = foldedInfo {
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                foldedSummaryView(folded)
+            }
+        }
+    }
+
+    private func foldedSummaryView(_ folded: InfoAreaModel.FoldedSummary) -> some View {
+        let hasIdentity = folded.identityName?.isEmpty == false
+        let hasRecording = folded.recordingLabel?.isEmpty == false
+        let hasToolMode = folded.toolModeLabel?.isEmpty == false
+        return HStack(spacing: 5) {
+            if let fileName = folded.identityName, !fileName.isEmpty {
+                Text(fileName)
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
+                    .foregroundStyle(LuttyTheme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if folded.isEdited {
+                    Circle()
+                        .fill(LuttyTheme.accent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+            }
+            if let recordingLabel = folded.recordingLabel, !recordingLabel.isEmpty {
+                if hasIdentity {
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                }
+                let pill = LuttyStatusPill(
+                    recordingLabel,
+                    icon: "record.circle.fill",
+                    tint: LuttyTheme.live,
+                    style: .capsule
+                )
+                .frame(minHeight: 24)
+                .contentShape(Capsule())
+
+                let recordingAXLabel = "Record Steps: \(recordingLabel)"
+                Group {
+                    if let onTapRecording {
+                        Button(action: onTapRecording) { pill }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(recordingAXLabel)
+                    } else {
+                        pill
+                            .accessibilityLabel(recordingAXLabel)
+                    }
+                }
+                .fixedSize()
+                .optionTooltip(
+                    "Record Steps",
+                    detail: folded.recordingDetail ?? "Recording workflow steps. Click to pause recording."
+                )
+                .accessibilityIdentifier("lutty.status.recording")
+                .tutorialTarget(.pause)
+            }
+            if let toolModeLabel = folded.toolModeLabel, !toolModeLabel.isEmpty {
+                if hasIdentity || hasRecording {
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                }
+                Text(toolModeLabel)
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.accent)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel("Mode: \(toolModeLabel)")
+                    .accessibilityIdentifier("lutty.status.mode")
+            }
+            if let recovery = folded.recoveryMessage, !recovery.isEmpty {
+                if hasIdentity || hasRecording || hasToolMode {
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                }
+                let content = HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.warning)
+                        .accessibilityHidden(true)
+                    Text(recovery)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.warning)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if onRecoveryAction != nil {
+                        Text("Details…")
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.warning)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+
+                let recoveryAXLabel = "Attention needed: \(recovery)"
+                Group {
+                    if let onRecoveryAction {
+                        Button(action: onRecoveryAction) { content }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(recoveryAXLabel)
+                    } else {
+                        content
+                            .accessibilityLabel(recoveryAXLabel)
+                    }
+                }
+                .optionTooltip("Attention Needed", detail: folded.recoveryDetail ?? recovery)
+                .accessibilityIdentifier("lutty.status.recovery")
+            }
+        }
+        .help(folded.text)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(folded.text)
+        .accessibilityIdentifier("lutty.status.folded-info")
+    }
+
+    // MARK: Right zone (`OA-1`, `UX-021`)
+
+    private func rightZone(spacing: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(model.rightOrder, id: \.self) { action in
+                switch action {
+                case .resetUI:
+                    StatusItem(
+                        id: "reset-ui",
+                        symbol: "square.split.2x1",
+                        title: "Reset UI",
+                        tooltip: "Reset UI",
+                        detail: model.resetUIDetail,
+                        shortcut: .resetUI,
+                        action: onResetUI
+                    )
+                case .jobs:
+                    jobsItem(widthTier)
+                case .history:
+                    historyItem()
+                case .revertEdits:
+                    StatusItem(
+                        id: "reset-edits",
+                        symbol: "arrow.uturn.backward.circle",
+                        title: "Revert Edits",
+                        active: model.canRevertEdits,
+                        enabled: model.canRevertEdits,
+                        tooltip: "Revert Edits",
+                        detail: model.revertEditsDetail,
+                        shortcut: .resetEdits,
+                        action: onRevertEdits
+                    )
+                }
+            }
+        }
+    }
+}
+
+extension PreviewTray {
+    /// Convenience initializer when the `Jobs` slot does not inspect `PreviewTrayWidthTier`.
+    init(
+        model: PreviewTrayModel,
+        foldedInfo: InfoAreaModel.FoldedSummary? = nil,
+        onToggleTimeline: @escaping () -> Void = {},
+        onToggleMedia: @escaping () -> Void = {},
+        onShowInspector: @escaping () -> Void = {},
+        onUndo: @escaping () -> Void = {},
+        onRedo: @escaping () -> Void = {},
+        onResetUI: @escaping () -> Void = {},
+        onRevertEdits: @escaping () -> Void = {},
+        onReturnToComposite: (() -> Void)? = nil,
+        onDismissCompositeReturn: (() -> Void)? = nil,
+        onTapRecording: (() -> Void)? = nil,
+        onRecoveryAction: (() -> Void)? = nil,
+        @ViewBuilder jobsItem: @escaping () -> JobsContent,
+        @ViewBuilder historyItem: @escaping () -> HistoryContent
+    ) {
+        self.init(
+            model: model,
+            foldedInfo: foldedInfo,
+            onToggleTimeline: onToggleTimeline,
+            onToggleMedia: onToggleMedia,
+            onShowInspector: onShowInspector,
+            onUndo: onUndo,
+            onRedo: onRedo,
+            onResetUI: onResetUI,
+            onRevertEdits: onRevertEdits,
+            onReturnToComposite: onReturnToComposite,
+            onDismissCompositeReturn: onDismissCompositeReturn,
+            onTapRecording: onTapRecording,
+            onRecoveryAction: onRecoveryAction,
+            jobsItem: { _ in jobsItem() },
+            historyItem: historyItem
+        )
+    }
+}

@@ -11,9 +11,9 @@ extension EnhanceStep {
     /// The chip and menu name. Prefixed so it cannot collide with members LuttyCore may add.
     var barTitle: String {
         switch self {
-        case .colour: "Color"
+        case .colour: "Colour"
         case .frame: "Level & Frame"
-        case .audio: "Audio"
+        case .audio: "Loudness"
         }
     }
 
@@ -36,9 +36,9 @@ extension EnhanceStep {
 
     var barOwner: String {
         switch self {
-        case .colour: "Source Auto in Styles"
+        case .colour: "Auto Adjust in Styles"
         case .frame: "Auto Frame in Picture"
-        case .audio: "Normalize Loudness in Audio"
+        case .audio: "Normalise Loudness in Audio"
         }
     }
 
@@ -277,7 +277,9 @@ extension Workspace {
             return
         }
         guard let asset = selection else { return }
-        let steps = EnhancePreferences.steps(video: GradeEngine.isVideo(asset))
+        let isVideoAsset = GradeEngine.isVideo(asset)
+        EnhanceFrontDoorStore.markSeen(video: isVideoAsset)
+        let steps = EnhancePreferences.steps(video: isVideoAsset)
         runEnhance(on: asset, steps: steps, label: "Enhance", scope: .media, single: false)
     }
 
@@ -301,8 +303,7 @@ extension Workspace {
         let request = enhanceRequest
         enhancingAsset = asset
         enhanceNotice = nil
-        enhanceSpinnerTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        enhanceSpinnerTask = BackgroundJobs.scheduleDelayed(after: .milliseconds(500)) { [weak self] in
             guard let self, self.enhanceRequest == request, self.enhancingAsset == asset else { return }
             self.enhanceSpinner = true
             self.status = "Enhancing \(asset.lastPathComponent)…"
@@ -427,6 +428,11 @@ extension Workspace {
         }
         commitEnhanceEdit(label, scope: scope, grade: next, touchesFrame: !keepDraft && !frameFields.isEmpty,
                           recording: recording)
+        EnhanceFrontDoorStore.markSeen(video: GradeEngine.isVideo(asset))
+        if let postRun = EnhancePresentation.formatPostRunNotice(chips: applied) {
+            lastCommandNotice = postRun
+            ComparePulseNotifier.shared.pulse()
+        }
         let names = applied.map { $0.step.barTitle }.joined(separator: ", ")
         let detail = skippedNewerInputs ? " Kept newer settings in the other steps." : ""
         reportEnhance("Applied \(names). Undo restores the previous settings." + detail, notice: skippedNewerInputs)
@@ -502,7 +508,7 @@ extension Workspace {
                 storeEnhanceReceipt(updated)
                 commitEnhanceEdit("Enhance \(step.barTitle) On", scope: step.editScope, grade: next, touchesFrame: false,
                                   recording: .toggle(step, enabled: true))
-                reportEnhance("Color switched on.", notice: false)
+                reportEnhance("Colour switched on.", notice: false)
                 return
             }
             saveEnhanceDeclined([step], to: false, for: asset)
@@ -574,7 +580,7 @@ extension Workspace {
         }
     }
 
-    private func reportEnhance(_ message: String, asset: URL? = nil, notice: Bool = true) {
+    func reportEnhance(_ message: String, asset: URL? = nil, notice: Bool = true) {
         if notice, let asset = asset ?? selection { enhanceNotice = (asset, message) }
         status = message
         AccessibilityNotification.Announcement(message).post()

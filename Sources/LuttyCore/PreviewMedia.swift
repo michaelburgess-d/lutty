@@ -172,8 +172,11 @@ public enum PreviewMedia {
             }
         }
 
+        private static let maxRecordCount = 2_048
         private let lock = NSLock()
         private var records: [URL: Record] = [:]
+        private var insertionOrder: [URL] = []
+        private var orderHead = 0
 
         public init() {}
 
@@ -190,10 +193,16 @@ public enum PreviewMedia {
         /// Records the tag and returns true when the profile differs from what was known.
         @discardableResult
         public func record(_ profile: InputProfile?, for source: URL, revision: UnifyFileFingerprint? = nil) -> Bool {
-            // A tag recorded without a revision (the viewer's descriptions) keeps the revision of an equal record.
-            let known = record(for: source)
-            let kept = revision ?? (known.map { $0.profile == profile } == true ? known?.revision : nil)
-            return store(Record(profile: profile, revision: kept), for: source)
+            lock.withLock {
+                let key = source.standardizedFileURL
+                let known = records[key]
+                // A tag recorded without a revision (the viewer's descriptions) keeps the revision of an equal record.
+                let kept = revision ?? (known.map { $0.profile == profile } == true ? known?.revision : nil)
+                let updated = Record(profile: profile, revision: kept)
+                let changed = known.map { $0.profile != updated.profile } ?? true
+                insertLocked(updated, for: key)
+                return changed
+            }
         }
 
         /// Records the tag in already loaded format descriptions.
@@ -209,7 +218,7 @@ public enum PreviewMedia {
         public func seed(_ record: Record, for source: URL) {
             lock.withLock {
                 let key = source.standardizedFileURL
-                if records[key] == nil { insert(record, for: key) }
+                if records[key] == nil { insertLocked(record, for: key) }
             }
         }
 
@@ -291,15 +300,26 @@ public enum PreviewMedia {
             lock.withLock {
                 let key = source.standardizedFileURL
                 let changed = records[key].map { $0.profile != record.profile } ?? true
-                insert(record, for: key)
+                insertLocked(record, for: key)
                 return changed
             }
         }
 
-        // Not evicted: a record is a few dozen bytes per library file, and callers that wait for a tag rely on
-        // it staying known once read.
-        private func insert(_ record: Record, for key: URL) {
+        // Bounded FIFO eviction keeps memory capped across very large folders and long sessions.
+        private func insertLocked(_ record: Record, for key: URL) {
+            let isNew = records[key] == nil
             records[key] = record
+            guard isNew else { return }
+            insertionOrder.append(key)
+            while records.count > Self.maxRecordCount, orderHead < insertionOrder.count {
+                let oldest = insertionOrder[orderHead]
+                orderHead += 1
+                records.removeValue(forKey: oldest)
+            }
+            if orderHead >= 512 && orderHead * 2 >= insertionOrder.count {
+                insertionOrder.removeFirst(orderHead)
+                orderHead = 0
+            }
         }
     }
 

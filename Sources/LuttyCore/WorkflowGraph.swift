@@ -126,6 +126,28 @@ public struct WorkflowRouteCase: Codable, Identifiable, Equatable, Sendable {
         label = try container.decode(String.self, forKey: .label)
         condition = try container.decode(WorkflowCondition.self, forKey: .condition)
     }
+
+    /// Plain-English sentence generated from this route case's condition (`UX-241`).
+    public var sentence: String { condition.sentence }
+
+    /// True when `label` is empty or a generic placeholder such as `"Case 1"` / `"Case 2"`.
+    public var hasGenericLabel: Bool {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("case ") else { return false }
+        let suffix = lower.dropFirst("case ".count).trimmingCharacters(in: .whitespaces)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
+    }
+
+    /// Display label for Switch output ports (`UX-241`): uses the custom case title when meaningful,
+    /// or falls back to the generated sentence summary instead of `"Case 1"` / `"Case 2"`.
+    public var portSummary: String {
+        if !hasGenericLabel {
+            return label.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return condition.sentence
+    }
 }
 
 public struct WorkflowExportTarget: Codable, Equatable, Sendable {
@@ -384,6 +406,57 @@ public struct WorkflowNode: Codable, Identifiable, Equatable, Sendable {
     public var isInput: Bool {
         if case .input = kind { return true }
         return false
+    }
+
+    /// Category noun used in contextual inspector mastheads and named Undo entries (`UX-240`).
+    public var kindNoun: String {
+        switch kind {
+        case .input: "Input Media"
+        case .step: "Step"
+        case .ifElse, .switchRoute: "Branch"
+        case .filter: "Filter"
+        case .merge: "Merge"
+        case .exportPreset: "Export"
+        case .unify: "Unify"
+        case .audioMatch: "Match Audio"
+        case .composite: "Composite"
+        }
+    }
+
+    /// Contextual right-hand inspector masthead (`UX-240`), e.g. `"Step: Style · Warm"` or `"Branch: If / Else"`.
+    public var inspectorMastheadTitle: String {
+        switch kind {
+        case .input:
+            return displayTitle
+        case .step:
+            return "Step: \(displayTitle)"
+        case .ifElse, .switchRoute:
+            return "Branch: \(displayTitle)"
+        case .filter:
+            return "Filter: \(displayTitle)"
+        case .merge:
+            return "Merge: \(displayTitle)"
+        case .exportPreset:
+            return displayTitle.hasPrefix("Export:") ? displayTitle : "Export: \(displayTitle)"
+        case .unify, .audioMatch, .composite:
+            return "Step: \(displayTitle)"
+        }
+    }
+
+    /// Human-readable output port label (`UX-241`), using Switch case summaries instead of `"Case 1"`.
+    public func portDisplayLabel(for port: WorkflowPort) -> String {
+        switch port {
+        case .in: return "In"
+        case .out: return "Out"
+        case .trueBranch: return "True"
+        case .falseBranch: return "False"
+        case .elseBranch: return "Else"
+        case .route(let index):
+            if case .switchRoute(let cases) = kind, cases.indices.contains(index) {
+                return cases[index].portSummary
+            }
+            return "Route \(index + 1)"
+        }
     }
 }
 
@@ -1131,6 +1204,150 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
         linearEquivalence() == nil
     }
 
+    // MARK: - Sentence Parity, Branch Summaries & Batch Consequence (`UX-241`, `UX-242`)
+
+    /// Maps every conditional / routing node ID to its shared Core plain-English sentence (`UX-241`),
+    /// for parity across the inspector, canvas cards, and CLI `automation graph inspect`.
+    public var nodeSentenceSummaries: [UUID: String] {
+        var summaries: [UUID: String] = [:]
+        for node in nodes {
+            switch node.kind {
+            case .ifElse(let condition):
+                summaries[node.id] = condition.sentence
+            case .filter(let condition):
+                summaries[node.id] = "Keep if \(condition.sentence)"
+            case .switchRoute(let cases):
+                let parts = cases.map(\.portSummary) + ["Else"]
+                summaries[node.id] = parts.joined(separator: " · ")
+            default:
+                break
+            }
+        }
+        return summaries
+    }
+
+    /// Live branch flow summary stamped on branch nodes during/after Preview Flow (`UX-242`),
+    /// e.g. `"12 in → True 7 · False 5"`.
+    public func branchDryRunSummary(for node: WorkflowNode, in report: WorkflowDryRunReport) -> String? {
+        guard let inCount = report.nodeCounts[node.id] else { return nil }
+        switch node.kind {
+        case .ifElse:
+            let counts = report.portCounts[node.id] ?? [:]
+            let t = counts[WorkflowPort.trueBranch.rawToken] ?? 0
+            let f = counts[WorkflowPort.falseBranch.rawToken] ?? 0
+            return "\(inCount) in → True \(t) · False \(f)"
+        case .switchRoute(let cases):
+            let counts = report.portCounts[node.id] ?? [:]
+            var parts: [String] = []
+            for (idx, routeCase) in cases.enumerated() {
+                let c = counts[WorkflowPort.route(idx).rawToken] ?? 0
+                if c > 0 || cases.count <= 2 {
+                    parts.append("\(routeCase.portSummary) \(c)")
+                }
+            }
+            let elseCount = counts[WorkflowPort.elseBranch.rawToken] ?? 0
+            if elseCount > 0 || parts.isEmpty {
+                parts.append("Else \(elseCount)")
+            }
+            return "\(inCount) in → \(parts.joined(separator: " · "))"
+        case .filter:
+            let kept = report.portCounts[node.id]?[WorkflowPort.out.rawToken] ?? 0
+            let dropped = max(0, inCount - kept)
+            return "\(inCount) in → \(kept) kept · \(dropped) stopped"
+        default:
+            return nil
+        }
+    }
+
+    /// Formats the `UX-242` / `UX-096` Batch consequence line for a branched workflow from its dry-run report,
+    /// e.g. `"Apply 'Sort by Shape' to 12: Portrait (7) → Reel · Landscape (5) → YouTube 4K"`.
+    public func batchBranchConsequenceSummary(
+        workflowName: String,
+        report: WorkflowDryRunReport,
+        presetTitle: (String) -> String = { $0 }
+    ) -> String? {
+        guard report.totalItems > 0 else { return nil }
+        let ordered = (try? topologicalOrder()) ?? nodes
+        guard let primaryBranch = ordered.first(where: { node in
+            guard node.enabled, let counts = report.portCounts[node.id], !counts.isEmpty else { return false }
+            switch node.kind {
+            case .ifElse, .switchRoute: return true
+            default: return false
+            }
+        }) else {
+            return nil
+        }
+
+        let countsByPort = report.portCounts[primaryBranch.id] ?? [:]
+        let itemsByPort = report.portItems[primaryBranch.id] ?? [:]
+        let tracesByFile = Dictionary(report.itemTraces.map { ($0.file, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var branchParts: [String] = []
+        for port in primaryBranch.allowedOutgoingPorts {
+            let count = countsByPort[port.rawToken] ?? 0
+            guard count > 0 else { continue }
+            let label = primaryBranch.portDisplayLabel(for: port)
+            let files = itemsByPort[port.rawToken] ?? []
+            var exportLabels: [String] = []
+            for file in files {
+                if let trace = tracesByFile[file] {
+                    for target in trace.exportTargets {
+                        let resolved = presetTitle(target.presetID)
+                        if !exportLabels.contains(resolved) {
+                            exportLabels.append(resolved)
+                        }
+                    }
+                }
+            }
+            if exportLabels.isEmpty {
+                for presetID in downstreamExportPresetIDs(from: primaryBranch.id, port: port) {
+                    let resolved = presetTitle(presetID)
+                    if !exportLabels.contains(resolved) {
+                        exportLabels.append(resolved)
+                    }
+                }
+            }
+            if exportLabels.isEmpty {
+                branchParts.append("\(label) (\(count))")
+            } else {
+                branchParts.append("\(label) (\(count)) → \(exportLabels.joined(separator: " + "))")
+            }
+        }
+        guard !branchParts.isEmpty else { return nil }
+        let trimmedName = workflowName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = trimmedName.isEmpty ? "Workflow" : trimmedName
+        return "Apply '\(displayName)' to \(report.totalItems): \(branchParts.joined(separator: " · "))"
+    }
+
+    private func downstreamExportPresetIDs(from startNodeID: UUID, port: WorkflowPort) -> [String] {
+        let nodesByID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let outgoingByNode = Dictionary(grouping: edges, by: \.fromNode)
+        var queue = edges
+            .filter { $0.fromNode == startNodeID && $0.fromPort == port }
+            .map(\.toNode)
+        var visited: Set<UUID> = []
+        var presets: [String] = []
+        var head = 0
+        while head < queue.count {
+            let currentID = queue[head]
+            head += 1
+            guard visited.insert(currentID).inserted, let node = nodesByID[currentID] else { continue }
+            if node.enabled, case .exportPreset(let target) = node.kind {
+                if !presets.contains(target.presetID) {
+                    presets.append(target.presetID)
+                }
+            }
+            if case .merge = node.kind {
+                // Do not attribute shared post-merge exports exclusively to one branch if branch already had its own.
+                if !presets.isEmpty { continue }
+            }
+            for edge in outgoingByNode[currentID] ?? [] {
+                queue.append(edge.toNode)
+            }
+        }
+        return presets
+    }
+
     // MARK: - Curated Starter Branching Templates
 
     public static func starterTemplates() -> [AutomationWorkflow] {
@@ -1258,5 +1475,101 @@ public struct WorkflowGraph: Codable, Equatable, Sendable {
         } catch {}
 
         return templates
+    }
+}
+
+// MARK: - Dry-Run Flow Cache & Stale Invalidation (`UX-242`)
+
+/// Pure state container tracking `Preview Flow` dry-run results, incremental partial counts,
+/// and stale invalidation whenever the workflow graph is mutated after a dry run (`UX-242`).
+public struct WorkflowDryRunState: Equatable, Sendable {
+    public private(set) var workflowID: UUID?
+    public private(set) var evaluatedGraph: WorkflowGraph?
+    public private(set) var report: WorkflowDryRunReport?
+    public private(set) var targetCount: Int
+    public private(set) var processedCount: Int
+    public private(set) var isRunning: Bool
+    public private(set) var isStale: Bool
+
+    public init(
+        workflowID: UUID? = nil,
+        evaluatedGraph: WorkflowGraph? = nil,
+        report: WorkflowDryRunReport? = nil,
+        targetCount: Int = 0,
+        processedCount: Int = 0,
+        isRunning: Bool = false,
+        isStale: Bool = false
+    ) {
+        self.workflowID = workflowID
+        self.evaluatedGraph = evaluatedGraph
+        self.report = report
+        self.targetCount = max(0, targetCount)
+        self.processedCount = max(0, processedCount)
+        self.isRunning = isRunning
+        self.isStale = isStale
+    }
+
+    public mutating func begin(workflowID: UUID, graph: WorkflowGraph? = nil, targetCount: Int) {
+        self.workflowID = workflowID
+        self.evaluatedGraph = graph
+        self.report = nil
+        self.targetCount = max(0, targetCount)
+        self.processedCount = 0
+        self.isRunning = true
+        self.isStale = false
+    }
+
+    public mutating func updateProgress(workflowID: UUID, report: WorkflowDryRunReport) {
+        guard self.workflowID == workflowID else { return }
+        self.report = report
+        self.processedCount = min(max(report.totalItems, processedCount), max(targetCount, report.totalItems))
+    }
+
+    public mutating func finish(workflowID: UUID, report: WorkflowDryRunReport?) {
+        if let report {
+            guard self.workflowID == workflowID else { return }
+            self.report = report
+            self.processedCount = report.totalItems
+            self.isRunning = false
+            self.isStale = false
+        } else {
+            clear()
+        }
+    }
+
+    /// Marks existing counts stale (preserving them dimmed for `"Preview again"`) when the graph mutates.
+    /// If `updatedGraph` equals `evaluatedGraph` (for example after undoing back to the evaluated graph),
+    /// the counts become fresh again.
+    public mutating func invalidateIfGraphChanged(workflowID: UUID, updatedGraph: WorkflowGraph? = nil) {
+        guard self.workflowID == workflowID else { return }
+        if isRunning {
+            isRunning = false
+            if report != nil {
+                isStale = true
+            }
+            return
+        }
+        guard report != nil else { return }
+        if let updatedGraph, let evaluatedGraph, updatedGraph == evaluatedGraph {
+            isStale = false
+        } else {
+            isStale = true
+        }
+    }
+
+    public mutating func clear() {
+        workflowID = nil
+        evaluatedGraph = nil
+        report = nil
+        targetCount = 0
+        processedCount = 0
+        isRunning = false
+        isStale = false
+    }
+
+    /// Non-blocking progress notice shown while uncached metadata is still scanning (`UX-241`, `UX-242`).
+    public var partialScanNotice: String? {
+        guard isRunning, targetCount > 0 else { return nil }
+        return "Reading \(targetCount) \(targetCount == 1 ? "file" : "files")… counts are partial"
     }
 }

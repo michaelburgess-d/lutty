@@ -107,8 +107,13 @@ package struct AnalysisCache: Sendable {
 
     package static let defaultByteLimit: Int64 = 4 << 30
 
+    package static func byteLimit(forMaxMB mb: Int) -> Int64 {
+        guard mb > 0 else { return .max }
+        return Int64(mb) * 1024 * 1024
+    }
+
     package static var configuredByteLimit: Int64 {
-        Int64(SettingsStore.shared.int(for: "cache.analysis.maxMB")) * 1024 * 1024
+        byteLimit(forMaxMB: SettingsStore.shared.int(for: "cache.analysis.maxMB"))
     }
 
     package let directory: URL

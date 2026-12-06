@@ -12,7 +12,11 @@ usage() {
 if [[ $# == 2 && $1 == cli && $2 == --print-bin-path ]]; then
     lutty_lock_build
     lutty_swift build --product lutty-cli >&2
-    bin_dir=$(lutty_swift build --product lutty-cli --show-bin-path)
+    if [[ -d "$lutty_root/.build/debug" && -x "$lutty_root/.build/debug/lutty-cli" ]]; then
+        bin_dir=$(cd "$lutty_root/.build/debug" && pwd -P)
+    else
+        bin_dir=$(lutty_swift build --product lutty-cli --show-bin-path)
+    fi
     binary="$bin_dir/lutty-cli"
     if [[ ! -x $binary ]]; then
         printf 'Missing executable %s\n' "$binary" >&2

@@ -3,24 +3,40 @@ import SwiftUI
 
 /// A collapsible inspector section. Every subtitle in every inspector is one of these.
 ///
-/// A `section` is a pane's subtitle: a slight gap above, the title with a chevron at the trailing edge, a thin bar
-/// across the pane under the title, then its content while open. A `group` sits inside a section: a smaller title
-/// with its chevron first and no bar.
+/// A `section` is a pane's subtitle: a gap above, the title with a trailing chevron, a thin bar across the pane
+/// under the title, then its content while open. A `group` sits inside a section: a quieter secondary title with
+/// a matching trailing chevron, no divider bar, and tighter vertical rhythm.
 ///
 /// Each disclosure has a stable `id`. Whether it is open is saved per person in `LuttySettings`, so a section
 /// stays as it was left across tabs and launches. An id never toggled uses `defaultExpanded`. A caller that drives
 /// the state itself, such as a search that opens the matching groups, passes `expanded`; while it does, the saved
-/// state is neither read nor changed. `revealed` opens the section without changing either state, for a tutorial
-/// step or a jump that targets a control inside it.
+/// state is neither read nor changed. `revealed` acts as a one-shot expand trigger when it flips true (`IDEAS #1`)
+/// rather than a permanent collapse lock: the user can always collapse the section via its header or Collapse All.
 ///
 /// Plan 57: every id is in `LuttySectionRegistry`, which is how the masthead chevron and Reset UI reach sections
-/// that are not mounted. Sections start collapsed. A section reports whether it is open by choice to the
-/// inspector's `LuttySectionTracker`, and one bound through `expanded:` applies Collapse All, Expand All and
-/// Reset UI to its binding while mounted.
-struct LuttyDisclosure<Content: View>: View {
-    enum Level {
-        case section, group
-    }
+/// that are not mounted. Sections start collapsed, except on a tab's first visit, when the disclosure that is its
+/// starting section (plan 65 UX-014) saves itself as open the first time it appears; from then on the person's own
+/// open and closed choices win, and Reset UI restores the starting section. Seeding never runs in a capture
+/// session, never touches a section bound through `expanded:` or a tool section, and so never enters a mode. A
+/// section reports whether it is open by choice to the inspector's `LuttySectionTracker`, and one bound through
+/// `expanded:` applies Collapse All, Expand All and Reset UI to its binding while mounted.
+enum LuttyDisclosureLevel {
+    case section, group
+}
+
+private struct LuttyDisclosureResetConfig {
+    let title: String
+    let detail: String
+    /// What the reset restores, when the caller names it ("0", "the Presenter template"). The shared button
+    /// then owns the standard tooltip wording instead of the caller's free-form `detail`.
+    let target: String?
+    let disabled: Bool
+    let shortcut: ShortcutAction?
+    let action: () -> Void
+}
+
+struct LuttyDisclosure<Content: View, Accessory: View>: View {
+    typealias Level = LuttyDisclosureLevel
 
     let title: String
     let id: String
@@ -33,29 +49,33 @@ struct LuttyDisclosure<Content: View>: View {
     var defaultExpanded = LuttySectionRegistry.defaultExpanded
     /// Overrides the saved state while set.
     var expanded: Binding<Bool>?
-    /// Holds the section open while true, whatever its state.
+    /// One-shot expand trigger (`IDEAS #1`): expands the section once when flipping true, without locking collapse.
     var revealed = false
-    /// Keeps the title from opening or closing the section, such as while a tool inside it is in use.
-    var locked = false
-    private var accessory: AnyView?
-    private var resetConfig: ResetConfig?
+    private var accessoryView: Accessory?
+    private var resetConfig: LuttyDisclosureResetConfig?
     @ViewBuilder let content: () -> Content
     @ObservedObject private var settings = LuttySettings.shared
     @Environment(\.luttySectionTracker) private var tracker
+    @Environment(\.luttyStartingSectionState) private var startingState
+    @Environment(\.luttyCaptureSession) private var captureSession
+    @Environment(\.luttySectionTint) private var sectionTint
     /// This mounted disclosure's key in the tracker.
     @StateObject private var token = LuttySectionReportToken()
 
-    private struct ResetConfig {
-        let title: String
-        let detail: String
-        let disabled: Bool
-        let shortcut: ShortcutAction?
-        let action: () -> Void
-    }
-
-    init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
-         level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
-         expanded: Binding<Bool>? = nil, revealed: Bool = false, locked: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    fileprivate init(
+        _ title: String,
+        id: String,
+        systemImage: String?,
+        detail: String?,
+        busy: Bool,
+        level: Level,
+        defaultExpanded: Bool,
+        expanded: Binding<Bool>?,
+        revealed: Bool,
+        accessoryView: Accessory?,
+        resetConfig: LuttyDisclosureResetConfig?,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.title = title
         self.id = id
         self.systemImage = systemImage
@@ -65,31 +85,47 @@ struct LuttyDisclosure<Content: View>: View {
         self.defaultExpanded = defaultExpanded
         self.expanded = expanded
         self.revealed = revealed
-        self.locked = locked
+        self.accessoryView = accessoryView
+        self.resetConfig = resetConfig
         self.content = content
     }
 
-    /// Controls at the end of the title row, before the chevron, such as a reset button. They are not part of the
-    /// title's click area.
-    func accessory<Accessory: View>(@ViewBuilder _ accessory: () -> Accessory) -> LuttyDisclosure {
-        var copy = self
-        copy.accessory = AnyView(accessory())
-        return copy
+    /// Controls at the end of the title row while expanded, before any reset button and chevron.
+    /// They are not part of the title's click area.
+    func accessory<NewAccessory: View>(@ViewBuilder _ accessory: () -> NewAccessory) -> LuttyDisclosure<Content, NewAccessory> {
+        LuttyDisclosure<Content, NewAccessory>(
+            title,
+            id: id,
+            systemImage: systemImage,
+            detail: detail,
+            busy: busy,
+            level: level,
+            defaultExpanded: defaultExpanded,
+            expanded: expanded,
+            revealed: revealed,
+            accessoryView: accessory(),
+            resetConfig: resetConfig,
+            content: content
+        )
     }
 
-    /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron on
-    /// sections, or at the trailing edge of group headers.
+    /// Per-subheading reset icon rendered after any accessory and immediately before the trailing chevron.
+    /// Rendered only when `!disabled` (actionable); at default, nothing is shown in the header (Plan 100).
+    /// Pass `target` to name what the reset restores, and `LuttyResetButton` words the tooltip as
+    /// `"Reset <thing> to <target>. ⌘Z restores it."` (UXP-7); otherwise `detail` is shown as written.
     func resetAction(
         title: String,
         detail: String,
+        target: String? = nil,
         disabled: Bool,
         shortcut: ShortcutAction? = nil,
         action: @escaping () -> Void
-    ) -> LuttyDisclosure {
+    ) -> LuttyDisclosure<Content, Accessory> {
         var copy = self
-        copy.resetConfig = ResetConfig(
+        copy.resetConfig = LuttyDisclosureResetConfig(
             title: title,
             detail: detail,
+            target: target,
             disabled: disabled,
             shortcut: shortcut,
             action: action
@@ -97,73 +133,76 @@ struct LuttyDisclosure<Content: View>: View {
         return copy
     }
 
-    /// Open by choice: the bound or saved state, ignoring a reveal.
-    private var intended: Bool {
+    /// Open state: the bound or saved state. `revealed` triggers one-shot expansion without locking collapse (`IDEAS #1`).
+    private var isExpanded: Bool {
         expanded?.wrappedValue ?? settings.isSectionExpanded(id, default: defaultExpanded)
     }
 
-    private var isExpanded: Bool { revealed || intended }
-
-    /// What the masthead chevron counts: open by choice, and never a tool such as Retouch.
+    /// What the masthead chevron counts: every non-tool section that is currently open.
     private var reportsOpen: Bool {
-        intended && LuttySectionRegistry.entry(id)?.storage != .tool
+        isExpanded && LuttySectionRegistry.entry(id)?.storage != .tool
     }
 
     var body: some View {
         let open = isExpanded
         let section = level == .section
+        let headingTint = section ? (sectionTint ?? LuttyTheme.primary) : LuttyTheme.secondary
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Button(action: toggle) {
                     HStack(spacing: 7) {
-                        if !section { chevron(open) }
                         if let systemImage {
-                            Image(systemName: systemImage).foregroundStyle(LuttyTheme.secondary)
+                            Image(systemName: systemImage)
+                                .foregroundStyle(headingTint)
                         }
                         Text(title)
                             .font(section ? LuttyTheme.sectionFont : LuttyTheme.secondaryFont.weight(.semibold))
+                            .foregroundStyle(headingTint)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
                         Spacer(minLength: 6)
                         if busy { ProgressView().controlSize(.small) }
                         if let detail {
                             Text(detail)
-                                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                                .font(LuttyTheme.captionFont.monospacedDigit())
                                 .foregroundStyle(LuttyTheme.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(detail)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: section ? 28 : 24, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(locked)
                 .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
-                .accessibilityHint(open ? "Collapses this section." : "Expands this section.")
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("lutty.disclosure.\(id)")
-                if let accessory { accessory }
-                if let reset = resetConfig {
-                    LuttyDisclosureResetButton(
-                        id: id,
-                        section: section,
+                if open, let accessoryView { accessoryView }
+                if let reset = resetConfig, !reset.disabled {
+                    LuttyResetButton(
                         title: reset.title,
                         detail: reset.detail,
-                        disabled: reset.disabled,
+                        target: reset.target,
+                        undoable: reset.target != nil,
                         shortcut: reset.shortcut,
+                        glyphFont: section ? LuttyTheme.captionFont.weight(.medium) : LuttyTheme.microFont.weight(.medium),
+                        width: section ? 22 : 20,
+                        height: section ? 24 : 20,
+                        accessibilityIdentifier: "lutty.disclosure.reset.\(id)",
                         action: reset.action
                     )
                 }
-                if section {
-                    // The same toggle as the title, so the chevron stays at the trailing edge past any accessory.
-                    Button(action: toggle) {
-                        chevron(open).frame(width: 16, height: 28).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(locked)
-                    .accessibilityHidden(true)
+                // Trailing chevron on both `.section` and `.group` so the right scan line never zigzags.
+                Button(action: toggle) {
+                    chevron(open)
+                        .frame(width: 16, height: section ? 28 : 24)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
             }
             if section {
                 Rectangle().fill(LuttyTheme.divider).frame(height: 1)
@@ -171,18 +210,50 @@ struct LuttyDisclosure<Content: View>: View {
                     .accessibilityHidden(true)
             }
             if open {
-                VStack(alignment: .leading, spacing: section ? 10 : 8, content: content)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, section ? 11 : 6)
+                VStack(
+                    alignment: .leading,
+                    spacing: section ? LuttyTheme.controlSpacing : LuttyTheme.rowSpacing,
+                    content: content
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, section ? 12 : 6)
             }
         }
-        .padding(.top, section ? 6 : 0)
+        .padding(.top, section ? 10 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .onAppear { report() }
+        .onAppear {
+            report()
+            seedStartingSectionIfNeeded()
+            if !token.didCheckInitialReveal {
+                token.didCheckInitialReveal = true
+                token.lastRevealed = revealed
+                if revealed {
+                    expandOnceForReveal()
+                }
+            }
+        }
+        .onChange(of: revealed) { _, next in
+            let wasRevealed = token.lastRevealed
+            token.lastRevealed = next
+            if next && !wasRevealed {
+                expandOnceForReveal()
+            }
+        }
         .onChange(of: reportsOpen) { report() }
+        // The stateful starting sections resolve once their tab has loaded (Record's permissions, say), which can
+        // be after this section appeared; the seed is a no-op once the scope has any saved choice.
+        .onChange(of: startingState) { _, _ in seedStartingSectionIfNeeded() }
         .onDisappear { tracker?.remove(token.id) }
         .onChange(of: settings.sectionCommand) { _, command in apply(command) }
+    }
+
+    /// First visit (UX-014): if this section is its scope's starting section and the scope has never been visited,
+    /// save it as open. Capture sessions share the person's saved sections, so they never seed; a section bound
+    /// through `expanded:` is driven by its caller, not the saved sets.
+    private func seedStartingSectionIfNeeded() {
+        guard level == .section, expanded == nil, !captureSession else { return }
+        LuttySectionRegistry.seedStartingSectionIfFirstVisit(id: id, state: startingState, settings: settings)
     }
 
     /// Only top-level sections steer the chevron; a group inside a collapsed section is not on screen.
@@ -191,25 +262,36 @@ struct LuttyDisclosure<Content: View>: View {
         tracker?.report(token.id, id: id, open: reportsOpen)
     }
 
-    /// Collapse All, Expand All or Reset UI for a binding the registry cannot write. Saved state is written already.
+    /// Collapse All, Expand All or Reset UI for a binding the registry cannot write. Saved state is written
+    /// already. Reset UI reopens the scope's starting section rather than collapsing everything (UX-014).
     private func apply(_ command: LuttySectionCommand?) {
-        guard let command, let expanded, command.applies(to: id), expanded.wrappedValue != command.expanded else {
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = command.expanded }
+        guard let command, let expanded, command.applies(to: id) else { return }
+        let target = command.action == .reset
+            ? LuttySectionRegistry.isStartingSection(id, state: startingState)
+            : command.expanded
+        guard expanded.wrappedValue != target else { return }
+        withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue = target }
     }
 
     private func chevron(_ open: Bool) -> some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 11, weight: .semibold))
+            .font(LuttyTheme.captionFont.weight(.semibold))
             .foregroundStyle(LuttyTheme.secondary)
             .rotationEffect(.degrees(open ? 90 : 0))
             .frame(width: 12)
     }
 
+    /// One-shot expand when `revealed` turns true (`IDEAS #1`). Does not lock the disclosure against later collapse.
+    private func expandOnceForReveal() {
+        guard !isExpanded else { return }
+        if let expanded {
+            expanded.wrappedValue = true
+        } else {
+            settings.setSections([id], expanded: true)
+        }
+    }
+
     private func toggle() {
-        // A revealed section is held open, so a click would only change what it returns to.
-        guard !revealed else { return }
         let next = !isExpanded
         withAnimation(.easeInOut(duration: 0.16)) {
             if let expanded {
@@ -221,41 +303,36 @@ struct LuttyDisclosure<Content: View>: View {
     }
 }
 
-private struct LuttyDisclosureResetButton: View {
-    let id: String
-    let section: Bool
-    let title: String
-    let detail: String
-    let disabled: Bool
-    let shortcut: ShortcutAction?
-    let action: () -> Void
-    @StateObject private var hover = HoverState()
-
-    @MainActor
-    private final class HoverState: ObservableObject {
-        @Published var isHovered = false
+extension LuttyDisclosure where Accessory == EmptyView {
+    init(_ title: String, id: String, systemImage: String? = nil, detail: String? = nil, busy: Bool = false,
+         level: Level = .section, defaultExpanded: Bool = LuttySectionRegistry.defaultExpanded,
+         expanded: Binding<Bool>? = nil, revealed: Bool = false,
+         @ViewBuilder content: @escaping () -> Content) {
+        self.init(
+            title,
+            id: id,
+            systemImage: systemImage,
+            detail: detail,
+            busy: busy,
+            level: level,
+            defaultExpanded: defaultExpanded,
+            expanded: expanded,
+            revealed: revealed,
+            accessoryView: nil,
+            resetConfig: nil,
+            content: content
+        )
     }
+}
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: section ? 11.5 : 10.5, weight: .medium))
-                .foregroundStyle(!disabled && hover.isHovered ? LuttyTheme.primary : LuttyTheme.secondary)
-                .frame(width: section ? 22 : 20, height: section ? 24 : 20)
-                .background {
-                    if !disabled && hover.isHovered {
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(LuttyTheme.primary.opacity(0.08))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.28 : 0.85)
-        .onHover { hover.isHovered = $0 }
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("lutty.disclosure.reset.\(id)")
-        .optionTooltip(title, detail: detail, action: shortcut)
+private struct LuttySectionTintKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    /// Active tab's rail accent colour applied to top-level `.section` disclosure headers (`LuttyDisclosure`).
+    var luttySectionTint: Color? {
+        get { self[LuttySectionTintKey.self] }
+        set { self[LuttySectionTintKey.self] = newValue }
     }
 }

@@ -263,6 +263,11 @@ enum CullCommands {
         )
         let burstGroups = CullGrouper.group(urls: urls, analyses: analyses, sensitivity: sensitivity)
 
+        let preview = CullActions.autoPickPreview(
+            groups: burstGroups,
+            existingMarks: { state.mark(for: $0.path) },
+            overwrite: overwrite
+        )
         let changes = CullActions.autoPickChanges(
             groups: burstGroups,
             existingMarks: { state.mark(for: $0.path) },
@@ -285,7 +290,9 @@ enum CullCommands {
             "overwrite": overwrite,
             "dryRun": dryRun,
             "groupCount": burstGroups.count,
-            "changedCount": changeEntries.count,
+            "pickCount": preview.picks,
+            "rejectCount": preview.rejects,
+            "changedCount": preview.total,
             "changes": changeEntries,
         ]
 
@@ -326,6 +333,13 @@ enum CullCommands {
             inputProfileForURL: inputProfileResolver(for: urls, state: state)
         )
 
+        let previewCount = CullActions.rejectFlaggedCount(
+            urls: urls,
+            analyses: analyses,
+            issues: selectedIssues,
+            existingMarks: { state.mark(for: $0.path) },
+            overwrite: overwrite
+        )
         let changes = CullActions.rejectFlaggedChanges(
             urls: urls,
             analyses: analyses,
@@ -352,7 +366,7 @@ enum CullCommands {
             "issues": orderedIssueNames,
             "overwrite": overwrite,
             "dryRun": dryRun,
-            "changedCount": changeEntries.count,
+            "changedCount": previewCount,
             "changes": changeEntries,
         ]
 

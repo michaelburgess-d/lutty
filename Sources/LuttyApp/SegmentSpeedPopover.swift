@@ -70,6 +70,14 @@ struct SegmentSpeedPopover: View {
         return sourceSeconds / max(SpeedRamp.minRate, currentConstantRate)
     }
 
+    private static let popoverPresetValues: [Double] = [0.25, 0.5, 1.0, 2.0, 4.0]
+
+    private var popoverSpeedPresets: [Workspace.SpeedPreset] {
+        Workspace.speedPresets.filter { preset in
+            Self.popoverPresetValues.contains { abs($0 - preset.value) < 0.005 }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             header
@@ -77,56 +85,82 @@ struct SegmentSpeedPopover: View {
             if !draft.rampEnabled {
                 speedSlider
                 if maxAllowedRate < SpeedRamp.maxRate - 1e-6 {
-                    Text("Maximum speed for this short section is \(Workspace.speedTitle(maxAllowedRate)).")
-                        .font(.caption2)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyRowNote("Maximum speed for this short shot is \(Workspace.speedTitle(maxAllowedRate)).",
+                                 font: LuttyTheme.captionFont)
                 }
             }
             durationReadout
-            Divider()
+            LuttyDivider()
             audioModeSection
             if effectiveMinRate < 0.999 && !segment.isConformed {
                 slowMotionSection
             }
-            Divider()
+            LuttyDivider()
             speedRampSection
-            if workspace.hasTimedTextOverlays {
-                Toggle("Retime overlays with clip", isOn: $draft.retimeOverlays)
-                    .toggleStyle(.checkbox)
-                    .font(LuttyTheme.secondaryFont)
-                    .help("Scale and shift timed text overlays so they stay aligned with the clip.")
-            }
-            Divider()
+            retimeOverlaysRow
+            LuttyDivider()
             footer
         }
         .padding(14)
-        .frame(width: 296)
+        .frame(width: 308)
         .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
+        .luttyFormControls()
         .onAppear { syncFromSegment() }
         .onChange(of: segment) { _, _ in syncFromSegment() }
     }
 
     private var header: some View {
-        HStack {
-            Label("Segment Speed", systemImage: "gauge.with.needle")
+        let title = SingleClipShotNaming.speedPopoverTitle(
+            for: segment,
+            in: workspace.timelineSegments,
+            rateLabel: Workspace.speedTitle(currentConstantRate),
+            rampName: activeRampName
+        )
+        return HStack(spacing: 6) {
+            Label(title, systemImage: "gauge.with.needle")
                 .font(LuttyTheme.bodyFont.weight(.semibold))
-            Spacer()
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
             if segment.isConformed {
-                Text("1:1 Conformed")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(LuttyTheme.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
+                LuttyStatusPill("1:1 Conformed", tint: LuttyTheme.accent, style: .capsule)
             }
         }
     }
 
+    private var activeRampName: String? {
+        guard let ramp = previewRamp else { return nil }
+        if ramp == SpeedRamp.easeIn() { return "Ease In" }
+        if ramp == SpeedRamp.easeOut() { return "Ease Out" }
+        if ramp == SpeedRamp.pulseSlowMo() { return "Pulse Slow-Mo" }
+        return "Custom"
+    }
+
+    private var retimeOverlaysRow: some View {
+        let hasTimedText = workspace.hasTimedTextOverlays
+        return HStack(spacing: 6) {
+            Toggle("Retime overlays with clip", isOn: $draft.retimeOverlays)
+                .font(LuttyTheme.secondaryFont)
+                .disabled(!hasTimedText)
+            if !hasTimedText {
+                Spacer(minLength: 4)
+                Text("No timed text")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+            }
+        }
+        .optionTooltip(
+            "Retime Overlays",
+            detail: hasTimedText
+                ? "Scale and shift timed text overlays so they stay aligned with the clip."
+                : "No timed text overlays on this clip to retime."
+        )
+    }
+
     private var presetRow: some View {
-        HStack(spacing: 4) {
-            ForEach(Workspace.speedPresets) { preset in
+        HStack(spacing: 5) {
+            ForEach(popoverSpeedPresets) { preset in
                 let clampedValue = min(maxAllowedRate, max(SpeedRamp.minRate, preset.value))
                 let exceedsLimit = preset.value > maxAllowedRate + 1e-6
                 let active = !draft.rampEnabled && !exceedsLimit && abs(currentConstantRate - preset.value) < 0.005
@@ -146,36 +180,45 @@ struct SegmentSpeedPopover: View {
                     }
                 } label: {
                     Text(preset.title)
-                        .font(.caption2.monospacedDigit().weight(active ? .semibold : .regular))
+                        .font(LuttyTheme.captionFont.monospacedDigit().weight(active ? .semibold : .medium))
                         .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                        .frame(maxWidth: .infinity, minHeight: 24)
-                        .background { LuttyTheme.optionSurface(selected: active, cornerRadius: 5) }
+                        .frame(maxWidth: .infinity, minHeight: LuttyTheme.segmentMinHeight)
+                        .background { LuttyTheme.optionSurface(selected: active, cornerRadius: LuttyTheme.fieldCornerRadius) }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(exceedsLimit)
-                .opacity(exceedsLimit ? 0.42 : 1)
-                .accessibilityLabel("Set speed to \(preset.spokenTitle)")
+                .opacity(exceedsLimit ? LuttyTheme.disabledOpacity : 1)
+                .accessibilityLabel("Set shot speed to \(preset.spokenTitle)")
                 .accessibilityAddTraits(active ? .isSelected : [])
+                .optionTooltip("Speed \(preset.title)", detail: "Set constant shot speed to \(preset.spokenTitle).")
             }
         }
     }
 
     private var speedSlider: some View {
-        LuttySlider(
-            title: "Speed",
-            value: $draft.logRate,
-            range: minLogRate...maxLogRate,
-            readout: Workspace.speedTitle(currentConstantRate),
-            resetTo: min(maxLogRate, max(minLogRate, 0)),
-            accessibilityTitle: "Segment speed"
-        ) { editing in
-            draft.draggingSlider = editing
-            if !editing {
+        let formattedAX = String(format: "%.2f×", locale: Locale(identifier: "en_US_POSIX"), currentConstantRate)
+        return VStack(alignment: .leading, spacing: 2) {
+            LuttySliderHeader(title: "Speed", value: Workspace.speedTitle(currentConstantRate))
+            Slider(
+                value: $draft.logRate,
+                in: minLogRate...maxLogRate,
+                onEditingChanged: { editing in
+                    draft.draggingSlider = editing
+                    if !editing {
+                        commitConstantSpeed()
+                    }
+                }
+            )
+            .labelsHidden()
+            .accessibilityLabel("Shot speed")
+            .accessibilityValue(formattedAX)
+            .sliderReset("Shot speed", value: $draft.logRate, to: 0, defaultLabel: "1×", undoable: true) {
                 commitConstantSpeed()
             }
         }
         .disabled(maxAllowedRate <= SpeedRamp.minRate + 1e-6)
+        .optionTooltip("Shot Speed", detail: "Adjust constant playback rate smoothly on a logarithmic scale.")
         .onChange(of: draft.logRate) { _, newValue in
             let rate = min(maxAllowedRate, max(SpeedRamp.minRate, pow(2.0, newValue)))
             if draft.draggingSlider {
@@ -195,43 +238,34 @@ struct SegmentSpeedPopover: View {
 
     private var audioModeSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Audio Pitch")
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.secondary)
-            HStack(spacing: 3) {
-                ForEach(SegmentAudioSpeedMode.allCases, id: \.self) { mode in
-                    let selected = draft.audioMode == mode
-                    Button {
+            LuttyGroupLabel("Audio Pitch", detail: workspace.hasAudioTrack ? nil : "No audio track")
+            LuttySegments(
+                title: "Audio Pitch",
+                selection: Binding(
+                    get: { draft.audioMode },
+                    set: { mode in
                         draft.userChoseAudioMode = true
                         draft.audioMode = mode
                         commitCurrentSettings()
-                    } label: {
-                        Text(audioModeTitle(mode))
-                            .font(.caption2.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                            .frame(maxWidth: .infinity, minHeight: 24)
-                            .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 5) }
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!workspace.hasAudioTrack)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            if !workspace.hasAudioTrack {
-                Text("This clip has no audio track.")
-                    .font(.caption2)
-                    .foregroundStyle(LuttyTheme.secondary)
-            } else if hasExtremeSpeed {
-                Text("Extreme speeds sound cleanest when muted or varispeed.")
-                    .font(.caption2)
-                    .foregroundStyle(LuttyTheme.secondary)
+                ),
+                choices: SegmentAudioSpeedMode.allCases.map { LuttyChoice($0, audioModeTitle($0)) },
+                showsTitle: true,
+                detail: { audioModeTooltip($0) }
+            )
+            .disabled(!workspace.hasAudioTrack)
+            .opacity(workspace.hasAudioTrack ? 1 : LuttyTheme.disabledOpacity)
+            if workspace.hasAudioTrack && hasExtremeSpeed {
+                LuttyRowNote("Extreme speeds sound cleanest when silent or varispeed.", font: LuttyTheme.captionFont)
             }
         }
     }
 
     private var slowMotionSection: some View {
         let capability = SlowMotionCapability.current
+        let detail = capability.opticalFlowAvailable
+            ? "Choose how intermediate frames are synthesised for slow motion. Automatic uses Optical Flow on this Mac."
+            : "Choose how intermediate frames are synthesised for slow motion. Automatic uses linear Frame Blend on this Mac; Optical Flow requires macOS 15.4+ on Apple Silicon."
         return VStack(alignment: .leading, spacing: 5) {
             LuttyPicker(
                 "Slow-Mo Frames",
@@ -244,23 +278,18 @@ struct SegmentSpeedPopover: View {
                 ),
                 choices: SlowMotionMethod.allCases.map { .init($0, slowMotionTitle($0)) }
             )
+            .optionTooltip("Slow-Mo Frames", detail: detail)
             if draft.slowMotionMethod == .opticalFlow && !capability.opticalFlowAvailable {
-                Text("Optical Flow requires macOS 15.4+ on Apple Silicon; using Frame Blend.")
-                    .font(.caption2)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if draft.slowMotionMethod == .automatic {
-                Text(capability.opticalFlowAvailable
-                     ? "Auto uses Optical Flow on this Mac."
-                     : "Auto uses linear Frame Blend on this Mac.")
-                    .font(.caption2)
-                    .foregroundStyle(LuttyTheme.secondary)
+                LuttyRowNote("Optical Flow requires macOS 15.4+ on Apple Silicon; using Frame Blend.", font: LuttyTheme.captionFont)
             }
         }
     }
 
     private var speedRampSection: some View {
-        DisclosureGroup("Speed Ramp", isExpanded: $draft.rampExpanded) {
+        let rampTitle = draft.rampEnabled
+            ? "Speed Ramp · \(activeRampName ?? "On")"
+            : "Speed Ramp · Off"
+        return DisclosureGroup(rampTitle, isExpanded: $draft.rampExpanded) {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("Enable speed ramp", isOn: Binding(
                     get: { draft.rampEnabled },
@@ -281,7 +310,8 @@ struct SegmentSpeedPopover: View {
                         }
                     }
                 ))
-                .toggleStyle(.checkbox)
+                .optionTooltip("Enable Speed Ramp",
+                               detail: "Vary speed smoothly across this shot using a curve instead of one constant rate.")
 
                 HStack(spacing: 4) {
                     rampPresetButton("Ease In") { applyRampPreset(.easeIn()) }
@@ -299,17 +329,17 @@ struct SegmentSpeedPopover: View {
                     }
                 }
 
-                SpeedRampCurveEditor(points: $draft.rampPoints) {
-                    draft.rampEnabled = true
-                    commitRamp()
+                if draft.rampEnabled {
+                    SpeedRampCurveEditor(points: $draft.rampPoints) {
+                        draft.rampEnabled = true
+                        commitRamp()
+                    }
+                    .frame(height: 112)
+                    .optionTooltip(
+                        "Speed Ramp Curve",
+                        detail: "Click curve to add up to 6 points. Drag points to shape speed; right-click or double-click an interior point to remove it."
+                    )
                 }
-                .frame(height: 112)
-                .opacity(draft.rampEnabled ? 1 : 0.6)
-
-                Text("Click curve to add up to 6 points. Drag points to shape speed; right-click or double-click an interior point to remove it.")
-                    .font(.caption2)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 6)
         }
@@ -318,17 +348,18 @@ struct SegmentSpeedPopover: View {
     private func rampPresetButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.caption2.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 22)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .optionTooltip("Ramp Preset — \(title)", detail: "Apply the \(title) speed-ramp curve to this shot.")
     }
 
     private var footer: some View {
         HStack {
-            Button("Reset 1×") {
+            Button("Reset to 1×") {
                 draft.rampEnabled = false
                 draft.logRate = 0
                 draft.audioMode = .keepPitch
@@ -347,7 +378,8 @@ struct SegmentSpeedPopover: View {
     }
 
     private func syncFromSegment() {
-        if draft.lastSegmentID != segment.id {
+        let segmentChanged = draft.lastSegmentID != segment.id
+        if segmentChanged {
             draft.lastSegmentID = segment.id
             draft.userChoseAudioMode = false
         }
@@ -361,6 +393,9 @@ struct SegmentSpeedPopover: View {
             draft.rampPoints = ramp.points
         } else {
             draft.rampEnabled = false
+            if segmentChanged {
+                draft.rampExpanded = false
+            }
             draft.rampPoints = [
                 SpeedRampPoint(sourceFraction: 0, rate: rate),
                 SpeedRampPoint(sourceFraction: 1, rate: rate),
@@ -418,13 +453,21 @@ struct SegmentSpeedPopover: View {
         switch mode {
         case .keepPitch: "Keep Pitch"
         case .varispeed: "Varispeed"
-        case .mute: "Mute"
+        case .mute: "Silent"
+        }
+    }
+
+    private func audioModeTooltip(_ mode: SegmentAudioSpeedMode) -> String {
+        switch mode {
+        case .keepPitch: "Keeps voices and instruments at their original pitch when speed changes."
+        case .varispeed: "Lets pitch rise and fall naturally with speed."
+        case .mute: "Silences this shot's audio only."
         }
     }
 
     private func slowMotionTitle(_ method: SlowMotionMethod) -> String {
         switch method {
-        case .automatic: "Auto"
+        case .automatic: "Automatic"
         case .nearest: "Nearest"
         case .blend: "Blend"
         case .opticalFlow: "Optical Flow"
@@ -434,14 +477,9 @@ struct SegmentSpeedPopover: View {
 
 /// Interactive monotone cubic speed-ramp curve editor (2–6 control points, log-rate vertical axis).
 private struct SpeedRampCurveEditor: View {
-    @MainActor
-    private final class DragState: ObservableObject {
-        @Published var draggedIndex: Int?
-    }
-
     @Binding var points: [SpeedRampPoint]
     let onCommit: () -> Void
-    @StateObject private var drag = DragState()
+    @StateObject private var draggedIndex = ValueBox<Int?>(nil)
 
     private let minLog = log2(0.1)
     private let maxLog = log2(16.0)
@@ -458,11 +496,11 @@ private struct SpeedRampCurveEditor: View {
                 height: max(1, size.height - inset.height * 2)
             )
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(.black.opacity(0.28))
+                RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                    .fill(LuttyTheme.canvas.opacity(0.6))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                            .strokeBorder(LuttyTheme.divider, lineWidth: 1)
                     }
 
                 Canvas { ctx, _ in
@@ -473,13 +511,13 @@ private struct SpeedRampCurveEditor: View {
                         line.addLine(to: CGPoint(x: plot.maxX, y: y))
                         ctx.stroke(
                             line,
-                            with: .color(.white.opacity(guide == 1.0 ? 0.28 : 0.1)),
+                            with: .color(LuttyTheme.primary.opacity(guide == 1.0 ? 0.28 : 0.1)),
                             lineWidth: guide == 1.0 ? 1 : 0.5
                         )
                         if guide == 0.25 || guide == 1.0 || guide == 4.0 {
                             let label = Text(Workspace.speedTitle(guide))
-                                .font(.system(size: 8, design: .monospaced))
-                                .foregroundColor(.secondary)
+                                .font(LuttyTheme.captionFont.monospaced())
+                                .foregroundColor(LuttyTheme.secondary)
                             ctx.draw(label, at: CGPoint(x: plot.minX - 4, y: y), anchor: .trailing)
                         }
                     }
@@ -503,8 +541,8 @@ private struct SpeedRampCurveEditor: View {
                         }
                         fillPath.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY))
                         fillPath.closeSubpath()
-                        ctx.fill(fillPath, with: .color(Color.accentColor.opacity(0.16)))
-                        ctx.stroke(curve, with: .color(Color.accentColor), lineWidth: 2)
+                        ctx.fill(fillPath, with: .color(LuttyTheme.accent.opacity(0.16)))
+                        ctx.stroke(curve, with: .color(LuttyTheme.accent), lineWidth: 2)
                     }
                 }
                 .contentShape(Rectangle())
@@ -518,18 +556,18 @@ private struct SpeedRampCurveEditor: View {
                         y: yForRate(point.rate, in: plot)
                     )
                     Circle()
-                        .fill(drag.draggedIndex == index ? Color.white : Color.accentColor)
+                        .fill(draggedIndex.value == index ? Color.white : LuttyTheme.accent)
                         .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
                         .frame(width: 10, height: 10)
                         .position(pos)
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onChanged { value in
-                                    drag.draggedIndex = index
+                                    draggedIndex.value = index
                                     updatePoint(at: index, to: value.location, in: plot)
                                 }
                                 .onEnded { _ in
-                                    drag.draggedIndex = nil
+                                    draggedIndex.value = nil
                                     onCommit()
                                 }
                         )
@@ -543,7 +581,10 @@ private struct SpeedRampCurveEditor: View {
                                 }
                             }
                         }
-                        .help("\(Workspace.speedTitle(point.rate)) at \(Int((point.sourceFraction * 100).rounded()))%")
+                        .optionTooltip(
+                            "Ramp Point",
+                            detail: "\(Workspace.speedTitle(point.rate)) at \(Int((point.sourceFraction * 100).rounded()))%"
+                        )
                 }
             }
         }
@@ -608,13 +649,15 @@ struct FreezeFramePopover: View {
     @StateObject private var draft = Draft()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        let title = SingleClipShotNaming.freezePopoverTitle(for: segment, in: workspace.timelineSegments)
+        let hasTimedText = workspace.hasTimedTextOverlays
+        return VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Label("Freeze Frame", systemImage: "snowflake")
+                Label(title, systemImage: "snowflake")
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                 Spacer()
                 Text("Holds \(segment.sourceStart.formatted(.number.precision(.fractionLength(2)))) s")
-                    .font(.caption2.monospacedDigit())
+                    .font(LuttyTheme.captionFont.monospacedDigit())
                     .foregroundStyle(LuttyTheme.secondary)
             }
 
@@ -625,7 +668,7 @@ struct FreezeFramePopover: View {
                 step: 0.1,
                 readout: Workspace.holdTitle(draft.holdSeconds),
                 resetTo: Workspace.defaultFreezeSeconds,
-                accessibilityTitle: "Freeze frame duration"
+                accessibilityTitle: "Freeze duration"
             ) { editing in
                 if !editing {
                     workspace.setFreezeFrameDuration(
@@ -636,20 +679,33 @@ struct FreezeFramePopover: View {
                 }
             }
 
-            Text("Audio is silent during freeze frames.")
-                .font(.caption2)
+            Text("Audio is silent during freezes. Dragging this freeze's edge also changes its length.")
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            if workspace.hasTimedTextOverlays {
+            HStack(spacing: 6) {
                 Toggle("Retime overlays with clip", isOn: $draft.retimeOverlays)
-                    .toggleStyle(.checkbox)
                     .font(LuttyTheme.secondaryFont)
+                    .disabled(!hasTimedText)
+                if !hasTimedText {
+                    Spacer(minLength: 4)
+                    Text("No timed text")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary.opacity(0.65))
+                }
             }
+            .optionTooltip(
+                "Retime Overlays",
+                detail: hasTimedText
+                    ? "Scale and shift timed text overlays so they stay aligned with the clip."
+                    : "No timed text overlays on this clip to retime."
+            )
 
-            Divider()
+            LuttyDivider()
 
             HStack {
-                Button("Remove", role: .destructive) {
+                Button("Remove Freeze", role: .destructive) {
                     workspace.showingSegmentSpeedPopover = false
                     workspace.removeSelectedFreezeFrame(retimeOverlays: draft.retimeOverlays)
                 }
@@ -661,9 +717,10 @@ struct FreezeFramePopover: View {
             }
         }
         .padding(14)
-        .frame(width: 260)
+        .frame(width: 276)
         .font(LuttyTheme.secondaryFont)
         .controlSize(.small)
+        .luttyFormControls()
         .onAppear {
             draft.holdSeconds = max(0.1, min(60.0, segment.end - segment.start))
         }
@@ -712,21 +769,22 @@ struct HighFPSConformChip: View {
         } label: {
             HStack(spacing: 3) {
                 Text(title)
-                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .font(LuttyTheme.captionFont.monospacedDigit().weight(.medium))
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(LuttyTheme.captionFont.weight(.semibold))
             }
             .foregroundStyle(current != nil ? LuttyTheme.accent : LuttyTheme.primary)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .background { LuttyTheme.optionSurface(selected: current != nil, cornerRadius: 5) }
+            .background { LuttyTheme.optionSurface(selected: current != nil, cornerRadius: LuttyTheme.fieldCornerRadius) }
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("High-FPS Conform")
         .accessibilityValue(current.map { "\($0.title) fps" } ?? "Original \(sourceInt) fps")
-        .help("Conform high-frame-rate footage 1:1 to a lower delivery frame rate for lossless slow motion.")
+        .optionTooltip("High-FPS Conform",
+                       detail: "Conform high-frame-rate footage 1:1 to a lower delivery frame rate for lossless slow motion.")
     }
 }

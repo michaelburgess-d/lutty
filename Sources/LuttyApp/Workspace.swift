@@ -18,11 +18,6 @@ private final class GenerationPreviewState {
 }
 
 @Observable @MainActor
-private final class ViewportPan {
-    var offset = CGSize.zero
-}
-
-@Observable @MainActor
 final class ViewerMetrics {
     @ObservationIgnored private(set) var owner: ObjectIdentifier?
     var pointSize = CGSize.zero
@@ -61,6 +56,15 @@ final class ViewerMetrics {
         return CGSize(width: max(1, (pointSize.width * scale).rounded()),
                       height: max(1, (pointSize.height * scale).rounded()))
     }
+}
+
+/// Subtabs inside the Compose (`Page.unify`) tab (`Unify | Composite`).
+enum ComposeSection: String, CaseIterable, Hashable, Identifiable, Sendable {
+    case unify = "Unify"
+    case composite = "Composite"
+
+    var id: Self { self }
+    var title: String { rawValue }
 }
 
 /// A Focus Search request. Media and Styles focus their inspector's search and every other tab the media selector's,
@@ -121,6 +125,7 @@ final class Workspace: ObservableObject {
         let model = UnifyWorkspace(jobs: jobs)
         model.grades = { [weak self] files in self?.unifyGrades(for: files) ?? [] }
         model.onCommit = { [weak self] before, after, label, coalesces in
+            if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
             self?.automation.captureUnify(before: before, after: after, title: label, mergeKey: coalesces ? label : nil)
         }
         return model
@@ -138,6 +143,15 @@ final class Workspace: ObservableObject {
         // completions never re-enter `record` initialization.
         _record = model
         configureCompositeBridge(model)
+        recordHistoryNoticeObserver = Publishers.Merge(
+            model.$undoLayoutTitle.dropFirst().map { _ in () },
+            model.composite.$project.dropFirst().map { _ in () }
+        )
+        .sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
+            }
+        }
         return model
     }
     /// Session-only Record tray scope & Composite filter state (WorkspaceRecordTray.swift).
@@ -154,6 +168,10 @@ final class Workspace: ObservableObject {
     )
     let enhanceStore = EnhanceStore()
     let stylePreviewStore = StylePreviewStore()
+    let viewportStore = ViewportZoomStore()
+    let exportProgressStore = ExportProgressStore()
+    let searchStore = SearchFilterStore()
+    let startupStore = WorkspaceStartupStore()
 
     private(set) var nativeFullscreen: Bool {
         get { layoutStore.nativeFullscreen }
@@ -171,21 +189,113 @@ final class Workspace: ObservableObject {
     /// goes through `changeLayout` (WorkspaceLayout.swift has the named operations).
     var layout: LayoutPreferences { layoutStore.current }
 
+    /// Whether the Inspector was hidden before arriving on an inspector-only tab (e.g. Settings) and
+    /// temporarily auto-revealed (`UX-289`). Cleared on departure, explicit Inspector toggle, or `resetLayout()`.
+    var inspectorAutoRevealed = false
+    /// Optional explicit per-visit lanes override while on a surface whose lanes start hidden (`UX-020`).
+    /// Cleared on tab switches and `resetLayout()`.
+    @Published var surfaceLanesOverride: Bool? = nil
+    /// Active Settings subsection, mirrored from `WorkspaceView` so menu bar / palette section commands act on it.
+    @Published var activeSettingsSection = SettingsSection.interface
+    /// Active subtab inside Compose (`Page.unify`): Unify storyboard reel or multi-source Composite.
+    @Published var composeSection: ComposeSection = .unify {
+        didSet {
+            guard oldValue != composeSection else { return }
+            switch composeSection {
+            case .unify:
+                loadedRecord?.composite.pause()
+                if loadedRecord?.section == .composite {
+                    loadedRecord?.section = .capture
+                }
+                if page == .unify {
+                    unify.refresh()
+                }
+            case .composite:
+                if unifyLoaded {
+                    unify.pausePlayback()
+                    unify.clearHoverPreview()
+                }
+                if record.section != .composite {
+                    record.section = .composite
+                }
+                if page == .unify {
+                    loadedRecord?.refreshSessionTakes()
+                    finishReturningToCompositeIfNeeded()
+                }
+            }
+        }
+    }
+
+    /// Switches directly to Compose › Composite (`page = .unify`, `composeSection = .composite`, `record.section = .composite`).
+    func openCompositeTab() {
+        if composeSection != .composite {
+            composeSection = .composite
+        }
+        if record.section != .composite {
+            record.section = .composite
+        }
+        if page != .unify {
+            page = .unify
+        }
+    }
+
+    /// Switches directly to Compose › Unify (`composeSection = .unify`, `page = .unify`).
+    func openUnifyTab() {
+        if composeSection != .unify {
+            composeSection = .unify
+        }
+        if page != .unify {
+            page = .unify
+        }
+    }
+
     /// The app's one writer of the layout preferences (UI foundation slice D). Every control, menu, shortcut,
     /// Settings row, overlay and accessibility action applies a `LayoutPreferences` operation here, so there is no
     /// second writable copy: a capture session changes its in-memory `captureLayout`, otherwise the person's saved
     /// `LuttySettings.layout`. The value is normalized and written once, only when it changed. Layout is a setting,
     /// not an edit, so nothing here touches grade history or Automation.
     func changeLayout(_ change: (inout LayoutPreferences) -> Void) {
-        _ = layoutStore.change(change)
+        let previousInspector = layout.inspector
+        let previousLanes = layout.lanes
+        let changed = layoutStore.change(change)
+        guard changed else { return }
+        if layout.inspector != previousInspector {
+            inspectorAutoRevealed = false
+        }
+        if layout.lanes != previousLanes {
+            surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: page.automationName) ? layout.lanes : nil
+        }
     }
     private var cropGuideObserver: AnyCancellable?
     private var brushDefaultsObserver: AnyCancellable?
     private var lastObservedBrushDefaults = LuttySettings.shared.brushDefaults
+    private var retouchBrushDefaultsObserver: AnyCancellable?
+    private var lastObservedRetouchBrushDefaults = LuttySettings.shared.retouchBrushDefaults
     var recordSectionObserver: AnyCancellable?
     var recordStatusObserver: AnyCancellable?
+    var recordLiveTrayObserver: AnyCancellable?
+    var compositeReturnContextObserver: AnyCancellable?
+    private var compositeReturnURLObserver: AnyCancellable?
+    private var mediaCatalogPhaseObserver: AnyCancellable?
+    private var recordHistoryNoticeObserver: AnyCancellable?
+    private var workflowGraphNoticeObserver: AnyCancellable?
     private var recordTrayObserver: AnyCancellable?
     private var compositeReturnObserver: AnyCancellable?
+    private var cullModeObserver: AnyCancellable?
+    private var helpTopicObserver: AnyCancellable?
+    private var smartMaskOverlayTutorialObserver: AnyCancellable?
+    /// Shared Help › Search Help query & expanded HelpTopic ID (`UX-127`).
+    var helpSearchQuery: String {
+        get { searchStore.helpSearchQuery }
+        set {
+            if searchStore.helpSearchQuery != newValue {
+                searchStore.helpSearchQuery = newValue
+            }
+        }
+    }
+    @Published var expandedHelpTopicID: String? = nil
+    /// Standardized folder URL awaiting capture metadata completion before applying O-16 default sort/group (`UX-095`).
+    var pendingFolderDefaultOrderFor: URL?
     /// The Multi preview's page, from 0. Not saved: it follows the selection.
     var multiPreviewPage: Int {
         get { layoutStore.multiPreviewPage }
@@ -200,7 +310,10 @@ final class Workspace: ObservableObject {
     private weak var previewWindow: NSWindow?
     private var requestedNativeFullscreen = false
     private var previewTransition: PreviewTransition?
-    private var previewTransitionTimeout: Task<Void, Never>?
+    private var previewTransitionTimeout: Task<Void, Never>? {
+        didSet { teardownBag.track("previewTransitionTimeout", task: previewTransitionTimeout) }
+    }
+    let teardownBag = KeyedTaskBag()
 
     private enum PreviewTransition { case entering, leaving }
 
@@ -277,10 +390,18 @@ final class Workspace: ObservableObject {
     var columnLayoutInputs: LuttyCore.PreviewLayout.Inputs {
         let media = PreviewMediaKind(url: selection)
         let durationReady = media == .video && isSourceDurationReady
-        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
-        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        let layoutPage = isCompositeActive ? "record" : page.automationName
+        let activeRecordSection: RecordSection? = if isCompositeActive {
+            .composite
+        } else if page == .record {
+            loadedRecord?.section == .stream ? .stream : .capture
+        } else {
+            nil
+        }
+        let activeRecordPhase: RecordPhaseKind? = (page == .record || isCompositeActive)
+            ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.Inputs(
-            page: page.automationName,
+            page: layoutPage,
             preferences: layout,
             mode: previewMode,
             media: media,
@@ -288,7 +409,8 @@ final class Workspace: ObservableObject {
             hasStoredMoments: durationReady && hasStoredVisibleMoments,
             durationReady: durationReady,
             recordSection: activeRecordSection,
-            recordPhase: activeRecordPhase
+            recordPhase: activeRecordPhase,
+            lanesOverride: surfaceLanesOverride
         )
     }
 
@@ -305,33 +427,46 @@ final class Workspace: ObservableObject {
     /// `pictureAnchor`), so `Viewer.draw(in:)` never touches moment lookup. The viewer, the crop, brush, text and
     /// Retouch overlays and the Export frame all read it.
     var pictureAnchor: PictureAnchor {
-        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
-        let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
+        let layoutPage = isCompositeActive ? "record" : page.automationName
+        let activeRecordSection: RecordSection? = if isCompositeActive {
+            .composite
+        } else if page == .record {
+            loadedRecord?.section == .stream ? .stream : .capture
+        } else {
+            nil
+        }
+        let activeRecordPhase: RecordPhaseKind? = (page == .record || isCompositeActive)
+            ? (loadedRecord?.phase.kind ?? .idle) : nil
         return LuttyCore.PreviewLayout.resolve(LuttyCore.PreviewLayout.Inputs(
-            page: page.automationName,
+            page: layoutPage,
             preferences: layout,
             mode: previewMode,
             media: PreviewMediaKind(url: selection),
             hasLibraryMedia: showsTraySelector,
             recordSection: activeRecordSection,
-            recordPhase: activeRecordPhase
+            recordPhase: activeRecordPhase,
+            lanesOverride: surfaceLanesOverride
         )).pictureAnchor
     }
 
     /// What a click in the shared media selector does on the current tab.
     var traySelectorRole: TraySelectorRole {
-        TraySelectorRole(
+        if isCompositeActive { return .compositeSources }
+        return TraySelectorRole(
             page: page.automationName,
-            recordSection: page == .record ? (loadedRecord?.section ?? .capture) : nil
+            recordSection: page == .record ? (loadedRecord?.section == .stream ? .stream : .capture) : nil
         )
     }
 
     /// The selector strip is shown whenever the library has media (or Unify has visible bundled examples,
-    /// or Record has discovered session takes), whatever the current tab's filters, so it keeps its place;
-    /// a tab whose filters match nothing shows an empty strip.
+    /// or Compose › Composite has discovered session takes), whatever the current tab's filters, so it keeps its
+    /// place; a tab whose filters match nothing shows an empty strip. Hidden completely on Record (Capture / Stream).
     var showsTraySelector: Bool {
+        if page == .record { return false }
+        if isCompositeActive {
+            return !media.isEmpty || !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true)
+        }
         if !media.isEmpty { return true }
-        if page == .record && !(loadedRecord?.sessionTakeMediaURLs.isEmpty ?? true) { return true }
         return page == .unify && showExamples && !workflow.visibleMarkedMedia(visibleExamples).isEmpty
     }
 
@@ -362,7 +497,7 @@ final class Workspace: ObservableObject {
     func openCleanup() { openCleanup(at: playhead) }
 
     func openCleanup(at editedTime: Double) {
-        guard let selection else { return }
+        guard let selection, !cropEditing else { return }
         let sourceTime = if isVideo && isCaptureSession && sourceDuration == 0 {
             editedTime
         } else if isVideo {
@@ -406,15 +541,36 @@ final class Workspace: ObservableObject {
             tutorials.examples = examples
         }
     }
-    @Published var showExamples = true
+    /// Tracks whether the user explicitly toggled `showExamples`, so opening a user folder does not override their choice (`UX-034`).
+    var showExamplesExplicitlySet = false
+    private var updatingShowExamplesDefault = false
+    @Published var showExamples = true {
+        didSet {
+            if !updatingShowExamplesDefault && oldValue != showExamples {
+                showExamplesExplicitlySet = true
+            }
+        }
+    }
+
+    /// Sets `showExamples` as an automatic default without marking it as an explicit user toggle (`UX-034`).
+    func setShowExamplesDefault(_ value: Bool) {
+        guard !showExamplesExplicitlySet, showExamples != value else { return }
+        updatingShowExamplesDefault = true
+        showExamples = value
+        updatingShowExamplesDefault = false
+    }
     /// The one library filter's search text and kind, with `workflow.mediaMarkFilter` its mark (`libraryFilter`).
     /// Media's inspector and the media selector's filters edit the same values; `visibleMedia` lists what they match.
-    @Published var mediaSearch = "" {
-        didSet {
+    var mediaSearch: String {
+        get { searchStore.mediaSearch }
+        set {
+            let oldValue = searchStore.mediaSearch
+            guard newValue != oldValue else { return }
+            searchStore.mediaSearch = newValue
             invalidateMediaLists()
             // Search also matches saved place names, which need capture info. Read it only when search starts or
             // ends, not on every keystroke.
-            if mediaSearch.isEmpty != oldValue.isEmpty,
+            if newValue.isEmpty != oldValue.isEmpty,
                !placeNames.savedNames.isEmpty || mediaCatalog.phase != .idle {
                 refreshMediaCatalog()
             }
@@ -443,13 +599,29 @@ final class Workspace: ObservableObject {
     private var placeNameSettingsObserver: AnyCancellable?
     private var placeNameRevisionObserver: AnyCancellable?
     @Published var includeSubfolders = false
-    @Published var styleSearch = ""
+    var styleSearch: String {
+        get { searchStore.styleSearch }
+        set {
+            if searchStore.styleSearch != newValue {
+                searchStore.styleSearch = newValue
+            }
+        }
+    }
     /// Focus Search (⌘F), for the one search field it targets. That field clears it once it has focused.
     @Published var searchFocusRequest: SearchFocusRequest?
     @Published var styleCollection: StyleCollection?
     let workflow = WorkflowStore()
     /// Cull mode (plan 51): analysis, filters, burst stacks and the viewer HUD. Logic is in WorkspaceCull.swift.
-    private(set) lazy var cull: CullController = CullController(workspace: self)
+    private(set) lazy var cull: CullController = {
+        let controller = CullController(workspace: self)
+        cullModeObserver = controller.$isCullMode
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.objectWillChange.send() }
+            }
+        return controller
+    }()
     /// Clip-version stacks (plan 53): duplicate & trim detection, confirmation, and stack browsing.
     private(set) lazy var versions: MediaVersionsController = MediaVersionsController(workspace: self)
     /// Automatic Moments (plan 54): cached signal lookup, background analysis, and Play Moments Only.
@@ -463,19 +635,46 @@ final class Workspace: ObservableObject {
     @Published var editHistory = EditHistory(
         limit: LuttySettings.shared.historyMaxEntries,
         coalesceWindow: .milliseconds(LuttySettings.shared.historyCoalesceMs)
-    )
+    ) {
+        didSet {
+            if !applyingEditHistory, lastCommandNotice != nil {
+                lastCommandNotice = nil
+            }
+        }
+    }
     @Published var showEditHistory = false
     var applyingEditHistory = false
     var editIntent: (label: String, scope: EditScope, resetCuts: Bool)?
     let posters = MediaPosters()
     var posterCache = PinnedLRUCache<URL>()
     let rawPreviewCache = PreviewMedia.RawPreviewCache()
-    var currentFolder: URL?
-    var folderScan: Task<(urls: [URL], dates: [URL: Date]), Error>?
+    var currentFolder: URL? {
+        didSet {
+            if let folder = currentFolder, folder != oldValue, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("openFolder")
+            }
+        }
+    }
+    var folderScan: Task<(urls: [URL], dates: [URL: Date]), Error>? {
+        didSet {
+            if let task = folderScan {
+                teardownBag.storeCleanup("folderScan") { task.cancel() }
+            } else {
+                teardownBag.removeCleanup("folderScan")
+            }
+        }
+    }
     var folderScanRequest = 0
     var requestedFolder: URL?
     var mediaDates: [URL: Date] = [:]
-    @Published var mediaInfoRevision = 0
+    var mediaInfoRevision: Int {
+        get { searchStore.mediaInfoRevision }
+        set {
+            if searchStore.mediaInfoRevision != newValue {
+                searchStore.mediaInfoRevision = newValue
+            }
+        }
+    }
     var pendingPosters: Set<URL> = []
     /// URLs currently displaying a provisional Quick Look thumbnail pending Lutty's authoritative poster.
     var provisionalPosters: Set<URL> = []
@@ -502,6 +701,8 @@ final class Workspace: ObservableObject {
     }
 
     var visibleMedia: [URL] {
+        // Ensure SwiftUI Observation tracks `mediaSearch` even when serving the cached list.
+        _ = searchStore.mediaSearch
         let sorted: [URL]
         if let cachedMedia {
             sorted = cachedMedia
@@ -579,6 +780,8 @@ final class Workspace: ObservableObject {
     }
 
     var visibleExamples: [URL] {
+        // Ensure SwiftUI Observation tracks `mediaSearch` even when serving the cached list.
+        _ = searchStore.mediaSearch
         if let cachedExamples { return cachedExamples }
         let result = filteredMedia(examples)
         cachedExamples = result
@@ -593,7 +796,7 @@ final class Workspace: ObservableObject {
         case "Lavender-Stereo-Demo": "Lavender · Stereo"
         case "Pacific-Arena-Cove-Stereo": "Pacific Ocean · Stereo"
         case "Lavender-SLog3-Cine-Derived": "Lavender · S-Log3"
-        case "SLog3-Cine-MovingChart": "Moving color chart"
+        case "SLog3-Cine-MovingChart": "Moving colour chart"
         case "Sony-a7IV": "Sony a7 IV · RAW"
         case "Sony-RX100V-Flower": "Sony RX100 V · RAW"
         default: url.deletingPathExtension().lastPathComponent
@@ -610,7 +813,10 @@ final class Workspace: ObservableObject {
         set { stylePreviewStore.hover = newValue }
     }
     private var pendingStylePreviewID: UUID?
-    private var styleHoverTask: Task<Void, Never>?
+    var hasPendingStylePreview: Bool { pendingStylePreviewID != nil }
+    private var styleHoverTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleHoverTask", task: styleHoverTask) }
+    }
     @Published var selectedStyleLayer: UUID? {
         didSet {
             if let picking = depthSession.depthMaskPickLayerID, picking != selectedStyleLayer {
@@ -641,7 +847,9 @@ final class Workspace: ObservableObject {
     @Published var styleAutoRunning = false
     /// The last Auto Style Controls result, kept so the panel can explain each value.
     @Published var styleAutoReport: StyleAutoReport?
-    var styleAutoTask: Task<Void, Never>?
+    var styleAutoTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleAutoTask", task: styleAutoTask) }
+    }
     /// Set while Auto Style Controls commits, so a recording stores the method and controls, not the numbers.
     var recordedStyleAuto: (method: StyleAutoMethod, controls: Set<StyleAutoControl>)?
     var recordedEnhance: EnhanceRecording?
@@ -977,6 +1185,9 @@ final class Workspace: ObservableObject {
     }
 
     @Published var status = "Open a folder or drop files to start."
+    /// Transient last-command notice shown in `PreviewTray` (`"Layout reset"`, `"Undid: …"`, `"Redid: …"`,
+    /// `"Reverted edits on … — Undo restores"`), automatically cleared whenever a new edit commits (`UX-021`, `UX-131`).
+    @Published var lastCommandNotice: String? = nil
     @Published private(set) var clearingAnalysisCache = false
     @Published var previewLoadFailed = false
     @Published var matroskaOpenFailed = false
@@ -1063,9 +1274,13 @@ final class Workspace: ObservableObject {
     @Published var batchApplyKind = BatchApplyKind.enhance
     var batchWorkflowWatch: AnyCancellable?
     var workflowGraphWatch: AnyCancellable?
-    var workflowDryRunTask: Task<Void, Never>?
+    var workflowDryRunTask: Task<Void, Never>? {
+        didSet { teardownBag.track("workflowDryRunTask", task: workflowDryRunTask) }
+    }
     var workflowDryRunToken = 0
-    var workflowNodePreviewTask: Task<Void, Never>?
+    var workflowNodePreviewTask: Task<Void, Never>? {
+        didSet { teardownBag.track("workflowNodePreviewTask", task: workflowNodePreviewTask) }
+    }
     var workflowNodePreviewToken = 0
     @Published var batchTarget = ExportTarget.custom
     @Published var batchConformHighFPS = HighFPSConform.BatchOption.off
@@ -1077,7 +1292,13 @@ final class Workspace: ObservableObject {
     @Published var exportWriteCaptionSidecar = false
     @Published var profileGridOrderRevision = 0
     @Published var postNotesRevision = 0
-    @Published var lastCompletedExportOutputs: [URL] = []
+    @Published var lastCompletedExportOutputs: [URL] = [] {
+        didSet {
+            if !lastCompletedExportOutputs.isEmpty, lastCompletedExportOutputs != oldValue, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("export")
+            }
+        }
+    }
     @Published var carouselSplitSlides = 0 {
         didSet {
             if oldValue != carouselSplitSlides {
@@ -1166,14 +1387,39 @@ final class Workspace: ObservableObject {
     @Published var customExport = CustomExportSettings(longEdge: "1920") {
         didSet { if !isApplyingSavedExportPreset && oldValue != customExport { detachUserExportPresetIfNeeded() } }
     }
-    @Published var exportJobs: [AppExportJob] = []
+    @Published var exportJobs: [AppExportJob] = [] {
+        didSet {
+            guard !isCaptureSession else { return }
+            let previousDone = oldValue.count(where: { $0.status == .done })
+            let currentDone = exportJobs.count(where: { $0.status == .done })
+            if currentDone > previousDone {
+                LuttySettings.shared.markFirstRunStepCompleted("export")
+            }
+        }
+    }
     @Published var exportSets: [ExportSet] = []
     @Published var selectedExportSetID: UUID?
     @Published var batchExportSetID: UUID?
-    @Published var exportJobProgress: [UUID: Double] = [:]
-    var exportTasks: [UUID: Task<Void, Never>] = [:]
+    var exportJobProgress: [UUID: Double] {
+        get { exportProgressStore.jobProgress }
+        set { exportProgressStore.jobProgress = newValue }
+    }
+    var exportTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(exportTasks.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("exportTasks")
+            } else {
+                teardownBag.storeCleanup("exportTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     /// A batch whose recipe runs Auto Frame, while it is analysed and before its exports are queued.
-    @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)?
+    @Published var exportPreparation: (id: UUID, task: Task<Void, Never>)? {
+        didSet { teardownBag.track("exportPreparation", task: exportPreparation?.task) }
+    }
     var pausedExportVolumes: Set<String> = []
     var activeExportStorage: [UUID: ExportFailure.Storage] = [:]
     var activeCoverExportDestinations: Set<URL> = []
@@ -1186,8 +1432,12 @@ final class Workspace: ObservableObject {
     @Published var audioWaveform: StereoWaveform?
     @Published var audioChannelCount = 0
     @Published var audioLaneStatus = "Reading audio…"
-    var waveformTask: Task<Void, Never>?
-    var audioMixTask: Task<Void, Never>?
+    var waveformTask: Task<Void, Never>? {
+        didSet { teardownBag.track("waveformTask", task: waveformTask) }
+    }
+    var audioMixTask: Task<Void, Never>? {
+        didSet { teardownBag.track("audioMixTask", task: audioMixTask) }
+    }
     @Published var loudnessAnalysis: AudioEditing.LoudnessAnalysis?
     @Published var measuringLoudness = false
     /// RNNoise and Apple Sound Isolation availability, probed off the main thread for each clip.
@@ -1214,7 +1464,9 @@ final class Workspace: ObservableObject {
 
     // MARK: Shot suggestions (WorkspaceShotDetection.swift). Session-only, in exact source time, never saved.
     @Published var shots = ShotSuggestionState()
-    var shotTask: Task<Void, Never>?
+    var shotTask: Task<Void, Never>? {
+        didSet { teardownBag.track("shotTask", task: shotTask) }
+    }
     var shotRequest = 0
     var shotMarkerFocused = false
     var styleLayerRowFocused = false
@@ -1258,11 +1510,38 @@ final class Workspace: ObservableObject {
     var profileLastSeek: UInt64 = 0
     var profileScrub: UInt64?
 
+    private var revertingPageTransition = false
     @Published var requestedSettingsSection: SettingsSection?
     @Published var page = Page.media {
         didSet {
-            guard oldValue != page else { return }
+            guard oldValue != page, !revertingPageTransition else { return }
+            if oldValue == .picture, cropEditing {
+                if cropDraftChanged {
+                    let destination = page
+                    revertingPageTransition = true
+                    page = oldValue
+                    revertingPageTransition = false
+                    leaveCropOrConfirm { [weak self] in
+                        self?.page = destination
+                    }
+                    return
+                }
+                cancelCrop()
+            }
             leavePreviewFullscreen()
+            TextPresetHoverPreviewHost.shared.cancel()
+            TextInlineEditFocusBus.shared.clear()
+            if surfaceLanesOverride != nil { surfaceLanesOverride = nil }
+            let inspectorTransition = WorkspaceNavigationReducer.inspectorTransition(
+                from: oldValue.automationName,
+                to: page.automationName,
+                inspectorShown: layout.inspector,
+                inspectorAutoRevealed: inspectorAutoRevealed
+            )
+            inspectorAutoRevealed = inspectorTransition.inspectorAutoRevealed
+            if inspectorTransition.inspectorChanged {
+                _ = layoutStore.change { $0.setShown(inspectorTransition.inspectorShown, .inspector) }
+            }
             let profile = LuttyProfiler.active
             let pageName = page.automationName
             let trace = profile?.begin("tab.request", page: pageName, outcome: oldValue.automationName)
@@ -1280,9 +1559,12 @@ final class Workspace: ObservableObject {
             depthPageChanged(from: oldValue, to: page)
             // A Focus Search request belongs to the tab it was made on.
             if searchFocusRequest != nil { searchFocusRequest = nil }
-            if oldValue == .picture, cropEditing { finishCrop() }
-            if oldValue == .looks || oldValue == .media { cancelStylePreview() }
-            if page == .picture { beginCrop() }
+            if oldValue == .looks {
+                endBrushing()
+                StyleTileHoverController.shared.cancel(in: self)
+            } else if oldValue == .media {
+                StyleTileHoverController.shared.cancel(in: self)
+            }
             // The tray drives the clip on every tab except Unify and Record; silence hidden clip playback when entering either.
             if !WorkspaceSurface.keepsPlayback(
                 for: page.automationName,
@@ -1291,18 +1573,31 @@ final class Workspace: ObservableObject {
                 stopTransport()
                 invalidateNavigation()
             }
-            if oldValue == .unify { unify.pausePlayback() }
-            if page == .unify { unify.refresh() }
+            if oldValue == .unify {
+                if unifyLoaded {
+                    unify.pausePlayback()
+                    unify.clearHoverPreview()
+                }
+                loadedRecord?.composite.pause()
+            }
+            if page == .unify {
+                if composeSection == .composite {
+                    if record.section != .composite { record.section = .composite }
+                    loadedRecord?.refreshSessionTakes()
+                    finishReturningToCompositeIfNeeded()
+                } else {
+                    unify.refresh()
+                }
+            }
             if oldValue == .record && page != .record {
                 loadedRecord?.composite.pause()
                 loadedRecord?.pauseReviewPlayback()
             }
             if page == .record {
-                loadedRecord?.refreshSessionTakes()
                 if loadedRecord?.section == .composite {
-                    dismissCompositeReturnBanner()
-                    loadedRecord?.composite.refreshSourceEditsAndInvalidateIfNeeded()
+                    loadedRecord?.section = .capture
                 }
+                loadedRecord?.refreshSessionTakes()
             }
         }
     }
@@ -1367,25 +1662,33 @@ final class Workspace: ObservableObject {
                                            enhance: editIntent == nil ? nil : recordedEnhance)
                         // Turning framing or loudness on by hand allows that Enhance step again. Undo never does.
                         enhanceDirectEditCommitted(from: oldValue, to: grade, asset: selection)
+                        if recordedEnhance != nil, !isCaptureSession {
+                            LuttySettings.shared.markFirstRunStepCompleted("enhance")
+                        }
                     }
+                }
+                if !switchingMedia, tutorials.run != nil, selection == tutorials.run?.source {
+                    reportTutorialGradeChanges(from: oldValue, to: grade)
                 }
                 updateSavedDecision()
             }
             stabilisationGradeDidChange(from: oldValue)
         }
     }
-    @Published var zoom = 1.0
+    var zoom: Double {
+        get { viewportStore.zoom }
+        set {
+            if viewportStore.zoom != newValue {
+                viewportStore.zoom = newValue
+            }
+        }
+    }
     private let playbackPosition = PlaybackPosition()
     var playhead: Double {
         get { playbackPosition.seconds }
         set { playbackPosition.seconds = newValue }
     }
-    @Published var sourceSize = CGSize.zero {
-        didSet {
-            // A still loaded while Retouch or Depth Focus Picking is open stays in that mode instead of opening crop.
-            if page == .picture && oldValue == .zero && !retouchEditing && !depthSession.isPickingFocus { beginCrop() }
-        }
-    }
+    @Published var sourceSize = CGSize.zero
     @Published var cropEditing = false {
         didSet {
             if cropEditing, depthSession.isPickingFocus { endPickingDepthFocus() }
@@ -1421,7 +1724,14 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    @Published var geometryDragging = false
+    var geometryDragging: Bool {
+        get { viewportStore.geometryDragging }
+        set {
+            if viewportStore.geometryDragging != newValue {
+                viewportStore.geometryDragging = newValue
+            }
+        }
+    }
     let cropRegion = CropDraft()
     var activeCropPreset: FrameCrop { cropEditing ? cropPreset : grade.crop }
     var activeGeometry: PictureGeometry { cropEditing ? cropRegion.geometry : grade.geometry }
@@ -1437,29 +1747,43 @@ final class Workspace: ObservableObject {
             }
         }
     }
-    var steppedPlayback: Task<Void, Never>?
-    var keyMonitor: Any?
+    var steppedPlayback: Task<Void, Never>? {
+        didSet { teardownBag.track("steppedPlayback", task: steppedPlayback) }
+    }
+    var keyMonitor: Any? {
+        didSet { teardownBag.storeEventMonitor("keyMonitor", token: keyMonitor) }
+    }
     let shortcuts = ShortcutRouter()
-    var shortcutFocusObserver: NSObjectProtocol?
+    var shortcutFocusObserver: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("shortcutFocusObserver", token: shortcutFocusObserver) }
+    }
     var viewportSize = CGSize.zero
     let viewerMetrics = ViewerMetrics()
-    @Published var scrubbing = false
+    var scrubbing: Bool {
+        get { viewportStore.scrubbing }
+        set {
+            if viewportStore.scrubbing != newValue {
+                viewportStore.scrubbing = newValue
+            }
+        }
+    }
     var queuedSeek: (time: CMTime, precise: Bool)?
     /// The selected clip's frame timeline. A failed read is not kept, so the next split or step reads again.
     let timelineLoad = SharedAsyncLoad<VideoFrameTimeline>()
-    var stepTask: Task<Void, Never>?
+    var stepTask: Task<Void, Never>? {
+        didSet { teardownBag.track("stepTask", task: stepTask) }
+    }
     var stepPosition: CMTime?
     var accumulatedSteps = 0
     var navigationRevision = 0
     var activeSeek: CMTime?
     var seeking: Bool { activeSeek != nil }
-    private let viewportPan = ViewportPan()
     /// Viewer pan offset in logical view points (y up).
     var pan: CGSize {
-        get { viewportPan.offset }
+        get { viewportStore.pan }
         set {
-            if viewportPan.offset != newValue {
-                viewportPan.offset = newValue
+            if viewportStore.pan != newValue {
+                viewportStore.pan = newValue
             }
         }
     }
@@ -1477,7 +1801,9 @@ final class Workspace: ObservableObject {
     var stillSourceScale: CGFloat = 1
     /// The RAW still developed at full resolution, used where the viewer magnifies the reduced preview.
     var fullResolutionStill: (url: URL, lensCorrection: Bool, input: InputProfile, image: CIImage)?
-    var fullResolutionStillTask: Task<Void, Never>?
+    var fullResolutionStillTask: Task<Void, Never>? {
+        didSet { teardownBag.track("fullResolutionStillTask", task: fullResolutionStillTask) }
+    }
     /// The input `stillImage` was developed for: Display, or `cameraRaw` for a RAW developed as scene light.
     var stillInput = InputProfile.display
     var orientation = CGAffineTransform.identity
@@ -1491,14 +1817,25 @@ final class Workspace: ObservableObject {
     /// Reverse play through `ReverseFrameBuffer`, which drives `lastPixels` itself.
     var bufferedPlaybackActive = false
     /// Notices when native reverse or fast play stops at the start of the timeline.
-    var transportWatch: Task<Void, Never>?
+    var transportWatch: Task<Void, Never>? {
+        didSet { teardownBag.track("transportWatch", task: transportWatch) }
+    }
     var videoFrameRate = 30.0
     @Published var nativeSourceFPS = 30.0
     var sourceFrameDuration: CMTime? = nil
     @Published var hasAudioTrack = false
     @Published var showingSegmentSpeedPopover = false
-    @Published var loadedExamples = false
-    var loadExamplesTask: Task<Void, Never>?
+    var loadedExamples: Bool {
+        get { startupStore.loadedExamples }
+        set {
+            if startupStore.loadedExamples != newValue {
+                startupStore.loadedExamples = newValue
+            }
+        }
+    }
+    var loadExamplesTask: Task<Void, Never>? {
+        didSet { teardownBag.track("loadExamplesTask", task: loadExamplesTask) }
+    }
     var captureReceipt: URL?
     var captureContent: URL?
     var needsContentSnapshot: Bool { captureContent != nil }
@@ -1520,14 +1857,20 @@ final class Workspace: ObservableObject {
     @Published var captureImage: NSImage?
     var decisions: [URL: Grade] = [:]
     var importedLooks: Set<URL> = []
-    var styleImportTask: Task<Void, Never>?
+    var styleImportTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleImportTask", task: styleImportTask) }
+    }
     var pendingStyleImports = 0
     var styleFiles: [UUID: URL] = [:]
     /// The on-disk revision each imported style was parsed from. See `reloadChangedStyleFiles()`.
     var styleRevisions = StyleFileRevisions()
-    var styleReloadTask: Task<Void, Never>?
+    var styleReloadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("styleReloadTask", task: styleReloadTask) }
+    }
     var styleReloadRequested = false
-    var styleFileObservation: NSObjectProtocol?
+    var styleFileObservation: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("styleFileObservation", token: styleFileObservation) }
+    }
     @Published var recentFolders: [URL] = []
     @Published var missingFiles: [URL] = []
     var sampleMissingFiles: [URL] = []
@@ -1542,12 +1885,27 @@ final class Workspace: ObservableObject {
     var pendingLibraryMutations = LibraryMutationBatch()
     var inFlightLibraryMutations: LibraryMutationBatch? = nil
     var loadedLibraryFiles: Set<String> = []
-    var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:]
+    var libraryBookmarkTasks: [String: PendingBookmarkCapture] = [:] {
+        didSet {
+            let handles = libraryBookmarkTasks.values.map(\.task)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("libraryBookmarkTasks")
+            } else {
+                teardownBag.storeCleanup("libraryBookmarkTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     var activeSamplesDirectory: URL? = nil
-    var missingReconcileTask: Task<Void, Never>? = nil
+    var missingReconcileTask: Task<Void, Never>? = nil {
+        didSet { teardownBag.track("missingReconcileTask", task: missingReconcileTask) }
+    }
     @Published var checkingMissingFiles = false
     @Published var libraryMarksLoaded = false
-    var writeLibraryTask: Task<Void, Never>?
+    var writeLibraryTask: Task<Void, Never>? {
+        didSet { teardownBag.track("writeLibraryTask", task: writeLibraryTask) }
+    }
     var flushingLibrary = false
     var libraryRevision = 0
     var savedLibraryRevision = 0
@@ -1555,10 +1913,14 @@ final class Workspace: ObservableObject {
     @Published var libraryWriteError: String?
     var saveEnabled = false
     var switchingMedia = false
-    var loadTask: Task<Void, Never>?
+    var loadTask: Task<Void, Never>? {
+        didSet { teardownBag.track("loadTask", task: loadTask) }
+    }
     private var playerObservation: Any?
     private var playerRateObservation: NSKeyValueObservation?
-    var endObservation: NSObjectProtocol?
+    var endObservation: NSObjectProtocol? {
+        didSet { teardownBag.storeNotificationObserver("endObservation", token: endObservation) }
+    }
     var isVideo: Bool { selection.map(GradeEngine.isVideo) ?? false }
     /// A Sony RAW still, which can develop with macOS's rendering or as linear scene light.
     var isRawStill: Bool { selection.map { !GradeEngine.isVideo($0) && $0.pathExtension.lowercased() == "arw" } ?? false }
@@ -1583,10 +1945,35 @@ final class Workspace: ObservableObject {
     init() {
         layoutStore.onLayoutChanged = { [weak self] in self?.requestViewerRedraw() }
         stylePreviewStore.onHoverChanged = { [weak self] in self?.requestViewerRedraw() }
+        viewportStore.onRedrawNeeded = { [weak self] in self?.requestViewerRedraw() }
         recordTrayObserver = recordTrayState.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
         compositeReturnObserver = compositeReturn.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
+        compositeReturnURLObserver = compositeReturn.$returnSourceURL
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] url in
+                MainActor.assumeIsolated {
+                    guard let self, let url else { return }
+                    self.syncCompositeEditorReturnContext(for: url)
+                }
+            }
+        mediaCatalogPhaseObserver = mediaCatalog.$phase
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] phase in
+                MainActor.assumeIsolated {
+                    guard let self, phase == .finished,
+                          let pending = self.pendingFolderDefaultOrderFor,
+                          self.currentFolder?.standardizedFileURL == pending else { return }
+                    self.pendingFolderDefaultOrderFor = nil
+                    Task { @MainActor [weak self] in
+                        guard let self, self.currentFolder?.standardizedFileURL == pending else { return }
+                        self.applyFolderDefaultOrderIfNeeded()
+                    }
+                }
+            }
         cropGuideObserver = LuttySettings.shared.$cropGuide.dropFirst().removeDuplicates()
             .sink { [weak self] next in
                 MainActor.assumeIsolated {
@@ -1602,6 +1989,23 @@ final class Workspace: ObservableObject {
                     guard previous != next else { return }
                     self.styleBrush.rebase(from: previous, to: next)
                     self.lastObservedBrushDefaults = next
+                }
+            }
+        retouchBrush.apply(
+            LuttySettings.shared.retouchBrushDefaults(for: retouchBrush.tool.brushFamily),
+            sourceSize: sourceSize
+        )
+        retouchBrushDefaultsObserver = LuttySettings.shared.$retouchBrushDefaults.dropFirst().removeDuplicates()
+            .sink { [weak self] next in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let previous = self.lastObservedRetouchBrushDefaults
+                    guard previous != next else { return }
+                    let family = self.retouchBrush.tool.brushFamily
+                    let oldDefaults = previous[family] ?? RetouchBrushFamilyDefaults.factory(for: family)
+                    let newDefaults = next[family] ?? RetouchBrushFamilyDefaults.factory(for: family)
+                    self.retouchBrush.rebase(from: oldDefaults, to: newDefaults, sourceSize: self.sourceSize)
+                    self.lastObservedRetouchBrushDefaults = next
                 }
             }
         let launchedForCapture = layoutStore.captureLayout != nil
@@ -1651,14 +2055,24 @@ final class Workspace: ObservableObject {
                 guard id != nil else { return }
                 MainActor.assumeIsolated { self?.batchApplyKind = .workflow }
             }
-        workflowGraphWatch = Publishers.Merge3(
-            automation.$viewMode.dropFirst().map { _ in () },
-            automation.$batchViewMode.dropFirst().map { _ in () },
-            automation.$graphUndo.dropFirst().map { _ in () }
-        )
+        workflowGraphWatch = Publishers.MergeMany([
+            automation.$viewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            automation.$batchViewMode.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            automation.$graphUndo.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingAsset.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingUnify.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingComposite.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            automation.$recordingCapturedCount.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+        ])
         .sink { [weak self] _ in
             MainActor.assumeIsolated { self?.objectWillChange.send() }
         }
+        workflowGraphNoticeObserver = automation.$graphUndo.dropFirst()
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if self?.lastCommandNotice != nil { self?.lastCommandNotice = nil }
+                }
+            }
         automation.onInvalidateDryRun = { [weak self] in
             guard let self else { return }
             self.workflowDryRunTask?.cancel()
@@ -1668,6 +2082,64 @@ final class Workspace: ObservableObject {
             self.workflowNodePreviewTask = nil
             self.workflowNodePreviewToken += 1
         }
+        tutorials.isWorkflowRecordingActive = { [weak self] in
+            guard let self, let source = self.tutorials.run?.source else { return false }
+            return self.automation.isRecording && self.automation.recordingAsset == source
+        }
+        tutorials.onRunBegan = { [weak self] guide, stepIndex in
+            guard let self else { return }
+            if guide.steps.contains(where: { $0.action.kind == .record }) {
+                let hadUserDraft = self.automation.unsaved
+                    || !self.automation.draft.steps.isEmpty
+                    || self.automation.draft.actionableCount > 0
+                self.automation.beginTutorialWorkflowDraft()
+                self.tutorials.markStashedWorkflowDraft(hadUserDraft || self.automation.usingTutorialWorkflowDraft)
+            }
+            if guide == .unify, stepIndex <= 1, self.unifyLoaded, !self.unify.selection.isEmpty {
+                self.tutorials.setPendingReelChoice(true)
+            }
+            if guide == .smartMasks {
+                LuttySectionRegistry.open("styles.layers")
+            } else if guide == .depth {
+                LuttySectionRegistry.open("picture.depth")
+            }
+        }
+        tutorials.onRunEnded = { [weak self] guide, _, source, stashedWorkflowDraft, stashedUnifyReel in
+            guard let self else { return }
+            if stashedWorkflowDraft || self.automation.usingTutorialWorkflowDraft {
+                self.automation.endTutorialWorkflowDraft()
+            } else if guide.steps.contains(where: { $0.action.kind == .record }),
+                      let source,
+                      self.automation.recordingAsset == source {
+                self.pauseWorkflowRecording()
+            }
+            if stashedUnifyReel || (self.unifyLoaded && self.unify.hasStashedTutorialReel) {
+                self.unify.restoreStashedReelAfterTutorial()
+            }
+        }
+        helpTopicObserver = Publishers.Merge(
+            LuttySettingsFocusBus.shared.$requestedHelpQuerySerial.dropFirst().map { _ in
+                LuttySettingsFocusBus.shared.requestedHelpQuery
+            },
+            LuttySettingsFocusBus.shared.$requestedHelpTopicID.dropFirst()
+        )
+        .sink { [weak self] topic in
+            MainActor.assumeIsolated {
+                guard let self, let topic, !topic.isEmpty else { return }
+                self.openHelp(topicQuery: topic)
+            }
+        }
+        smartMaskOverlayTutorialObserver = smartMaskSession.$overlay
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] mode in
+                MainActor.assumeIsolated {
+                    guard let self, mode != .off,
+                          self.tutorials.expected == .maskOverlay,
+                          self.selection == self.tutorials.run?.source else { return }
+                    self.tutorials.perform(.maskOverlay)
+                }
+            }
         profileTabRequest = LuttyProfiler.active?.begin("tab.request", page: page.automationName, outcome: "launch")
         profilePreviewRequest = profileTabRequest
         playerRateObservation = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
@@ -1682,11 +2154,30 @@ final class Workspace: ObservableObject {
                 self.enforcePlayMomentsOnlyIfNeeded(at: position)
             }
         }
+        teardownBag.storeTimeObserver("playerObservation", token: playerObservation, on: player)
+        let workspaceID = ObjectIdentifier(self)
+        teardownBag.storeCleanup("analysisPlaybackTracker") {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    AnalysisPlaybackTracker.shared.unregister(workspaceID: workspaceID)
+                }
+            } else {
+                Task { @MainActor in
+                    AnalysisPlaybackTracker.shared.unregister(workspaceID: workspaceID)
+                }
+            }
+        }
         loadExportSets()
         loadUserExportPresets()
     }
 
-    var autoFrameTask: Task<Void, Never>?
+    deinit {
+        teardownBag.cancelAll()
+    }
+
+    var autoFrameTask: Task<Void, Never>? {
+        didSet { teardownBag.track("autoFrameTask", task: autoFrameTask) }
+    }
     var autoFrameRequest = 0
     /// The draft from before the last applied suggestion, so Undo can step back without discarding the whole crop.
     var autoFrameUndo: Grade?
@@ -1708,7 +2199,12 @@ final class Workspace: ObservableObject {
     /// live in `librarySlice.enhanceByFile`; this revision redraws the bar when one changes without an edit.
     var enhanceReceipts: [URL: EnhanceReceipt] {
         get { enhanceStore.receipts }
-        set { enhanceStore.receipts = newValue }
+        set {
+            enhanceStore.receipts = newValue
+            if !newValue.isEmpty, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("enhance")
+            }
+        }
     }
     var enhancePreferenceRevision: Int {
         get { enhanceStore.preferenceRevision }
@@ -1729,16 +2225,27 @@ final class Workspace: ObservableObject {
         get { enhanceStore.spinner }
         set { enhanceStore.spinner = newValue }
     }
-    var enhanceTask: Task<Void, Never>?
-    var enhanceSpinnerTask: Task<Void, Never>?
+    var enhanceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("enhanceTask", task: enhanceTask) }
+    }
+    var enhanceSpinnerTask: Task<Void, Never>? {
+        didSet { teardownBag.track("enhanceSpinnerTask", task: enhanceSpinnerTask) }
+    }
     /// Bumped by every run and cancel, so a superseded result can tell it belongs to nobody.
     var enhanceRequest = 0
     /// Batch Enhance (WorkspaceBatchEnhance.swift): progress and the last run's summary, then its run and request.
     var batchEnhance: BatchEnhanceState {
         get { enhanceStore.batch }
-        set { enhanceStore.batch = newValue }
+        set {
+            enhanceStore.batch = newValue
+            if !newValue.running, newValue.summary != nil, !isCaptureSession {
+                LuttySettings.shared.markFirstRunStepCompleted("enhance")
+            }
+        }
     }
-    var batchEnhanceTask: Task<Void, Never>?
+    var batchEnhanceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("batchEnhanceTask", task: batchEnhanceTask) }
+    }
     var batchEnhanceRequest = 0
     /// Enhance on Open (WorkspaceFolderEnhance.swift): the open folder's setting, its one serial run and request,
     /// the run's Jobs row, a re-check for files added mid-run, the pause while other work runs, and per-session
@@ -1747,7 +2254,9 @@ final class Workspace: ObservableObject {
         get { enhanceStore.folderEnabled }
         set { enhanceStore.folderEnabled = newValue }
     }
-    var folderEnhanceTask: Task<Void, Never>?
+    var folderEnhanceTask: Task<Void, Never>? {
+        didSet { teardownBag.track("folderEnhanceTask", task: folderEnhanceTask) }
+    }
     var folderEnhanceRequest = 0
     var folderEnhanceJob: UUID?
     var folderEnhanceRecheck = false
@@ -1757,7 +2266,9 @@ final class Workspace: ObservableObject {
     /// Analyse on Open (WorkspaceFolderAnalyze.swift): the open folder's setting, its background runner task,
     /// request token, Jobs row, folder watcher, pending recheck URLs, and Combine pause waiter.
     @Published var folderAnalyzeEnabled = false
-    var folderAnalyzeTask: Task<Void, Never>?
+    var folderAnalyzeTask: Task<Void, Never>? {
+        didSet { teardownBag.track("folderAnalyzeTask", task: folderAnalyzeTask) }
+    }
     var folderAnalyzeRequest = 0
     var folderAnalyzeJob: UUID?
     var folderAnalyzePendingURLs: [URL] = []
@@ -1803,8 +2314,8 @@ final class Workspace: ObservableObject {
         }
         if original.shotGrades != grade.shotGrades {
             if let matchLabel = labelShotMatchEditIfOnlyShotMatchChanged(from: original) { return matchLabel }
-            if original.picture != grade.picture { return ("Adjust Style Controls", .styles) }
-            return ("Adjust Shot Style Controls", .styles)
+            if original.picture != grade.picture { return ("Edit Adjustments", .styles) }
+            return ("Edit Shot Adjustments", .styles)
         }
         if original.picture != grade.picture {
             var depthProbe = original.picture
@@ -1818,17 +2329,17 @@ final class Workspace: ObservableObject {
             if probe == grade.picture && original.picture.rgb != grade.picture.rgb {
                 return ("Adjust RGB", .styles)
             }
-            return ("Adjust Style Controls", .styles)
+            return ("Edit Adjustments", .styles)
         }
         if original.input != grade.input, original.input == .cameraRaw || grade.input == .cameraRaw {
             return ("Change RAW Rendering", .styles)
         }
         if original.input != grade.input || original.technicalLook?.id != grade.technicalLook?.id ||
             original.unresolvedTechnicalStyle != grade.unresolvedTechnicalStyle {
-            return ("Change Input Style", .styles)
+            return ("Change Input Profile", .styles)
         }
         if original.rendering != grade.rendering {
-            return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Log Rendering", .styles)
+            return (grade.input == .cameraRaw ? "Change RAW Rendering" : "Change Base Contrast", .styles)
         }
         if original.autoMode != grade.autoMode { return ("Change Auto", .styles) }
         if let maskLabel = smartMaskContinuousEditLabel(from: original) { return (maskLabel, .styles) }
@@ -2001,16 +2512,159 @@ final class Workspace: ObservableObject {
         copyDetailedDebugInfo()
     }
 
+    /// Opens Help (and optionally expands Search Help filtered to `topicQuery`) without cancelling a running tutorial (`UX-127`).
+    func openHelp(topicQuery: String? = nil) {
+        OptionTooltips.dismissAll()
+        if previewFullscreen { leavePreviewFullscreen() }
+        if page != .help {
+            page = .help
+        }
+        if !layout.isShown(.inspector) {
+            showLayoutRegion(.inspector)
+        }
+        if let topicQuery {
+            let trimmed = topicQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                LuttySectionRegistry.open("help.search")
+                if let topic = HelpTopic.allHelpTopics.first(where: {
+                    $0.id == trimmed || $0.title.caseInsensitiveCompare(trimmed) == .orderedSame
+                }) {
+                    helpSearchQuery = topic.title
+                    expandedHelpTopicID = topic.id
+                } else {
+                    helpSearchQuery = trimmed
+                    expandedHelpTopicID = nil
+                }
+            }
+        }
+    }
+
+    /// Pauses the running tutorial immediately, releasing the spotlight and saving the resume point (`UX-128`).
+    func pauseTutorial() {
+        tutorials.pause()
+    }
+
+    /// Restores any stashed workflow draft or Unify reel during app termination without clearing the saved tutorial resume point (`UX-287`, `UX-128`).
+    func restoreTutorialStashesForQuit() {
+        if automation.usingTutorialWorkflowDraft || tutorials.run?.stashedWorkflowDraft == true {
+            automation.endTutorialWorkflowDraft()
+        } else if let run = tutorials.run,
+                  run.guide.steps.contains(where: { $0.action.kind == .record }),
+                  let source = run.source,
+                  automation.recordingAsset == source {
+            pauseWorkflowRecording()
+        }
+        if unifyLoaded && (unify.hasStashedTutorialReel || tutorials.run?.stashedUnifyReel == true) {
+            unify.restoreStashedReelAfterTutorial()
+        }
+    }
+
+    /// Resumes a paused or cancelled tutorial at `stepIndex`, preparing samples and layout regions (`UX-128`).
+    func resumeTutorial(_ guide: TutorialGuide, at stepIndex: Int) {
+        if examples.isEmpty, let samplesDir = bundledSamplesDirectory,
+           FileManager.default.fileExists(atPath: samplesDir.path) {
+            let exampleFolders = [samplesDir.appending(path: "Media"), samplesDir.appending(path: "Extra")]
+            examples = exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+            let looksDir = samplesDir.appending(path: "Looks")
+            if FileManager.default.fileExists(atPath: looksDir.path) {
+                add([looksDir], styleOnly: true)
+            }
+        }
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
+        changeLayout { layout in
+            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
+            if inspectorSteps { layout.setShown(true, .inspector) }
+            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
+        }
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+            batchExportMode = .files
+        }
+        var effectiveStepIndex = stepIndex
+        if guide == .workflows,
+           let recordIndex = guide.steps.firstIndex(where: { $0.action.kind == .record }),
+           effectiveStepIndex > recordIndex,
+           !automation.usingTutorialWorkflowDraft || automation.draft.actionableCount == 0 {
+            effectiveStepIndex = recordIndex
+        } else if guide == .unify,
+                  effectiveStepIndex > 1,
+                  !unifyLoaded || unify.selection.isEmpty {
+            effectiveStepIndex = guide.steps.firstIndex(where: { $0.action.kind == .reelAdd }) ?? 1
+        }
+        tutorials.resume(guide, at: effectiveStepIndex)
+        if !samples.isEmpty {
+            let missing = samples.filter { !media.contains($0) }
+            if !missing.isEmpty { add(missing, preservingOrder: true) }
+            if libraryFiltersActive { clearLibraryFilters() }
+        }
+        if let targetPage = tutorials.run?.step.page, page != targetPage {
+            page = targetPage
+        }
+        if let source = tutorials.run?.source, selection != source {
+            openExample(source)
+        }
+        tutorials.focusTarget()
+    }
+
+    /// Auto-advances `UX-218` Smart Masks and Depth Blur tutorial steps when the user completes them via any UI path.
+    private func reportTutorialGradeChanges(from previous: Grade, to current: Grade) {
+        guard let expected = tutorials.expected else { return }
+        switch expected {
+        case .addStyleLayer:
+            if current.styleLayers.count > previous.styleLayers.count {
+                tutorials.perform(.addStyleLayer)
+            }
+        case .maskSubject:
+            if current.styleLayers.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .subject }) {
+                tutorials.perform(.maskSubject)
+            }
+        case .duplicateInvertedMask:
+            if current.styleLayers.count > previous.styleLayers.count {
+                let added = current.styleLayers.filter { layer in
+                    !previous.styleLayers.contains(where: { $0.id == layer.id })
+                }
+                let isInvertedCopy = added.contains { candidate in
+                    previous.styleLayers.contains { original in
+                        original.mask == candidate.mask && original.maskInverted != candidate.maskInverted
+                    }
+                }
+                if isInvertedCopy {
+                    tutorials.perform(.duplicateInvertedMask)
+                }
+            }
+        case .depthPickFocus:
+            if current.picture.depth?.blur.focusMode == .point {
+                tutorials.perform(.depthPickFocus)
+            }
+        case .depthBlur:
+            let oldAmount = previous.picture.depth?.blur.amount ?? 0
+            let newAmount = current.picture.depth?.blur.amount ?? 0
+            if newAmount > 0 && newAmount != oldAmount {
+                tutorials.perform(.depthBlur)
+            }
+        case .depthHaze:
+            let oldAmount = previous.picture.depth?.haze.amount ?? 0
+            let newAmount = current.picture.depth?.haze.amount ?? 0
+            if newAmount > 0 && newAmount != oldAmount {
+                tutorials.perform(.depthHaze)
+            }
+        default:
+            break
+        }
+    }
+
     func styleTooltip(_ title: String, look: Cube?) -> String {
         guard let look else { return "Show the image with its input and Auto adjustments, without a creative style." }
         if let stock = look.stockLook {
             if let detail = stock.detail { return detail }
             switch stock {
-            case .warm: return "Built-in style. Warms the overall color balance."
-            case .cool: return "Built-in style. Cools the overall color balance."
+            case .warm: return "Built-in style. Warms the overall colour balance."
+            case .cool: return "Built-in style. Cools the overall colour balance."
             case .mono: return "Built-in style. Renders the image in black and white."
             case .richContrast: return "Built-in style. Deepens shadows and strengthens contrast."
-            case .vibrant: return "Built-in style. Boosts color intensity."
+            case .vibrant: return "Built-in style. Boosts colour intensity."
             default: return "Built-in creative style."
             }
         }

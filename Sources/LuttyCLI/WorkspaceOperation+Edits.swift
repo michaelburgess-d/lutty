@@ -18,11 +18,13 @@ extension WorkspaceOperation {
             try EditRecipe(copyingEditsFrom: sourceDecision, groups: sourceGroups, state: state)
         var rows: [[String: Any]] = []
         var edits: [String: Decision] = [:]
+        var skippedCount = 0
         for file in files {
             try Task.checkCancellation()
             let isVideo = GradeEngine.isVideo(URL(fileURLWithPath: file))
             let applied = file == source ? [] : recipe?.applicableGroups(isVideo: isVideo) ?? []
             let skipped = groups.subtracting(applied)
+            if applied.isEmpty { skippedCount += 1 }
             rows.append(["file": file, "applied": RecipeGroup.allCases.filter(applied.contains).map(\.rawValue),
                          "skipped": RecipeGroup.allCases.filter(skipped.contains).map(\.rawValue)])
             if !dryRun, let recipe, !applied.isEmpty {
@@ -33,7 +35,7 @@ extension WorkspaceOperation {
                 }
             }
         }
-        let output: [String: Any] = ["source": source, "dryRun": dryRun, "items": rows]
+        let output: [String: Any] = ["source": source, "dryRun": dryRun, "skipped": skippedCount, "items": rows]
         guard !edits.isEmpty else { return (output, nil) }
         var update = state
         update.decisions.merge(edits) { _, edit in edit }

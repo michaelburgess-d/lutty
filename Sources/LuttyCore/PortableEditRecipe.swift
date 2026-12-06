@@ -178,6 +178,14 @@ public struct PortableEditRecipe: Codable, Identifiable, Sendable {
         return blur.focusMode == .point
     }
 
+    package var hasDepthEffects: Bool {
+        picture?.depth.map { !$0.isIdentity } ?? false
+    }
+
+    package var hasDepthSmartMasks: Bool {
+        styleLayers?.contains(where: { $0.enabled && $0.mask == .smart && $0.smartMask?.kind == .depth }) == true
+    }
+
     public var hasClickSmartMasks: Bool {
         styleLayers?.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .click }) == true
     }

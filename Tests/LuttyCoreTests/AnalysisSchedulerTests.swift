@@ -883,7 +883,594 @@ struct AnalysisSchedulerTests {
         let returned = try await task.value
         #expect(returned == payload)
         // Result MUST NOT be resurrected into the cleared cache.
-        #expect(try cache.get([req.cacheKey]).hits.isEmpty)
-        #expect(try cache.stats().entries == 0)
+        let hitsAfterClear = try cache.get([req.cacheKey]).hits
+        let statsAfterClear = try cache.stats()
+        #expect(hitsAfterClear.isEmpty)
+        #expect(statsAfterClear.entries == 0)
+    }
+
+    @Test func pauseReasonLabelsSlugsAndCodableRoundTrip() throws {
+        let cases: [(AnalysisScheduler.PauseReason, String, String, String, Bool)] = [
+            (.lowPowerMode, "Low Power Mode", "Paused · Low Power Mode", "low-power-mode", true),
+            (.thermalState, "Mac is warm", "Paused · Mac is warm", "thermal", true),
+            (.memoryPressure, "Low memory", "Paused · Low memory", "memory-pressure", true),
+            (.playbackActive, "playing", "Paused · playing", "playing", true),
+            (.userPaused, "Paused", "Paused", "user", false),
+        ]
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for (reason, expectedLabel, expectedStatusLine, expectedSlug, expectedSystem) in cases {
+            #expect(reason.label == expectedLabel)
+            #expect(reason.statusLine == expectedStatusLine)
+            #expect(reason.cliSlug == expectedSlug)
+            #expect(reason.isSystemCondition == expectedSystem)
+
+            let parsed = AnalysisScheduler.PauseReason(cliSlug: expectedSlug)
+            #expect(parsed == reason)
+
+            let encoded = try encoder.encode(reason)
+            let decoded = try decoder.decode(AnalysisScheduler.PauseReason.self, from: encoded)
+            #expect(decoded == reason)
+        }
+
+        #expect(AnalysisPauseReason.lowPowerMode.pauseReason == .lowPowerMode)
+        #expect(AnalysisPauseReason.thermalSerious.pauseReason == .thermalState)
+        #expect(AnalysisPauseReason.thermalCritical.pauseReason == .thermalState)
+        #expect(AnalysisPauseReason.memoryPressure.pauseReason == .memoryPressure)
+        #expect(AnalysisPauseReason.playbackActive.pauseReason == .playbackActive)
+        #expect(AnalysisPauseReason.userPaused.pauseReason == .userPaused)
+        #expect(AnalysisPauseReason.userPaused.statusLine == "Paused")
+        #expect(AnalysisPauseReason.memoryPressure.statusLine == "Paused · Low memory")
+        #expect(AnalysisPauseReason.playbackActive.statusLine == "Paused · playing")
+    }
+
+    @Test func playbackActivePausesBackgroundAndRunAllPausedNowResumes() async throws {
+        let fixture = try Fixture()
+        let scheduler = AnalysisScheduler(
+            cache: nil,
+            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
+            pauseOnLowPowerMode: true,
+            initialResourceState: SystemResourceState(),
+            observeSystemNotifications: false
+        )
+
+        await scheduler.setPlaybackActive(true)
+
+        let bg1Req = try fixture.makeRequest(label: "play-bg-1", source: fixture.sourceA, weightClass: .light, priority: .background)
+        let bg2Req = try fixture.makeRequest(label: "play-bg-2", source: fixture.sourceB, weightClass: .light, priority: .selection)
+        let bg1Task = Task { try await scheduler.submit(bg1Req) { _ in "bg1-ok" } }
+        let bg2Task = Task { try await scheduler.submit(bg2Req) { _ in "bg2-ok" } }
+
+        try await waitUntil {
+            let jobs = await scheduler.activeJobs()
+            return jobs.count == 2 && jobs.allSatisfy { $0.state == .paused(.playbackActive) }
+        }
+
+        let pausedSnapshots = await scheduler.activeJobs()
+        #expect(pausedSnapshots.allSatisfy { $0.pauseReason == .playbackActive })
+
+        // Interactive work still executes during active playback.
+        let intReq = try fixture.makeRequest(label: "play-int", weightClass: .light, priority: .interactive)
+        let intResult = try await scheduler.submit(intReq) { _ in "int-ok" }
+        #expect(intResult == "int-ok")
+
+        let summary = await scheduler.statusSummary()
+        #expect(summary.pausedCount == 2)
+        #expect(summary.pauseReason == .playbackActive)
+        #expect(summary.pausedByReason["playing"] == 2)
+        #expect(summary.isPlaybackActive)
+
+        // Filtering by an unrelated reason releases nothing.
+        let skipped = await scheduler.runAllPausedNow(reason: .lowPowerMode)
+        #expect(skipped.isEmpty)
+
+        // Run All Now for playback releases both paused background jobs immediately.
+        let released = await scheduler.runAllPausedNow(reason: .playbackActive)
+        #expect(Set(released) == Set([bg1Req.id, bg2Req.id]))
+
+        let bg1Result = try await bg1Task.value
+        let bg2Result = try await bg2Task.value
+        #expect(bg1Result == "bg1-ok")
+        #expect(bg2Result == "bg2-ok")
+
+        await scheduler.setPlaybackActive(false)
+        let afterClear = await scheduler.statusSummary()
+        #expect(afterClear.pausedCount == 0)
+        #expect(afterClear.pauseReason == nil)
+        #expect(!afterClear.isPlaybackActive)
+    }
+
+    @Test func userPauseResumeAndRunNowOverrideHoldsCleanly() async throws {
+        let fixture = try Fixture()
+        let scheduler = AnalysisScheduler(
+            cache: nil,
+            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
+            pauseOnLowPowerMode: true,
+            initialResourceState: SystemResourceState(),
+            observeSystemNotifications: false
+        )
+
+        // 1. Pause a running job at checkpoint -> resume respects active LPM -> runNow overrides both.
+        let started = Gate()
+        let allowCheckpoint = Gate()
+        let req1 = try fixture.makeRequest(label: "user-pause-running", weightClass: .light, priority: .background)
+        let task1 = Task {
+            try await scheduler.submit(req1) { ctx in
+                started.open()
+                await allowCheckpoint.wait()
+                try await ctx.checkpoint()
+                return "resumed-ok"
+            }
+        }
+        await started.wait()
+        await scheduler.pause(jobID: req1.id)
+        allowCheckpoint.open()
+
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req1.id })?.state == .paused(.userPaused)
+        }
+        let userPausedSnap = await scheduler.activeJobs().first(where: { $0.id == req1.id })
+        #expect(userPausedSnap?.pauseReason == .userPaused)
+
+        // Enabling LPM then calling resume(jobID:) clears user pause but transitions to LPM hold.
+        await scheduler.setLowPowerMode(true)
+        await scheduler.resume(jobID: req1.id)
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req1.id })?.state == .paused(.lowPowerMode)
+        }
+        let lpmSnap = await scheduler.activeJobs().first(where: { $0.id == req1.id })
+        #expect(lpmSnap?.pauseReason == .lowPowerMode)
+
+        // runNow(jobID:) overrides LPM immediately.
+        await scheduler.runNow(jobID: req1.id)
+        let result1 = try await task1.value
+        #expect(result1 == "resumed-ok")
+
+        // 2. Unfiltered runAllPausedNow() releases both user-paused and LPM-paused jobs together.
+        let userReq = try fixture.makeRequest(label: "mix-user", source: fixture.sourceA, weightClass: .light, priority: .interactive)
+        let lpmReq = try fixture.makeRequest(label: "mix-lpm", source: fixture.sourceB, weightClass: .light, priority: .background)
+        let userStarted = Gate()
+        let allowUserCheckpoint = Gate()
+
+        let userTask = Task {
+            try await scheduler.submit(userReq) { ctx in
+                userStarted.open()
+                await allowUserCheckpoint.wait()
+                try await ctx.checkpoint()
+                return "user-ok"
+            }
+        }
+        await userStarted.wait()
+        await scheduler.pause(jobID: userReq.id)
+        allowUserCheckpoint.open()
+
+        let lpmTask = Task {
+            try await scheduler.submit(lpmReq) { _ in "lpm-ok" }
+        }
+
+        try await waitUntil {
+            let jobs = await scheduler.activeJobs()
+            let hasUser = jobs.contains { $0.id == userReq.id && $0.pauseReason == .userPaused }
+            let hasLPM = jobs.contains { $0.id == lpmReq.id && $0.pauseReason == .lowPowerMode }
+            return hasUser && hasLPM
+        }
+
+        let releasedAll = await scheduler.runAllPausedNow()
+        #expect(Set(releasedAll) == Set([userReq.id, lpmReq.id]))
+
+        let userOut = try await userTask.value
+        let lpmOut = try await lpmTask.value
+        #expect(userOut == "user-ok")
+        #expect(lpmOut == "lpm-ok")
+
+        await scheduler.setLowPowerMode(false)
+    }
+
+    @Test func queuedJobsEmitPausedAndResumedEvents() async throws {
+        let fixture = try Fixture()
+        let scheduler = AnalysisScheduler(
+            cache: nil,
+            physicalMemoryBytes: 16 * 1024 * 1024 * 1024,
+            pauseOnLowPowerMode: true,
+            initialResourceState: SystemResourceState(),
+            observeSystemNotifications: false
+        )
+
+        let eventsByJob = OSAllocatedUnfairLock<[UUID: [AnalysisJobEvent]]>(initialState: [:])
+        await scheduler.setEventHandler { jobID, event in
+            eventsByJob.withLock { $0[jobID, default: []].append(event) }
+        }
+
+        // 1. Entering under an active playback hold emits .queued -> .paused(.playbackActive),
+        //    and clearing playback emits .resumed before starting and completing.
+        await scheduler.setPlaybackActive(true)
+        let req1 = try fixture.makeRequest(label: "queued-enter-paused", source: fixture.sourceA, weightClass: .light, priority: .background)
+        let task1 = Task { try await scheduler.submit(req1) { _ in "queued-ok-1" } }
+
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req1.id })?.state == .paused(.playbackActive)
+        }
+        let initialEvents = eventsByJob.withLock { $0[req1.id] ?? [] }
+        #expect(initialEvents == [.queued, .paused(.playbackActive)])
+
+        await scheduler.setPlaybackActive(false)
+        #expect(try await task1.value == "queued-ok-1")
+        let finalEvents1 = eventsByJob.withLock { $0[req1.id] ?? [] }
+        #expect(finalEvents1 == [.queued, .paused(.playbackActive), .resumed, .started, .completed])
+
+        // 2. A job already queued behind an occupied heavy slot emits .paused / reason change / .resumed
+        //    as system conditions toggle while it remains queued.
+        let blockerStarted = Gate()
+        let releaseBlocker = Gate()
+        let blockerReq = try fixture.makeRequest(label: "queued-blocker", source: fixture.sourceA, weightClass: .heavy, priority: .interactive)
+        let blockerTask = Task {
+            try await scheduler.submit(blockerReq) { _ in
+                blockerStarted.open()
+                await releaseBlocker.wait()
+                return "blocker"
+            }
+        }
+        await blockerStarted.wait()
+
+        let req2 = try fixture.makeRequest(label: "queued-mid-hold", source: fixture.sourceB, weightClass: .heavy, priority: .background)
+        let task2 = Task { try await scheduler.submit(req2) { _ in "queued-ok-2" } }
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .queued
+        }
+
+        await scheduler.setLowPowerMode(true)
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .paused(.lowPowerMode)
+        }
+        await scheduler.setMemoryPressureCritical(true)
+        try await waitUntil {
+            let job = await scheduler.activeJobs().first(where: { $0.id == req2.id })
+            return job?.state == .paused(.memoryPressure) && job?.pauseReason == .memoryPressure
+        }
+        await scheduler.setMemoryPressureCritical(false)
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .paused(.lowPowerMode)
+        }
+        await scheduler.setLowPowerMode(false)
+        try await waitUntil {
+            await scheduler.activeJobs().first(where: { $0.id == req2.id })?.state == .queued
+        }
+
+        let midEvents = eventsByJob.withLock { $0[req2.id] ?? [] }
+        #expect(midEvents == [
+            .queued,
+            .paused(.lowPowerMode),
+            .paused(.memoryPressure),
+            .paused(.lowPowerMode),
+            .resumed,
+        ])
+
+        releaseBlocker.open()
+        _ = try await blockerTask.value
+        #expect(try await task2.value == "queued-ok-2")
+    }
+}
+
+@Suite(.fastTest, .timeLimit(.minutes(1)))
+struct ModelDownloadResumePersistenceTests {
+    private final class Gate: @unchecked Sendable {
+        private let state = OSAllocatedUnfairLock<(opened: Bool, waiters: [CheckedContinuation<Void, Never>])>(
+            initialState: (false, [])
+        )
+
+        func wait() async {
+            await withCheckedContinuation { cont in
+                let shouldResumeNow = state.withLock { s -> Bool in
+                    if s.opened { return true }
+                    s.waiters.append(cont)
+                    return false
+                }
+                if shouldResumeNow { cont.resume() }
+            }
+        }
+
+        func open() {
+            let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+                s.opened = true
+                let list = s.waiters
+                s.waiters.removeAll()
+                return list
+            }
+            for w in waiters { w.resume() }
+        }
+    }
+
+    private final class PausableStubURLProtocol: URLProtocol, @unchecked Sendable {
+        enum Action: Sendable {
+            case partialHold(statusCode: Int, headers: [String: String], chunk: Data)
+            case complete(statusCode: Int, headers: [String: String], chunk: Data)
+        }
+
+        typealias Handler = @Sendable (URLRequest) -> Action
+
+        private static let handlers = OSAllocatedUnfairLock<[String: Handler]>(initialState: [:])
+
+        static func register(prefix: String, handler: @escaping Handler) {
+            handlers.withLock { $0[prefix] = handler }
+        }
+
+        static func unregister(prefix: String) {
+            handlers.withLock { _ = $0.removeValue(forKey: prefix) }
+        }
+
+        static func makeConfiguration() -> URLSessionConfiguration {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [PausableStubURLProtocol.self]
+            config.httpCookieStorage = nil
+            config.urlCredentialStorage = nil
+            config.urlCache = nil
+            return config
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let handler: Handler? = Self.handlers.withLock { table in
+                table.first { url.absoluteString.hasPrefix($0.key) }?.value
+            }
+            guard let handler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
+                return
+            }
+
+            switch handler(request) {
+            case .partialHold(let statusCode, let headers, let chunk):
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: statusCode,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: headers
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: chunk)
+                // Intentionally leave loading open until cancelled/paused via stopLoading().
+
+            case .complete(let statusCode, let headers, let chunk):
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: statusCode,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: headers
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: chunk)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        override func stopLoading() {}
+    }
+
+    @Test func resumeStorePersistsMetadataAndResumeDataAcrossReinit() throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-resume-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let url = try #require(URL(string: "https://huggingface.co/apple/model-test/weights.bin"))
+        let partialURL = scratch.appending(path: "weights.bin.partial")
+        let key = ModelDownloadResumeStore.key(for: url, partialURL: partialURL)
+        let mockResumeData = Data("mock-urlsession-resume-plist".utf8)
+
+        let store1 = ModelDownloadResumeStore(baseDirectory: scratch.appending(path: "resume", directoryHint: .isDirectory))
+        let input = PersistedDownloadResume(
+            key: key,
+            url: url,
+            partialPath: partialURL.standardizedFileURL.path,
+            expectedBytes: 1024,
+            bytesReceived: 512,
+            modelID: "depth-v2",
+            displayTitle: "Depth Anything V2 Small"
+        )
+        let saved = try store1.save(input, resumeData: mockResumeData)
+        #expect(saved.hasSavedProgress)
+        #expect(saved.fraction == 0.5)
+        #expect(saved.resumeDataFileName != nil)
+
+        // Simulate app relaunch with a new store instance pointing at the same base directory.
+        let store2 = ModelDownloadResumeStore(baseDirectory: scratch.appending(path: "resume", directoryHint: .isDirectory))
+        let all = store2.loadAll()
+        #expect(all.count == 1)
+        #expect(all.first?.modelID == "depth-v2")
+        #expect(all.first?.displayTitle == "Depth Anything V2 Small")
+        #expect(all.first?.bytesReceived == 512)
+
+        let loaded = store2.load(forKey: key)
+        #expect(loaded?.record.bytesReceived == 512)
+        #expect(loaded?.resumeData == mockResumeData)
+
+        store2.remove(forKey: key)
+        #expect(store2.loadAll().isEmpty)
+        #expect(store2.load(forKey: key) == nil)
+    }
+
+    @Test func transportPausePersistsBytesAndResumesFromSavedOffsetAcrossRelaunch() async throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-transport-pause-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let resumeDir = scratch.appending(path: "resume", directoryHint: .isDirectory)
+        let partialURL = scratch.appending(path: "weights.bin.partial")
+        let payload = Data((0..<128).map { UInt8($0) })
+        let firstHalf = Data(payload.prefix(64))
+        let secondHalf = Data(payload.dropFirst(64))
+
+        let token = UUID().uuidString
+        let prefix = "https://huggingface.co/apple/pause-resume-\(token)/"
+        let url = try #require(URL(string: "\(prefix)weights.bin"))
+        let recordedRanges = OSAllocatedUnfairLock<[String?]>(initialState: [])
+
+        PausableStubURLProtocol.register(prefix: prefix) { request in
+            let range = request.value(forHTTPHeaderField: "Range")
+            recordedRanges.withLock { $0.append(range) }
+            if range == "bytes=64-" {
+                return .complete(
+                    statusCode: 206,
+                    headers: [
+                        "Content-Type": "application/octet-stream",
+                        "Content-Range": "bytes 64-127/128",
+                        "Content-Length": "64",
+                    ],
+                    chunk: secondHalf
+                )
+            }
+            return .partialHold(
+                statusCode: 200,
+                headers: [
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": "128",
+                ],
+                chunk: firstHalf
+            )
+        }
+        defer { PausableStubURLProtocol.unregister(prefix: prefix) }
+
+        // Session 1: download first 64 bytes, pause, and persist resume metadata to disk.
+        let store1 = ModelDownloadResumeStore(baseDirectory: resumeDir)
+        let transport1 = URLSessionModelTransport(
+            configuration: PausableStubURLProtocol.makeConfiguration(),
+            resumeStore: store1
+        )
+        let firstHalfWritten = Gate()
+        let task1 = Task {
+            defer { firstHalfWritten.open() }
+            try await transport1.download(
+                url: url,
+                to: partialURL,
+                expectedBytes: Int64(payload.count)
+            ) { progress in
+                if progress.bytesReceived >= 64 {
+                    firstHalfWritten.open()
+                }
+            }
+        }
+
+        await firstHalfWritten.wait()
+        let persisted = await transport1.pauseDownload(partialURL: partialURL)
+        #expect(persisted != nil)
+        #expect(persisted?.bytesReceived == 64)
+        #expect(persisted?.expectedBytes == 128)
+
+        var caughtCancellation = false
+        do {
+            try await task1.value
+        } catch is CancellationError {
+            caughtCancellation = true
+        }
+        #expect(caughtCancellation)
+
+        // Session 2 (simulated relaunch): fresh store + transport sees saved resume and finishes via HTTP 206.
+        let store2 = ModelDownloadResumeStore(baseDirectory: resumeDir)
+        let transport2 = URLSessionModelTransport(
+            configuration: PausableStubURLProtocol.makeConfiguration(),
+            resumeStore: store2
+        )
+        let relaunchResumes = transport2.savedResumes()
+        #expect(relaunchResumes.count == 1)
+        #expect(relaunchResumes.first?.bytesReceived == 64)
+
+        try await transport2.download(
+            url: url,
+            to: partialURL,
+            expectedBytes: Int64(payload.count)
+        ) { _ in }
+
+        let finalData = try Data(contentsOf: partialURL)
+        let ranges = recordedRanges.withLock { $0 }
+        let remainingResumes = transport2.savedResumes()
+        #expect(finalData == payload)
+        #expect(ranges == [nil, "bytes=64-"])
+        #expect(remainingResumes.isEmpty)
+    }
+
+    @Test func downloadResumableFallsBackWhenPersistedResumeDataIsStale() async throws {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lutty-stale-resumedata-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let resumeDir = scratch.appending(path: "resume", directoryHint: .isDirectory)
+        let partialURL = scratch.appending(path: "weights.bin.partial")
+        let payload = Data((0..<96).map { UInt8($0) })
+        let firstThird = Data(payload.prefix(32))
+        let remainder = Data(payload.dropFirst(32))
+
+        // Seed partial bytes on disk AND a stale/corrupt URLSession resumeData file (simulating OS temp purge after reboot).
+        try firstThird.write(to: partialURL)
+
+        let token = UUID().uuidString
+        let prefix = "https://huggingface.co/apple/stale-resume-\(token)/"
+        let url = try #require(URL(string: "\(prefix)weights.bin"))
+        let key = ModelDownloadResumeStore.key(for: url, partialURL: partialURL)
+
+        let store = ModelDownloadResumeStore(baseDirectory: resumeDir)
+        _ = try store.save(
+            PersistedDownloadResume(
+                key: key,
+                url: url,
+                partialPath: partialURL.standardizedFileURL.path,
+                expectedBytes: Int64(payload.count),
+                bytesReceived: Int64(firstThird.count),
+                modelID: "depth-v2",
+                displayTitle: "Depth Anything V2 Small"
+            ),
+            resumeData: Data("corrupt-or-purged-resume-data".utf8)
+        )
+
+        let recordedRanges = OSAllocatedUnfairLock<[String?]>(initialState: [])
+        PausableStubURLProtocol.register(prefix: prefix) { request in
+            let range = request.value(forHTTPHeaderField: "Range")
+            recordedRanges.withLock { $0.append(range) }
+            if range == "bytes=32-" {
+                return .complete(
+                    statusCode: 206,
+                    headers: [
+                        "Content-Type": "application/octet-stream",
+                        "Content-Range": "bytes 32-95/96",
+                        "Content-Length": "64",
+                    ],
+                    chunk: remainder
+                )
+            }
+            return .complete(
+                statusCode: 200,
+                headers: [
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": "96",
+                ],
+                chunk: payload
+            )
+        }
+        defer { PausableStubURLProtocol.unregister(prefix: prefix) }
+
+        let transport = URLSessionModelTransport(
+            configuration: PausableStubURLProtocol.makeConfiguration(),
+            resumeStore: store
+        )
+        try await transport.downloadResumable(
+            key: key,
+            modelID: "depth-v2",
+            displayTitle: "Depth Anything V2 Small",
+            url: url,
+            to: partialURL,
+            expectedBytes: Int64(payload.count)
+        ) { _ in }
+
+        #expect(try Data(contentsOf: partialURL) == payload)
+        #expect(transport.savedResumes().isEmpty)
+        #expect(recordedRanges.withLock { $0 }.contains("bytes=32-"))
     }
 }

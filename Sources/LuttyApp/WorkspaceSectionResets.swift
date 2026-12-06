@@ -10,7 +10,7 @@ enum PictureAdjustmentGroup: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .light: "Light"
-        case .color: "Color"
+        case .color: "Colour"
         case .detail: "Detail"
         }
     }
@@ -50,8 +50,8 @@ extension Workspace {
         next.look = nil
         next.strength = 1
         selectedStyleLayer = nil
-        styleBrush.enabled = false
-        edit("Reset Style Layers", scope: .styles, grade: next)
+        endBrushing()
+        edit("Remove All Layers", scope: .styles, grade: next)
     }
 
     func canResetStyleLayerSettings(_ layer: StyleLayerDecision) -> Bool {
@@ -296,18 +296,6 @@ extension Workspace {
         viewerRedraw.send()
     }
 
-    var canResetViewer: Bool {
-        selection != nil && (abs(zoom - 1) > 1e-6 || pan != .zero || layout.safeZoneGuide != .off)
-    }
-
-    func resetViewer() {
-        guard selection != nil else { return }
-        fit()
-        if layout.safeZoneGuide != .off {
-            setSafeZoneGuide(.off)
-        }
-    }
-
     var canResetStabilisation: Bool {
         guard isVideo, selection != nil else { return false }
         return grade.stabilisation != StabilisationSettings()
@@ -318,25 +306,27 @@ extension Workspace {
     func resetStabilisation() {
         sliderEditing(false)
         guard isVideo, selection != nil, canResetStabilisation else { return }
-        if cropEditing { finishCrop() }
-        if stabilisationSession.isAnalysing || stabilisationSession.task != nil {
-            stabilisationSession.cancelAnalysis(jobs: jobs)
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.isVideo, self.selection != nil, self.canResetStabilisation else { return }
+            if self.stabilisationSession.isAnalysing || self.stabilisationSession.task != nil {
+                self.stabilisationSession.cancelAnalysis(jobs: self.jobs)
+            }
+            self.stabilisationSession.pendingRollingShutterLevel = nil
+            self.stabilisationSession.failedRollingShutterLevel = nil
+            self.stabilisationSession.previewSolution = nil
+            self.stabilisationSession.exportPreviewSolutionCache = nil
+            if self.grade.stabilisation != StabilisationSettings() || self.grade.stabilisationSolution != nil {
+                var next = self.grade
+                next.stabilisation = StabilisationSettings()
+                next.stabilisationSolution = nil
+                self.stabilisationSession.solvingSynchronously = true
+                self.edit("Reset Stabilisation", scope: .picture, grade: next)
+                self.stabilisationSession.solvingSynchronously = false
+            }
+            self.stabilisationSession.state = self.stabilisationSession.cachedTrack != nil ? .ready(cached: true) : .idle
+            self.stabilisationSession.solutionRevision &+= 1
+            self.requestViewerRedraw()
         }
-        stabilisationSession.pendingRollingShutterLevel = nil
-        stabilisationSession.failedRollingShutterLevel = nil
-        stabilisationSession.previewSolution = nil
-        stabilisationSession.exportPreviewSolutionCache = nil
-        if grade.stabilisation != StabilisationSettings() || grade.stabilisationSolution != nil {
-            var next = grade
-            next.stabilisation = StabilisationSettings()
-            next.stabilisationSolution = nil
-            stabilisationSession.solvingSynchronously = true
-            edit("Reset Stabilisation", scope: .picture, grade: next)
-            stabilisationSession.solvingSynchronously = false
-        }
-        stabilisationSession.state = stabilisationSession.cachedTrack != nil ? .ready(cached: true) : .idle
-        stabilisationSession.solutionRevision &+= 1
-        requestViewerRedraw()
     }
 
     var canResetStabilisationAdvanced: Bool {
@@ -346,11 +336,13 @@ extension Workspace {
     func resetStabilisationAdvanced() {
         sliderEditing(false)
         guard isVideo, selection != nil, canResetStabilisationAdvanced else { return }
-        if cropEditing { finishCrop() }
-        stabilisationSession.pendingRollingShutterLevel = nil
-        var next = grade
-        next.stabilisation.resetAdvanced()
-        edit("Reset Rolling Shutter & Lock", scope: .picture, grade: next)
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.isVideo, self.selection != nil, self.canResetStabilisationAdvanced else { return }
+            self.stabilisationSession.pendingRollingShutterLevel = nil
+            var next = self.grade
+            next.stabilisation.resetAdvanced()
+            self.edit("Reset Rolling Shutter & Lock", scope: .picture, grade: next)
+        }
     }
 
     // MARK: - Audio
@@ -360,7 +352,7 @@ extension Workspace {
         guard selection != nil, grade.audio.hasTrackAdjustments else { return }
         var next = grade
         next.audio.resetTrack()
-        edit("Reset Audio Track", scope: .audio, grade: next)
+        edit("Reset Track", scope: .audio, grade: next)
     }
 
     func resetAudioEqualizer() {
@@ -368,7 +360,7 @@ extension Workspace {
         guard selection != nil, grade.audio.hasEQAdjustments else { return }
         var next = grade
         next.audio.resetEqualizer()
-        edit("Reset Equalizer", scope: .audio, grade: next)
+        edit("Reset Equaliser", scope: .audio, grade: next)
     }
 
     func resetAudioLevel() {
@@ -376,7 +368,7 @@ extension Workspace {
         guard selection != nil, grade.audio.hasLevelAdjustments else { return }
         var next = grade
         next.audio.resetLevel()
-        edit("Reset Audio Level", scope: .audio, grade: next)
+        edit("Reset Loudness", scope: .audio, grade: next)
     }
 
     func resetAudioCleanup() {
@@ -384,7 +376,7 @@ extension Workspace {
         guard selection != nil, grade.audio.hasCleanupAdjustments else { return }
         var next = grade
         next.audio.resetCleanup()
-        edit("Reset Audio Cleanup", scope: .audio, grade: next)
+        edit("Reset Cleanup", scope: .audio, grade: next)
     }
 
     // MARK: - Text
@@ -395,7 +387,7 @@ extension Workspace {
               let selected = grade.textOverlays.first(where: { $0.id == id }) else {
             return false
         }
-        let defaults = TextOverlay(kind: selected.kind)
+        let defaults = selected.presetID.flatMap(TextPreset.init(rawValue:))?.overlay() ?? TextOverlay(kind: selected.kind)
         return selected.fontName != defaults.fontName
             || selected.alignment != defaults.alignment
             || selected.position != defaults.position
@@ -409,12 +401,13 @@ extension Workspace {
             return
         }
         var next = grade
-        let defaults = TextOverlay(kind: next.textOverlays[index].kind)
+        let selected = next.textOverlays[index]
+        let defaults = selected.presetID.flatMap(TextPreset.init(rawValue:))?.overlay() ?? TextOverlay(kind: selected.kind)
         next.textOverlays[index].fontName = defaults.fontName
         next.textOverlays[index].alignment = defaults.alignment
         next.textOverlays[index].position = defaults.position
         guard next.textOverlays != grade.textOverlays else { return }
-        edit("Reset Text Style & Position", scope: .text, grade: next)
+        edit("Reset Text Style", scope: .text, grade: next)
     }
 
     func clearTextOverlays() {
@@ -423,7 +416,7 @@ extension Workspace {
         var next = grade
         next.textOverlays = []
         selectedTextOverlay = nil
-        edit("Clear Text Layers", scope: .text, grade: next)
+        edit("Remove All Text Layers", scope: .text, grade: next)
     }
 
     func resetTextOverlayCanvasScale(_ id: UUID) {

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LuttyCore
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.fastTest, .timeLimit(.minutes(1)))
 struct MediaGroupingTests {
     private let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
     private let utc = TimeZone(secondsFromGMT: 0)!
@@ -439,6 +439,92 @@ struct MediaGroupingTests {
         #expect(paths(all.filter(noMoments.matches)) == ["/c-zero.mov"])
         let notAnalyzed = try MediaGrouping.Filter(moments: .notAnalyzed)
         #expect(paths(all.filter(notAnalyzed.matches)) == ["/d-unanalyzed.mov"])
+    }
+
+    @Test func folderOpenDefaultsUseCapturedAndDayWhenDatedElseNameAndNone() {
+        let dated = [
+            item("/undated.jpg"),
+            captured("/dated.jpg", at: start),
+        ]
+        #expect(MediaGrouping.defaultOrder(for: dated) == .init(sort: .captured, mode: .day))
+
+        let undated = [
+            item("/a.jpg"),
+            item("/b.mov", modified: start),
+        ]
+        #expect(MediaGrouping.defaultOrder(for: undated) == .init(sort: .name, mode: nil))
+    }
+
+    @Test func sortDirectionReversesKnownValuesWhileKeepingMissingLast() {
+        let items = [
+            item("/a-missing.mov"),
+            captured("/b-early.mov", at: start),
+            captured("/c-late.mov", at: start.addingTimeInterval(60)),
+        ]
+        #expect(paths(MediaGrouping.sort(items, by: .captured, direction: .ascending)) == [
+            "/b-early.mov", "/c-late.mov", "/a-missing.mov",
+        ])
+        #expect(paths(MediaGrouping.sort(items, by: .captured, direction: .descending)) == [
+            "/c-late.mov", "/b-early.mov", "/a-missing.mov",
+        ])
+        #expect(paths(MediaGrouping.sort(items, by: .name, direction: .descending)) == [
+            "/c-late.mov", "/b-early.mov", "/a-missing.mov",
+        ])
+    }
+
+    @Test func scoreAndBurstSortsAndStacksGrouping() {
+        let u1 = URL(fileURLWithPath: "/burst-a-best.jpg")
+        let u2 = URL(fileURLWithPath: "/burst-a-second.jpg")
+        let u3 = URL(fileURLWithPath: "/single-high.jpg")
+        let u4 = URL(fileURLWithPath: "/unanalysed.jpg")
+
+        let items = [
+            MediaGrouping.Item(url: u4),
+            MediaGrouping.Item(url: u2, cullScore: 0.65, burstGroupID: "g1", burstRank: 1),
+            MediaGrouping.Item(url: u3, cullScore: 0.95),
+            MediaGrouping.Item(url: u1, cullScore: 0.85, burstGroupID: "g1", burstRank: 0),
+        ]
+
+        #expect(paths(MediaGrouping.sort(items, by: .score)) == [
+            "/single-high.jpg", "/burst-a-best.jpg", "/burst-a-second.jpg", "/unanalysed.jpg",
+        ])
+        #expect(paths(MediaGrouping.sort(items, by: .score, direction: .ascending)) == [
+            "/burst-a-second.jpg", "/burst-a-best.jpg", "/single-high.jpg", "/unanalysed.jpg",
+        ])
+        #expect(paths(MediaGrouping.sort(items, by: .burst)) == [
+            "/burst-a-best.jpg", "/burst-a-second.jpg", "/single-high.jpg", "/unanalysed.jpg",
+        ])
+
+        let group = CullGroup(id: "group-1", members: [u1, u2], bestURL: u1, memberScores: [u1: 0.85, u2: 0.70])
+        let stacks = MediaGrouping.stackGroups(items, groups: [group], sortedBy: .burst)
+        #expect(stacks.count == 2)
+        if case .burst(_, let best) = stacks[0].key {
+            #expect(best == u1)
+        } else {
+            Issue.record("Expected leading burst stack group")
+        }
+        #expect(paths(stacks[0].items) == ["/burst-a-best.jpg", "/burst-a-second.jpg"])
+        #expect(stacks[1].key == MediaGrouping.StackGroup.Key.singles)
+        #expect(paths(stacks[1].items) == ["/single-high.jpg", "/unanalysed.jpg"])
+    }
+
+    @Test func partitionPendingInfoSeparatesOnlyUnreadFilesWhileReading() {
+        let readyURL = URL(fileURLWithPath: "/ready.mov")
+        let unreadableURL = URL(fileURLWithPath: "/broken.mov")
+        let pendingURL = URL(fileURLWithPath: "/pending.mov")
+        let items = [
+            item(readyURL.path, metadata: metadata { $0.captureDate = start }),
+            item(unreadableURL.path),
+            item(pendingURL.path),
+        ]
+
+        let duringRead = MediaGrouping.partitionPendingInfo(items, isReading: true, unreadable: [unreadableURL])
+        #expect(paths(duringRead.ready) == ["/ready.mov", "/broken.mov"])
+        #expect(paths(duringRead.pending) == ["/pending.mov"])
+
+        let afterRead = MediaGrouping.partitionPendingInfo(items, isReading: false, unreadable: [unreadableURL])
+        #expect(paths(afterRead.ready) == ["/ready.mov", "/broken.mov", "/pending.mov"])
+        #expect(afterRead.pending.isEmpty)
     }
 
     private func metadata(_ set: (inout MediaMetadata) -> Void) -> MediaMetadata {

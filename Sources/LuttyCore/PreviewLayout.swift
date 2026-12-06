@@ -79,6 +79,10 @@ public struct PreviewLayout {
     public let canvasHeight: CGFloat
     public let filmstripHeight: CGFloat
     public let styleCarouselHeight: CGFloat
+    /// Extra vertical height reserved inside the shared tray for transient banners/pills/traces above the media selector.
+    public let extraTrayHeight: CGFloat
+    /// Optional explicit clip-lanes height override supplied by the live timeline stack (Compact/Standard + overlays).
+    private let customClipLanesHeight: CGFloat?
 
     /// Surface resolved for the active page.
     public var surface: WorkspaceSurface { regions.surface }
@@ -100,19 +104,37 @@ public struct PreviewLayout {
     /// What the tray's transport slot shows.
     public var transport: TrayTransport { regions.transport }
     /// Height of the tray's transport slot: lanes for a clip, one row for the storyboard, zero otherwise.
-    public var videoControlsHeight: CGFloat { regions.videoControlsHeight }
+    public var videoControlsHeight: CGFloat {
+        switch regions.transport {
+        case .none: 0
+        case .storyboard: Self.transportHeight
+        case .clip, .composite, .recordReview: Self.transportHeight + lanesHeight
+        }
+    }
     public var momentsLaneHeight: CGFloat { regions.momentsLaneHeight }
     /// The selector size the layout was made for. `filmstripHeight` is 0 when the selector is hidden, when there is
     /// no media and when the preview is full screen.
     public var selector: SelectorSize { regions.selector }
-    /// The transport's collapsible lanes/cue region shows below the transport row (`transport.supportsLanes && preferences.lanes`):
+    /// Which side of the window holds the Inspector and outer navigation rail (`UX-134`).
+    public var side: LayoutSide { regions.side }
+    /// Stored custom Inspector width preference (`nil` = automatic, `UX-288`).
+    public var inspectorWidth: Double? { regions.inspectorWidth }
+    /// Effective lanes visibility for the active surface (`UX-020`), accounting for per-surface starting state on
+    /// `settings` and `help` without mutating `preferences.lanes`.
+    public var effectiveLanes: Bool { regions.effectiveLanes }
+    /// The transport's collapsible lanes/cue region shows below the transport row (`transport.supportsLanes && effectiveLanes`):
     /// moments/video/audio lanes for `.clip`, Composite scenes/sources for `.composite`, or cue strip for `.recordReview`.
     public var showsLanes: Bool { regions.showsLanes }
     /// The transport's collapsible lanes/cue region is hidden by preference (`transport.supportsLanes && !showsLanes`).
     /// The transport row stays; the status line offers Show Timeline.
     public var lanesCollapsed: Bool { regions.lanesCollapsed }
     /// Height of the transport's collapsible lanes/cue stack below the transport row (0 when hidden or `!transport.supportsLanes`).
-    public var lanesHeight: CGFloat { regions.lanesHeight }
+    public var lanesHeight: CGFloat {
+        if regions.transport == .clip && regions.showsLanes, let customClipLanesHeight {
+            return customClipLanesHeight
+        }
+        return regions.lanesHeight
+    }
     /// Selector is eligible in this mode (`showsRail && hasLibraryMedia`).
     public var selectorEligible: Bool { regions.selectorEligible }
     /// The media selector is hidden by preference while there is media to show. It takes no room; the window's
@@ -144,8 +166,8 @@ public struct PreviewLayout {
         case .standaloneRow: canvasHeight
         }
     }
-    /// Height of the shared tray: transport slot plus media selector.
-    public var trayHeight: CGFloat { videoControlsHeight + filmstripHeight }
+    /// Height of the shared tray: transport slot, any transient tray banners/pills, plus media selector.
+    public var trayHeight: CGFloat { videoControlsHeight + extraTrayHeight + filmstripHeight }
     /// Shared tray has non-zero height (`trayHeight > 0`).
     public var showsTray: Bool { trayHeight > 0 }
     /// Top of whatever sits directly below the canvas (the transport, the preview's controls row or the Media style
@@ -154,7 +176,7 @@ public struct PreviewLayout {
     /// Top of the transport slot, from the top of the column.
     public var transportTop: CGFloat { trayTop }
     /// Top of the media selector, measured from the top of the column.
-    public var mediaSelectorTop: CGFloat { trayTop + videoControlsHeight }
+    public var mediaSelectorTop: CGFloat { trayTop + videoControlsHeight + extraTrayHeight }
     /// Media tab's still style shelf fits on screen (`styleCarouselHeight > 0`). This is the measured-fit flag;
     /// `regions.showsStyleCarousel` holds the bounds-independent policy flag.
     public var showsStyleCarousel: Bool { styleCarouselHeight > 0 }
@@ -168,6 +190,11 @@ public struct PreviewLayout {
     public var columnHeight: CGFloat { trayTop + trayHeight }
     /// Maximum height the grid selector can drag to while keeping `minimumCanvasHeightWithGrid`.
     public var maximumGridHeight: CGFloat { filmstripHeight + canvasHeight - Self.minimumCanvasHeightWithGrid }
+
+    /// Effective Inspector width in a window of `windowWidth`, applying clamping and small-window automatic fallback (`UX-288`).
+    public func effectiveInspectorWidth(in windowWidth: CGFloat) -> CGFloat {
+        regions.effectiveInspectorWidth(in: windowWidth)
+    }
 
     /// - Parameters:
     ///   - displaySize: Accepted for source compatibility. The column no longer fits the canvas to the picture,
@@ -195,14 +222,37 @@ public struct PreviewLayout {
     public static let minimumCanvasHeightWithGrid: CGFloat = 120
 
     /// Resolves bounds-independent regions from `inputs` and measures the column inside `bounds`.
-    public init(in bounds: CGSize, inputs: Inputs) {
-        self.init(in: bounds, regions: Regions(inputs: inputs))
+    public init(in bounds: CGSize, inputs: Inputs, timelineLanesHeight: CGFloat? = nil, extraTrayHeight: CGFloat = 0) {
+        self.init(
+            in: bounds,
+            regions: Regions(inputs: inputs),
+            timelineLanesHeight: timelineLanesHeight,
+            extraTrayHeight: extraTrayHeight
+        )
     }
 
     /// Measures heights and vertical offsets in a column of `bounds` for already-resolved `regions`.
-    public init(in bounds: CGSize, regions: Regions) {
+    public init(in bounds: CGSize, regions: Regions, timelineLanesHeight: CGFloat? = nil, extraTrayHeight: CGFloat = 0) {
         self.regions = regions
-        let usable = max(1, bounds.height - regions.videoControlsHeight - regions.controlsRowHeight)
+        let resolvedClipLanes: CGFloat? = if regions.transport == .clip && regions.showsLanes,
+                                             let timelineLanesHeight,
+                                             timelineLanesHeight.isFinite {
+            max(0, timelineLanesHeight)
+        } else {
+            nil
+        }
+        let resolvedExtra: CGFloat = (extraTrayHeight.isFinite && extraTrayHeight > 0) ? extraTrayHeight : 0
+        self.customClipLanesHeight = resolvedClipLanes
+        self.extraTrayHeight = resolvedExtra
+
+        let resolvedVideoControlsHeight: CGFloat = switch regions.transport {
+        case .none: 0
+        case .storyboard: Self.transportHeight
+        case .clip, .composite, .recordReview:
+            Self.transportHeight + (resolvedClipLanes ?? regions.lanesHeight)
+        }
+
+        let usable = max(1, bounds.height - resolvedVideoControlsHeight - resolvedExtra - regions.controlsRowHeight)
         let reserve = regions.showsStyleCarousel ? Self.videoShelfHeight : 0
         let fixed = min(Self.mediaSelectorHeight, max(0, usable - reserve - 1))
         let strip: CGFloat
@@ -251,6 +301,7 @@ public struct PreviewLayout {
             selectorRole: selectorRole,
             transport: transport,
             controlsPlacement: Regions.controlsPlacement(showsStage: previewControls, transport: transport),
+            effectiveLanes: normalized.lanes,
             showsLanes: showsLanes,
             momentsReady: transport == .clip && hasMoments,
             selectorEligible: selectorEligible,
@@ -278,12 +329,13 @@ public struct PreviewLayout {
     /// The selector counts as shown from the preference rather than the measured height. They differ only in a
     /// column too short to give the canvas more than a point, where placement cannot be seen.
     public static func pictureAnchor(preferences: LayoutPreferences, transport: TrayTransport, mode: PreviewMode,
-                                     hasFilmstrip: Bool) -> PictureAnchor {
+                                     hasFilmstrip: Bool, effectiveLanes: Bool? = nil) -> PictureAnchor {
         let normalized = preferences.normalized()
         let showsRail = mode.showsEditorChrome
+        let lanesShown = effectiveLanes ?? normalized.lanes
         return Regions.resolvedPictureAnchor(
             showsRail: showsRail,
-            showsLanes: transport.supportsLanes && normalized.lanes,
+            showsLanes: transport.supportsLanes && lanesShown,
             showsSelector: showsRail && hasFilmstrip && normalized.selector != .hidden
         )
     }
@@ -320,6 +372,9 @@ extension PreviewLayout {
         public var recordSection: RecordSection?
         /// Active Capture session phase when `page == "record"` and `recordSection` is `.capture` (or `nil`).
         public var recordPhase: RecordPhaseKind?
+        /// Optional explicit per-visit lanes override (`UX-020`). When `nil`, surfaces whose lanes start hidden
+        /// (`settings`, `help`) resolve `effectiveLanes` to `false` without mutating `preferences.lanes`.
+        public var lanesOverride: Bool?
 
         public init(page: String,
                     preferences: LayoutPreferences = .defaults,
@@ -329,7 +384,8 @@ extension PreviewLayout {
                     hasStoredMoments: Bool = false,
                     durationReady: Bool = true,
                     recordSection: RecordSection? = nil,
-                    recordPhase: RecordPhaseKind? = nil) {
+                    recordPhase: RecordPhaseKind? = nil,
+                    lanesOverride: Bool? = nil) {
             self.page = page
             self.preferences = preferences
             self.mode = mode
@@ -339,6 +395,7 @@ extension PreviewLayout {
             self.durationReady = durationReady
             self.recordSection = recordSection
             self.recordPhase = recordPhase
+            self.lanesOverride = lanesOverride
         }
     }
 
@@ -357,9 +414,11 @@ extension PreviewLayout {
         public let showsInspector: Bool
         /// Tray transport slot is active (`transport != .none`).
         public let showsTransport: Bool
-        /// Collapsible lanes/cue region shows below the transport row (`transport.supportsLanes && preferences.lanes`).
+        /// Effective lanes preference for the active surface (`UX-020`), without mutating `preferences.lanes`.
+        public let effectiveLanes: Bool
+        /// Collapsible lanes/cue region shows below the transport row (`transport.supportsLanes && effectiveLanes`).
         public let showsLanes: Bool
-        /// Collapsible lanes/cue region is hidden by preference (`transport.supportsLanes && !showsLanes`).
+        /// Collapsible lanes/cue region is hidden by preference or surface starting state (`transport.supportsLanes && !showsLanes`).
         public let lanesCollapsed: Bool
         /// Clip has ready moments (`media == .video && hasStoredMoments && durationReady`), independent of `lanes`
         /// preference and surface (used by moment navigation and lane eligibility).
@@ -374,13 +433,17 @@ extension PreviewLayout {
         /// Measured `PreviewLayout.showsSelector` (`filmstripHeight > 0`) matches this at all normal heights and
         /// only drops to false in a degenerate column too short to leave 1 pt for the canvas.
         public let showsSelector: Bool
-        /// Media tab's still style shelf wants to show (`showsRail && page == "media" && media == .still && transport == .none`).
+        /// Media/Styles still style shelf wants to show (`showsRail && hasPhotoStyleShelf && media == .still && arrangement == .single && transport == .none`, `UX-020`).
         /// Measured `PreviewLayout.showsStyleCarousel` (`styleCarouselHeight > 0`) matches this at all normal heights.
         public let showsStyleCarousel: Bool
         /// Vertical anchor for a fitted picture shorter than the canvas (plan 57).
         public let pictureAnchor: PictureAnchor
 
         public var selector: SelectorSize { preferences.selector }
+        /// Which side of the window holds the Inspector and outer navigation rail (`UX-134`).
+        public var side: LayoutSide { preferences.side }
+        /// Stored custom Inspector width preference (`nil` = automatic, `UX-288`).
+        public var inspectorWidth: Double? { preferences.inspectorWidth }
         public var showsPreviewControls: Bool { controlsPlacement != .none }
         public var controlsRowHeight: CGFloat {
             controlsPlacement == .standaloneRow ? PreviewLayout.transportHeight : 0
@@ -422,13 +485,21 @@ extension PreviewLayout {
             )
             let selectorRole = TraySelectorRole(page: inputs.page, recordSection: inputs.recordSection)
             let showsRail = inputs.mode.showsEditorChrome
-            let showsLanes = transport.supportsLanes && normalized.lanes
+            let effectiveLanes = WorkspaceSurface.effectiveLanes(
+                for: inputs.page,
+                storedLanes: normalized.lanes,
+                lanesOverride: inputs.lanesOverride
+            )
+            let showsLanes = transport.supportsLanes && effectiveLanes
             let momentsReady = inputs.media == .video && inputs.hasStoredMoments && inputs.durationReady
             let selectorEligible = showsRail && inputs.hasLibraryMedia
             let showsSelector = selectorEligible && normalized.selector != .hidden
             let showsStyleCarousel = showsRail
-                && WorkspaceSurface.hasPhotoStyleShelf(page: inputs.page)
-                && inputs.media == .still
+                && WorkspaceSurface.hasPhotoStyleShelf(
+                    page: inputs.page,
+                    media: inputs.media,
+                    arrangement: normalized.arrangement
+                )
                 && transport == .none
             let controlsPlacement = Self.controlsPlacement(
                 showsStage: surface.showsStage,
@@ -437,7 +508,8 @@ extension PreviewLayout {
             )
             self.init(surface: surface, mode: inputs.mode, preferences: normalized,
                       selectorRole: selectorRole, transport: transport,
-                      controlsPlacement: controlsPlacement, showsLanes: showsLanes,
+                      controlsPlacement: controlsPlacement, effectiveLanes: effectiveLanes,
+                      showsLanes: showsLanes,
                       momentsReady: momentsReady, selectorEligible: selectorEligible,
                       showsSelector: showsSelector, showsStyleCarousel: showsStyleCarousel)
         }
@@ -446,7 +518,7 @@ extension PreviewLayout {
         /// only one measurement implementation.
         init(surface: WorkspaceSurface, mode: PreviewMode, preferences: LayoutPreferences,
              selectorRole: TraySelectorRole, transport: TrayTransport,
-             controlsPlacement: PreviewControlsPlacement, showsLanes: Bool,
+             controlsPlacement: PreviewControlsPlacement, effectiveLanes: Bool, showsLanes: Bool,
              momentsReady: Bool, selectorEligible: Bool, showsSelector: Bool, showsStyleCarousel: Bool) {
             let showsRail = mode.showsEditorChrome
             self.surface = surface
@@ -458,6 +530,7 @@ extension PreviewLayout {
             self.showsRail = showsRail
             self.showsInspector = showsRail && preferences.inspector
             self.showsTransport = transport != .none
+            self.effectiveLanes = effectiveLanes
             self.showsLanes = showsLanes
             self.lanesCollapsed = transport.supportsLanes && !showsLanes
             self.momentsReady = momentsReady
@@ -489,6 +562,11 @@ extension PreviewLayout {
             (showsRail && (showsLanes || showsSelector)) ? .bottom : .center
         }
 
+        /// Effective Inspector width in a window of `windowWidth`, applying clamping and small-window automatic fallback (`UX-288`).
+        public func effectiveInspectorWidth(in windowWidth: CGFloat) -> CGFloat {
+            preferences.effectiveInspectorWidth(in: windowWidth)
+        }
+
         /// Left-hand column width inside a window content area that also holds the optional inspector and its
         /// divider. Used by the app; the CLI treats `--width` as the column width directly.
         public func columnWidth(in availableWidth: CGFloat, inspectorWidth: CGFloat,
@@ -497,8 +575,17 @@ extension PreviewLayout {
         }
 
         /// Measures heights and vertical offsets in a column of `bounds`.
-        public func measured(in bounds: CGSize) -> PreviewLayout {
-            PreviewLayout(in: bounds, regions: self)
+        public func measured(
+            in bounds: CGSize,
+            timelineLanesHeight: CGFloat? = nil,
+            extraTrayHeight: CGFloat = 0
+        ) -> PreviewLayout {
+            PreviewLayout(
+                in: bounds,
+                regions: self,
+                timelineLanesHeight: timelineLanesHeight,
+                extraTrayHeight: extraTrayHeight
+            )
         }
     }
 }

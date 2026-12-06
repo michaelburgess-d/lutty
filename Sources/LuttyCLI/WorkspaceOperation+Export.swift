@@ -118,6 +118,53 @@ extension WorkspaceOperation {
         return result
     }
 
+    private static func throwIfMissingModels(_ report: ModelPreflight.Report) throws {
+        guard !report.missingModelIDs.isEmpty, let cliError = report.cliError else { return }
+        let data = try JSONEncoder().encode(cliError)
+        throw CLIError.structuredFailure(cliError.code, cliError.message, data)
+    }
+
+    private func preflightWorkflowModels(_ workflow: AutomationWorkflow, fileCount: Int) async throws {
+        guard fileCount > 0 else { return }
+        let req = ModelPreflight.requiredModels(for: workflow)
+        guard !req.modelIDs.isEmpty else { return }
+        let store = ModelStore()
+        var statuses: [String: ModelStatus] = [:]
+        statuses.reserveCapacity(req.modelIDs.count)
+        for modelID in req.modelIDs {
+            statuses[modelID] = await store.status(for: modelID)
+        }
+        let report = ModelPreflight.evaluateWorkflow(
+            workflow,
+            fileCount: fileCount,
+            statusForModel: { statuses[$0] ?? .notInstalled },
+            isOffline: ModelStore.defaultIsOffline()
+        )
+        try Self.throwIfMissingModels(report)
+    }
+
+    private func preflightGradeModels(_ items: [(fileID: String, grade: Grade)]) async throws {
+        guard !items.isEmpty else { return }
+        var neededModelIDs: Set<String> = []
+        for item in items {
+            let req = ModelPreflight.requiredModels(for: item.grade)
+            neededModelIDs.formUnion(req.modelIDs)
+        }
+        guard !neededModelIDs.isEmpty else { return }
+        let store = ModelStore()
+        var statuses: [String: ModelStatus] = [:]
+        statuses.reserveCapacity(neededModelIDs.count)
+        for modelID in neededModelIDs {
+            statuses[modelID] = await store.status(for: modelID)
+        }
+        let report = ModelPreflight.evaluateGrades(
+            items,
+            statusForModel: { statuses[$0] ?? .notInstalled },
+            isOffline: ModelStore.defaultIsOffline()
+        )
+        try Self.throwIfMissingModels(report)
+    }
+
     private func exportSettings() throws -> [String: Any] {
         guard let value = try BatchInput.jsonOption(command, name: "settings") else { return [:] }
         guard let settings = (try? JSONSerialization.jsonObject(with: Data(value.utf8))) as? [String: Any] else {
@@ -177,18 +224,9 @@ extension WorkspaceOperation {
             guard !formats.isEmpty else {
                 skipped.append(file)
                 blockedCount += 1
-                let reason: String
-                if preset.id == "instagram-reel" && !GradeEngine.isVideo(input) {
-                    reason = "Instagram Reel exports video only. Choose Instagram Story or Instagram Feed for photos."
-                } else if preset.id == "instagram-portrait" && GradeEngine.isVideo(input) {
-                    reason = "Instagram Feed (3:4) exports photos only. Choose Instagram Feed (4:5) or Instagram Reel for video."
-                } else if preset.video.isEmpty && GradeEngine.isVideo(input) {
-                    reason = "The export preset \(preset.id) exports photos only."
-                } else if preset.still.isEmpty && !GradeEngine.isVideo(input) {
-                    reason = "The export preset \(preset.id) exports videos only."
-                } else {
-                    reason = "The export preset \(preset.id) does not support this media type."
-                }
+                let isVideo = GradeEngine.isVideo(input)
+                let reason = ProductionExport.incompatibilityReason(preset: preset.id, isVideo: isVideo)
+                    ?? "The export preset \(preset.id) does not support this media type."
                 items.append([
                     "file": file,
                     "output": NSNull(),
@@ -201,7 +239,7 @@ extension WorkspaceOperation {
             }
             let decision = state.decision(file)
             for ext in formats {
-                let stem = input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(preset.id)
+                let stem = input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(preset.id)
                 let output = names.allocate(destination.appending(path: "\(stem).\(ext)"))
                 if preset.id == "prototype" {
                     items.append([
@@ -671,6 +709,9 @@ extension WorkspaceOperation {
                 referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
             )
         }
+        if batch, let automation {
+            try await preflightWorkflowModels(automation.workflow, fileCount: files.count)
+        }
         struct PreparedOutput {
             let entry: ResolvedMember
             let formats: [String]
@@ -953,6 +994,24 @@ extension WorkspaceOperation {
                 ranAudioMatch: ranAudioMatch
             ))
         }
+        if batch, !preparedItems.isEmpty {
+            var gradeTargets: [(fileID: String, grade: Grade)] = []
+            for item in preparedItems {
+                let outputDecisions = item.outputs.compactMap(\.decision)
+                if outputDecisions.isEmpty {
+                    if let grade = try? item.decision.grade(library: library) {
+                        gradeTargets.append((fileID: item.file, grade: grade))
+                    }
+                } else {
+                    for outputDecision in outputDecisions {
+                        if let grade = try? outputDecision.grade(library: library) {
+                            gradeTargets.append((fileID: item.file, grade: grade))
+                        }
+                    }
+                }
+            }
+            try await preflightGradeModels(gradeTargets)
+        }
         if command["export-cover"] != nil {
             if preset.id == "prototype" || preset.id == "poster-frame" {
                 throw CLIError.usage("--export-cover requires a production video preset (such as instagram-reel).")
@@ -1020,7 +1079,7 @@ extension WorkspaceOperation {
                     let fallbackExt = (GradeEngine.isVideo(item.input)
                         ? outputSpec.entry.preset.video.first
                         : outputSpec.entry.preset.still.first) ?? "out"
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(outputSpec.entry.preset.id)
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(fallbackExt)"))
                     jobs.append(.init(
                         file: item.file,
@@ -1043,7 +1102,7 @@ extension WorkspaceOperation {
                 }
                 let splitCount = requestedCarouselSlides(in: outputSpec.settings)
                 if let splitCount, !GradeEngine.isVideo(item.input), let ext = outputSpec.formats.first {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(outputSpec.entry.preset.id)
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let outputs = (1...splitCount).map { slideIndex in
                         names.allocateNumbered(in: item.destination, index: slideIndex, total: splitCount,
                                                stem: stem, ext: ext)
@@ -1069,7 +1128,7 @@ extension WorkspaceOperation {
                     continue
                 }
                 for ext in outputSpec.formats {
-                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + sanitizedPresetStem(outputSpec.entry.preset.id)
+                    let stem = item.input.deletingPathExtension().lastPathComponent + "__" + ProductionExport.presetFilenameSlug(outputSpec.entry.preset.id)
                     let output = names.allocate(item.destination.appending(path: "\(stem).\(ext)"))
                     jobs.append(.init(
                         file: item.file,
@@ -1147,24 +1206,16 @@ extension WorkspaceOperation {
             if let singleCarouselSplit { result["carouselSplit"] = singleCarouselSplit }
             if let groupName { result["set"] = groupName }
             if let groupPayload { result["group"] = groupPayload }
-            if let automation {
-                result["workflow"] = AutomationCommands.describe(automation.workflow)
-                result["workflowSkipped"] = workflowSkipped
-                if isGraphAutomation {
-                    result["graphSummary"] = [
-                        "visitedItems": graphTraces.count,
-                        "routedItems": graphTraces.count - workflowFiltered.count,
-                        "filteredOutItems": workflowFiltered.count,
-                        "workflowFiltered": workflowFiltered,
-                        "itemTraces": graphTraces,
-                    ] as [String: Any]
-                }
-                if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
-                if automation.workflow.hasMomentSteps {
-                    result["unsavedMomentSteps"] = automation.workflow.momentStepCount
-                    result["skippedMomentOperations"] = skippedMoments
-                }
-            }
+            appendAutomationResult(
+                to: &result,
+                automation: automation,
+                workflowSkipped: workflowSkipped,
+                isGraphAutomation: isGraphAutomation,
+                graphTraces: graphTraces,
+                workflowFiltered: workflowFiltered,
+                audioMatchSummary: audioMatchSummary,
+                skippedMoments: skippedMoments
+            )
             return (result, nil)
         }
         if jobs.contains(where: { $0.recipe?.preset == "prototype" && $0.recipe?.location != "omit" })
@@ -1225,24 +1276,16 @@ extension WorkspaceOperation {
         }
         if let groupName { result["set"] = groupName }
         if let groupPayload { result["group"] = groupPayload }
-        if let automation {
-            result["workflow"] = AutomationCommands.describe(automation.workflow)
-            result["workflowSkipped"] = workflowSkipped
-            if isGraphAutomation {
-                result["graphSummary"] = [
-                    "visitedItems": graphTraces.count,
-                    "routedItems": graphTraces.count - workflowFiltered.count,
-                    "filteredOutItems": workflowFiltered.count,
-                    "workflowFiltered": workflowFiltered,
-                    "itemTraces": graphTraces,
-                ] as [String: Any]
-            }
-            if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
-            if automation.workflow.hasMomentSteps {
-                result["unsavedMomentSteps"] = automation.workflow.momentStepCount
-                result["skippedMomentOperations"] = skippedMoments
-            }
-        }
+        appendAutomationResult(
+            to: &result,
+            automation: automation,
+            workflowSkipped: workflowSkipped,
+            isGraphAutomation: isGraphAutomation,
+            graphTraces: graphTraces,
+            workflowFiltered: workflowFiltered,
+            audioMatchSummary: audioMatchSummary,
+            skippedMoments: skippedMoments
+        )
         return (result, state)
     }
 
@@ -1323,7 +1366,7 @@ extension WorkspaceOperation {
         var names = ExportNames(jobs: state.jobs)
         let outputs = (1...split.slideCount).map { index in
             names.allocateNumbered(in: directory, index: index, total: split.slideCount,
-                                   stem: "\(stem)__\(sanitizedPresetStem(preset.id))", ext: "jpg")
+                                   stem: "\(stem)__\(ProductionExport.presetFilenameSlug(preset.id))", ext: "jpg")
         }
         let outputPaths = outputs.map(\.path)
         let job = WorkspaceState.Job(
@@ -1433,23 +1476,19 @@ extension WorkspaceOperation {
         }
         let matteColor: String
         if let rawColor = command["matte-color"] ?? settingsMatteColor {
-            matteColor = try parseHexColor(rawColor, label: "matte-color")
+            matteColor = try parseCLIHexColor(rawColor, option: "matte-color", command: command, withHash: false)
         } else {
             matteColor = ProductionExport.defaultMatteColor
         }
         let fillColor: String
         if let rawColor = command["fill-color"] ?? settingsFillColor {
-            fillColor = try parseHexColor(rawColor, label: "fill-color")
+            fillColor = try parseCLIHexColor(rawColor, option: "fill-color", command: command, withHash: false)
         } else {
             fillColor = "000000"
         }
         let autoFit8MB: Bool
         if let rawAutoFit = settingsAutoFit {
-            switch rawAutoFit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "on", "true", "1": autoFit8MB = true
-            case "off", "false", "0": autoFit8MB = false
-            default: throw CLIError.usage("autoFit8MB must be on or off.")
-            }
+            autoFit8MB = try parseCLIBool(rawAutoFit, option: "autoFit8MB", command: command, isFlag: false)
         } else {
             autoFit8MB = false
         }
@@ -1495,6 +1534,9 @@ extension WorkspaceOperation {
                 library: library,
                 referenceGrade: AutomationCommands.referenceGradeLookup(for: workflow, in: state)
             )
+        }
+        if id == "export batch", let automation {
+            try await preflightWorkflowModels(automation.workflow, fileCount: files.count)
         }
 
         let chosenDirectory = args.first.map { URL(fileURLWithPath: WorkspaceState.path($0), isDirectory: true) }
@@ -1583,6 +1625,13 @@ extension WorkspaceOperation {
                 decision = try await recipe?.apply(to: original, state: state, file: file) ?? original
             }
             prepared.append(PreparedCarouselSource(file: file, input: input, decision: decision, ranAudioMatch: ranAudioMatch))
+        }
+        if id == "export batch", !prepared.isEmpty {
+            let gradeTargets: [(fileID: String, grade: Grade)] = prepared.compactMap { item in
+                guard let grade = try? item.decision.grade(library: library) else { return nil }
+                return (fileID: item.file, grade: grade)
+            }
+            try await preflightGradeModels(gradeTargets)
         }
 
         var audioMatchSummary: [String: Any]?
@@ -1680,24 +1729,16 @@ extension WorkspaceOperation {
             "warnings": carouselPlan.warnings,
             "preflight": try json(carouselPlan.preflight),
         ]
-        if let automation {
-            result["workflow"] = AutomationCommands.describe(automation.workflow)
-            result["workflowSkipped"] = workflowSkipped
-            if isGraphAutomation {
-                result["graphSummary"] = [
-                    "visitedItems": graphTraces.count,
-                    "routedItems": graphTraces.count - workflowFiltered.count,
-                    "filteredOutItems": workflowFiltered.count,
-                    "workflowFiltered": workflowFiltered,
-                    "itemTraces": graphTraces,
-                ] as [String: Any]
-            }
-            if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
-            if automation.workflow.hasMomentSteps {
-                result["unsavedMomentSteps"] = automation.workflow.momentStepCount
-                result["skippedMomentOperations"] = skippedMoments
-            }
-        }
+        appendAutomationResult(
+            to: &result,
+            automation: automation,
+            workflowSkipped: workflowSkipped,
+            isGraphAutomation: isGraphAutomation,
+            graphTraces: graphTraces,
+            workflowFiltered: workflowFiltered,
+            audioMatchSummary: audioMatchSummary,
+            skippedMoments: skippedMoments
+        )
 
         if planning {
             var details: [[String: Any]] = []
@@ -1730,8 +1771,33 @@ extension WorkspaceOperation {
         return (result, jobs.isEmpty ? nil : state)
     }
 
-    private func sanitizedPresetStem(_ presetID: String) -> String {
-        presetID.replacingOccurrences(of: ":", with: "-")
+    private func appendAutomationResult(
+        to result: inout [String: Any],
+        automation: AutomationCommands.Replay?,
+        workflowSkipped: [[String: String]],
+        isGraphAutomation: Bool,
+        graphTraces: [[String: Any]],
+        workflowFiltered: [String],
+        audioMatchSummary: [String: Any]?,
+        skippedMoments: Int
+    ) {
+        guard let automation else { return }
+        result["workflow"] = AutomationCommands.describe(automation.workflow)
+        result["workflowSkipped"] = workflowSkipped
+        if isGraphAutomation {
+            result["graphSummary"] = [
+                "visitedItems": graphTraces.count,
+                "routedItems": graphTraces.count - workflowFiltered.count,
+                "filteredOutItems": workflowFiltered.count,
+                "workflowFiltered": workflowFiltered,
+                "itemTraces": graphTraces,
+            ] as [String: Any]
+        }
+        if let audioMatchSummary { result["audioMatch"] = audioMatchSummary }
+        if automation.workflow.hasMomentSteps {
+            result["unsavedMomentSteps"] = automation.workflow.momentStepCount
+            result["skippedMomentOperations"] = skippedMoments
+        }
     }
 
     private func applyPhotoExportOptions(
@@ -1793,14 +1859,5 @@ extension WorkspaceOperation {
         dict["stripHeight"] = split.stripHeight
         dict["outputs"] = outputs
         return dict
-    }
-
-    private func parseHexColor(_ value: String, label: String) throws -> String {
-        let hex = value.hasPrefix("#") ? String(value.dropFirst()) : value
-        guard hex.utf8.count == 6,
-              hex.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else {
-            throw CLIError.usage("\(label) must be a six-digit RGB hex color.")
-        }
-        return hex.lowercased()
     }
 }

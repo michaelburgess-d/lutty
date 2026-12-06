@@ -10,6 +10,10 @@ struct StyleBrushCanvas: View {
     let redrawPublisher: AnyPublisher<Void, Never>
     let brush: StyleBrushSettings
     let mask: StyleMaskMode
+    /// Optional delivered crop rectangle (normalized `0...1` in canvas coordinates, bottom-left origin) and ratio label
+    /// (e.g. `"9:16 crop"`), drawn over the canvas while brushing on a cropped file (`UX-057`).
+    var deliveredCropRect: CGRect? = nil
+    var deliveredCropLabel: String? = nil
     /// Every run of one drag, delivered together on mouse-up so the gesture is one edit.
     let onStroke: ([StyleBrushStroke]) -> Void
 
@@ -20,6 +24,8 @@ struct StyleBrushCanvas: View {
          stabilisationSession: StabilisationSession,
          redrawPublisher: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher(),
          brush: StyleBrushSettings, mask: StyleMaskMode,
+         deliveredCropRect: CGRect? = nil,
+         deliveredCropLabel: String? = nil,
          onStroke: @escaping ([StyleBrushStroke]) -> Void) {
         self.pictureFrame = pictureFrame
         self.framing = framing
@@ -28,6 +34,8 @@ struct StyleBrushCanvas: View {
         self.redrawPublisher = redrawPublisher
         self.brush = brush
         self.mask = mask
+        self.deliveredCropRect = deliveredCropRect
+        self.deliveredCropLabel = deliveredCropLabel
         self.onStroke = onStroke
     }
 
@@ -38,15 +46,26 @@ struct StyleBrushCanvas: View {
             Canvas { canvas, size in
                 let liveStack = transformStack()
                 let settings = interaction.activeBrush ?? brush
-                let color: Color = removesStyle(settings) ? .orange : .cyan
+                let removes = removesStyle(settings)
+                // Flash active strokes in ruby overlay red (or amber when erasing) so subtle looks give
+                // immediate spatial feedback while dragging (`UX-057`).
+                let color: Color = removes ? .orange : .red
+                let cursorColor: Color = removes ? .orange : .cyan
                 let points = interaction.points.map {
                     CGPoint(x: $0.x * size.width, y: (1 - $0.y) * size.height)
+                }
+                if let cropRect = deliveredCropPixelRect(in: size) {
+                    var dim = Path(CGRect(origin: .zero, size: size))
+                    dim.addRect(cropRect)
+                    canvas.fill(dim, with: .color(.black.opacity(0.45)), style: FillStyle(eoFill: true))
+                    canvas.stroke(Path(cropRect), with: .color(.white.opacity(0.85)),
+                                  style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
                 }
                 if !points.isEmpty {
                     // Show the paint as it will be stored: only on the picture, and with each dab's own shape
                     // and size, which perspective and stretch vary along the stroke.
                     var trail = canvas
-                    trail.opacity = 0.28
+                    trail.opacity = 0.42
                     if let stage2 = framingOutline(in: size) {
                         trail.clip(to: stage2)
                     }
@@ -63,13 +82,27 @@ struct StyleBrushCanvas: View {
                     if settings.feather > 0 {
                         let outer = footprint(at: cursor, scale: 1 + settings.feather, settings: settings,
                                               in: size, stack: liveStack).path
-                        canvas.stroke(outer, with: .color(color.opacity(0.8)),
+                        canvas.stroke(outer, with: .color(cursorColor.opacity(0.8)),
                                       style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     }
                     let border = footprint(at: cursor, scale: 1, settings: settings,
                                            in: size, stack: liveStack).path
                     canvas.stroke(border, with: .color(.black.opacity(0.8)), lineWidth: 3)
-                    canvas.stroke(border, with: .color(color), lineWidth: 1.5)
+                    canvas.stroke(border, with: .color(cursorColor), lineWidth: 1.5)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let cropRect = deliveredCropPixelRect(in: pictureFrame.size),
+                   let deliveredCropLabel, !deliveredCropLabel.isEmpty {
+                    Text(deliveredCropLabel)
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.75), in: Capsule())
+                        .offset(x: cropRect.minX + 6, y: cropRect.minY + 6)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
@@ -133,6 +166,19 @@ struct StyleBrushCanvas: View {
 
     private func removesStyle(_ settings: StyleBrushSettings) -> Bool {
         settings.erases != (mask == .inverseBrush)
+    }
+
+    private func deliveredCropPixelRect(in size: CGSize) -> CGRect? {
+        guard let crop = deliveredCropRect,
+              crop.width > 0, crop.height > 0,
+              size.width > 0, size.height > 0,
+              crop != CGRect(x: 0, y: 0, width: 1, height: 1) else { return nil }
+        return CGRect(
+            x: crop.minX * size.width,
+            y: (1 - crop.maxY) * size.height,
+            width: crop.width * size.width,
+            height: crop.height * size.height
+        )
     }
 
     /// The outline a brush dab leaves on screen, and its mean radius there.

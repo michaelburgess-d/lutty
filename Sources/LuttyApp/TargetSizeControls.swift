@@ -24,28 +24,34 @@ struct TargetSizeControls: View {
             if budget.targetBytes == nil {
                 Text("Enter a size of at least 0.004096 MB.")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(LuttyTheme.warning)
             } else if let plan, let loss = plan.qualityLoss, let ratio = plan.compressionRatio {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("\(loss.title) expected quality loss", systemImage: qualityIcon(loss))
-                        .font(LuttyTheme.secondaryFont.weight(.semibold))
-                        .foregroundStyle(loss == .severe || loss == .extreme ? Color.orange : .secondary)
-                    let ratioText = ratio < 0.1 ? "<0.1:1" :
-                        "\(ratio.formatted(.number.precision(.fractionLength(0...1)))):1"
-                    LuttyValueRow("Source-to-target ratio", value: ratioText)
+                let ratioText = ratio < 0.1 ? "<0.1:1" :
+                    "\(ratio.formatted(.number.precision(.fractionLength(0...1)))):1"
+                let formatLabel = plan.videoBitrate != nil ? plan.codec.uppercased() : "JPEG"
+                let consequenceLine = "\(formatLabel) · ~\(ratioText) · \(loss.title) loss"
+                let tooltipDetail: String = {
+                    var rows = [
+                        "\(loss.title) expected quality loss",
+                        "Source-to-target ratio: \(ratioText)",
+                    ]
                     if let videoBitrate = plan.videoBitrate, let fps = plan.framesPerSecond {
-                        LuttyValueRow("Video",
-                            value: "\(plan.codec.uppercased()) · \(fps.formatted(.number.precision(.fractionLength(0...2)))) fps")
-                        LuttyValueRow("Video bitrate",
-                            value: "\((Double(videoBitrate) / 1000).formatted(.number.precision(.fractionLength(0)))) kbps")
+                        rows.append("Video: \(plan.codec.uppercased()) · \(fps.formatted(.number.precision(.fractionLength(0...2)))) fps")
+                        rows.append("Video bitrate: \((Double(videoBitrate) / 1000).formatted(.number.precision(.fractionLength(0)))) kbps")
                     } else {
-                        LuttyValueRow("Format", value: "JPEG")
+                        rows.append("Format: JPEG")
                     }
                     if isVideo {
-                        LuttyValueRow("Planned audio", value: audioDescription(plan))
+                        rows.append("Planned audio: \(audioDescription(plan))")
                     }
-                }
-                .font(LuttyTheme.secondaryFont)
+                    return rows.joined(separator: "\n")
+                }()
+                let severe = loss == .severe || loss == .extreme
+                Label(consequenceLine, systemImage: qualityIcon(loss))
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(severe ? LuttyTheme.warning : LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .optionTooltip("Target Size Plan", detail: tooltipDetail)
             }
         }
         if isVideo {

@@ -2,35 +2,31 @@ import AVFoundation
 import LuttyCore
 import SwiftUI
 
-/// The Record tab's left-hand column (plan 82): the Capture · Composite · Stream bar, then the subtab's stage. For
-/// Capture that is the chosen layout with the live camera in its slot while setting up, the countdown, the
-/// recording's status while recording, and the take's player afterwards. Every control is in the inspector.
+/// The Record tab's left-hand column (plan 82): the active subtab's stage (Capture or Stream, chosen in the
+/// inspector masthead). For Capture that is the chosen layout with the live camera in its slot while setting up,
+/// the countdown, the recording's status while recording, and the take's player afterwards. Every control is in the inspector.
 struct RecordStage: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
 
     var body: some View {
-        VStack(spacing: 0) {
-            RecordSubtabBar(record: record)
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-            Group {
-                switch record.section {
-                case .capture:
-                    if record.phase == .review, let review = record.review {
-                        RecordReviewStage(record: record, review: review)
-                    } else if record.phase == .recording || record.phase == .finalising {
-                        RecordingStatusStage(record: record)
-                    } else {
-                        RecordSetupStage(record: record)
-                    }
-                case .composite:
-                    CompositeStage(workspace: workspace, record: record, composite: record.composite)
-                case .stream:
-                    StreamStage(workspace: workspace, record: record, stream: record.stream)
+        Group {
+            switch record.section {
+            case .capture:
+                if record.phase == .review, let review = record.review {
+                    RecordReviewStage(record: record, review: review)
+                } else if record.phase == .recording || record.phase == .finalising {
+                    RecordingStatusStage(record: record)
+                } else {
+                    RecordSetupStage(workspace: workspace, record: record)
                 }
+            case .composite:
+                CompositeStage(workspace: workspace, record: record, composite: record.composite)
+            case .stream:
+                StreamStage(workspace: workspace, record: record, stream: record.stream)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(LuttyTheme.canvas)
         .onAppear { record.setStageVisible(true) }
         .onDisappear { record.setStageVisible(false) }
@@ -39,66 +35,40 @@ struct RecordStage: View {
     }
 }
 
-/// Capture · Composite · Stream. A red dot on Capture shows a recording running; a red dot on Stream shows On Air.
-struct RecordSubtabBar: View {
-    @ObservedObject var record: RecordWorkspace
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(RecordSection.allCases) { section in
-                let selected = record.section == section
-                let active = (section == .capture && record.isRecording)
-                    || (section == .stream && record.stream.isOnAir)
-                let activeLabel = section == .stream ? ", on air" : ", recording"
-                Button {
-                    record.section = section
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(section.title)
-                            .font(LuttyTheme.bodyFont.weight(selected ? .semibold : .regular))
-                        if active {
-                            Circle().fill(Color.red).frame(width: 7, height: 7).accessibilityHidden(true)
-                        }
-                    }
-                    .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 32)
-                    .background { if selected { LuttyTheme.optionSurface(selected: true, cornerRadius: 6) } }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(section.title + (active ? activeLabel : ""))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("lutty.record.subtab.\(section.rawValue)")
-                .optionTooltip(section.title, detail: section.detail, action: section.shortcut)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Record subtabs")
-    }
-}
-
-/// Setting up: the compact Studio toolbar, interactive layout preview with live camera & screen feeds,
-/// occlusion/pause status banner, and the countdown.
+/// Setting up: edge-to-edge preview top strip (template picker, Studio toggle / full Studio tools, Pause Preview),
+/// then the clean borderless layout canvas and bottom guidance note.
 private struct RecordSetupStage: View {
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
+    @StateObject private var studioPrompt = StudioSaveLayoutPromptState()
+
+    @MainActor private final class StudioSaveLayoutPromptState: ObservableObject {
+        @Published var showingSaveSheet = false
+        @Published var draftName = ""
+    }
 
     var body: some View {
-        VStack(spacing: 10) {
-            if record.phase == .idle {
+        VStack(spacing: 0) {
+            if record.phase == .idle && record.isLayoutStudioOpen {
                 RecordLayoutStudioToolbar(
                     studio: record.captureStudioAdapter(),
                     previewPaused: record.previewPaused,
-                    onTogglePreviewPaused: record.togglePreviewPaused
+                    onTogglePreviewPaused: record.togglePreviewPaused,
+                    onDoneStudio: { record.exitLayoutStudio() }
                 )
+            } else {
+                simpleCaptureTopStrip
             }
-            RecordLayoutPreview(record: record)
+            RecordLayoutPreview(workspace: workspace, record: record)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .top) {
-                    statusBanner
-                        .padding(.top, 10)
+                    VStack(spacing: 6) {
+                        if record.phase == .idle && record.isLayoutStudioOpen {
+                            CanvasModeBar(model: layoutStudioModeBarModel)
+                        }
+                        statusBanner
+                    }
+                    .padding(.top, 10)
                 }
                 .overlay {
                     if case .countdown(let count) = record.phase {
@@ -106,24 +76,144 @@ private struct RecordSetupStage: View {
                     } else if record.phase == .preparing || record.phase == .starting {
                         ProgressView(record.phase == .starting ? "Starting…" : "Checking permissions…")
                             .padding(16)
-                            .background(LuttyTheme.inspector.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
+                            .background(LuttyTheme.inspector.opacity(0.9), in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
                     }
                 }
-            hint
+            if !record.hasCompletedTake || !record.hasAnySource {
+                hint
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+            }
         }
-        .padding(18)
+        .sheet(isPresented: $studioPrompt.showingSaveSheet) {
+            LuttySheet(
+                title: "Save Layout As",
+                primaryTitle: "Save",
+                primaryDisabled: studioPrompt.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                width: 320,
+                onCancel: { studioPrompt.showingSaveSheet = false },
+                onPrimary: commitSaveLayout
+            ) {
+                TextField("Layout name", text: $studioPrompt.draftName)
+                    .onSubmit { commitSaveLayout() }
+            }
+        }
+    }
+
+    private var simpleCaptureTopStrip: some View {
+        PreviewTopStripBar {
+            Menu {
+                Section("Built-in Layouts") {
+                    ForEach(RecordWorkspace.layoutOptions) { option in
+                        Button {
+                            record.selectSimpleLayout(option.id)
+                        } label: {
+                            let label = "\(option.number)  \(option.name)"
+                            if record.layoutID == option.id && !record.hasCustomizedActiveLayout {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+                if !record.userLayouts.isEmpty {
+                    Section("Saved Layouts") {
+                        ForEach(record.userLayouts, id: \.id) { saved in
+                            Button {
+                                record.selectNamedLayout(saved)
+                            } label: {
+                                if record.activeLayout.id == saved.id {
+                                    Label(saved.name, systemImage: "checkmark")
+                                } else {
+                                    Text(saved.name)
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                PreviewTopStripMenuLabel(title: record.layoutName, systemImage: "rectangle.3.group")
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(record.phase != .idle)
+            .accessibilityLabel("Layout")
+            .accessibilityValue(record.layoutName)
+            .help("Choose a layout template.")
+
+            PreviewTopStripDivider()
+
+            PreviewTopStripButton("Studio", systemImage: "slider.horizontal.below.rectangle") {
+                record.enterLayoutStudio()
+            }
+            .fixedSize()
+            .disabled(record.phase != .idle)
+            .help("Open Layout Studio to move, resize, and style parts directly on the canvas.")
+        } trailing: {
+            if record.phase == .idle {
+                PreviewTopStripButton(
+                    record.previewPaused ? "Resume" : "Pause",
+                    systemImage: record.previewPaused ? "play.fill" : "pause.fill",
+                    isSelected: record.previewPaused,
+                    action: record.togglePreviewPaused
+                )
+                .fixedSize()
+                .help(record.previewPaused
+                      ? "Resume live camera, microphone, and screen preview."
+                      : "Pause live preview monitors without changing your sources.")
+            }
+        }
+    }
+
+    private func commitSaveLayout() {
+        let trimmed = studioPrompt.draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let saved = record.saveNamedLayout(name: trimmed) {
+            record.selectNamedLayout(saved)
+        }
+        studioPrompt.showingSaveSheet = false
+    }
+
+    private var layoutStudioModeBarModel: CanvasModeBarModel {
+        let partCount = record.activeLayout.unifiedLayerOrder().count
+        return CanvasModeBarModel(
+            kind: .layoutStudio,
+            title: "Layout Studio",
+            target: record.layoutName,
+            state: "\(partCount) \(partCount == 1 ? "part" : "parts")",
+            systemImage: "rectangle.3.group",
+            secondaryAction: .init(
+                "Save Layout As…",
+                hint: "Save this customised layout as a reusable layout."
+            ) {
+                studioPrompt.draftName = "\(record.layoutName) Custom"
+                studioPrompt.showingSaveSheet = true
+            },
+            doneAction: .init(
+                "Done",
+                systemImage: "checkmark",
+                hint: "Leave Layout Studio and keep this layout active."
+            ) {
+                record.exitLayoutStudio()
+            },
+            keyHint: "Esc",
+            onEscape: { record.exitLayoutStudio() }
+        )
     }
 
     @ViewBuilder private var statusBanner: some View {
         if record.phase == .idle {
             if record.previewPaused {
                 HStack(spacing: 8) {
-                    Image(systemName: "pause.circle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "pause.circle.fill").foregroundStyle(LuttyTheme.warning)
                     Text("Live preview paused")
                         .font(LuttyTheme.secondaryFont.weight(.medium))
                     Button("Resume") { record.setPreviewPaused(false) }
-                        .font(.system(size: 11, weight: .semibold))
-                        .buttonStyle(LuttyButtonStyle(prominent: true))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -131,7 +221,7 @@ private struct RecordSetupStage: View {
                 .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
             } else if record.previewSuspendedByOcclusion {
                 HStack(spacing: 6) {
-                    Image(systemName: "eye.slash").foregroundStyle(.yellow)
+                    Image(systemName: "eye.slash").foregroundStyle(LuttyTheme.warning)
                     Text("Window covered — live preview paused until visible")
                         .font(LuttyTheme.secondaryFont)
                 }
@@ -140,27 +230,15 @@ private struct RecordSetupStage: View {
                 .background(LuttyTheme.inspector.opacity(0.92), in: Capsule())
                 .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
                 .allowsHitTesting(false)
-            } else if record.screenPermissionRequested && record.permission(.screen) != .authorized {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield").foregroundStyle(.yellow)
-                    Text("Screen Recording permission requires relaunching Lutty")
-                        .font(LuttyTheme.secondaryFont)
-                    if record.canRelaunchAppBundle {
-                        Button("Restart Lutty") { record.relaunchAppForPermissions() }
-                            .font(.system(size: 11, weight: .semibold))
-                            .buttonStyle(LuttyButtonStyle(prominent: true))
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(LuttyTheme.inspector.opacity(0.94), in: Capsule())
-                .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
             }
         }
     }
 
     private func countdown(_ count: Int) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
+            Text("Starting…")
+                .font(LuttyTheme.secondaryFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.secondary)
             Text("\(count)")
                 .font(.system(size: 96, weight: .bold).monospacedDigit())
                 .foregroundStyle(LuttyTheme.primary)
@@ -169,32 +247,34 @@ private struct RecordSetupStage: View {
                 .accessibilityHint("Stops the countdown without recording.")
         }
         .padding(24)
-        .background(LuttyTheme.inspector.opacity(0.9), in: RoundedRectangle(cornerRadius: 14))
+        .background(LuttyTheme.inspector.opacity(0.88), in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Recording starts in \(count)")
+        .accessibilityLabel("Starting, recording starts in \(count)")
     }
 
     @ViewBuilder private var hint: some View {
         let keys = LuttySettings.shared.shortcuts.bindings(for: .startRecording).first?.display
         Text(record.hasAnySource
-             ? "\(record.layoutName) layout. Press Record\(keys.map { " (\($0))" } ?? "") to start after a "
-                + "3-second countdown. Lutty’s own windows are left out of the screen recording."
+             ? "\(record.layoutName) layout · Records synced files separately for Composite · Press Record\(keys.map { " (\($0))" } ?? "") to start."
              : "Choose a camera, microphone or screen in Sources. Any of them can be None.")
-            .font(LuttyTheme.secondaryFont)
+            .font(LuttyTheme.captionFont)
             .foregroundStyle(LuttyTheme.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
             .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 /// The chosen layout's slots and custom overlay parts on a 16:9 canvas with live camera + live `SCStream`
 /// screen previews, alpha-cutout visual borders, and the interactive `RecordLayoutEditorCanvas` overlay.
 struct RecordLayoutPreview: View {
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject private var cameraPreview: RecordCameraPreview
     @ObservedObject private var screenPreview: RecordScreenPreview
 
-    init(record: RecordWorkspace) {
+    init(workspace: Workspace, record: RecordWorkspace) {
+        self.workspace = workspace
         self.record = record
         _cameraPreview = ObservedObject(wrappedValue: record.cameraPreview)
         _screenPreview = ObservedObject(wrappedValue: record.screenPreview)
@@ -202,7 +282,8 @@ struct RecordLayoutPreview: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let size = Self.fit(geometry.size)
+            let fitted = CGSize.aspectFit(aspectRatio: 16.0 / 9.0, in: geometry.size)
+            let size = CGSize(width: max(1, fitted.width), height: max(1, fitted.height))
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(Color.black)
 
@@ -219,16 +300,20 @@ struct RecordLayoutPreview: View {
                     }
                 }
 
-                if record.phase == .idle {
+                if record.phase == .idle && record.isLayoutStudioOpen {
                     RecordLayoutEditorCanvas(
                         studio: record.captureStudioAdapter(),
-                        canvasSize: size
+                        canvasSize: size,
+                        onInspectPart: { partID in
+                            record.selectedStudioPartID = partID
+                            record.revealAndHighlightSection("record.styles")
+                            workspace.showLayoutRegion(.inspector)
+                        }
                     )
                 }
             }
             .frame(width: size.width, height: size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(LuttyTheme.divider) }
+            .clipped()
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .accessibilityElement(children: .contain)
@@ -236,11 +321,6 @@ struct RecordLayoutPreview: View {
         .accessibilityValue("\(record.layoutName): " + record.layoutSlots(in: CGSize(width: 16, height: 9))
             .map { $0.filled ? $0.title : "\($0.title), empty" }.joined(separator: ", ")
             + (cameraPreview.failure.map { ". \($0)" } ?? ""))
-    }
-
-    private static func fit(_ size: CGSize) -> CGSize {
-        let width = min(size.width, size.height * 16 / 9)
-        return CGSize(width: max(1, width), height: max(1, width * 9 / 16))
     }
 
     @ViewBuilder
@@ -285,6 +365,26 @@ struct RecordLayoutPreview: View {
                 visualBorderOverlay(visualBorder, in: slotSize, slotOpacity: slot.opacity)
             }
 
+            // Filled-slot source caption shown only while Studio is open so idle preview stays calm.
+            if record.phase == .idle, record.isLayoutStudioOpen, slot.filled, let caption = filledSlotCaption(for: slot) {
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack {
+                        Text(caption)
+                            .font(LuttyTheme.captionFont.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.black.opacity(0.62), in: Capsule())
+                        Spacer(minLength: 0)
+                    }
+                    .padding(6)
+                }
+                .allowsHitTesting(false)
+            }
+
             // Brief accent pulse when an attachment was just assigned to this slot from MediaSelector
             if record.highlightedDropSlotRole == slot.role {
                 RecordSlotShape(shape: slot.shape)
@@ -294,20 +394,60 @@ struct RecordLayoutPreview: View {
         }
     }
 
+    private func filledSlotCaption(for slot: RecordLayoutSlot) -> String? {
+        switch slot.role {
+        case .camera:
+            guard record.cameraID != nil, record.permission(.camera) == .authorized else { return nil }
+            return record.selectedCamera?.name ?? "Camera"
+        case .focus:
+            if slot.isScreen {
+                return record.screenDisplayLabel
+            }
+            return slot.mediaURL?.lastPathComponent
+        case .secondary, .background:
+            return slot.mediaURL?.lastPathComponent
+        case .card:
+            return nil
+        }
+    }
+
     @ViewBuilder
     private func slotInnerContent(_ slot: RecordLayoutSlot) -> some View {
         let showsCamera = slot.isCamera && record.cameraID != nil
         let showsScreen = slot.isScreen && record.screen != .none
+        let isStartingOrCountdown: Bool = {
+            switch record.phase {
+            case .countdown, .starting: true
+            default: false
+            }
+        }()
 
         if showsCamera {
-            if record.previewPaused {
-                stateBadge(symbol: "pause.circle", title: "Camera Paused", color: .yellow)
+            if isStartingOrCountdown, let frozen = record.frozenCameraFrame {
+                Image(nsImage: frozen)
+                    .resizable()
+                    .aspectRatio(contentMode: slot.fit == .fill ? .fill : .fit)
+                    .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+            } else if record.previewPaused {
+                stateBadge(symbol: "pause.circle", title: "Camera Paused", color: LuttyTheme.warning)
             } else if record.previewSuspendedByOcclusion {
-                stateBadge(symbol: "eye.slash", title: "Window Occluded", color: .yellow)
+                stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
             } else if record.permission(.camera) != .authorized {
-                stateBadge(symbol: "video.slash", title: "Camera Permission Needed", color: .yellow)
+                let status = record.permission(.camera)
+                actionBadge(
+                    symbol: "video.slash",
+                    title: status == .notDetermined ? "Allow Camera…" : "Open Settings",
+                    subtitle: status == .notDetermined ? "Camera not yet allowed" : "Camera permission \(status.displayTitle.lowercased())",
+                    color: LuttyTheme.warning
+                ) {
+                    if status == .notDetermined {
+                        record.requestPermission(.camera)
+                    } else {
+                        record.openPrivacySettings(.camera)
+                    }
+                }
             } else if let failure = cameraPreview.failure {
-                stateBadge(symbol: "video.slash", title: failure, color: .yellow)
+                stateBadge(symbol: "video.slash", title: failure, color: LuttyTheme.warning)
             } else if cameraPreview.deviceID != nil {
                 RecordCameraPreviewView(session: cameraPreview.session, fit: slot.fit)
                     .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
@@ -315,7 +455,7 @@ struct RecordLayoutPreview: View {
                 stateBadge(symbol: "video", title: "Starting Camera…", color: LuttyTheme.secondary)
             }
         } else if showsScreen {
-            screenSlotContent(slot)
+            screenSlotContent(slot, isStartingOrCountdown: isStartingOrCountdown)
         } else if let mediaURL = slot.mediaURL,
                   MediaFormats.isStill(mediaURL),
                   let image = RecordStudioAssetCache.overlayImage(path: mediaURL.path) {
@@ -323,10 +463,12 @@ struct RecordLayoutPreview: View {
                 .resizable()
                 .aspectRatio(contentMode: slot.fit == .fill ? .fill : .fit)
                 .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+        } else if !slot.filled && record.phase == .idle {
+            emptySlotActionView(slot)
         } else {
             Rectangle().fill(slot.filled ? LuttyTheme.raised : LuttyTheme.inspector)
             VStack(spacing: 4) {
-                Image(systemName: slot.symbol).font(.system(size: 18))
+                Image(systemName: slot.symbol).font(LuttyTheme.sectionFont)
                 Text(slot.title).font(LuttyTheme.secondaryFont).lineLimit(1).truncationMode(.middle)
             }
             .foregroundStyle(slot.filled ? LuttyTheme.primary : LuttyTheme.secondary)
@@ -335,28 +477,135 @@ struct RecordLayoutPreview: View {
     }
 
     @ViewBuilder
-    private func screenSlotContent(_ slot: RecordLayoutSlot) -> some View {
+    private func emptySlotActionView(_ slot: RecordLayoutSlot) -> some View {
+        let actionLabel: String = switch slot.role {
+        case .camera: "Choose Camera…"
+        case .focus: "Choose Screen…"
+        case .secondary: "Add Video or Picture…"
+        case .background: "Add Background…"
+        case .card: "Title Card"
+        }
+
+        ZStack {
+            Rectangle().fill(LuttyTheme.inspector)
+            if slot.role == .card {
+                VStack(spacing: 4) {
+                    Image(systemName: slot.symbol).font(LuttyTheme.sectionFont)
+                    Text(slot.title).font(LuttyTheme.secondaryFont)
+                }
+                .foregroundStyle(LuttyTheme.secondary)
+            } else {
+                Button {
+                    triggerEmptySlotAction(for: slot)
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: slot.symbol)
+                            .font(LuttyTheme.sectionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                        Text(actionLabel)
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(LuttyTheme.raised, in: Capsule())
+                            .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(actionLabel)
+                .accessibilityIdentifier("lutty.record.stage.slot.\(slot.role.rawValue)")
+            }
+        }
+    }
+
+    private func triggerEmptySlotAction(for slot: RecordLayoutSlot) {
+        switch slot.role {
+        case .camera:
+            if let firstCam = record.cameras.first {
+                record.cameraID = firstCam.id
+            }
+            record.revealAndHighlightSection("record.sources")
+        case .focus:
+            record.presentScreenPicker()
+        case .secondary:
+            if let url = Self.chooseAttachmentFile(title: "Content") {
+                record.setContentAttachment(url)
+            }
+        case .background:
+            if let url = Self.chooseAttachmentFile(title: "Background") {
+                record.setAttachment(url, for: .background)
+            }
+        case .card:
+            break
+        }
+    }
+
+    private static func chooseAttachmentFile(title: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a video or picture for \(title)"
+        panel.allowedContentTypes = [.movie, .image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    @ViewBuilder
+    private func screenSlotContent(_ slot: RecordLayoutSlot, isStartingOrCountdown: Bool) -> some View {
         let needsScreenPermission = record.screen != .picker && record.permission(.screen) != .authorized
         let missingPickerFilter = record.screen == .picker && record.pickerScreenFilter == nil
 
         ZStack {
-            if screenPreview.state == .running || screenPreview.state == .starting {
+            if isStartingOrCountdown, let frozen = record.frozenScreenFrame {
+                Image(nsImage: frozen)
+                    .resizable()
+                    .aspectRatio(contentMode: slot.fit == .fill ? .fill : .fit)
+                    .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
+            } else if screenPreview.state == .running || screenPreview.state == .starting {
                 RecordScreenPreviewView(preview: screenPreview, fit: slot.fit)
                     .scaleEffect(x: slot.isMirrored ? -1 : 1, y: 1)
             } else {
                 Rectangle().fill(LuttyTheme.inspector)
             }
 
-            if needsScreenPermission {
-                stateBadge(
-                    symbol: "lock.shield",
-                    title: record.screenPermissionRequested
-                        ? "Relaunch Lutty to Apply Screen Permission"
-                        : "Screen Recording Permission Needed",
-                    color: .yellow
-                )
+            if isStartingOrCountdown && record.frozenScreenFrame != nil {
+                EmptyView()
+            } else if needsScreenPermission {
+                if record.screenPermissionRequested && record.canRelaunchAppBundle {
+                    actionBadge(
+                        symbol: "arrow.clockwise.circle",
+                        title: "Restart Lutty to Apply",
+                        subtitle: "Screen Recording requires a restart",
+                        color: LuttyTheme.warning
+                    ) {
+                        record.relaunchAppForPermissions()
+                    }
+                } else {
+                    let status = record.permission(.screen)
+                    actionBadge(
+                        symbol: "lock.shield",
+                        title: status == .notDetermined ? "Allow Screen Recording…" : "Open Settings",
+                        subtitle: "Or use Choose Screen… in Sources",
+                        color: LuttyTheme.warning
+                    ) {
+                        if status == .notDetermined {
+                            record.requestPermission(.screen)
+                        } else {
+                            record.openPrivacySettings(.screen)
+                        }
+                    }
+                }
             } else if missingPickerFilter {
-                stateBadge(symbol: "display", title: "Choose Screen…", color: LuttyTheme.secondary)
+                actionBadge(
+                    symbol: "display",
+                    title: "Choose Screen…",
+                    subtitle: nil,
+                    color: LuttyTheme.primary
+                ) {
+                    record.presentScreenPicker()
+                }
             } else {
                 switch screenPreview.state {
                 case .running:
@@ -369,13 +618,13 @@ struct RecordLayoutPreview: View {
                             .foregroundStyle(LuttyTheme.primary)
                     }
                     .padding(10)
-                    .background(LuttyTheme.inspector.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                    .background(LuttyTheme.inspector.opacity(0.85), in: RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius))
                 case .paused:
-                    stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: .yellow)
+                    stateBadge(symbol: "pause.circle", title: "Screen Preview Paused", color: LuttyTheme.warning)
                 case .occluded:
-                    stateBadge(symbol: "eye.slash", title: "Window Occluded", color: .yellow)
+                    stateBadge(symbol: "eye.slash", title: "Window Occluded", color: LuttyTheme.warning)
                 case let .failed(message):
-                    stateBadge(symbol: "display.trianglebadge.exclamationmark", title: message, color: .yellow)
+                    stateBadge(symbol: "display.trianglebadge.exclamationmark", title: message, color: LuttyTheme.warning)
                 case .idle, .stopped:
                     stateBadge(symbol: "display", title: slot.title, color: LuttyTheme.secondary)
                 }
@@ -494,7 +743,7 @@ struct RecordLayoutPreview: View {
         ZStack {
             Rectangle().fill(LuttyTheme.inspector)
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 18))
+                Image(systemName: symbol).font(LuttyTheme.sectionFont)
                 Text(title)
                     .font(LuttyTheme.secondaryFont)
                     .multilineTextAlignment(.center)
@@ -504,6 +753,44 @@ struct RecordLayoutPreview: View {
             .padding(8)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func actionBadge(
+        symbol: String,
+        title: String,
+        subtitle: String?,
+        color: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        ZStack {
+            Rectangle().fill(LuttyTheme.inspector)
+            Button(action: action) {
+                VStack(spacing: 5) {
+                    Image(systemName: symbol)
+                        .font(LuttyTheme.sectionFont)
+                        .foregroundStyle(color)
+                    Text(title)
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(color)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(color.opacity(0.14), in: Capsule())
+                        .overlay { Capsule().strokeBorder(color.opacity(0.45)) }
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(LuttyTheme.captionFont)
+                            .foregroundStyle(LuttyTheme.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+        }
     }
 }
 
@@ -560,31 +847,38 @@ private struct RecordingStatusStage: View {
                     ProgressView().controlSize(.small)
                     Text("Finishing files…").font(LuttyTheme.sectionFont)
                 } else {
-                    Image(systemName: "record.circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+                    Image(systemName: "record.circle.fill").foregroundStyle(LuttyTheme.live).accessibilityHidden(true)
                     Text("Recording").font(LuttyTheme.sectionFont)
                 }
             }
-            Text(record.elapsedText)
-                .font(.system(size: 54, weight: .semibold).monospacedDigit())
-                .accessibilityLabel("Elapsed")
-                .accessibilityValue(record.elapsedText)
-            if let level = record.micLevel {
-                RecordLevelMeter(reading: level).frame(maxWidth: 260)
+            RecordElapsedReadout(meters: record.meters)
+            if record.microphoneID != nil {
+                RecordMicLevelMeterLeaf(
+                    meters: record.meters,
+                    stereo: record.microphoneUsesStereoMeter,
+                    onClearClip: record.clearMicClipLatch
+                )
+                .frame(maxWidth: 260)
+            }
+            if record.systemAudio && record.screen != .none {
+                RecordSystemAudioLevelMeterLeaf(
+                    meters: record.meters,
+                    onClearClip: record.clearSystemAudioClipLatch
+                )
+                .frame(maxWidth: 260)
             }
             Text(sourcesText)
                 .font(LuttyTheme.secondaryFont)
                 .foregroundStyle(LuttyTheme.secondary)
-            if let minutes = record.minutesLeftText {
-                Text(minutes).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
-            }
+            RecordMinutesLeftReadout(record: record, meters: record.meters)
             if let warning = record.diskWarning {
                 Label(warning, systemImage: "externaldrive.badge.exclamationmark")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .font(LuttyTheme.secondaryFont)
             }
             ForEach(record.faults) { fault in
                 Label(fault.message, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(LuttyTheme.warning)
                     .font(LuttyTheme.secondaryFont)
             }
             if record.cueCount > 0 {
@@ -613,75 +907,200 @@ private struct RecordingStatusStage: View {
     }
 }
 
-/// Composite and Stream until plans 80 and 83 arrive. After a take, says where it is saved.
-private struct RecordComingSoon: View {
-    let symbol: String
-    let title: String
-    let message: String
-    let take: RecordTakeSummary?
+/// Isolated 1 Hz elapsed readout observing only `RecordMeterStore.elapsed`.
+private struct RecordElapsedReadout: View {
+    let meters: RecordMeterStore
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 34)).foregroundStyle(LuttyTheme.secondary)
-                .accessibilityHidden(true)
-            Text(title).font(LuttyTheme.titleFont).accessibilityAddTraits(.isHeader)
-            Text(message)
-                .font(LuttyTheme.bodyFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .frame(maxWidth: 440)
-            if let take {
-                Text("Your latest recording, \(take.title) of “\(take.name)”, is saved in its session folder. It "
-                     + "will open here already in sync.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(maxWidth: 440)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .padding(22)
-        .accessibilityElement(children: .combine)
+        let text = RecordWorkspace.timeText(meters.elapsed)
+        Text(text)
+            .font(.system(size: 54, weight: .semibold).monospacedDigit())
+            .accessibilityLabel("Elapsed")
+            .accessibilityValue(text)
     }
 }
 
-/// The microphone level: RMS as the bar, peak as a tick, red when clipping. VoiceOver reads the level in decibels.
-struct RecordLevelMeter: View {
-    let reading: RecordAudioMeterReading?
-    private static let floor: Float = -60
+/// Isolated 20 Hz microphone meter observing only `RecordMeterStore` mic properties.
+private struct RecordMicLevelMeterLeaf: View {
+    let meters: RecordMeterStore
+    let stereo: Bool
+    let onClearClip: () -> Void
 
     var body: some View {
+        RecordLevelMeter(
+            reading: meters.micLevel,
+            ballistics: meters.micMeterBallistics,
+            stereo: stereo,
+            label: "Microphone",
+            onClearClip: onClearClip
+        )
+    }
+}
+
+/// Isolated 20 Hz system audio meter observing only `RecordMeterStore` system audio properties.
+private struct RecordSystemAudioLevelMeterLeaf: View {
+    let meters: RecordMeterStore
+    let onClearClip: () -> Void
+
+    var body: some View {
+        RecordLevelMeter(
+            reading: meters.systemAudioLevel,
+            ballistics: meters.systemAudioMeterBallistics,
+            stereo: true,
+            label: "Mac audio",
+            onClearClip: onClearClip
+        )
+    }
+}
+
+/// Isolated disk-headroom text observing `RecordMeterStore` free-space and write-rate updates.
+private struct RecordMinutesLeftReadout: View {
+    let record: RecordWorkspace
+    let meters: RecordMeterStore
+
+    var body: some View {
+        let _ = (meters.freeBytes, meters.observedBytesPerMinute)
+        if let minutes = record.minutesLeftText {
+            Text(minutes).font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
+        }
+    }
+}
+
+/// Honest audio level meter (UX-291, UX-290):
+/// - Fast attack, ~300 ms release ballistics
+/// - 1.5 s peak-hold tick
+/// - Clickable red clip latch with `"Clipped at M:SS — lower the input level."` tooltip
+/// - Splits into two L/R bars when `stereo == true`.
+struct RecordLevelMeter: View {
+    let reading: RecordAudioMeterReading?
+    var ballistics: RecordAudioMeterBallistics? = nil
+    var stereo: Bool = false
+    var label: String? = nil
+    var onClearClip: (() -> Void)? = nil
+
+    private static let floor: Float = RecordAudioMeterBallistics.displayFloorDBFS
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let label {
+                HStack(spacing: 6) {
+                    Text(label)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                    Spacer(minLength: 0)
+                    if isClipped {
+                        Text("CLIP")
+                            .font(LuttyTheme.microFont.weight(.bold))
+                            .foregroundStyle(LuttyTheme.live)
+                    }
+                }
+            }
+            HStack(spacing: 5) {
+                if stereo {
+                    VStack(spacing: 2) {
+                        channelBarRow(prefix: "L", rms: leftRMS, peak: leftPeak, clipping: isClipped)
+                        channelBarRow(prefix: "R", rms: rightRMS, peak: rightPeak, clipping: isClipped)
+                    }
+                } else {
+                    barTrack(rms: primaryRMS, peak: primaryPeak, clipping: isClipped)
+                        .frame(height: 8)
+                }
+
+                // Clickable red clip latch (UX-291)
+                Button {
+                    onClearClip?()
+                } label: {
+                    RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                        .fill(isClipped ? LuttyTheme.live : LuttyTheme.inspector)
+                        .frame(width: 10, height: stereo ? 14 : 8)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                .strokeBorder(isClipped ? LuttyTheme.live.opacity(0.9) : LuttyTheme.divider, lineWidth: 1)
+                        }
+                }
+                .buttonStyle(.plain)
+                .disabled(!isClipped || onClearClip == nil)
+                .help(clipTooltip)
+                .accessibilityLabel(isClipped ? "Clear clip indicator" : "Clip indicator")
+                .accessibilityValue(isClipped ? clipTooltip : "Clean")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label ?? "Microphone level")
+        .accessibilityValue(accessibilityValue)
+    }
+
+    private func channelBarRow(prefix: String, rms: Double, peak: Double, clipping: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(prefix)
+                .font(LuttyTheme.microFont.weight(.semibold).monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+                .frame(width: 10, alignment: .leading)
+            barTrack(rms: rms, peak: peak, clipping: clipping)
+                .frame(height: 6)
+        }
+    }
+
+    private func barTrack(rms: Double, peak: Double, clipping: Bool) -> some View {
         GeometryReader { geometry in
             let width = geometry.size.width
             ZStack(alignment: .leading) {
                 Capsule().fill(LuttyTheme.inspector)
                 Capsule()
-                    .fill(clipping ? Color.red : (rms > 0.85 ? Color.yellow : Color.green))
-                    .frame(width: width * CGFloat(rms))
+                    .fill(clipping ? LuttyTheme.live : (rms > 0.85 ? LuttyTheme.warning : LuttyTheme.success))
+                    .frame(width: width * CGFloat(min(1, max(0, rms))))
                 Rectangle()
                     .fill(LuttyTheme.primary)
                     .frame(width: 2)
-                    .offset(x: max(0, width * CGFloat(peak) - 2))
-                    .opacity(peak > 0 ? 1 : 0)
+                    .offset(x: max(0, min(width - 2, width * CGFloat(min(1, max(0, peak))) - 2)))
+                    .opacity(peak > 0.01 ? 1 : 0)
             }
         }
-        .frame(height: 8)
         .overlay { Capsule().strokeBorder(LuttyTheme.divider) }
         .animation(.linear(duration: 0.05), value: rms)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Microphone level")
-        .accessibilityValue(accessibilityValue)
     }
 
-    private var clipping: Bool { reading?.isClipping ?? false }
-    private var rms: Double { Self.fraction(reading?.rmsDBFS) }
-    private var peak: Double { Self.fraction(reading?.peakDBFS) }
+    private var isClipped: Bool {
+        (ballistics?.isClipped ?? false) || (reading?.isClipping ?? false)
+    }
+
+    private var clipTooltip: String {
+        if let ballistics {
+            return ballistics.clipTooltipText
+        }
+        return isClipped ? "Clipped — lower the input level." : "No clipping detected."
+    }
+
+    private var primaryRMS: Double {
+        ballistics?.primary.displayRMSFraction ?? Self.fraction(reading?.rmsDBFS)
+    }
+
+    private var primaryPeak: Double {
+        ballistics?.primary.peakHoldFraction ?? Self.fraction(reading?.peakDBFS)
+    }
+
+    private var leftRMS: Double {
+        ballistics?.left.displayRMSFraction ?? Self.fraction(reading?.leftRMSDBFS ?? reading?.rmsDBFS)
+    }
+
+    private var leftPeak: Double {
+        ballistics?.left.peakHoldFraction ?? Self.fraction(reading?.leftPeakDBFS ?? reading?.peakDBFS)
+    }
+
+    private var rightRMS: Double {
+        ballistics?.right.displayRMSFraction ?? Self.fraction(reading?.rightRMSDBFS ?? reading?.rmsDBFS)
+    }
+
+    private var rightPeak: Double {
+        ballistics?.right.peakHoldFraction ?? Self.fraction(reading?.rightPeakDBFS ?? reading?.peakDBFS)
+    }
 
     private static func fraction(_ dbfs: Float?) -> Double {
-        guard let dbfs, dbfs.isFinite else { return 0 }
-        return Double(min(1, max(0, (dbfs - floor) / -floor)))
+        RecordAudioMeterBallistics.fraction(forDBFS: dbfs, floorDBFS: floor)
     }
 
     private var accessibilityValue: String {
         guard let reading, reading.peakDBFS > Self.floor else { return "Silent" }
-        return "\(Int(reading.rmsDBFS.rounded())) decibels" + (clipping ? ", clipping" : "")
+        return "\(Int(reading.rmsDBFS.rounded())) decibels" + (isClipped ? ", clipping" : "")
     }
 }

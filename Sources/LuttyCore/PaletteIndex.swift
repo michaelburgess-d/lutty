@@ -1,8 +1,135 @@
 import Foundation
 
+/// Shared Help topic metadata indexed by the Command Palette, Help search, and CLI (Plan 93 UX-126).
+public struct HelpTopic: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let summary: String
+    public let keywords: [String]
+
+    public init(id: String, title: String, summary: String, keywords: [String]) {
+        self.id = id
+        self.title = title
+        self.summary = summary
+        self.keywords = keywords
+    }
+
+    public static let allHelpTopics: [HelpTopic] = [
+        HelpTopic(
+            id: "media-library",
+            title: "Media & Library",
+            summary: "Open folders, browse files, filter, sort, group by date or place, and navigate the media selector.",
+            keywords: ["media", "library", "folders", "browse", "filter", "sort", "group", "place names", "filmstrip"]
+        ),
+        HelpTopic(
+            id: "culling",
+            title: "Culling & Burst Review",
+            summary: "Review burst stacks, mark picks and rejects, inspect eyes with Face Loupe, and compare against the best shot.",
+            keywords: ["cull", "culling", "burst", "stacks", "pick", "reject", "flag", "face loupe", "triage"]
+        ),
+        HelpTopic(
+            id: "styles-looks",
+            title: "Styles & Looks",
+            summary: "Apply stock or imported styles, layer LUTs, run Auto Adjust, match shots, and remember personal tweaks.",
+            keywords: ["styles", "looks", "lut", "cube", "adjustments", "auto adjust", "auto style", "shot match", "recipes"]
+        ),
+        HelpTopic(
+            id: "picture-crop",
+            title: "Picture, Crop & Retouch",
+            summary: "Frame with Auto Frame and crop presets, straighten, fix perspective, retouch dust spots, and stabilise video.",
+            keywords: ["picture", "crop", "framing", "auto frame", "straighten", "perspective", "retouch", "stabilise", "stabilize"]
+        ),
+        HelpTopic(
+            id: "smart-masks",
+            title: "Smart Masks & Brushes",
+            summary: "Isolate subjects, people, or brushed regions on style layers with on-device segmentation and tracking.",
+            keywords: ["masks", "smart masks", "subject", "person", "brush", "segmentation", "tracking", "local adjustments"]
+        ),
+        HelpTopic(
+            id: "depth-blur-haze",
+            title: "Depth Blur & Haze",
+            summary: "Estimate on-device scene depth to add realistic focus blur, pick a focus point, and shape atmospheric haze.",
+            keywords: ["depth", "blur", "bokeh", "focus", "haze", "lens blur", "depth map", "portrait"]
+        ),
+        HelpTopic(
+            id: "audio-sound",
+            title: "Audio & Sound",
+            summary: "Shape tone with the equaliser, normalise loudness, isolate dialogue, reduce noise, and match audio across files.",
+            keywords: ["audio", "sound", "equaliser", "equalizer", "loudness", "normalise", "voice isolation", "denoise", "rumble"]
+        ),
+        HelpTopic(
+            id: "text-captions",
+            title: "Text & Captions",
+            summary: "Add titles, captions, watermarks, and timed text overlays with reusable presets.",
+            keywords: ["text", "titles", "captions", "watermarks", "overlays", "subtitles", "typography"]
+        ),
+        HelpTopic(
+            id: "export",
+            title: "Export & Delivery",
+            summary: "Export photos and videos with presets, multi-preset Export Sets, target file sizes, Photos handoff, and Post Notes.",
+            keywords: ["export", "deliver", "presets", "export sets", "photos", "instagram", "youtube", "prores", "save frame"]
+        ),
+        HelpTopic(
+            id: "unify-reels",
+            title: "Unify & Reels",
+            summary: "Combine selected photos and videos into a paced reel with templates, transitions, beat sync, and title cards.",
+            keywords: ["unify", "reels", "montage", "template", "vibe", "slideshow", "beat sync", "before after", "storyboard"]
+        ),
+        HelpTopic(
+            id: "batch",
+            title: "Batch Edits & Export",
+            summary: "Apply styles, recipes, or Enhance across many selected files and export carousels or folders in one pass.",
+            keywords: ["batch", "bulk", "carousel", "multi file", "apply edits", "queue"]
+        ),
+        HelpTopic(
+            id: "workflows-automation",
+            title: "Workflows & Automation",
+            summary: "Record repeatable multi-step workflows, build branching workflow graphs, and replay edits across libraries.",
+            keywords: ["workflows", "automation", "macro", "record steps", "graph", "branching", "repeat"]
+        ),
+        HelpTopic(
+            id: "ai-generation",
+            title: "AI Generation",
+            summary: "Generate or transform images and video using optional connected OpenRouter models with upfront cost review.",
+            keywords: ["ai", "generation", "openrouter", "prompt", "reference", "cleanup", "remote models"]
+        ),
+        HelpTopic(
+            id: "record-stream",
+            title: "Record & Stream",
+            summary: "Capture camera, screen, and microphone takes or go On Air to video calls through a virtual display.",
+            keywords: ["record", "capture", "stream", "on air", "virtual display", "screen recording", "camera", "takes"]
+        ),
+        HelpTopic(
+            id: "composite",
+            title: "Composite Layouts",
+            summary: "Arrange live cameras, screens, and media into multicam presenter layouts and switch scenes on the fly.",
+            keywords: ["composite", "multicam", "layout", "scenes", "presenter", "vision mixer", "regions"]
+        ),
+        HelpTopic(
+            id: "settings-privacy",
+            title: "Settings & Privacy",
+            summary: "Configure interface layout, editing defaults, on-device model storage, network opt-ins, and macOS permissions.",
+            keywords: ["settings", "preferences", "privacy", "network", "permissions", "models", "cache", "backup"]
+        ),
+        HelpTopic(
+            id: "keyboard-shortcuts",
+            title: "Shortcuts Guide",
+            summary: "Browse, search, and customise keyboard shortcuts for navigation, culling, playback, timeline, and editing.",
+            keywords: ["shortcuts guide", "keys", "keybindings", "hotkeys", "command palette", "reference"]
+        ),
+        HelpTopic(
+            id: "last-tutorial-help",
+            title: "Last Tutorial & Help",
+            summary: "Resume your last interactive tutorial, browse guided walkthroughs, and share feedback or bug reports.",
+            keywords: ["last tutorial", "tutorials", "walkthrough", "getting started", "feedback", "report bug", "support", "help"]
+        ),
+    ]
+}
+
 package struct PaletteEntry: Identifiable, Equatable, Sendable {
     package enum Kind: String, Sendable {
         case action, tab, style, recipe, exportPreset, textPreset, unifyStyle, control, setting, media, recentFolder
+        case tutorial, helpTopic, whatsNew
     }
 
     package let id: String
@@ -13,11 +140,14 @@ package struct PaletteEntry: Identifiable, Equatable, Sendable {
     package let suggestedAction: String
     package let disabledReason: String?
     package let shortcutAction: ShortcutAction?
+    package let settingKey: String?
+    package let subtitle: String?
 
     package var isEnabled: Bool { disabledReason == nil }
 
     package init(id: String, kind: Kind, title: String, keywords: [String] = [], shortcutText: String? = nil,
-                 suggestedAction: String, disabledReason: String? = nil, shortcutAction: ShortcutAction? = nil) {
+                 suggestedAction: String, disabledReason: String? = nil, shortcutAction: ShortcutAction? = nil,
+                 settingKey: String? = nil, subtitle: String? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -26,6 +156,8 @@ package struct PaletteEntry: Identifiable, Equatable, Sendable {
         self.suggestedAction = suggestedAction
         self.disabledReason = disabledReason
         self.shortcutAction = shortcutAction
+        self.settingKey = settingKey
+        self.subtitle = subtitle
     }
 }
 
@@ -62,6 +194,133 @@ package struct PaletteIndex: Sendable {
                                 shortcutText: bindings.isEmpty ? nil : bindings.joined(separator: ", "),
                                 suggestedAction: "Run", disabledReason: disabledReason(action), shortcutAction: action)
         }
+    }
+
+    /// Registry-driven per-setting entries shared by the command palette, Settings search, and CLI (Plan 93 UX-126).
+    package static func settingEntries(descriptors: [SettingDescriptor] = SettingsRegistry.all) -> [PaletteEntry] {
+        descriptors.map { descriptor in
+            let uiSectionID = SettingsRegistry.uiSectionID(forKey: descriptor.key, descriptor: descriptor)
+            let uiSectionTitle = SettingsRegistry.uiSectionTitle(forID: uiSectionID)
+            return PaletteEntry(
+                id: "setting:\(descriptor.key)",
+                kind: .setting,
+                title: descriptor.title,
+                keywords: descriptor.searchTerms + [descriptor.key, descriptor.summary, uiSectionTitle],
+                suggestedAction: "Open Setting",
+                settingKey: descriptor.key,
+                subtitle: "Settings › \(uiSectionTitle)"
+            )
+        }
+    }
+
+    /// Canonical Help topics shared across the app's Command Palette, Help view, and headless CLI.
+    package static var allHelpTopics: [HelpTopic] { HelpTopic.allHelpTopics }
+
+    /// Help topic entries shared by the command palette, Help search, and CLI (Plan 93 UX-126).
+    package static func helpTopicEntries(topics: [HelpTopic] = HelpTopic.allHelpTopics) -> [PaletteEntry] {
+        topics.map { topic in
+            PaletteEntry(
+                id: "help:\(topic.id)",
+                kind: .helpTopic,
+                title: topic.title,
+                keywords: [topic.summary, "help", "topic", "guide"] + topic.keywords,
+                suggestedAction: "Open Help",
+                subtitle: "Help"
+            )
+        }
+    }
+
+    /// Registry-driven tutorial entries shared by the command palette and Help search (Plan 93 UX-126, Plan 98 UX-128).
+    package static func tutorialEntries(guides: [TutorialGuide] = TutorialGuide.allCases) -> [PaletteEntry] {
+        guides.map { guide in
+            var keywords = [
+                guide.rawValue,
+                guide.subtitle,
+                guide.group.rawValue,
+                guide.group.title,
+                guide.durationAndStepLabel,
+                "tutorial",
+                "guide",
+                "learn",
+            ]
+            switch guide {
+            case .stabilise:
+                keywords.append("stabilize")
+            case .smartMasks:
+                keywords.append(contentsOf: ["smart mask", "smart masks", "subject", "mask", "foreground", "background", "invert"])
+            case .depth:
+                keywords.append(contentsOf: ["depth", "blur", "haze", "bokeh", "focus", "lens blur", "portrait"])
+            default:
+                break
+            }
+            return PaletteEntry(
+                id: "tutorial:\(guide.rawValue)",
+                kind: .tutorial,
+                title: guide.title,
+                keywords: keywords,
+                suggestedAction: "Start Tutorial",
+                subtitle: "\(guide.group.title) · \(guide.durationAndStepLabel)"
+            )
+        }
+    }
+
+    /// Palette entry for resuming a paused or interrupted tutorial at its saved step (Plan 98 UX-128).
+    package static func resumeTutorialEntry(guide: TutorialGuide, stepIndex: Int) -> PaletteEntry {
+        let clampedIndex = max(0, min(stepIndex, max(0, guide.steps.count - 1)))
+        return PaletteEntry(
+            id: "tutorial:resume:\(guide.rawValue)",
+            kind: .tutorial,
+            title: "Resume: \(guide.title), step \(clampedIndex + 1)",
+            keywords: [
+                "resume",
+                "continue",
+                "tutorial",
+                guide.rawValue,
+                guide.title,
+                guide.group.title,
+            ],
+            suggestedAction: "Resume Tutorial",
+            subtitle: "Resume Tutorial"
+        )
+    }
+
+    /// Changelog What's New entries shared by the command palette and Help/Updates search (Plan 93 UX-126).
+    package static func whatsNewEntries(releases: [ReleaseEntry] = ReleaseChangelog.loadDefault().releases) -> [PaletteEntry] {
+        releases.flatMap { release in
+            release.changes.enumerated().map { index, change in
+                let trimmedTitle = change.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (trimmedTitle?.isEmpty == false) ? trimmedTitle! : change.summary
+                var keywords = [release.version]
+                if trimmedTitle?.isEmpty == false {
+                    keywords.append(change.summary)
+                }
+                keywords.append(contentsOf: ["whats new", "updates", "release"])
+                return PaletteEntry(
+                    id: "whatsNew:\(release.version):\(index)",
+                    kind: .whatsNew,
+                    title: title,
+                    keywords: keywords,
+                    suggestedAction: "View Update",
+                    subtitle: release.version
+                )
+            }
+        }
+    }
+
+    /// Searches setting descriptors through the shared `PaletteIndex` matcher so App Settings search and
+    /// `lutty-cli settings list --search` always return identical ordered results.
+    package static func searchSettings(
+        _ query: String,
+        descriptors: [SettingDescriptor] = SettingsRegistry.all
+    ) -> [SettingDescriptor] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return descriptors.sorted { ($0.section.order, $0.order, $0.key) < ($1.section.order, $1.order, $1.key) }
+        }
+        let byKey = Dictionary(descriptors.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return PaletteIndex(entries: settingEntries(descriptors: descriptors))
+            .search(trimmed)
+            .compactMap { $0.settingKey.flatMap { byKey[$0] } }
     }
 
     /// Search includes disabled entries. Matching and title ties use the first 512 Unicode scalars of each field.
@@ -105,8 +364,13 @@ package struct PaletteIndex: Sendable {
 
             var fuzzy = PaletteIndex.isSubsequence(query, of: title.value)
             for keyword in keywords {
-                if keyword.value.hasPrefix(query) || keyword.matchesWordStart(query) { return .wordStart }
-                if !fuzzy { fuzzy = PaletteIndex.isSubsequence(query, of: keyword.value) }
+                let isProse = keyword.wordCount > 4
+                if keyword.value.hasPrefix(query) || keyword.matchesWordStart(query, includeInitials: !isProse) {
+                    return .wordStart
+                }
+                if !isProse, !fuzzy {
+                    fuzzy = PaletteIndex.isSubsequence(query, of: keyword.value)
+                }
             }
             return fuzzy ? .fuzzy : nil
         }
@@ -145,9 +409,11 @@ package struct PaletteIndex: Sendable {
             return (folded.split(whereSeparator: \.isWhitespace).joined(separator: " "), end != scalars.endIndex)
         }
 
-        func matchesWordStart(_ query: String) -> Bool {
+        var wordCount: Int { wordStarts.count }
+
+        func matchesWordStart(_ query: String, includeInitials: Bool = true) -> Bool {
             wordStarts.contains { value[$0...].hasPrefix(query) }
-                || PaletteIndex.isSubsequence(query, of: wordStarts.lazy.map { value[$0] })
+                || (includeInitials && PaletteIndex.isSubsequence(query, of: wordStarts.lazy.map { value[$0] }))
         }
     }
 
@@ -175,14 +441,17 @@ package extension ShortcutAction {
         case .audioTab: ["sound", "equalizer", "loudness"]
         case .textTab: ["titles", "captions", "overlays"]
         case .exportTab: ["render", "deliver", "save output"]
-        case .unifyTab: ["reel", "montage", "auto edit"]
+        case .unifyTab: ["reel", "montage", "auto edit", "template"]
         case .batchTab: ["bulk", "multi file", "queue"]
         case .settingsTab: ["preferences", "options", "config"]
+        case .openModels: ["models", "plugins", "downloads", "core ml", "on-device", "ml"]
+        case .helpTab: ["tutorials", "guide", "learn", "feedback"]
+        case .updatesTab: ["changelog", "release notes", "what's new"]
         case .generationTab: ["ai", "openrouter", "generate"]
         case .automationTab: ["workflows", "macro", "repeat"]
         case .workflowsTab: ["automation", "batch workflow", "macro"]
         case .commandPalette: ["quick open", "find command", "launcher"]
-        case .toggleInspector: ["sidebar", "right panel", "inspector visibility"]
+        case .toggleInspector: ["sidebar", "right panel", "inspector visibility", "expand preview"]
         case .resetUI: ["reset layout", "default layout", "restore panels", "interface"]
         case .recordTab: ["capture", "screen recording", "studio"]
 
@@ -191,7 +460,7 @@ package extension ShortcutAction {
         case .nextMedia: ["following file", "advance item", "later clip"]
         case .extendPreviousMedia: ["shift select previous", "range back", "multi select previous"]
         case .extendNextMedia: ["shift select next", "range forward", "multi select next"]
-        case .openInPicture: ["edit framing", "jump to picture", "open crop"]
+        case .openInPicture: ["edit framing", "jump to picture", "open crop", "open selected media in picture"]
         case .focusSearch: ["find", "filter box", "search field"]
         case .selectVisible: ["select all shown", "select filtered", "highlight visible"]
         case .clearSelection: ["deselect all", "unselect", "empty selection"]
@@ -232,8 +501,8 @@ package extension ShortcutAction {
         // Timeline & Moments
         case .split: ["cut", "slice", "razor"]
         case .freezeFrame: ["hold frame", "still hold", "pause frame"]
-        case .openSegmentSpeed: ["speed", "slow motion", "ramp", "retime", "conform"]
-        case .resetSegmentSpeed: ["speed", "1x", "normal speed", "reset retime"]
+        case .openSegmentSpeed: ["speed", "slow motion", "ramp", "retime", "conform", "segment speed"]
+        case .resetSegmentSpeed: ["speed", "1x", "normal speed", "reset retime", "reset segment speed", "segment speed"]
         case .detectShots: ["scene cut", "auto cuts", "find shots"]
         case .deleteSection: ["trim", "remove segment", "cut section"]
         case .rippleDelete: ["close gap", "auto shift", "ripple mode"]
@@ -299,7 +568,7 @@ package extension ShortcutAction {
         // Delivery
         case .quickExport: ["instant export", "repeat export", "last preset"]
         case .exportBatch: ["export selection", "bulk render", "batch deliver"]
-        case .grabFrame: ["still", "snapshot", "save frame"]
+        case .grabFrame: ["still", "snapshot", "save frame", "grab frame"]
         case .copyFrame: ["clipboard frame", "copy still", "screenshot"]
         case .revealOutput: ["Finder", "output folder", "show export"]
         case .setReelCover: ["reel cover", "thumbnail", "poster", "instagram", "grid offset"]
@@ -318,7 +587,7 @@ package extension ShortcutAction {
 
         // AI Generation
         case .focusGenerationPrompt: ["prompt box", "write prompt", "ai input"]
-        case .addGenerationReference: ["attach reference", "use as reference", "seed image"]
+        case .addGenerationReference: ["attach reference", "use as reference", "seed image", "add selected media as reference"]
         case .reviewGeneration: ["cost estimate", "quote", "check price"]
 
         // Record & Composite
@@ -337,7 +606,7 @@ package extension ShortcutAction {
         case .compositeLayout9: ["scene 9", "mixer layout 9", "preset 9"]
         case .compositeNextFocus: ["cycle speaker", "switch active source", "next camera"]
         case .compositeCutScene: ["switch scene", "cut transition", "live cut"]
-        case .addSelectionToComposite: ["compose selected", "send to composite", "import to composite"]
+        case .addSelectionToComposite: ["compose selected", "send to composite", "import to composite", "add selected media to composite"]
         case .returnToComposite: ["return to composite", "composite stage", "back to studio"]
         case .switchTrayToTakes: ["session takes", "recorded takes", "takes filter"]
         }

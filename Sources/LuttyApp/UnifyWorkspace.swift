@@ -2,7 +2,22 @@ import AppKit
 @preconcurrency import AVFoundation
 import CoreImage
 import LuttyCore
+import Observation
 import SwiftUI
+
+/// Isolated high-frequency playback clock and draft-render progress for `UnifyWorkspace`
+/// (mirroring `Workspace`'s `PlaybackPosition`).
+///
+/// Updates at 15 Hz during draft playback via `AVPlayer.addPeriodicTimeObserver` and on every
+/// draft-render progress callback. Keeping `inspectTime`, `draftDuration`, and `draftRenderFraction`
+/// on an `@Observable` store prevents `UnifyWorkspace.objectWillChange` from invalidating
+/// `UnifyPanel`, every `UnifyStoryboardTile`, and `MediaSelector.UnifyChanges` 15×/sec.
+@MainActor @Observable
+final class UnifyPlaybackClock {
+    var inspectTime: Double = 0.0
+    var draftDuration: Double = 0.0
+    var draftRenderFraction: Double?
+}
 
 /// The Unify tab: an ordered selection of photos and videos, the options that shape the reel,
 /// the storyboard planned from them, preview stills, a draft movie and background exports.
@@ -62,17 +77,21 @@ final class UnifyWorkspace: ObservableObject {
         let soundtrack: Data?
     }
 
-    /// Everything a plan was made from. Item indices in the plan refer to `sources`.
+    /// Everything a plan was made from. Item indices in the plan refer to `sources` (healthy files only).
     struct Prepared {
         let sources: [UnifySource]
         let keys: [Source]
+        /// All selected source keys (including any isolated read failures) so signatures match `Snapshot.signature`.
+        let snapshotKeys: [Source]
         let options: UnifyOptions
         let soundtrackStamp: Data?
         let items: [UnifyItem]
         let soundtrack: UnifySoundtrack?
         let plan: UnifyPlan
+        /// Per-file analysis errors isolated into this plan (UX-292).
+        let failedIssues: [URL: String]
 
-        var signature: Signature { Signature(keys: keys, options: options, soundtrack: soundtrackStamp) }
+        var signature: Signature { Signature(keys: snapshotKeys, options: options, soundtrack: soundtrackStamp) }
     }
 
     private struct Snapshot {
@@ -91,27 +110,58 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     @Published private(set) var selection: [URL] = [] {
-        didSet { if selection != oldValue { recordCommit(UnifyCommit(files: oldValue, options: options)) } }
+        didSet {
+            if selection != oldValue {
+                clearHoverPreview()
+                if oldValue.isEmpty, !selection.isEmpty, !didAutoRevealAfterFirstAdd {
+                    didAutoRevealAfterFirstAdd = true
+                }
+                recordCommit(UnifyCommit(files: oldValue, options: options))
+            }
+        }
     }
     @Published var options = UnifyOptions() {
         didSet {
             guard options != oldValue else { return }
+            clearHoverPreview()
             recordCommit(UnifyCommit(files: selection, options: oldValue))
             scheduleRefresh()
         }
     }
-    @Published var browserKind = MediaKind.all
-    @Published var browserQuery = ""
     @Published private(set) var status = Status.empty
-    @Published private(set) var prepared: Prepared?
+    /// True from the moment a refresh is scheduled (including the 160 ms debounce) until planning settles or fails.
+    @Published private(set) var pendingRefresh = false
+    @Published private(set) var prepared: Prepared? {
+        didSet {
+            let nextDuration = prepared?.plan.duration ?? 0
+            if playbackClock.draftDuration != nextDuration {
+                playbackClock.draftDuration = nextDuration
+            }
+        }
+    }
     @Published private(set) var thumbnails: [Int: CGImage] = [:]
     @Published private(set) var inspectedSegment: Int?
-    @Published private(set) var inspectTime = 0.0
-    /// The last frame rendered for the storyboard. It stays on screen, marked out of date, while a new storyboard is
+    let playbackClock = UnifyPlaybackClock()
+    private(set) var inspectTime: Double {
+        get { playbackClock.inspectTime }
+        set {
+            if playbackClock.inspectTime != newValue {
+                playbackClock.inspectTime = newValue
+            }
+        }
+    }
+    /// The last frame rendered for the storyboard. It stays on screen while a new storyboard is
     /// prepared or when planning fails, rather than giving way to a spinner.
     @Published private(set) var still: CGImage?
     /// Why the storyboard frame could not be rendered, when it could not.
     @Published private(set) var stillError: String?
+    /// Non-committing hover preview of a template tile (UXP-13); never touches undo history or Automation.
+    @Published private(set) var hoveredTemplate: UnifyStyle?
+    @Published private(set) var hoverPreviewStill: CGImage?
+    /// Flips true once per session when the first file is added, revealing Reel and Template once (O-1).
+    private(set) var didAutoRevealAfterFirstAdd = false
+    /// Signature of an orientation-mismatch suggestion the user dismissed in the storyboard header.
+    @Published private var dismissedOrientationMismatchKey: String?
     @Published private(set) var draft = Draft.none
     /// Showing the frame instead of the draft also stops the draft's sound. Switching between them keeps the time.
     @Published var showsDraft = false {
@@ -149,6 +199,8 @@ final class UnifyWorkspace: ObservableObject {
     /// before and after, its label, and whether it may join the previous change (a slider drag). Undo and redo are
     /// not reported, as editor undo is not recorded either.
     var onCommit: ((_ before: UnifyCommit, _ after: UnifyCommit, _ label: String, _ coalesces: Bool) -> Void)?
+    /// Notifies guided tutorials when draft playback or rendering begins from the unified transport.
+    var onDraftPlay: (() -> Void)?
 
     private let jobs: BackgroundJobs
     private let engine = GradeEngine()
@@ -166,25 +218,62 @@ final class UnifyWorkspace: ObservableObject {
     private var history = UnifyHistory()
     /// Set while undo, redo or a replayed commit changes the selection and options, so they are not recorded again.
     private var applyingCommit = false
+    /// Stashed user reel while a guided Unify tutorial runs (`UX-287`). Restored without touching undo or Automation.
+    private var stashedTutorialReel: (selection: [URL], options: UnifyOptions, history: UnifyHistory)?
+    var hasStashedTutorialReel: Bool { stashedTutorialReel != nil }
     /// Older grade revisions kept per selected file, and analyses kept for files no longer selected.
     private static let retainedRevisions = 2
     private static let retainedUnselected = 24
     private static let retainedSoundtracks = 3
-    private var refreshTask: Task<Void, Never>?
-    private var thumbnailTask: Task<Void, Never>?
-    private var stillTask: Task<Void, Never>?
-    private var draftTask: Task<Void, Never>?
+    private let teardownBag = KeyedTaskBag()
+    private var refreshTask: Task<Void, Never>? {
+        didSet { teardownBag.track("refresh", task: refreshTask) }
+    }
+    private var thumbnailTask: Task<Void, Never>? {
+        didSet { teardownBag.track("thumbnail", task: thumbnailTask) }
+    }
+    private var stillTask: Task<Void, Never>? {
+        didSet { teardownBag.track("still", task: stillTask) }
+    }
+    private var hoverPreviewTask: Task<Void, Never>? {
+        didSet { teardownBag.track("hoverPreview", task: hoverPreviewTask) }
+    }
+    private var draftTask: Task<Void, Never>? {
+        didSet { teardownBag.track("draft", task: draftTask) }
+    }
     private var draftJob: UUID?
     /// The draft job that plays when it finishes. Pausing or leaving Unify withdraws it.
     private var autoplay = PendingAutoplay()
     /// The draft on screen, confirmed by identity; only that exact file is ever deleted.
     private var currentDraft: UnifyDraftStore.Draft?
     private var draftSignature: Signature?
-    private var exportTasks: [UUID: Task<Void, Never>] = [:]
+    private var exportTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(exportTasks.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("exportTasks")
+            } else {
+                teardownBag.storeCleanup("exportTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     /// Observers passed to `chooseExportDestination`, by export id, until the export ends.
     private var exportObservers: [UUID: ExportObserver] = [:]
     /// Draft renders by job until they finish, including discarded ones still removing their files.
-    private var draftTasks: [UUID: Task<Void, Never>] = [:]
+    private var draftTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(draftTasks.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("draftTasks")
+            } else {
+                teardownBag.storeCleanup("draftTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     /// A still render is under way, so the frame on screen may be for an earlier time or storyboard.
     private var stillPending = false
     /// Every storyboard poster has been rendered or has failed.
@@ -208,6 +297,7 @@ final class UnifyWorkspace: ObservableObject {
             [weak self] time in
             MainActor.assumeIsolated { self?.playerDidTick(time) }
         }
+        teardownBag.storeTimeObserver("timeObserver", token: timeObserver, on: player)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                                                              object: nil, queue: .main) { [weak self] note in
             // Other players post this too; only the draft's item counts.
@@ -217,6 +307,11 @@ final class UnifyWorkspace: ObservableObject {
                 self.draftDidPlayToEnd()
             }
         }
+        teardownBag.storeNotificationObserver("endObserver", token: endObserver)
+    }
+
+    deinit {
+        teardownBag.cancelAll()
     }
 
     // MARK: Selection
@@ -299,20 +394,140 @@ final class UnifyWorkspace: ObservableObject {
 
     // MARK: Options
 
-    /// Choose a style and return its pacing, transitions, motion, target length and clip audio to the style's recipe.
+    /// Choose a template and return its pacing, transitions, motion, target length and file audio to the template's recipe.
     /// A Before / After or Beat Sync choice the user made explicitly is kept until they reset it, unless the chosen
-    /// style is that feature, since choosing the Before / After or Beat Sync style asks for it.
+    /// template is that feature, since choosing the Before / After or Beat Sync template asks for it.
     /// The rules are shared with replayed workflows: `UnifyOptions.choosing(_:)`.
     func choose(_ style: UnifyStyle) {
+        clearHoverPreview()
         options = options.choosing(style)
     }
 
-    /// Return every style-driven option, including Before / After and Beat Sync, to the current style's recipe.
+    /// Return every template-driven option, including Grading, Before / After, Beat Sync and file audio,
+    /// to the current template's recipe.
     func useStyleDefaults() {
         options = options.withStyleDefaults()
     }
 
-    var usesStyleDefaults: Bool { options.usesStyleDefaults }
+    var usesStyleDefaults: Bool { !options.hasTemplateOverrides }
+
+    /// Plain-English summary of every setting that currently differs from the active template's defaults (O-21).
+    var templateOverrideDescriptions: [String] { options.templateOverrideSummaries }
+
+    var templateOverrideSummary: String? {
+        let parts = options.templateOverrideSummaries
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Transient hover preview for a template tile (UXP-13). Never commits to undo history or Automation.
+    func previewHoveredTemplate(_ style: UnifyStyle?) {
+        guard hoveredTemplate != style else { return }
+        hoveredTemplate = style
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = nil
+        guard let style, style != options.style else {
+            hoverPreviewStill = nil
+            return
+        }
+        guard let prepared, !isStale else {
+            hoverPreviewStill = nil
+            return
+        }
+        let previewOptions = options.choosing(style)
+        let time = inspectTime
+        let engine = engine
+        hoverPreviewTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            do {
+                let previewPlan = try await Self.makePlan(prepared.items, options: previewOptions,
+                                                          soundtrack: prepared.soundtrack)
+                guard !Task.isCancelled else { return }
+                let clampedTime = min(max(0, time), max(0, previewPlan.duration - 1 / Double(previewPlan.fps)))
+                let image = try await Self.frame(prepared.sources, previewPlan, previewOptions,
+                                                 at: clampedTime, longEdge: 1200, engine: engine)
+                guard !Task.isCancelled, let self, self.hoveredTemplate == style else { return }
+                if let image { self.hoverPreviewStill = image }
+            } catch {
+                // Transient hover preview fails silently without disturbing committed storyboard state.
+            }
+        }
+    }
+
+    func clearHoverPreview() {
+        hoverPreviewTask?.cancel()
+        hoverPreviewTask = nil
+        hoveredTemplate = nil
+        hoverPreviewStill = nil
+    }
+
+    /// Whether the storyboard is currently queued for refresh, analysing sources, or planning an update.
+    var isUpdating: Bool {
+        if pendingRefresh { return true }
+        switch status {
+        case .analyzing, .planning: return true
+        default: return false
+        }
+    }
+
+    /// Source URL of the currently inspected storyboard shot, or nil for title/end cards or when no shot is selected.
+    var inspectedShotURL: URL? {
+        guard let prepared,
+              let index = inspectedSegment,
+              prepared.plan.segments.indices.contains(index),
+              let item = prepared.plan.segments[index].item,
+              prepared.keys.indices.contains(item)
+        else { return nil }
+        return prepared.keys[item].url
+    }
+
+    /// The current failure message, when planning or analysis failed.
+    var statusError: String? {
+        if case let .failed(message) = status { return message }
+        return nil
+    }
+
+    // MARK: Orientation mismatch helper (UX-045)
+
+    struct OrientationMismatch: Equatable {
+        let mismatchedCount: Int
+        let totalCount: Int
+        let clipsArePortrait: Bool
+        let suggestedCanvas: UnifyOptions.Canvas
+        let suggestedLabel: String
+
+        var key: String {
+            "\(suggestedCanvas.rawValue)-\(mismatchedCount)-\(totalCount)-\(clipsArePortrait)"
+        }
+    }
+
+    /// Reports when a strict majority of clips in the reel clash with the active canvas orientation.
+    var activeOrientationMismatch: OrientationMismatch? {
+        guard let prepared,
+              let mismatch = UnifyPlan.orientationMismatch(items: prepared.items, canvas: options.canvas)
+        else { return nil }
+        let clipsArePortrait = mismatch.suggestedCanvas.isPortrait
+        let candidate = OrientationMismatch(
+            mismatchedCount: mismatch.mismatchedCount,
+            totalCount: mismatch.totalCount,
+            clipsArePortrait: clipsArePortrait,
+            suggestedCanvas: mismatch.suggestedCanvas,
+            suggestedLabel: clipsArePortrait ? "Instagram Reel 9:16" : "Landscape 16:9 · YouTube"
+        )
+        guard dismissedOrientationMismatchKey != candidate.key else { return nil }
+        return candidate
+    }
+
+    func dismissOrientationMismatch() {
+        if let mismatch = activeOrientationMismatch {
+            dismissedOrientationMismatchKey = mismatch.key
+        }
+    }
+
+    func acceptOrientationMismatch(_ canvas: UnifyOptions.Canvas) {
+        dismissedOrientationMismatchKey = nil
+        options.canvas = canvas
+    }
 
     // MARK: Undo and recorded commits
 
@@ -371,6 +586,36 @@ final class UnifyWorkspace: ObservableObject {
         scheduleRefresh(after: .zero)
     }
 
+    /// Stashes the user's current reel selection, options, and undo history, then clears the reel for a guided tutorial (`UX-287`).
+    /// Runs inside `applyingCommit = true` so zero undo or Automation entries are recorded.
+    func stashReelForTutorial() {
+        if stashedTutorialReel == nil {
+            stashedTutorialReel = (selection: selection, options: options, history: history)
+        }
+        applyingCommit = true
+        defer { applyingCommit = false }
+        history = UnifyHistory()
+        selection = []
+        options = UnifyOptions()
+        issues = [:]
+        scheduleRefresh(after: .zero)
+    }
+
+    /// Restores the user's stashed reel selection, options, and undo history after a guided tutorial ends or is cancelled (`UX-287`).
+    /// Runs inside `applyingCommit = true` so zero undo or Automation entries are recorded.
+    func restoreStashedReelAfterTutorial() {
+        guard let stashed = stashedTutorialReel else { return }
+        stashedTutorialReel = nil
+        applyingCommit = true
+        defer { applyingCommit = false }
+        history = stashed.history
+        selection = stashed.selection
+        options = stashed.options
+        let selected = Set(selection)
+        issues = issues.filter { selected.contains($0.key) }
+        scheduleRefresh(after: .zero)
+    }
+
     // MARK: Planning
 
     /// Re-read grades and plan again. Call when the tab appears, since edits happen on other tabs.
@@ -378,6 +623,7 @@ final class UnifyWorkspace: ObservableObject {
 
     private func scheduleRefresh(after delay: Duration = .milliseconds(160), force: Bool = false) {
         refreshTask?.cancel()
+        pendingRefresh = !selection.isEmpty
         refreshTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self else { return }
@@ -410,7 +656,7 @@ final class UnifyWorkspace: ObservableObject {
         let names: [String]
         var errorDescription: String? {
             let subject = names.count == 1 ? names[0] : "\(names.count) files"
-            return "Could not read \(subject). Retry, or remove \(names.count == 1 ? "it" : "them") from the video."
+            return "Could not read \(subject). Retry, or remove \(names.count == 1 ? "it" : "them") from the reel."
         }
     }
 
@@ -448,6 +694,7 @@ final class UnifyWorkspace: ObservableObject {
         let selected = Set(selection)
         if issues.keys.contains(where: { !selected.contains($0) }) { issues = issues.filter { selected.contains($0.key) } }
         guard !snapshot.sources.isEmpty else {
+            pendingRefresh = false
             publish(nil)
             still = nil
             stillError = nil
@@ -457,16 +704,18 @@ final class UnifyWorkspace: ObservableObject {
             return
         }
         if !force, let prepared, prepared.signature == snapshot.signature {
+            pendingRefresh = false
             isStale = false
             if status != .ready { status = .ready }
             return
         }
         // A different order, selection or grade makes the storyboard stale; options only re-plan. The last frame
         // stays on screen, marked out of date, until the new storyboard has one.
-        if prepared != nil, prepared?.keys != snapshot.keys { publish(nil) }
+        if prepared != nil, prepared?.snapshotKeys != snapshot.keys { publish(nil) }
         do {
             let next = try await prepare(snapshot, reporting: true)
             guard !Task.isCancelled else { return }
+            pendingRefresh = false
             soundtrackIssue = nil
             isStale = false
             publish(next)
@@ -475,6 +724,7 @@ final class UnifyWorkspace: ObservableObject {
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled else { return }
+            pendingRefresh = false
             soundtrackIssue = (error as? SoundtrackFailure)?.message
             // Keep the last good storyboard visible but out of date. Its draft no longer matches what would be
             // exported, so it goes, and playing or exporting waits for a plan that succeeds.
@@ -488,7 +738,9 @@ final class UnifyWorkspace: ObservableObject {
 
     /// Analyze the sources not yet measured with their current grade and file, then plan off the main actor.
     /// Analysis is cached per file revision and grade; the analyses this plan uses are held locally, so pruning by a
-    /// plan that finishes first cannot remove them.
+    /// plan that finishes first cannot remove them. When some files fail analysis and at least one healthy source
+    /// remains, the failures are isolated into `issues` and `plan.itemIssues` so healthy shots stay playable and
+    /// exportable (`UX-292`).
     private func prepare(_ snapshot: Snapshot, reporting: Bool) async throws -> Prepared {
         try snapshot.options.validate()
         var analyzed: [Source: UnifyItem] = [:]
@@ -518,11 +770,27 @@ final class UnifyWorkspace: ObservableObject {
                 failed[key.url] = Self.describe(error, for: key.url)
             }
         }
-        if !failed.isEmpty {
-            if reporting { issues.merge(failed) { $1 } }
+        var healthySources: [UnifySource] = []
+        var healthyKeys: [Source] = []
+        var healthyItems: [UnifyItem] = []
+        var itemIssues: [UnifyPlan.ItemIssue] = []
+        for (index, key) in snapshot.keys.enumerated() {
+            if let item = analyzed[key] {
+                healthySources.append(snapshot.sources[index])
+                healthyKeys.append(key)
+                healthyItems.append(item)
+            } else if let reason = failed[key.url] {
+                itemIssues.append(UnifyPlan.ItemIssue(file: key.url.path, readError: reason))
+            }
+        }
+        if healthyItems.isEmpty {
+            if reporting, !failed.isEmpty { issues.merge(failed) { $1 } }
             throw ItemFailure(names: snapshot.keys.map(\.url).filter { failed[$0] != nil }.map(\.lastPathComponent))
         }
-        touch(snapshot.keys)
+        if reporting, !failed.isEmpty {
+            issues.merge(failed) { $1 }
+        }
+        touch(healthyKeys)
         if reporting { status = .planning }
         var soundtrack: UnifySoundtrack?
         if let url = snapshot.options.audio.soundtrack, let stamp = snapshot.soundtrackStamp {
@@ -549,20 +817,19 @@ final class UnifyWorkspace: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        let ordered = try snapshot.keys.map { key in
-            guard let item = analyzed[key] else { throw LuttyError.message("Could not read \(key.url.lastPathComponent).") }
-            return item
-        }
-        let plan = try await Self.makePlan(ordered, options: snapshot.options, soundtrack: soundtrack)
-        return Prepared(sources: snapshot.sources, keys: snapshot.keys, options: snapshot.options,
-                        soundtrackStamp: snapshot.soundtrackStamp, items: ordered, soundtrack: soundtrack, plan: plan)
+        let plan = try await Self.makePlan(healthyItems, options: snapshot.options, soundtrack: soundtrack,
+                                           itemIssues: itemIssues)
+        return Prepared(sources: healthySources, keys: healthyKeys, snapshotKeys: snapshot.keys,
+                        options: snapshot.options, soundtrackStamp: snapshot.soundtrackStamp, items: healthyItems,
+                        soundtrack: soundtrack, plan: plan, failedIssues: failed)
     }
 
     /// Plan on a background thread: a long clip's loudest-window search must not stall the interface.
     private nonisolated static func makePlan(_ items: [UnifyItem], options: UnifyOptions,
-                                         soundtrack: UnifySoundtrack?) async throws -> UnifyPlan {
+                                             soundtrack: UnifySoundtrack?,
+                                             itemIssues: [UnifyPlan.ItemIssue] = []) async throws -> UnifyPlan {
         let work = Task.detached(priority: .userInitiated) {
-            try Unify.plan(items: items, options: options, soundtrack: soundtrack)
+            try Unify.plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
         }
         return try await withTaskCancellationHandler {
             let plan = try await work.value
@@ -611,6 +878,7 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     private func publish(_ next: Prepared?) {
+        clearHoverPreview()
         prepared = next
         playbackPosition.navigate()
         thumbnails = [:]
@@ -623,8 +891,8 @@ final class UnifyWorkspace: ObservableObject {
             stillPending = false
             return
         }
-        // Frame problems are found again by rendering the new storyboard; analysis problems were cleared by success.
-        issues = [:]
+        // Frame problems are found again by rendering the new storyboard; isolated analysis issues stay visible.
+        issues = next.failedIssues
         stillError = nil
         if let inspectedSegment, !next.plan.segments.indices.contains(inspectedSegment) { self.inspectedSegment = nil }
         // A new storyboard opens on its first photo or clip rather than a title card or fade-in, which are often black.
@@ -778,6 +1046,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Whether a UI capture would show a settled Unify tab: nothing analysing or planning, and the preview frame
     /// and the first storyboard posters have arrived or failed.
     var isSettledForCapture: Bool {
+        if pendingRefresh { return false }
         if case .rendering = draft { return false }
         switch status {
         case .analyzing, .planning: return false
@@ -812,8 +1081,8 @@ final class UnifyWorkspace: ObservableObject {
         !isStale && draft == .ready && draftSignature != nil && draftSignature == prepared?.signature
     }
 
-    /// Whether the storyboard can be played or exported: a plan exists and is not out of date.
-    var canRender: Bool { plan != nil && !isStale }
+    /// Whether the storyboard can be played or exported: a current plan exists and no update is pending.
+    var canRender: Bool { plan != nil && !isStale && !isUpdating }
 
     var canTogglePlayback: Bool {
         guard canRender else { return false }
@@ -845,6 +1114,7 @@ final class UnifyWorkspace: ObservableObject {
     /// Render a half-size draft of the current storyboard to a private preview file and play it from `start`.
     func playDraft(from start: Double = 0) {
         guard canRender else { return }
+        onDraftPlay?()
         if draftIsCurrent {
             showsDraft = true
             seekDraft(to: start)
@@ -860,6 +1130,7 @@ final class UnifyWorkspace: ObservableObject {
         draftJob = job
         autoplay.request(job)
         draftSignature = full.signature
+        playbackClock.draftRenderFraction = 0
         draft = .rendering(0)
         draftTask = Task { [weak self] in
             guard let self else { return }
@@ -886,6 +1157,7 @@ final class UnifyWorkspace: ObservableObject {
                 try Task.checkCancellation()
                 guard self.draftJob == job else { throw CancellationError() }
                 self.currentDraft = draft
+                self.playbackClock.draftRenderFraction = nil
                 self.draft = .ready
                 self.jobs.finish(job, detail: "Ready to play")
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: draft.url))
@@ -917,6 +1189,7 @@ final class UnifyWorkspace: ObservableObject {
                 self.jobs.finish(job, state: message == nil ? .cancelled : .failed, detail: message)
                 if self.draftJob == job {
                     self.draftSignature = nil
+                    self.playbackClock.draftRenderFraction = nil
                     if let message { self.draft = .failed(message) } else { self.draft = .none }
                 }
             }
@@ -950,8 +1223,15 @@ final class UnifyWorkspace: ObservableObject {
 
     private func reportDraft(_ fraction: Double, job: UUID) {
         guard draftJob == job else { return }
-        draft = .rendering(fraction)
-        jobs.updateFraction(job, fraction: fraction, detail: "Rendering draft")
+        let clamped = min(max(0, fraction), 1)
+        if let existing = playbackClock.draftRenderFraction {
+            if abs(clamped - existing) >= 0.005 || clamped >= 1 {
+                playbackClock.draftRenderFraction = clamped
+            }
+        } else {
+            playbackClock.draftRenderFraction = clamped
+        }
+        jobs.updateFraction(job, fraction: clamped, detail: "Rendering draft")
     }
 
     /// Stop and delete the draft; it no longer matches the storyboard.
@@ -969,6 +1249,7 @@ final class UnifyWorkspace: ObservableObject {
         draftSignature = nil
         showsDraft = false
         playing = false
+        playbackClock.draftRenderFraction = nil
         draft = .none
     }
 
@@ -1027,11 +1308,11 @@ final class UnifyWorkspace: ObservableObject {
     /// (`completed`, `cancelled` or `failed`). The guided tutorial uses it to wait for the reel.
     typealias ExportObserver = @MainActor (Export) -> Void
 
-    /// Ask where to save the video, then queue the export. `observer` hears about the export this call starts,
+    /// Ask where to save the reel, then queue the export. `observer` hears about the export this call starts,
     /// or about its refusal; nothing is reported when the save panel or the replace prompt is cancelled.
     func chooseExportDestination(defaultFolder: URL?, observer: ExportObserver? = nil) {
         let panel = NSSavePanel()
-        panel.title = "Export Unify Video"
+        panel.title = "Export Reel"
         panel.prompt = "Export"
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.canCreateDirectories = true
@@ -1219,7 +1500,10 @@ final class UnifyWorkspace: ObservableObject {
     }
 
     private func reportExport(_ id: UUID, job: UUID, fraction: Double) {
-        updateExport(id) { $0.fraction = fraction }
+        if let index = exports.firstIndex(where: { $0.id == id }),
+           abs(fraction - exports[index].fraction) >= 0.005 || fraction >= 1.0 {
+            updateExport(id) { $0.fraction = fraction }
+        }
         jobs.updateFraction(job, fraction: fraction, detail: "Rendering")
     }
 
@@ -1249,6 +1533,46 @@ enum UnifyFormat {
 
     /// "1 photo", "3 photos".
     static func count(_ value: Int, _ noun: String) -> String { "\(value) \(noun)\(value == 1 ? "" : "s")" }
+
+    /// Count of photo/video shots in a plan (Title and End cards are never numbered as shots, per O-2).
+    static func shotCount(in plan: UnifyPlan) -> Int {
+        plan.segments.count(where: { $0.kind == .photo || $0.kind == .clip })
+    }
+
+    /// 1-based shot number for a photo/video segment, or nil for Title and End cards (O-2).
+    static func shotNumber(for segment: UnifyPlan.Segment, in segments: [UnifyPlan.Segment]) -> Int? {
+        guard segment.kind == .photo || segment.kind == .clip else { return nil }
+        var count = 0
+        for candidate in segments {
+            if candidate.kind == .photo || candidate.kind == .clip { count += 1 }
+            if candidate.index == segment.index { return count }
+        }
+        return nil
+    }
+}
+
+extension UnifyOptions.Canvas {
+    /// Human-readable destination canvas label for the Format picker (UX-045, O-7, UXP-15).
+    var destinationTitle: String {
+        switch self {
+        case .landscape1080: "Landscape 16:9 · YouTube"
+        case .landscape4K: "Landscape 16:9 · YouTube 4K"
+        case .portrait1080: "Instagram Reel 9:16"
+        case .square1080: "Square 1:1 · Social"
+        case .portrait4x5: "Portrait 4:5 · Feed"
+        }
+    }
+
+    /// Concise destination label for section summaries and the Reel consequence line.
+    var shortDestinationTitle: String {
+        switch self {
+        case .landscape1080: "Landscape 16:9 1080p"
+        case .landscape4K: "Landscape 16:9 4K"
+        case .portrait1080: "Instagram Reel 9:16"
+        case .square1080: "Square 1:1"
+        case .portrait4x5: "Portrait 4:5"
+        }
+    }
 }
 
 // MARK: Playback position policy

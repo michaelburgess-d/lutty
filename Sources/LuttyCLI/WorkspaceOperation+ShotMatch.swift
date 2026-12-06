@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreImage
 import Foundation
 import LuttyCore
 
@@ -132,8 +134,10 @@ extension WorkspaceOperation {
             throw CLIError.usage("--reference-time requires a video reference.")
         }
 
+        let defaultModeName = SettingsStore.shared.string(for: "editing.shotMatch.defaultMode")
+            ?? ShotMatchReference.Mode.graded.rawValue
         let modeName = try command.choice(
-            command["reference-mode"] ?? ShotMatchReference.Mode.graded.rawValue,
+            command["reference-mode"] ?? defaultModeName,
             from: ShotMatchReference.Mode.allCases.map(\.rawValue),
             label: "reference-mode"
         )
@@ -148,12 +152,13 @@ extension WorkspaceOperation {
         let colorStrength = try command["color-strength"].map {
             try command.number($0, in: ShotMatchOptions.unitRange, label: "color-strength")
         } ?? 1.0
+        let skinAwareDefaultOn = SettingsStore.shared.value(for: "editing.shotMatch.skinAwareWhenFacesFound")?.boolValue ?? true
         let skinAwareMode: ShotMatchSkinAwareMode = if command["skin-aware"] != nil {
             .on
         } else if command["no-skin-aware"] != nil {
             .off
         } else {
-            .auto
+            skinAwareDefaultOn ? .auto : .off
         }
         let skinAware = skinAwareMode == .on
         let skinProtection = try command["skin-protection"].map {
@@ -227,6 +232,8 @@ extension WorkspaceOperation {
         var changed = false
         var rows: [[String: Any]] = []
         rows.reserveCapacity(spec.targets.count)
+        var targetGrades: [Grade] = []
+        targetGrades.reserveCapacity(spec.targets.count)
         var referenceFacesDetected = preparedReference.facesDetected
         var referenceCacheHit = preparedReference.cacheHit && (shotMatchWarm?.referenceCacheHit ?? true)
 
@@ -234,6 +241,7 @@ extension WorkspaceOperation {
             try Task.checkCancellation()
             var decision = next.decision(target.file)
             let targetGrade = try decision.grade(library: state.styleURLs)
+            targetGrades.append(targetGrade)
             let targetInput = ShotMatchInput(
                 url: target.url,
                 grade: targetGrade,
@@ -278,6 +286,7 @@ extension WorkspaceOperation {
             rows.append(try Self.applyResultRow(target: target, result: result, reportedCacheHit: reportedTargetCacheHit))
         }
 
+        let warnings = await collectShotMatchWarnings(spec: spec, targetGrades: targetGrades)
         let payload: [String: Any] = [
             "dryRun": spec.dryRun,
             "reference": [
@@ -287,6 +296,7 @@ extension WorkspaceOperation {
                 "facesDetected": referenceFacesDetected,
                 "cacheHit": referenceCacheHit,
             ] as [String: Any],
+            "warnings": warnings,
             "results": rows,
         ]
         return (payload, changed && !spec.dryRun ? next : nil)
@@ -344,8 +354,7 @@ extension WorkspaceOperation {
             nil
         }
         let enabled: Bool? = try command["enabled"].map { raw in
-            let chosen = try command.choice(raw.lowercased(), from: ["true", "false"], label: "enabled")
-            return chosen == "true"
+            try parseCLIBool(raw, option: "enabled", command: command)
         }
         let exposureEV = try command["exposure"].map {
             try command.number($0, in: ShotMatchParameters.effectiveExposureRange, label: "exposure")
@@ -522,6 +531,89 @@ extension WorkspaceOperation {
             "tint": parameters.effectiveTint,
             "contrast": parameters.effectiveContrast,
         ]
+    }
+
+    // MARK: - Reference & Mismatch Diagnostics (UX-213, UX-280)
+
+    private func collectShotMatchWarnings(
+        spec: ShotMatchApplySpec,
+        targetGrades: [Grade]
+    ) async -> [String] {
+        var warnings: [String] = []
+        var seen: Set<String> = []
+        func appendWarning(_ message: String) {
+            if seen.insert(message).inserted {
+                warnings.append(message)
+            }
+        }
+
+        // 1. Weak reference frame luminance diagnostics.
+        let render = Render()
+        let refFrame: Render.Frame? = try? await render.frame(
+            spec.refURL.path,
+            at: spec.referenceTime,
+            grade: spec.referenceInput.grade
+        )
+        if let refFrame {
+            let refGrade = ShotMatchReferenceDiagnostics.diagnosticReferenceGrade(
+                from: spec.referenceInput.grade,
+                mode: spec.referenceMode
+            )
+            let rendered = render.graded(refFrame, with: refGrade, includeText: false)
+            if let frameWarning = ShotMatchReferenceDiagnostics.frameWarning(
+                for: rendered,
+                context: render.engine.context
+            ) {
+                appendWarning(frameWarning.pickerMessage)
+            }
+        }
+
+        // 2. Shared creative Style warning in `.graded` mode.
+        if spec.referenceMode == .graded {
+            for targetGrade in targetGrades {
+                if let sharedStyle = ShotMatchReferenceDiagnostics.sharedCreativeStyleName(
+                    targetGrade: targetGrade,
+                    referenceGrade: spec.referenceInput.grade,
+                    referenceMode: spec.referenceMode
+                ) {
+                    appendWarning("Both use \(sharedStyle) — matching to the source avoids applying it twice.")
+                }
+            }
+        }
+
+        // 3. HDR/SDR dynamic-range mismatch diagnostic between reference and targets.
+        let refIsHDR: Bool
+        if let refFrame {
+            refIsHDR = refFrame.sourceIsHDR
+        } else if GradeEngine.isVideo(spec.refURL) {
+            let taggedHDR = (try? await MediaMetadataReader.read(spec.refURL))?.transfer?.isHDR ?? false
+            refIsHDR = ViewerSurface.isHighDynamicRange(
+                sourceIsTaggedHDR: taggedHDR,
+                input: spec.referenceInput.grade.input
+            )
+        } else {
+            refIsHDR = false
+        }
+        for (target, targetGrade) in zip(spec.targets, targetGrades) {
+            let targetIsHDR: Bool
+            if GradeEngine.isVideo(target.url) {
+                let taggedHDR = (try? await MediaMetadataReader.read(target.url))?.transfer?.isHDR ?? false
+                targetIsHDR = ViewerSurface.isHighDynamicRange(
+                    sourceIsTaggedHDR: taggedHDR,
+                    input: targetGrade.input
+                )
+            } else {
+                targetIsHDR = false
+            }
+            if let hdrWarning = ShotMatchReferenceDiagnostics.hdrMismatchWarning(
+                referenceIsHDR: refIsHDR,
+                targetIsHDR: targetIsHDR
+            ) {
+                appendWarning(hdrWarning)
+            }
+        }
+
+        return warnings
     }
 
     private static func applyResultRow(

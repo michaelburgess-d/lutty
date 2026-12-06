@@ -261,13 +261,142 @@ struct PaletteIndexTests {
         #expect(index.search("camera shake").first?.id == "control:stabilisation")
         #expect(index.search("single recording").first?.id == "control:compositeRegions")
         #expect(index.search("hide others").first?.id == "control:compositeRegions")
-        #expect(PaletteDestination.compositeRegions.pageName == "record")
+        #expect(PaletteDestination.compositeRegions.pageName == "unify")
         #expect(index.search("virtual display").first?.id == "control:recordStream")
         #expect(PaletteDestination.recordStream.pageName == "record")
         #expect(index.search("node editor").first?.id == "control:workflowGraph")
         #expect(index.search("flowchart").first?.id == "control:workflowGraph")
         #expect(PaletteDestination.workflowGraph.pageName == "automation")
         #expect(PaletteDestination.workflowGraph.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == nil)
+        #expect(index.search("privacy settings").first?.id == "setting:privacySettings")
+        #expect(PaletteDestination.privacySettings.pageName == "settings")
+        #expect(PaletteDestination.privacySettings.unavailableReason(hasSelection: false, isVideo: false, hasFolder: false) == nil)
+    }
+
+    @Test func sharedIndexHasUniqueIDsAcrossAllRegistryKindsAndSearchSettingsParity() throws {
+        let sampleReleases = [
+            ReleaseEntry(
+                version: "v0.10.0",
+                date: "2026-12-06",
+                changes: [
+                    ReleaseChange(id: "v0.10.0#0", title: "Visual NLE Timeline", summary: "Zoomable multi-lane timeline."),
+                    ReleaseChange(id: "v0.10.0#1", title: nil, summary: "Improved startup reliability."),
+                ]
+            ),
+        ]
+
+        let actions = PaletteIndex.shortcutEntries()
+        let destinations = PaletteDestination.allCases.map { $0.entry(hasSelection: true, isVideo: true, hasFolder: true) }
+        let settings = PaletteIndex.settingEntries()
+        let tutorials = PaletteIndex.tutorialEntries()
+        let helpTopics = PaletteIndex.helpTopicEntries()
+        let whatsNew = PaletteIndex.whatsNewEntries(releases: sampleReleases)
+
+        #expect(settings.count == SettingsRegistry.all.count)
+        #expect(settings.allSatisfy { $0.kind == .setting && $0.settingKey != nil && $0.subtitle != nil })
+        #expect(tutorials.count == TutorialGuide.allCases.count)
+        #expect(tutorials.allSatisfy { $0.kind == .tutorial && $0.subtitle != nil })
+        #expect(helpTopics.count == HelpTopic.allHelpTopics.count && !helpTopics.isEmpty)
+        #expect(helpTopics.allSatisfy { $0.kind == .helpTopic && $0.id.hasPrefix("help:") && $0.subtitle == "Help" })
+        #expect(whatsNew.count == 2)
+        #expect(whatsNew[0].id == "whatsNew:v0.10.0:0" && whatsNew[0].title == "Visual NLE Timeline" && whatsNew[0].subtitle == "v0.10.0")
+        #expect(whatsNew[1].id == "whatsNew:v0.10.0:1" && whatsNew[1].title == "Improved startup reliability.")
+
+        let combined = actions + destinations + settings + tutorials + helpTopics + whatsNew
+        let uniqueIDs = Set(combined.map(\.id))
+        #expect(uniqueIDs.count == combined.count, "Duplicate palette IDs detected across combined registry entries")
+
+        let combinedIndex = PaletteIndex(entries: combined)
+        #expect(combinedIndex.search("stabilise").contains { $0.id == "tutorial:stabilise" && $0.kind == .tutorial })
+        #expect(combinedIndex.search("visual nle timeline").contains { $0.id == "whatsNew:v0.10.0:0" && $0.kind == .whatsNew })
+        #expect(combinedIndex.search("ffmpeg").contains { $0.id == "setting:tools.ffmpegPath" && $0.settingKey == "tools.ffmpegPath" })
+        #expect(combinedIndex.search("feedback").contains { $0.kind == .helpTopic && $0.id == "help:last-tutorial-help" })
+
+        // `PaletteIndex.searchSettings` matches the Settings-filtered `PaletteIndex` order identically.
+        let settingsIndex = PaletteIndex(entries: settings)
+        for query in ["tooltip", "ffmpeg", "brush", "compute units", "start page", "place names"] {
+            let direct = PaletteIndex.searchSettings(query).map(\.key)
+            let fromIndex = settingsIndex.search(query).compactMap(\.settingKey)
+            #expect(direct == fromIndex, "Mismatch between searchSettings and PaletteIndex for query '\(query)'")
+            #expect(!direct.isEmpty, "Expected non-empty settings matches for '\(query)'")
+        }
+        let tooltipKeys = PaletteIndex.searchSettings("tooltip").map(\.key)
+        #expect(tooltipKeys.count >= 3 && tooltipKeys.allSatisfy { $0.contains("tooltips") })
+        let emptyOrder = PaletteIndex.searchSettings("").map(\.key)
+        let canonicalOrder = SettingsRegistry.all
+            .sorted { ($0.section.order, $0.order, $0.key) < ($1.section.order, $1.order, $1.key) }
+            .map(\.key)
+        #expect(emptyOrder == canonicalOrder)
+    }
+
+    @Test func retiredGlossaryTermsResolveToRenamedPaletteDestinations() {
+        let entries = PaletteDestination.allCases.map { $0.entry(hasSelection: true, isVideo: true, hasFolder: true) }
+        let index = PaletteIndex(entries: entries)
+
+        let retiredChecks: [(query: String, expectedID: String, expectedTitle: String)] = [
+            ("Make This My Auto", "control:personalAuto", "Remember My Tweaks"),
+            ("My Auto", "control:personalAuto", "Remember My Tweaks"),
+            ("Source Auto", "control:sourceAuto", "Normalise Source"),
+            ("Style Controls", "control:exposure", "Exposure / ISO"),
+            ("UI Settings", "setting:appearanceSettings", "Interface Settings"),
+            ("Audio Equalizer", "control:audioEqualizer", "Audio Equaliser"),
+            ("Normalize Loudness", "control:normalizeLoudness", "Normalise Loudness"),
+            ("Text Presets", "control:textPresets", "Add Text"),
+            ("Keyboard Shortcuts", "setting:keyboardSettings", "Shortcuts"),
+            ("Models Settings", "setting:modelsSettings", "On-Device Models Settings"),
+            ("AI Settings", "setting:generationSettings", "AI Generation Settings"),
+        ]
+        for check in retiredChecks {
+            let matches = index.search(check.query)
+            let matched = matches.first { $0.id == check.expectedID }
+            #expect(matched != nil, "Retired term '\(check.query)' failed to find \(check.expectedID)")
+            #expect(matched?.title == check.expectedTitle, "Expected en-GB glossary title '\(check.expectedTitle)' for \(check.expectedID)")
+        }
+    }
+
+    @Test func helpTopicsGlossarySynonymsAndSettingBreadcrumbs() throws {
+        // 1. Setting entries use visible UI tab breadcrumbs (never retired raw section names) and match summary text.
+        let allowedSubtitles: Set<String> = [
+            "Settings › Interface",
+            "Settings › Editing",
+            "Settings › On-Device Models",
+            "Settings › AI Generation",
+            "Settings › Privacy",
+            "Settings › Shortcuts",
+        ]
+        let settingEntries = PaletteIndex.settingEntries()
+        #expect(settingEntries.count == SettingsRegistry.all.count)
+        for entry in settingEntries {
+            let subtitle = try #require(entry.subtitle)
+            #expect(allowedSubtitles.contains(subtitle), "Unexpected setting breadcrumb '\(subtitle)' on \(entry.id)")
+        }
+        #expect(settingEntries.first { $0.settingKey == "tools.developerMode" }?.subtitle == "Settings › Editing")
+        #expect(settingEntries.first { $0.settingKey == "appearance.theme" }?.subtitle == "Settings › Interface")
+        #expect(settingEntries.first { $0.settingKey == "cache.preview.maxMB" }?.subtitle == "Settings › Interface")
+        #expect(settingEntries.first { $0.settingKey == "cache.analysis.maxMB" }?.subtitle == "Settings › On-Device Models")
+
+        // Summary phrases match without causing cross-sentence fuzzy false positives.
+        let summaryMatches = PaletteIndex.searchSettings("rounded media").map(\.key)
+        #expect(summaryMatches.contains("media.placeNames.enabled"))
+
+        // 2. Shared Help topics, Unify template keyword, and glossary synonyms all resolve cleanly.
+        let unifyEntries = PaletteCatalog.unifyStyleEntries([
+            PaletteCatalog.UnifyStyleDescriptor(rawValue: "slideshow", title: "Slideshow"),
+        ])
+        let allEntries = PaletteIndex.shortcutEntries()
+            + PaletteDestination.allCases.map { $0.entry(hasSelection: true, isVideo: true, hasFolder: true) }
+            + settingEntries
+            + PaletteIndex.helpTopicEntries()
+            + unifyEntries
+        let index = PaletteIndex(entries: allEntries)
+
+        #expect(index.search("auto style").contains { $0.id == "control:exposure" })
+        #expect(index.search("auto style").contains { $0.id == "setting:editing.styleAuto.method" })
+        #expect(index.search("feedback").contains { $0.id == "help:last-tutorial-help" && $0.kind == .helpTopic })
+        #expect(index.search("feedback").contains { $0.shortcutAction == .helpTab })
+        #expect(index.search("template").contains { $0.id == "unify:slideshow" && $0.kind == .unifyStyle })
+        #expect(index.search("grab frame").contains { $0.shortcutAction == .grabFrame && $0.title == "Save Frame" })
+        #expect(index.search("expand preview").contains { $0.shortcutAction == .toggleInspector })
     }
 
     private func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {

@@ -8,6 +8,22 @@ lutty_release_compiler='swiftlang-6.4.2.1.9 clang-2100.4.1.1'
 lutty_release_sdk_build=26B118
 lutty_release_build_args=(-c release --arch arm64)
 
+# Preserve an existing native debug build tree when the caller did not set
+# LUTTY_NATIVE_DEBUG explicitly, so helper scripts (test_cli.py, cli_unify.py,
+# media_versions.py, etc.) stay on the same backend instead of triggering a
+# full Swift Build rebuild. Explicit LUTTY_NATIVE_DEBUG=0 or 1 always wins.
+if [[ -z ${LUTTY_NATIVE_DEBUG+x} ]]; then
+    _lutty_debug_backend_marker="$lutty_root/.build/.buildSystem_debug"
+    if [[ -f $_lutty_debug_backend_marker && -r $_lutty_debug_backend_marker ]]; then
+        _lutty_debug_backend=''
+        read -r _lutty_debug_backend < "$_lutty_debug_backend_marker" || true
+        if [[ $_lutty_debug_backend == native ]]; then
+            LUTTY_NATIVE_DEBUG=1
+        fi
+    fi
+    unset _lutty_debug_backend_marker _lutty_debug_backend
+fi
+
 lutty_lock_build() {
     # Keep the lock outside .build so SwiftPM clean cannot unlink a held lock.
     mkdir -p "$lutty_root/.swiftpm"

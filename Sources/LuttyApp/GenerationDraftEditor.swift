@@ -2,26 +2,6 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The full editor for one draft in the inspector: the shown models, their options, the prompt and cost review.
-/// Clean Up uses it directly; the composer builds the same parts around its Video and Image outputs.
-struct GenerationDraftEditor: View {
-    @ObservedObject var workspace: Workspace
-    @ObservedObject var model: GenerationWorkspace
-    @ObservedObject var draft: GenerationDraft
-    var chooseModels: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft, chooseModels: chooseModels)
-            GenerationModelOptions(draft: draft)
-            GenerationPromptField(workspace: workspace, model: model, draft: draft)
-            if !draft.cleanup { GenerationReferences(workspace: workspace, model: model, draft: draft) }
-            GenerationReviewButton(workspace: workspace, model: model, draft: draft)
-        }
-        .generationDraftTasks(workspace: workspace, model: model, draft: draft)
-    }
-}
-
 extension View {
     /// Loads the selected model's details and drops a stale quote whenever the request changes.
     func generationDraftTasks(workspace: Workspace, model: GenerationWorkspace, draft: GenerationDraft) -> some View {
@@ -55,10 +35,25 @@ private struct GenerationDraftTasks: ViewModifier {
 
 struct GenerationModelOptions: View {
     @ObservedObject var draft: GenerationDraft
+
+    private var customOptionCount: Int {
+        var count = 0
+        if !draft.provider.isEmpty { count += 1 }
+        if !draft.resolution.isEmpty { count += 1 }
+        if !draft.aspectRatio.isEmpty { count += 1 }
+        if !draft.quality.isEmpty { count += 1 }
+        if !draft.outputFormat.isEmpty { count += 1 }
+        if draft.duration != 0 { count += 1 }
+        if draft.audio != nil { count += 1 }
+        return count
+    }
+
     var body: some View {
         // Directly below the model grid, so opening it never needs a scroll to find it.
         if let details = draft.details, Self.available(for: draft) {
+            let changed = customOptionCount
             LuttyDisclosure("Model Options", id: "generation.options", systemImage: "slider.horizontal.3",
+                            detail: changed > 0 ? "\(changed) changed" : nil,
                             expanded: $draft.optionsExpanded) {
                 options(details)
             }
@@ -111,54 +106,51 @@ struct GenerationModelOptions: View {
 }
 
 struct GenerationPromptField: View {
+    static let promptHeight: CGFloat = 96
+
     @ObservedObject var workspace: Workspace
     @ObservedObject var model: GenerationWorkspace
     @ObservedObject var draft: GenerationDraft
-    var title: String?
-    var height: CGFloat = 87
+    var title: String? = nil
+    var height: CGFloat = GenerationPromptField.promptHeight
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // The prompt's caption, not a section: the prompt is never collapsed.
-            Text(title ?? (draft.cleanup ? "Changes to Make" : "Prompt"))
-                .font(LuttyTheme.bodyFont.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            TextEditor(text: $draft.prompt)
-                .font(LuttyTheme.bodyFont)
-                .scrollContentBackground(.hidden)
-                .padding(5)
-                .overlay(alignment: .topLeading) {
-                    if draft.prompt.isEmpty {
-                        Text(placeholder)
-                            .font(LuttyTheme.bodyFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+        TextEditor(text: $draft.prompt)
+            .font(LuttyTheme.bodyFont)
+            .scrollContentBackground(.hidden)
+            .padding(5)
+            .overlay(alignment: .topLeading) {
+                if draft.prompt.isEmpty {
+                    Text(placeholder)
+                        .font(LuttyTheme.bodyFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .frame(height: height)
-                .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7)
-                        .strokeBorder(focused ? LuttyTheme.accent : LuttyTheme.divider)
-                }
-                .focused($focused)
-                .accessibilityLabel(draft.cleanup ? "Cleanup instructions" : "\(draft.kind.title) prompt")
-                .accessibilityHint(placeholder)
-                .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupPrompt" : "lutty.generation.prompt")
-        }
-        .onChange(of: model.focusRequest, initial: true) {
-            if model.consumePromptFocus(for: draft) { focused = true }
-        }
-        .onChange(of: ObjectIdentifier(model.activeDraft)) {
-            // A focus request issued while switching modes targets the draft that has just become active.
-            if model.consumePromptFocus(for: draft) { focused = true }
-        }
-        .onChange(of: focused) {
-            if focused { model.activate(draft) }
-        }
+            }
+            .frame(height: height)
+            .background(LuttyTheme.canvas, in: RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .strokeBorder(focused ? LuttyTheme.accent : LuttyTheme.divider)
+            }
+            .focused($focused)
+            .accessibilityLabel(title ?? (draft.cleanup ? "Cleanup instructions" : "\(draft.kind.title) prompt"))
+            .accessibilityHint(placeholder)
+            .accessibilityIdentifier(draft.cleanup ? "lutty.generation.cleanupPrompt" : "lutty.generation.prompt")
+            .onChange(of: model.focusRequest, initial: true) {
+                if model.consumePromptFocus(for: draft) { focused = true }
+            }
+            .onChange(of: ObjectIdentifier(model.activeDraft)) {
+                // A focus request issued while switching modes targets the draft that has just become active.
+                if model.consumePromptFocus(for: draft) { focused = true }
+            }
+            .onChange(of: focused) {
+                if focused { model.activate(draft) }
+            }
     }
 }
 
@@ -176,7 +168,7 @@ extension GenerationPromptField {
 }
 
 /// The current output's reference files as one compact block for the narrow inspector: a header with the count
-/// and add actions, the reason Use Selected Media is unavailable, a row of file chips with their role and remove
+/// and add actions, the reason Use Current File is unavailable, wrapping file chips with their role and remove
 /// buttons, then Strip Metadata.
 struct GenerationReferences: View {
     @ObservedObject var workspace: Workspace
@@ -210,12 +202,12 @@ struct GenerationReferences: View {
                         .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(2).truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
-                        .help(useSelectedBlocker)
+                        .optionTooltip("Current File", detail: useSelectedBlocker)
                         .accessibilityHidden(true)
                 }
                 if draft.references.count > details.maximumReferences {
                     Text("Remove references to meet this model’s limit of \(details.maximumReferences).")
-                        .font(LuttyTheme.secondaryFont).foregroundStyle(.orange)
+                        .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if details.maximumReferences > 0, workspace.columnRegions.selectorCollapsed {
@@ -229,17 +221,13 @@ struct GenerationReferences: View {
                     }
                 }
                 if !draft.references.isEmpty {
-                    // One row however many files there are; it scrolls sideways and keyboard focus scrolls with it.
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(draft.references, id: \.file) { reference in
-                                chip(reference.file, details: details)
-                            }
+                    LuttyFlowLayout(spacing: 6, rowSpacing: 6) {
+                        ForEach(draft.references, id: \.file) { reference in
+                            chip(reference.file, details: details)
                         }
-                        .padding(.bottom, 2)
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .scrollIndicators(.never)
+                    .padding(.bottom, 2)
+                    .accessibilityElement(children: .contain)
                     .accessibilityLabel("Reference files")
                 }
                 if !draft.references.isEmpty, details.maximumReferences > 0 {
@@ -257,7 +245,7 @@ struct GenerationReferences: View {
                         draft.choosingReferences = true
                     }
                     .disabled(draft.references.count >= details.maximumReferences)
-                    LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus",
+                    LuttyIconButton(title: "Use Current File", systemImage: "photo.badge.plus",
                                     detail: useSelectedBlocker ?? "Add the selected photo as a reference.",
                                     shortcut: .addGenerationReference) {
                         if let selected = workspace.selection { model.addReferences([selected], to: draft) }
@@ -279,7 +267,6 @@ struct GenerationReferences: View {
             Image(systemName: "photo").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
             Text(file.lastPathComponent)
                 .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 140, alignment: .leading)
             if details.referenceRoles.count > 1 {
                 LuttyPicker("Reference role", selection: role(for: file),
                             choices: details.referenceRoles.map { .init($0, $0.title) }, showsTitle: false)
@@ -292,7 +279,7 @@ struct GenerationReferences: View {
         .font(LuttyTheme.secondaryFont)
         .padding(.leading, 7)
         .padding(.vertical, 2)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
+        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: LuttyTheme.fieldCornerRadius) }
         .optionTooltip(file.lastPathComponent, detail: file.deletingLastPathComponent().path)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(file.lastPathComponent)

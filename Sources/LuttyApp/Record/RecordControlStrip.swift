@@ -143,10 +143,7 @@ struct RecordControlStripView: View {
             Image(systemName: "record.circle.fill")
                 .foregroundStyle(.red)
                 .accessibilityHidden(true)
-            Text(record.elapsedText)
-                .font(LuttyTheme.bodyFont.monospacedDigit().weight(.semibold))
-                .accessibilityLabel("Elapsed")
-                .accessibilityValue(record.elapsedText)
+            RecordControlStripElapsedText(meters: record.meters)
             if let fault = record.faults.last {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
@@ -190,5 +187,18 @@ struct RecordControlStripView: View {
         .padding(6)
         .fixedSize()
         .preferredColorScheme(.dark)
+    }
+}
+
+/// Isolated 1 Hz elapsed readout inside the floating recording control strip.
+private struct RecordControlStripElapsedText: View {
+    let meters: RecordMeterStore
+
+    var body: some View {
+        let text = RecordWorkspace.timeText(meters.elapsed)
+        Text(text)
+            .font(LuttyTheme.bodyFont.monospacedDigit().weight(.semibold))
+            .accessibilityLabel("Elapsed")
+            .accessibilityValue(text)
     }
 }

@@ -71,27 +71,48 @@ final class CullController: ObservableObject {
     /// The Eye Loupe's face crops for one file, indexed to match the top-3 faces without shifting on nil crops.
     @Published private(set) var faceCrops: (url: URL, images: [CGImage?])?
 
+    private let teardownBag = KeyedTaskBag()
+    private let analysisGate: BackgroundAnalysisGate
     private(set) var membership: [URL: CullGroup] = [:]
-    private var analysisTask: Task<Void, Never>?
-    private var jobDelay: Task<Void, Never>?
-    private var groupingTask: Task<Void, Never>?
+    private var analysisTask: Task<Void, Never>? {
+        didSet { teardownBag.track("analysis", task: analysisTask) }
+    }
+    private var delayedJob: DelayedBackgroundJob?
+    private var groupingTask: Task<Void, Never>? {
+        didSet { teardownBag.track("grouping", task: groupingTask) }
+    }
     private var groupingPending = false
     private var groupingRevision: UInt64 = 0
     private var lastRegroup = Date.distantPast
     private var analysesDirtyForGrouping = false
     private var liveProgress = CullProgress()
-    private var jobID: UUID?
     private var runID = UUID()
+    private var currentPauseReason: AnalysisScheduler.PauseReason?
     /// The library the current or last run covered.
     private var analyzedMedia: [URL] = []
     private var pending: [URL: CullAnalysis] = [:]
     private var lastFlush = Date.distantPast
     private var subscriptions: Set<AnyCancellable> = []
-    private var prefetchTask: Task<Void, Never>?
-    private var previewTasks: [URL: (token: UUID, task: Task<Void, Never>)] = [:]
+    private var prefetchTask: Task<Void, Never>? {
+        didSet { teardownBag.track("prefetch", task: prefetchTask) }
+    }
+    private var previewTasks: [URL: (token: UUID, task: Task<Void, Never>)] = [:] {
+        didSet {
+            let handles = previewTasks.values.map(\.task)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("previewTasks")
+            } else {
+                teardownBag.storeCleanup("previewTasks") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     private var previewOrder: [URL] = []
     private var analyzedInputProfiles: [URL: ProfileSnapshot] = [:]
-    private var faceCropTask: Task<Void, Never>?
+    private var faceCropTask: Task<Void, Never>? {
+        didSet { teardownBag.track("faceCrop", task: faceCropTask) }
+    }
     private var faceCropRequestedURL: URL?
     private var faceCropFrameRevision: Int?
     private var dataRevision: UInt64 = 0
@@ -145,6 +166,7 @@ final class CullController: ObservableObject {
 
     init(workspace: Workspace) {
         self.workspace = workspace
+        self.analysisGate = BackgroundAnalysisGate(workspace: workspace, respectScheduler: true)
         workspace.$media
             .sink { [weak self] urls in MainActor.assumeIsolated { self?.mediaChanged(urls) } }
             .store(in: &subscriptions)
@@ -178,6 +200,10 @@ final class CullController: ObservableObject {
                 }
             }
             .store(in: &subscriptions)
+    }
+
+    deinit {
+        teardownBag.cancelAll()
     }
 
     // MARK: - Lookup
@@ -233,6 +259,25 @@ final class CullController: ObservableObject {
 
     var issuesCount: Int { summary.issuesCount }
 
+    /// Shared dry-run preview counts for `Auto-Pick Best in Groups` (`UX-094`), using the exact same
+    /// `CullActions` logic as execution and `lutty-cli media cull auto-pick --dry-run`.
+    func autoPickPreview() -> CullActions.AutoPickPreview {
+        guard let workspace else { return CullActions.AutoPickPreview(picks: 0, rejects: 0) }
+        return CullActions.autoPickPreview(groups: groups, existingMarks: { workspace.workflow.mark(for: $0) })
+    }
+
+    /// Shared dry-run count for `Reject Blurry & Utility` / `Reject Flagged` (`UX-094`), using the exact same
+    /// `CullActions` logic as execution and `lutty-cli media cull reject-flagged --dry-run`.
+    func rejectFlaggedCount(issues: Set<CullIssue> = CullActions.defaultRejectIssues) -> Int {
+        guard let workspace else { return 0 }
+        return CullActions.rejectFlaggedCount(
+            urls: workspace.media,
+            analyses: analyses,
+            issues: issues,
+            existingMarks: { workspace.workflow.mark(for: $0) }
+        )
+    }
+
     /// Whether a file passes the current filter. The file in the preview always does, so it stays in view
     /// after it is marked until the person moves on.
     func includes(_ url: URL) -> Bool {
@@ -277,16 +322,16 @@ final class CullController: ObservableObject {
         if expandedGroups.contains(key) { expandedGroups.remove(key) } else { expandedGroups.insert(key) }
     }
 
-    /// One line for the inspector header, such as "Analyzing 64/192 · 14 groups".
+    /// One line for the inspector header, such as "Analysing 64/192 · 14 groups".
     var statusLine: String {
         let groupText = groups.isEmpty ? "no burst groups" : "\(groups.count) group\(groups.count == 1 ? "" : "s")"
-        if progress.total == 0 { return "No media to analyze" }
+        if progress.total == 0 { return "No media to analyse" }
         if progress.running {
             let paused = progress.paused ? " · paused while playing or exporting" : ""
-            return "Analyzing \(progress.completed)/\(progress.total) · \(groupText)\(paused)"
+            return "Analysing \(progress.completed)/\(progress.total) · \(groupText)\(paused)"
         }
         let flagged = flaggedCount
-        return "Analyzed \(progress.completed)/\(progress.total) · \(groupText)"
+        return "Analysed \(progress.completed)/\(progress.total) · \(groupText)"
             + (flagged > 0 ? " · \(flagged) flagged" : "")
     }
 
@@ -435,12 +480,37 @@ final class CullController: ObservableObject {
         guard !todo.isEmpty else { return }
         let run = UUID()
         runID = run
-        analysisTask = Task { [weak self] in await self?.analyze(todo, run: run) }
-        jobDelay = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            self?.registerJob(run: run)
+        currentPauseReason = nil
+        analysisGate.beginSync { [weak self] state in
+            guard let self, run == self.runID, self.liveProgress.running else { return }
+            self.applyPauseState(state)
         }
+        let scope = workspace.currentFolder?.lastPathComponent ?? "\(liveProgress.total) items"
+        let dedupKey = "cull-analysis:\(workspace.currentFolder?.standardizedFileURL.path ?? "library")"
+        delayedJob = workspace.jobs.startDelayed(
+            after: .milliseconds(500),
+            "Cull Analysis",
+            kind: .analysis,
+            detail: jobDetail,
+            scope: scope,
+            resumable: true,
+            sourceDestination: .mediaCull,
+            deduplicationKey: dedupKey,
+            pauseControls: BackgroundJob.PauseControls(
+                onPause: { [weak self] in self?.pauseAnalysis() },
+                onResume: { [weak self] in self?.resumeAnalysis(overrideSystem: false) },
+                onRunNow: { [weak self] in self?.resumeAnalysis(overrideSystem: true) }
+            ),
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return run == self.runID && self.liveProgress.running
+            },
+            cancellation: { [weak self] in
+                self?.cancelAnalysis()
+            }
+        )
+        updateJob()
+        analysisTask = Task { [weak self] in await self?.analyze(todo, run: run) }
     }
 
     /// Returns an explicit per-file or folder-default `InputProfile` override for `url`, or `nil` when `url`
@@ -470,10 +540,15 @@ final class CullController: ObservableObject {
     }
 
     private func analyze(_ todo: Set<URL>, run: UUID) async {
+        await analysisGate.attachScheduler()
+        guard !Task.isCancelled, run == runID, liveProgress.running else { return }
+
         var queue = CullAnalysisQueue(order: workspace?.visibleMedia ?? analyzedMedia, pending: todo)
         while !queue.isEmpty {
             guard !Task.isCancelled, run == runID else { return }
-            guard await waitWhileBusy(run: run) else { return }
+            guard await analysisGate.waitWhilePaused(isCurrent: { [weak self] in self?.runID == run }) else {
+                return
+            }
             let chunk = queue.next(limit: Self.chunkSize, around: workspace?.selection)
             guard !chunk.isEmpty else { break }
             var chunkProfiles: [URL: InputProfile] = [:]
@@ -509,25 +584,36 @@ final class CullController: ObservableObject {
         finishRun()
     }
 
-    /// Waits while a clip plays or an export renders. False when the run was cancelled meanwhile.
-    private func waitWhileBusy(run: UUID) async -> Bool {
-        while let workspace, workspace.playing || workspace.exporting
-                || workspace.exportJobs.contains(where: { $0.status == .rendering }) {
-            if !liveProgress.paused {
-                flush(regroupImmediately: false)
-                liveProgress.paused = true
-                progress = liveProgress
-                updateJob()
-            }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, run == runID else { return false }
+    private func applyPauseState(_ state: BackgroundAnalysisGate.PauseState) {
+        let shouldPause = state.isPaused
+        let wasPaused = liveProgress.paused
+        let previousReason = currentPauseReason
+        if shouldPause && !wasPaused {
+            flush(regroupImmediately: false)
         }
-        if liveProgress.paused {
-            liveProgress.paused = false
+        liveProgress.paused = shouldPause
+        currentPauseReason = state.reason
+        if progress != liveProgress {
             progress = liveProgress
-            updateJob()
         }
-        return true
+        guard let delayedJob else { return }
+        if let reason = state.reason {
+            delayedJob.markPaused(reason: reason)
+        } else if state.exportBusy {
+            delayedJob.update(detail: "Paused while exporting", completed: progress.completed, total: progress.total)
+        } else if wasPaused || previousReason != nil {
+            delayedJob.markResumed(detail: jobDetail)
+        }
+    }
+
+    func pauseAnalysis() {
+        guard liveProgress.running else { return }
+        analysisGate.pause()
+    }
+
+    func resumeAnalysis(overrideSystem: Bool = false) {
+        guard liveProgress.running else { return }
+        analysisGate.resume(overrideSystem: overrideSystem)
     }
 
     private func receive(_ results: [URL: CullAnalysis]) {
@@ -547,7 +633,10 @@ final class CullController: ObservableObject {
             lastFlush = Date()
             analysesDirtyForGrouping = true
             markDataChanged()
-            if workspace?.mediaFilter.flag == .accidental {
+            if workspace?.mediaFilter.flag == .accidental
+                || workspace?.mediaSort == .interest
+                || workspace?.mediaSort == .burst
+                || workspace?.mediaGroup == .stacks {
                 workspace?.invalidateMediaLists()
             }
         }
@@ -563,71 +652,66 @@ final class CullController: ObservableObject {
     }
 
     private func finishRun() {
+        analysisGate.stop()
         liveProgress.running = false
         liveProgress.paused = false
+        currentPauseReason = nil
         flush(regroupImmediately: true)
-        jobDelay?.cancel()
-        jobDelay = nil
         analysisTask = nil
-        if let jobID, let workspace {
-            let failed = progress.failed
-            workspace.jobs.finish(jobID, state: .completed,
-                                  detail: "\(progress.completed - failed) analyzed" + (failed > 0 ? " · \(failed) failed" : ""))
-        }
-        jobID = nil
+        let job = delayedJob
+        delayedJob = nil
+        let failed = progress.failed
+        job?.finish(
+            state: .completed,
+            detail: "\(progress.completed - failed) analysed" + (failed > 0 ? " · \(failed) failed" : "")
+        )
     }
 
     private func failRun(_ error: Error) {
+        analysisGate.stop()
         liveProgress.running = false
         liveProgress.paused = false
+        currentPauseReason = nil
         flush(regroupImmediately: true)
-        jobDelay?.cancel()
-        jobDelay = nil
         analysisTask = nil
-        if let jobID, let workspace {
-            workspace.jobs.finish(jobID, state: .failed, detail: error.localizedDescription)
-        }
-        jobID = nil
+        let job = delayedJob
+        delayedJob = nil
+        job?.finish(state: .failed, detail: error.localizedDescription)
     }
 
     /// Stops the current run. Results so far are kept.
     func cancelAnalysis(restarting: Bool = false) {
         let wasRunning = liveProgress.running
+        analysisGate.stop()
         analysisTask?.cancel()
         analysisTask = nil
-        jobDelay?.cancel()
-        jobDelay = nil
         runID = UUID()
+        currentPauseReason = nil
         if liveProgress.running {
             liveProgress.running = false
             liveProgress.paused = false
         }
         flush(regroupImmediately: true)
-        if let jobID, let workspace {
-            workspace.jobs.finish(jobID, state: .cancelled, detail: "Stopped at \(progress.completed)/\(progress.total)")
-        }
-        jobID = nil
+        let job = delayedJob
+        delayedJob = nil
+        job?.finish(state: .cancelled, detail: "Stopped at \(progress.completed)/\(progress.total)")
         if !restarting, wasRunning, let workspace, workspace.folderAnalyzeSetting {
             workspace.scheduleFolderAnalyze()
         }
     }
 
-    private func registerJob(run: UUID) {
-        guard run == runID, liveProgress.running, jobID == nil, let workspace else { return }
-        if progress != liveProgress { progress = liveProgress }
-        jobID = workspace.jobs.start("Cull Analysis", kind: .analysis, detail: jobDetail) { [weak self] in
-            self?.cancelAnalysis()
-        }
-        updateJob()
-    }
-
     private var jobDetail: String {
-        progress.paused ? "Paused while playing or exporting" : "\(progress.completed) of \(progress.total)"
+        if let currentPauseReason { return currentPauseReason.statusLine }
+        return progress.paused ? "Paused while exporting" : "\(progress.completed) of \(progress.total)"
     }
 
     private func updateJob() {
-        guard let jobID, let workspace else { return }
-        workspace.jobs.update(jobID, detail: jobDetail, completed: progress.completed, total: progress.total)
+        guard let delayedJob else { return }
+        if let currentPauseReason {
+            delayedJob.markPaused(reason: currentPauseReason)
+        } else {
+            delayedJob.update(detail: jobDetail, completed: progress.completed, total: progress.total)
+        }
     }
 
     // MARK: - Groups
@@ -678,6 +762,9 @@ final class CullController: ObservableObject {
         if groupsChanged { groups = result }
         if expandedChanged { expandedGroups = kept }
         markDataChanged()
+        if workspace?.mediaSort == .burst || workspace?.mediaGroup == .stacks {
+            workspace?.invalidateMediaLists()
+        }
     }
 
     // MARK: - Previews

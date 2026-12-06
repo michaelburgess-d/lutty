@@ -25,7 +25,7 @@ struct SettingsRegistryTests {
 
     @Test func schemaAndLegacyCompletenessGuard() throws {
         let all = SettingsRegistry.all
-        #expect(all.count == 42)
+        #expect(all.count == 61)
 
         var seenKeys: Set<String> = []
         for descriptor in all {
@@ -407,8 +407,8 @@ struct SettingsRegistryTests {
         #expect(store.bool(for: "appearance.showArt") == false)
         #expect(store.string(for: "appearance.tooltips.visibility") == "whileHovered")
         #expect(store.double(for: "appearance.tooltips.delay") == 0.8)
-        // Legacy tooltipTimingVersion == nil && duration == 0.5 normalized to default 1.0 (not overridden!)
-        #expect(store.double(for: "appearance.tooltips.duration") == 1.0)
+        // Legacy tooltipTimingVersion == nil && duration == 0.5 normalized to default 3.0 (not overridden!)
+        #expect(store.double(for: "appearance.tooltips.duration") == 3.0)
         #expect(!store.isOverridden("appearance.tooltips.duration"))
         // Legacy LuttyPreviewGallery == "grid" migrated to selector == "rows"
         #expect(store.string(for: "appearance.layout.selector") == "rows")
@@ -949,6 +949,7 @@ struct SettingsRegistryTests {
             "appearance.layout.gridFraction",
             "appearance.layout.showLanes",
             "appearance.layout.showInspector",
+            "appearance.layout.side",
             "appearance.layout.previewArrangement",
             "appearance.layout.multiPerPage",
             "appearance.layout.infoOverlayAnchor",
@@ -990,7 +991,7 @@ struct SettingsRegistryTests {
         #expect(hoverDelay == SettingDescriptor.DoubleSliderSpec(range: 0...2, step: 0.1, unit: "s", defaultValue: 0.3))
 
         let duration = try #require(SettingsRegistry.descriptor(for: "appearance.tooltips.duration")?.doubleSliderSpec)
-        #expect(duration == SettingDescriptor.DoubleSliderSpec(range: 0.5...5, step: 0.1, unit: "s", defaultValue: 1.0))
+        #expect(duration == SettingDescriptor.DoubleSliderSpec(range: 0.5...5, step: 0.1, unit: "s", defaultValue: 3.0))
 
         let gridShare = try #require(SettingsRegistry.descriptor(for: "appearance.layout.gridFraction")?.doubleSliderSpec)
         #expect(gridShare == SettingDescriptor.DoubleSliderSpec(
@@ -1035,6 +1036,17 @@ struct SettingsRegistryTests {
 
         let anchorChoices = SettingsRegistry.descriptor(for: "appearance.layout.infoOverlayAnchor")?.choices?.map(\.value)
         #expect(anchorChoices == OverlayAnchor.allCases.map(\.rawValue))
+
+        let sideDescriptor = try #require(SettingsRegistry.descriptor(for: "appearance.layout.side"))
+        #expect(sideDescriptor.defaultValue == .string(LayoutSide.right.rawValue))
+        #expect(sideDescriptor.choices?.map(\.value) == LayoutSide.allCases.map(\.rawValue))
+        let parsedLeft = try SettingsRegistry.parseCLIValue("LEFT", for: "appearance.layout.side")
+        #expect(parsedLeft == .string("left"))
+        let parsedRight = try SettingsRegistry.parseCLIValue("right", for: "appearance.layout.side")
+        #expect(parsedRight == .string("right"))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.parseCLIValue("center", for: "appearance.layout.side")
+        }
     }
 
     @Test func allDoubleDescriptorsHaveValidSliderSpecs() throws {
@@ -1089,5 +1101,255 @@ struct SettingsRegistryTests {
 
         // `choices` only extracts `.choice` descriptors.
         #expect(makeDescriptor(kind: .int(min: 1, max: 4, allowed: [1, 2, 4], unit: nil), defaultValue: .int(2)).choices == nil)
+    }
+
+    @Test func retouchBrushAndShotMatchDescriptorsAndRetiredSectionMigration() throws {
+        let retouchExpected: [(key: String, defaultValue: Double, range: ClosedRange<Double>, step: Double)] = [
+            ("editing.retouch.heal.size", 0.05, 0.005...0.30, 0.005),
+            ("editing.retouch.heal.hardness", 0.60, 0...1, 0.05),
+            ("editing.retouch.heal.opacity", 1.0, 0.05...1, 0.05),
+            ("editing.retouch.tone.size", 0.08, 0.005...0.30, 0.005),
+            ("editing.retouch.tone.hardness", 0.35, 0...1, 0.05),
+            ("editing.retouch.tone.opacity", 0.60, 0.05...1, 0.05),
+            ("editing.retouch.detail.size", 0.06, 0.005...0.30, 0.005),
+            ("editing.retouch.detail.hardness", 0.50, 0...1, 0.05),
+            ("editing.retouch.detail.opacity", 0.80, 0.05...1, 0.05),
+        ]
+        for expected in retouchExpected {
+            let descriptor = try #require(SettingsRegistry.descriptor(for: expected.key), "Missing \(expected.key)")
+            #expect(descriptor.section == .editing)
+            #expect(!descriptor.affectsRendering)
+            #expect(descriptor.doubleSliderSpec == SettingDescriptor.DoubleSliderSpec(
+                range: expected.range,
+                step: expected.step,
+                unit: nil,
+                defaultValue: expected.defaultValue
+            ))
+        }
+        let retouchSearchKeys = Set(SettingsRegistry.search("retouch").map(\.key))
+        #expect(Set(retouchExpected.map(\.key)).isSubset(of: retouchSearchKeys))
+
+        let modeDescriptor = try #require(SettingsRegistry.descriptor(for: "editing.shotMatch.defaultMode"))
+        #expect(modeDescriptor.section == .editing && !modeDescriptor.affectsRendering)
+        #expect(modeDescriptor.defaultValue == .string("graded"))
+        #expect(modeDescriptor.choices?.map(\.value) == ["graded", "source"])
+        #expect(try SettingsRegistry.parseCLIValue("SOURCE", for: "editing.shotMatch.defaultMode") == .string("source"))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.parseCLIValue("invalid", for: "editing.shotMatch.defaultMode")
+        }
+
+        let skinDescriptor = try #require(SettingsRegistry.descriptor(for: "editing.shotMatch.skinAwareWhenFacesFound"))
+        #expect(skinDescriptor.section == .editing && !skinDescriptor.affectsRendering)
+        #expect(skinDescriptor.defaultValue == .bool(true))
+        #expect(try SettingsRegistry.parseCLIValue("off", for: "editing.shotMatch.skinAwareWhenFacesFound") == .bool(false))
+
+        let matchSearchKeys = Set(SettingsRegistry.search("match").map(\.key))
+        #expect(matchSearchKeys.contains("editing.shotMatch.defaultMode"))
+        #expect(matchSearchKeys.contains("editing.shotMatch.skinAwareWhenFacesFound"))
+        #expect(SettingsRegistry.search("skin").contains { $0.key == "editing.shotMatch.skinAwareWhenFacesFound" })
+
+        // Retired Picture section ID migration (`UX-060`, `UX-061`).
+        let migratedExpanded = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["picture.viewer", "styles.source"],
+            expanded: ["picture.geometry", "picture.crop"]
+        )
+        #expect(migratedExpanded.changed)
+        #expect(migratedExpanded.collapsed == ["styles.source"])
+        #expect(migratedExpanded.expanded == ["picture.crop", "picture.perspective"])
+
+        let migratedCollapsed = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["picture.geometry"],
+            expanded: ["picture.viewer"]
+        )
+        #expect(migratedCollapsed.changed)
+        #expect(migratedCollapsed.collapsed == ["picture.perspective"])
+        #expect(migratedCollapsed.expanded.isEmpty)
+
+        // Explicit saved choice for `picture.perspective` is never overwritten by retired `picture.geometry`.
+        let preserved = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["picture.perspective"],
+            expanded: ["picture.geometry"]
+        )
+        #expect(preserved.changed)
+        #expect(preserved.collapsed == ["picture.perspective"])
+        #expect(preserved.expanded.isEmpty)
+
+        let unchanged = SettingsMigration.migrateRetiredSectionIDs(
+            collapsed: ["styles.source"],
+            expanded: ["picture.crop"]
+        )
+        #expect(!unchanged.changed)
+        #expect(unchanged.collapsed == ["styles.source"])
+        #expect(unchanged.expanded == ["picture.crop"])
+    }
+
+    @Test func wave5NewDescriptorsAppliesToNewEditsAndSectionAliases() throws {
+        // 1. New descriptors: startup, on-device models performance/cleanup, and timely tips.
+        let startPage = try #require(SettingsRegistry.descriptor(for: "general.startPage"))
+        #expect(startPage.section == .general)
+        #expect(startPage.defaultValue == .string("media"))
+        #expect(startPage.choices?.map(\.value) == ["media", "lastUsed", "looks", "picture", "audio", "text", "batch", "export", "unify"])
+        #expect(try SettingsRegistry.parseCLIValue("LASTUSED", for: "general.startPage") == .string("lastUsed"))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.parseCLIValue("record", for: "general.startPage")
+        }
+
+        let reopenLastFolder = try #require(SettingsRegistry.descriptor(for: "general.reopenLastFolder"))
+        #expect(reopenLastFolder.section == .general && reopenLastFolder.defaultValue == .bool(true))
+
+        let computeUnits = try #require(SettingsRegistry.descriptor(for: "models.computeUnits"))
+        #expect(computeUnits.section == .models && computeUnits.defaultValue == .string("automatic"))
+        #expect(computeUnits.choices?.map(\.value) == ["automatic", "cpuAndNeuralEngine", "cpuAndGPU", "cpuOnly"])
+        #expect(try SettingsRegistry.parseCLIValue("cpuOnly", for: "models.computeUnits") == .string("cpuOnly"))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.parseCLIValue("tpu", for: "models.computeUnits")
+        }
+
+        let pauseLowPower = try #require(SettingsRegistry.descriptor(for: "models.pauseOnLowPowerMode"))
+        #expect(pauseLowPower.section == .models && pauseLowPower.defaultValue == .bool(true))
+
+        let removeOlder = try #require(SettingsRegistry.descriptor(for: "models.removeOlderVersionsAfterUpdate"))
+        #expect(removeOlder.section == .models && removeOlder.defaultValue == .bool(true))
+
+        let tipsEnabled = try #require(SettingsRegistry.descriptor(for: "appearance.tips.enabled"))
+        #expect(tipsEnabled.section == .appearance && tipsEnabled.title == "Show timely tips" && tipsEnabled.defaultValue == .bool(true))
+
+        // 2. `.appliesToNewEdits` flag & effectiveAppliesToNote (UX-255).
+        #expect(SettingFlags.appliesToNewEdits.names == ["appliesToNewEdits"])
+        let expectedEditSeedingKeys = [
+            "editing.enhance.stillSteps",
+            "editing.enhance.videoSteps",
+            "editing.brush.defaultSize",
+            "editing.brush.defaultHardness",
+            "editing.brush.defaultFeather",
+            "editing.styleAuto.method",
+            "timeline.freezeFrame.defaultSeconds",
+            "text.title.defaultDurationSeconds",
+            "editing.retouch.heal.size",
+            "editing.retouch.heal.hardness",
+            "editing.retouch.heal.opacity",
+            "editing.retouch.tone.size",
+            "editing.retouch.tone.hardness",
+            "editing.retouch.tone.opacity",
+            "editing.retouch.detail.size",
+            "editing.retouch.detail.hardness",
+            "editing.retouch.detail.opacity",
+            "editing.shotMatch.defaultMode",
+            "editing.shotMatch.skinAwareWhenFacesFound",
+        ]
+        for key in expectedEditSeedingKeys {
+            let descriptor = try #require(SettingsRegistry.descriptor(for: key), "Missing \(key)")
+            #expect(descriptor.flags.contains(.appliesToNewEdits), "\(key) should carry .appliesToNewEdits")
+            #expect(descriptor.flags.names.contains("appliesToNewEdits"))
+            let note = try #require(descriptor.effectiveAppliesToNote, "\(key) should expose effectiveAppliesToNote")
+            #expect(note.hasPrefix("Applies to new "))
+        }
+        // View-only settings do not carry `.appliesToNewEdits`.
+        let theme = try #require(SettingsRegistry.descriptor(for: "appearance.theme"))
+        #expect(!theme.flags.contains(.appliesToNewEdits))
+        #expect(theme.effectiveAppliesToNote == nil)
+
+        // Default fallback note when `appliesToNote` is omitted on an `.appliesToNewEdits` descriptor.
+        let syntheticEditSetting = SettingDescriptor(
+            key: "test.editSeed",
+            section: .editing,
+            order: 0,
+            title: "Synthetic Edit Seed",
+            summary: "Test descriptor.",
+            searchTerms: ["test"],
+            kind: .bool,
+            defaultValue: .bool(false),
+            flags: [.appliesToNewEdits]
+        )
+        #expect(syntheticEditSetting.effectiveAppliesToNote == "Applies to new edits — existing edits stay unchanged.")
+
+        // 3. Canonical section aliases cover both raw SettingSection names and visible UI tabs.
+        #expect(SettingsRegistry.section(matchingAlias: "interface") == .appearance)
+        #expect(SettingsRegistry.section(matchingAlias: "ui") == .appearance)
+        #expect(SettingsRegistry.section(matchingAlias: "edit") == .editing)
+        #expect(SettingsRegistry.section(matchingAlias: "plugins") == .models)
+        #expect(SettingsRegistry.section(matchingAlias: "on-device-models") == .models)
+        #expect(SettingsRegistry.section(matchingAlias: "ai-generation") == .ai)
+        #expect(SettingsRegistry.section(matchingAlias: "shortcuts") == .keyboard)
+        #expect(SettingsRegistry.section(matchingAlias: "keys") == .keyboard)
+        #expect(SettingsRegistry.section(matchingAlias: "privacy") == .privacy)
+        #expect(SettingsRegistry.section(matchingAlias: "nonexistent") == nil)
+
+        #expect(SettingsRegistry.descriptors(matchingSectionName: "interface")?.map(\.key)
+            == SettingsRegistry.descriptors(inUISection: "interface")?.map(\.key))
+        #expect(SettingsRegistry.descriptors(matchingSectionName: "ui")?.map(\.key)
+            == SettingsRegistry.descriptors(inUISection: "interface")?.map(\.key))
+        #expect(SettingsRegistry.descriptors(matchingSectionName: "edit")?.map(\.key)
+            == SettingsRegistry.descriptors(inUISection: "editing")?.map(\.key))
+        #expect(SettingsRegistry.descriptors(matchingSectionName: "plugins")?.map(\.key)
+            == SettingsRegistry.entries(in: .models).map(\.key))
+        #expect(SettingsRegistry.descriptors(matchingSectionName: "privacy")?.map(\.key)
+            == SettingsRegistry.privacyDescriptors.map(\.key))
+        #expect(SettingsRegistry.descriptors(matchingSectionName: "nonexistent") == nil)
+
+        // 4. Analysis cache `0` = No limit validation & byteLimit parity.
+        #expect(try SettingsRegistry.validate(.int(0), for: "cache.analysis.maxMB") == .int(0))
+        #expect(try SettingsRegistry.parseCLIValue("0", for: "cache.analysis.maxMB") == .int(0))
+        #expect(throws: Error.self) {
+            _ = try SettingsRegistry.validate(.int(-1), for: "cache.analysis.maxMB")
+        }
+        #expect(AnalysisCache.byteLimit(forMaxMB: 0) == .max)
+        #expect(AnalysisCache.byteLimit(forMaxMB: 4096) == 4096 * 1024 * 1024)
+
+        // 5. Shared `uiSectionID` & `uiSectionTitle` parity across all 61 keys (including UX-121 moves & glossary polish).
+        let validUISections: Set<String> = ["interface", "editing", "models", "ai", "privacy", "shortcuts"]
+        for descriptor in SettingsRegistry.all {
+            let sectionID = SettingsRegistry.uiSectionID(forKey: descriptor.key, descriptor: descriptor)
+            #expect(validUISections.contains(sectionID), "Unexpected uiSectionID '\(sectionID)' for \(descriptor.key)")
+            #expect(SettingsRegistry.uiSectionTitle(forID: sectionID) != sectionID)
+        }
+        #expect(SettingsRegistry.uiSectionID(forKey: "general.startPage") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: "appearance.tips.enabled") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: "appearance.viewer.surface") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: "cache.preview.maxMB") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: "cache.mkv.maxMB") == "interface")
+        #expect(SettingsRegistry.uiSectionID(forKey: "tools.developerMode") == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: "media.placeNames.enabled") == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: "export.photosAlbum") == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: "tools.ffmpegPath") == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: "editing.history.coalesceMs") == "editing")
+        #expect(SettingsRegistry.uiSectionID(forKey: "cache.analysis.maxMB") == "models")
+        #expect(SettingsRegistry.uiSectionID(forKey: "models.computeUnits") == "models")
+        #expect(SettingsRegistry.uiSectionID(forKey: "ai.generation.defaultMode") == "ai")
+
+        let interfaceKeys = Set(SettingsRegistry.descriptors(matchingSectionName: "interface")?.map(\.key) ?? [])
+        #expect(interfaceKeys.contains("general.startPage"))
+        #expect(interfaceKeys.contains("appearance.viewer.surface"))
+        #expect(interfaceKeys.contains("cache.preview.maxMB"))
+        #expect(!interfaceKeys.contains("tools.developerMode"))
+
+        #expect(startPage.choices?.first { $0.value == "unify" }?.title == "Unify")
+        let closeGap = try #require(SettingsRegistry.descriptor(for: "editing.timeline.rippleDelete"))
+        #expect(closeGap.title == "Close Gap")
+        #expect(closeGap.summary.contains("timeline range"))
+        #expect(SettingsRegistry.search("ripple delete").contains { $0.key == "editing.timeline.rippleDelete" })
+
+        // 6. Privacy completeness invariant (UX-124): every `.usesNetwork` or `.requiresPermission`
+        //    descriptor in `SettingsRegistry.all` must appear in `privacyDescriptors`, and fresh-profile
+        //    network defaults must stay off/disconnected.
+        let expectedPrivacyKeys = Set(
+            SettingsRegistry.all
+                .filter { $0.flags.contains(.usesNetwork) || $0.flags.contains(.requiresPermission) }
+                .map(\.key)
+        )
+        #expect(Set(SettingsRegistry.privacyDescriptors.map(\.key)) == expectedPrivacyKeys)
+        let networkDescriptors = SettingsRegistry.all.filter { $0.flags.contains(.usesNetwork) }
+        #expect(!networkDescriptors.isEmpty)
+        for descriptor in networkDescriptors {
+            switch descriptor.defaultValue {
+            case .bool(let flag):
+                #expect(flag == false, "Network descriptor \(descriptor.key) must default to false")
+            case .string(let raw):
+                #expect(raw == "disconnected" || raw == "off",
+                        "Network descriptor \(descriptor.key) must default to disconnected/off")
+            default:
+                Issue.record("Unexpected default for network descriptor \(descriptor.key)")
+            }
+        }
     }
 }

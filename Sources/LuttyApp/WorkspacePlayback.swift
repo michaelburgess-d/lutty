@@ -7,13 +7,80 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Tracks active video playback across Workspace, Multi preview, Record Composite, and Record Review,
+/// publishing aggregated playback state to `AnalysisScheduler.shared.setPlaybackActive(_:)` (`UX-208`).
+@MainActor
+final class AnalysisPlaybackTracker {
+    static let shared = AnalysisPlaybackTracker()
+
+    enum Source: Hashable, Sendable {
+        case workspace(ObjectIdentifier)
+        case multiPreview(ObjectIdentifier)
+        case recordComposite(ObjectIdentifier)
+        case recordReview(ObjectIdentifier)
+    }
+
+    private var activeSources: Set<Source> = []
+    private var lastPublished = false
+    private var workspaceSubscriptions: [ObjectIdentifier: AnyCancellable] = [:]
+
+    func observe(workspace: Workspace) {
+        let id = ObjectIdentifier(workspace)
+        if workspaceSubscriptions[id] == nil {
+            workspaceSubscriptions[id] = workspace.$playing
+                .removeDuplicates()
+                .sink(
+                    receiveCompletion: { [weak self] _ in
+                        if Thread.isMainThread {
+                            MainActor.assumeIsolated {
+                                self?.unregister(workspaceID: id)
+                            }
+                        } else {
+                            Task { @MainActor [weak self] in
+                                self?.unregister(workspaceID: id)
+                            }
+                        }
+                    },
+                    receiveValue: { [weak self] playing in
+                        MainActor.assumeIsolated {
+                            self?.setActive(playing, for: .workspace(id))
+                        }
+                    }
+                )
+        }
+        setActive(workspace.playing, for: .workspace(id))
+    }
+
+    func unregister(workspaceID id: ObjectIdentifier) {
+        workspaceSubscriptions.removeValue(forKey: id)
+        setActive(false, for: .workspace(id))
+    }
+
+    func setActive(_ active: Bool, for source: Source) {
+        if active {
+            activeSources.insert(source)
+        } else {
+            activeSources.remove(source)
+        }
+        let anyActive = !activeSources.isEmpty
+        guard anyActive != lastPublished else { return }
+        lastPublished = anyActive
+        Task {
+            await AnalysisScheduler.shared.setPlaybackActive(anyActive)
+        }
+    }
+}
+
 /// Video playback: the audio preview tap, timeline sections, transport, seeking,
 /// frame stepping and pulling decoded frames for the viewer.
 @MainActor
 extension Workspace {
+    func syncPlaybackActiveWithScheduler() {
+        AnalysisPlaybackTracker.shared.observe(workspace: self)
+    }
     func openAudioTools() {
         guard isVideo else { return }
-        page = .audio
+        openInspectorSection("audio.level")
     }
 
     func resetAudioPreview() {
@@ -43,13 +110,39 @@ extension Workspace {
                     audioLaneStatus = "No audio track"
                     return
                 }
+                audioLaneStatus = "Reading audio 10%…"
                 // The first probe loads the RNNoise model; keep it off the main thread.
                 let engines = await Task.detached(priority: .utility) {
                     AudioCleanupEngines.available(channels: channels)
                 }.value
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 audioEngines = engines
+                audioLaneStatus = "Reading audio 20%…"
+
+                let expectedSeconds = max(0.4, duration / 60.0)
+                let progressTask = Task { [weak self, weak item] in
+                    let clock = ContinuousClock()
+                    let started = clock.now
+                    var lastPercent = 20
+                    while !Task.isCancelled, lastPercent < 95 {
+                        try? await Task.sleep(for: .milliseconds(120))
+                        guard let self, let item, !Task.isCancelled,
+                              self.player.currentItem === item, self.audioWaveform == nil else { return }
+                        let elapsedDuration = started.duration(to: clock.now).components
+                        let elapsed = Double(elapsedDuration.seconds) + Double(elapsedDuration.attoseconds) / 1.0e18
+                        let fraction = 1.0 - exp(-elapsed / expectedSeconds)
+                        let rawPercent = 20 + Int((fraction * 75.0).rounded(.down))
+                        let stepped = min(95, (rawPercent / 5) * 5)
+                        if stepped > lastPercent {
+                            lastPercent = stepped
+                            self.audioLaneStatus = "Reading audio \(stepped)%…"
+                        }
+                    }
+                }
+                defer { progressTask.cancel() }
+
                 let waveform = try await AudioEditing.waveform(for: source, bins: 360)
+                progressTask.cancel()
                 guard !Task.isCancelled, player.currentItem === item else { return }
                 audioWaveform = waveform
                 audioLaneStatus = waveform == nil ? "Waveform unavailable" : ""
@@ -154,7 +247,7 @@ extension Workspace {
     var canDeleteTimelineSegment: Bool {
         let segments = timelineSegments
         guard let selected = segments.first(where: { $0.id == selectedTimelineSegment }) else { return false }
-        return selected.isFreeze || (selected.isGap ? rippleDelete : segments.filter { !$0.isGap && !$0.isFreeze }.count > 1)
+        return selected.isFreeze || selected.isGap || segments.filter { !$0.isGap && !$0.isFreeze }.count > 1
     }
 
     var rippleDelete: Bool {
@@ -394,11 +487,9 @@ extension Workspace {
         if page == .generation && showingGenerationJobPreview {
             generation.clearJobPreview()
         }
-        if page == .picture && cropEditing && grade.stabilisation.enabled {
-            finishCrop()
-        }
         invalidateNavigation()
         playing = true
+        syncPlaybackActiveWithScheduler()
         if tutorials.run?.source == selection { tutorials.perform(.play) }
         if speed > 0 && playhead >= duration - 0.04,
            moments.playMomentsOnly,
@@ -430,6 +521,7 @@ extension Workspace {
     func stopTransport() {
         let wasBuffered = bufferedPlaybackActive
         playing = false
+        syncPlaybackActiveWithScheduler()
         lastMomentSkipTarget = nil
         steppedPlayback?.cancel()
         steppedPlayback = nil
@@ -444,6 +536,7 @@ extension Workspace {
     }
 
     func startTransport() {
+        syncPlaybackActiveWithScheduler()
         // While a seek is in flight or queued the player has not moved yet: Multi's cells would start from the old
         // time. `processSeek` starts the transport again when the seek lands, and the cells start with it.
         defer { if !seeking, queuedSeek == nil { multiPreviewTransportChanged() } }
@@ -498,6 +591,7 @@ extension Workspace {
                 guard self.player.rate == 0, !self.seeking, !self.scrubbing else { continue }
                 self.transportWatch = nil
                 self.playing = false
+                self.syncPlaybackActiveWithScheduler()
                 self.playhead = max(0, min(self.duration, self.player.currentTime().seconds))
                 self.videoOutput?.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
                 self.requestViewerRedraw()

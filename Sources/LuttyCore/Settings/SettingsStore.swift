@@ -179,10 +179,12 @@ public final class SettingsStore: Sendable {
         var preservedUnknownOverrides: [String: RawJSONValue] = [:]
         var migratedLegacyDefaults: Bool = false
         var loadError: String? = nil
+        var fileIdentity: FileStatIdentity? = nil
     }
 
     public let directory: URL
     public var fileURL: URL { directory.appending(path: "overrides.json") }
+    private var lockFileURL: URL { directory.appending(path: ".\(fileURL.lastPathComponent).lock") }
     private let state: OSAllocatedUnfairLock<State>
     // Permitted lock for serializing blocking disk read/write transactions outside `state`.
     private let writeLock = NSLock()
@@ -194,25 +196,35 @@ public final class SettingsStore: Sendable {
     }
 
     private static let storeCache = OSAllocatedUnfairLock<[String: SettingsStore]>(initialState: [:])
+    private static let storeCacheLimit = 64
 
     /// Process-wide settings store, honoring `LUTTY_SETTINGS_DIR` when set and caching one instance
-    /// per normalized directory path so repeated lookups do not re-read disk.
+    /// per normalized directory path while re-stat'ing `(mtime, inode, size)` to detect cross-process edits.
     public static var shared: SettingsStore {
         if let override = ProcessInfo.processInfo.environment["LUTTY_SETTINGS_DIR"], !override.isEmpty {
             let url = URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
             let cacheKey = url.path
             if let cached = storeCache.withLock({ $0[cacheKey] }) {
+                cached.refreshIfChangedOnDisk()
                 return cached
             }
             let created = SettingsStore(directory: url)
-            return storeCache.withLock { cache in
+            let store = storeCache.withLock { cache -> SettingsStore in
                 if let existing = cache[cacheKey] {
                     return existing
+                }
+                if cache.count >= storeCacheLimit {
+                    cache.removeAll(keepingCapacity: true)
                 }
                 cache[cacheKey] = created
                 return created
             }
+            if store !== created {
+                store.refreshIfChangedOnDisk()
+            }
+            return store
         }
+        sharedDefault.refreshIfChangedOnDisk()
         return sharedDefault
     }
 
@@ -237,15 +249,23 @@ public final class SettingsStore: Sendable {
     public func reload() throws {
         try writeLock.withLock {
             do {
-                let loaded = try Self.readDiskState(from: fileURL)
+                let loaded = try readDiskStateWithOptionalLock()
                 state.withLock { $0 = loaded }
             } catch {
                 let message = (error as? LuttyError)?.localizedDescription
                     ?? "Could not read settings file at \(fileURL.path): \(error.localizedDescription)"
-                state.withLock { $0 = State(loadError: message) }
+                let identity = FileStatIdentity.stat(at: fileURL)
+                state.withLock { $0 = State(loadError: message, fileIdentity: identity) }
                 throw error
             }
         }
+    }
+
+    private func refreshIfChangedOnDisk() {
+        let cachedIdentity = state.withLock(\.fileIdentity)
+        let diskIdentity = FileStatIdentity.stat(at: fileURL)
+        guard diskIdentity != cachedIdentity else { return }
+        try? reload()
     }
 
     public var hasMigratedLegacyDefaults: Bool {
@@ -307,11 +327,7 @@ public final class SettingsStore: Sendable {
             throw LuttyError.message("Unknown setting '\(key)'.")
         }
         let validated = try descriptor.validate(value)
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             let old = snapshot.overrides[key] ?? descriptor.defaultValue
             var nextOverrides = snapshot.overrides
             if validated == descriptor.defaultValue {
@@ -320,18 +336,18 @@ public final class SettingsStore: Sendable {
                 nextOverrides[key] = validated
             }
             let needsWrite = snapshot.overrides[key] != nextOverrides[key]
+            var nextState: State? = nil
             if needsWrite {
-                let committedOverrides = nextOverrides
                 try writeDocument(
-                    overrides: committedOverrides,
+                    overrides: nextOverrides,
                     preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                     migratedLegacyDefaults: snapshot.migratedLegacyDefaults
                 )
-                state.withLock { current in
-                    current.overrides = committedOverrides
-                }
+                var updated = snapshot
+                updated.overrides = nextOverrides
+                nextState = updated
             }
-            return (old: old, new: validated, changed: old != validated)
+            return ((old: old, new: validated, changed: old != validated), nextState)
         }
     }
 
@@ -347,11 +363,7 @@ public final class SettingsStore: Sendable {
             let validated = try descriptor.validate(updates[key]!)
             validatedPairs.append((descriptor, validated))
         }
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             var nextOverrides = snapshot.overrides
             var results: [String: (old: SettingValue, new: SettingValue, changed: Bool)] = [:]
             results.reserveCapacity(validatedPairs.count)
@@ -367,18 +379,18 @@ public final class SettingsStore: Sendable {
                 }
                 results[key] = (old: old, new: validated, changed: old != validated)
             }
+            var nextState: State? = nil
             if needsWrite {
-                let committedOverrides = nextOverrides
                 try writeDocument(
-                    overrides: committedOverrides,
+                    overrides: nextOverrides,
                     preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                     migratedLegacyDefaults: snapshot.migratedLegacyDefaults
                 )
-                state.withLock { current in
-                    current.overrides = committedOverrides
-                }
+                var updated = snapshot
+                updated.overrides = nextOverrides
+                nextState = updated
             }
-            return results
+            return (results, nextState)
         }
     }
 
@@ -398,25 +410,19 @@ public final class SettingsStore: Sendable {
                 throw LuttyError.message("Unknown setting '\(key)'.")
             }
         }
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             let resetKeys = uniqueSorted.filter { snapshot.overrides[$0] != nil }
-            guard !resetKeys.isEmpty else { return [] }
+            guard !resetKeys.isEmpty else { return ([], nil) }
             var nextOverrides = snapshot.overrides
             for key in resetKeys { nextOverrides.removeValue(forKey: key) }
-            let committedOverrides = nextOverrides
             try writeDocument(
-                overrides: committedOverrides,
+                overrides: nextOverrides,
                 preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                 migratedLegacyDefaults: snapshot.migratedLegacyDefaults
             )
-            state.withLock { current in
-                current.overrides = committedOverrides
-            }
-            return resetKeys
+            var updated = snapshot
+            updated.overrides = nextOverrides
+            return (resetKeys, updated)
         }
     }
 
@@ -433,25 +439,19 @@ public final class SettingsStore: Sendable {
             descriptors = SettingsRegistry.entries(in: section)
         }
         let sectionKeys = Set(descriptors.map(\.key))
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             let resetKeys = snapshot.overrides.keys.filter(sectionKeys.contains).sorted()
-            guard !resetKeys.isEmpty else { return [] }
+            guard !resetKeys.isEmpty else { return ([], nil) }
             var nextOverrides = snapshot.overrides
             for key in resetKeys { nextOverrides.removeValue(forKey: key) }
-            let committedOverrides = nextOverrides
             try writeDocument(
-                overrides: committedOverrides,
+                overrides: nextOverrides,
                 preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                 migratedLegacyDefaults: snapshot.migratedLegacyDefaults
             )
-            state.withLock { current in
-                current.overrides = committedOverrides
-            }
-            return resetKeys
+            var updated = snapshot
+            updated.overrides = nextOverrides
+            return (resetKeys, updated)
         }
     }
 
@@ -459,20 +459,17 @@ public final class SettingsStore: Sendable {
     /// and any preserved unknown keys intact.
     @discardableResult
     public func resetAll() throws -> [String] {
-        try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        try withLockedTransaction { snapshot in
             let resetKeys = snapshot.overrides.keys.sorted()
-            guard !resetKeys.isEmpty else { return [] }
+            guard !resetKeys.isEmpty else { return ([], nil) }
             try writeDocument(
                 overrides: [:],
                 preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                 migratedLegacyDefaults: snapshot.migratedLegacyDefaults
             )
-            state.withLock { $0.overrides.removeAll() }
-            return resetKeys
+            var updated = snapshot
+            updated.overrides = [:]
+            return (resetKeys, updated)
         }
     }
 
@@ -570,11 +567,7 @@ public final class SettingsStore: Sendable {
     /// Applies a validated import plan using merge semantics: only mentioned known keys are updated;
     /// values equal to their defaults are removed from overrides; unknown keys are ignored.
     public func applyImport(_ plan: SettingsImportPlan) throws {
-        try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        try withLockedTransaction { snapshot in
             var nextOverrides = snapshot.overrides
             var didMutate = false
             for key in plan.validatedEntries.keys.sorted() {
@@ -588,27 +581,22 @@ public final class SettingsStore: Sendable {
                     didMutate = true
                 }
             }
-            guard didMutate else { return }
-            let committedOverrides = nextOverrides
+            guard didMutate else { return ((), nil) }
             try writeDocument(
-                overrides: committedOverrides,
+                overrides: nextOverrides,
                 preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                 migratedLegacyDefaults: snapshot.migratedLegacyDefaults
             )
-            state.withLock { current in
-                current.overrides = committedOverrides
-            }
+            var updated = snapshot
+            updated.overrides = nextOverrides
+            return ((), updated)
         }
     }
 
     /// Atomically applies migrated legacy overrides (without clobbering existing overrides) and marks migration complete.
     internal func commitLegacyMigration(overrides imported: [String: SettingValue]) throws -> [String] {
-        try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
-            guard !snapshot.migratedLegacyDefaults else { return [] }
+        try withLockedTransaction { snapshot in
+            guard !snapshot.migratedLegacyDefaults else { return ([], nil) }
             var nextOverrides = snapshot.overrides
             var migratedKeys: [String] = []
             for key in imported.keys.sorted() {
@@ -622,21 +610,89 @@ public final class SettingsStore: Sendable {
                 nextOverrides[key] = validated
                 migratedKeys.append(key)
             }
-            let committedOverrides = nextOverrides
             try writeDocument(
-                overrides: committedOverrides,
+                overrides: nextOverrides,
                 preservedUnknownOverrides: snapshot.preservedUnknownOverrides,
                 migratedLegacyDefaults: true
             )
-            state.withLock { current in
-                current.overrides = committedOverrides
-                current.migratedLegacyDefaults = true
-            }
-            return migratedKeys
+            var updated = snapshot
+            updated.overrides = nextOverrides
+            updated.migratedLegacyDefaults = true
+            return (migratedKeys, updated)
         }
     }
 
     // MARK: - Disk I/O (always called under `writeLock` and outside `state` lock)
+
+    private func withLockedTransaction<T>(_ body: (State) throws -> (T, State?)) throws -> T {
+        try writeLock.withLock {
+            let preSnapshot = state.withLock { $0 }
+            if let loadError = preSnapshot.loadError,
+               FileStatIdentity.stat(at: fileURL) == preSnapshot.fileIdentity {
+                throw LuttyError.message(loadError)
+            }
+            let lockResult: Result<T, Error>
+            do {
+                lockResult = try POSIXFileLock.withExclusiveLock(at: lockFileURL, timeout: .seconds(5)) {
+                    Result {
+                        let current = try refreshStateLocked()
+                        if let loadError = current.loadError {
+                            throw LuttyError.message(loadError)
+                        }
+                        let (result, nextState) = try body(current)
+                        if var committed = nextState {
+                            committed.fileIdentity = FileStatIdentity.stat(at: fileURL)
+                            let finalState = committed
+                            state.withLock { $0 = finalState }
+                        }
+                        return result
+                    }
+                }
+            } catch let error as POSIXError {
+                throw LuttyError.message("Could not lock settings store at \(directory.path): \(error.localizedDescription)")
+            }
+            return try lockResult.get()
+        }
+    }
+
+    private func refreshStateLocked() throws -> State {
+        let cached = state.withLock { $0 }
+        let diskIdentity = FileStatIdentity.stat(at: fileURL)
+        if diskIdentity == cached.fileIdentity {
+            return cached
+        }
+        do {
+            let reloaded = try Self.readDiskState(from: fileURL)
+            state.withLock { $0 = reloaded }
+            return reloaded
+        } catch {
+            let message = (error as? LuttyError)?.localizedDescription
+                ?? "Could not read settings file at \(fileURL.path): \(error.localizedDescription)"
+            state.withLock { $0 = State(loadError: message, fileIdentity: diskIdentity) }
+            throw error
+        }
+    }
+
+    private func readDiskStateWithOptionalLock() throws -> State {
+        guard let dirStat = FileStatIdentity.stat(at: directory),
+              (dirStat.mode & S_IFMT) == S_IFDIR,
+              FileStatIdentity.stat(at: fileURL) != nil || FileStatIdentity.stat(at: lockFileURL) != nil else {
+            return try Self.readDiskState(from: fileURL)
+        }
+        let readResult: Result<State, Error>
+        do {
+            readResult = try POSIXFileLock.withExclusiveLock(
+                at: lockFileURL,
+                createParentDirectory: false,
+                timeout: .seconds(5)
+            ) {
+                Result { try Self.readDiskState(from: fileURL) }
+            }
+        } catch is POSIXError {
+            return try Self.readDiskState(from: fileURL)
+        }
+        return try readResult.get()
+    }
 
     private func writeDocument(
         overrides: [String: SettingValue],
@@ -664,16 +720,21 @@ public final class SettingsStore: Sendable {
     }
 
     private static func loadInitialState(from url: URL) -> State {
+        let identity = FileStatIdentity.stat(at: url)
         do {
             return try readDiskState(from: url)
         } catch let error as LuttyError {
-            return State(loadError: error.localizedDescription)
+            return State(loadError: error.localizedDescription, fileIdentity: identity)
         } catch {
-            return State(loadError: "Could not read settings file at \(url.path): \(error.localizedDescription)")
+            return State(
+                loadError: "Could not read settings file at \(url.path): \(error.localizedDescription)",
+                fileIdentity: identity
+            )
         }
     }
 
     private static func readDiskState(from url: URL) throws -> State {
+        let identity = FileStatIdentity.stat(at: url)
         let data: Data
         do {
             data = try BoundedInput.readRegularFile(
@@ -682,9 +743,9 @@ public final class SettingsStore: Sendable {
                 limitMessage: "The settings file exceeds the 1 MiB limit."
             )
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return State()
+            return State(fileIdentity: nil)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
-            return State()
+            return State(fileIdentity: nil)
         } catch let error as BoundedInput.Invalid {
             throw LuttyError.message(error.message)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain {
@@ -721,7 +782,8 @@ public final class SettingsStore: Sendable {
             overrides: validOverrides,
             preservedUnknownOverrides: preservedUnknown,
             migratedLegacyDefaults: document.migratedLegacyDefaults ?? false,
-            loadError: nil
+            loadError: nil,
+            fileIdentity: identity
         )
     }
 }

@@ -14,8 +14,10 @@ enum Page: String, CaseIterable {
     case audio = "Audio"
     case text = "Text"
     case export = "Export"
-    /// Record: capture camera, microphone and screen (Capture), arrange them (Composite) and present live (Stream).
+    /// Record: capture camera, microphone and screen (Capture) or present live (Stream).
     case record = "Record"
+    /// Compose: build a Unify storyboard reel or arrange multi-source Composite scenes.
+    /// Raw value and `automationName` stay `"Unify"` / `"unify"` for CLI, Automation, and test compatibility.
     case unify = "Unify"
     case batch = "Batch"
     case generation = "AI Generation"
@@ -40,6 +42,15 @@ enum Page: String, CaseIterable {
         case .batch: [.batch, .automation]
         case .help: [.help, .updates]
         default: []
+        }
+    }
+
+    /// Short caption drawn permanently beneath the rail icon (`IDEAS #2`).
+    /// Keeps `rawValue` and `automationName` unchanged for CLI, Automation, and tests.
+    var railLabel: String {
+        switch self {
+        case .unify: "Compose"
+        default: rawValue
         }
     }
 
@@ -79,34 +90,57 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Palette colour matching this tab's masthead artwork SVG (`IDEAS #2`).
+    @MainActor
+    var railAccentColor: Color {
+        LuttyTheme.railAccent(for: self)
+    }
+
     var detail: String {
         switch self {
-        case .media: "Browse photos and videos, or open AI to generate media."
-        case .looks: "Import, browse, and apply styles and color transforms."
-        case .picture: "Crop the selected picture or clip and adjust the viewer zoom."
-        case .audio: "Adjust stereo EQ, levels, loudness and voice cleanup."
-        case .text: "Add titles, text overlays, and watermarks."
-        case .export: "Choose an output preset, framing, and destination for the current file."
-        case .record: "Record your camera, microphone and screen as separate, synced files for a talk or demo."
-        case .unify: "Turn many photos and videos into one finished video with a chosen style."
-        case .batch: "Apply edits to the selected files, then export them all with one preset."
-        case .generation: "Generate and clean up images and videos with OpenRouter."
-        case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection "
+        case .media: "Browse, filter, and cull photos and videos in the current folder."
+        case .looks: "Import, browse, and apply styles, layers, and colour adjustments to the current file."
+        case .picture: "Crop, straighten, retouch, and adjust depth or stabilisation on the current file."
+        case .audio: "Adjust stereo equaliser, levels, loudness normalisation, and voice cleanup on the current clip."
+        case .text: "Add and style titles, captions, and watermarks on the current file."
+        case .export: "Choose an output preset, framing, and destination to export the current file."
+        case .record: "Capture camera, microphone, and screen recordings, or present live on Stream."
+        case .unify: "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
+        case .batch: "Apply edits to the selected files and export them together with one preset."
+        case .generation: "Generate and clean up images and videos using configured AI models."
+        case .automation: "Record edits on one file as a workflow, save it, and run it on other files, the selection, "
             + "or the Unify reel."
-        case .settings: "Configure shortcuts, the interface, editing tools and AI models."
-        case .help: "Learn Lutty with step-by-step tutorials."
+        case .settings: "Configure interface, editing tools, on-device models, AI generation, privacy, and keyboard shortcuts."
+        case .help: "Learn Lutty with step-by-step guided tutorials on bundled media."
         case .updates: "See what is new in each Lutty release."
         }
     }
 
-    /// The hint on the rail icon. A rail tab that holds other pages lists them, so they can be found from the rail.
+    /// Title Case line 1 of the rail tooltip (`UX-017`, O-18): names grouped header-switch destinations up front.
+    var railTooltipTitle: String {
+        switch self {
+        case .media: "Media, Cull & AI"
+        case .record: "Record (Capture & Stream)"
+        case .unify: "Compose (Unify & Composite)"
+        case .batch: "Batch & Workflows"
+        case .help: "Help & Updates"
+        default: rawValue
+        }
+    }
+
+    /// Sentence-case body of the rail tooltip (`UX-017`, O-18): states job and scope, including header-switch pages.
     var railDetail: String {
         switch self {
+        case .media:
+            "Browse, filter, and cull photos and videos in the current folder, or switch to AI to generate media."
+        case .record:
+            "Capture camera, microphone, and screen recordings, or present live on Stream."
+        case .unify:
+            "Combine photos and videos into a Unify reel or arrange multi-source Composite scenes."
         case .batch:
-            "Apply edits to the selected files and export them. Also here, from the title: Workflows (record and "
-                + "run saved workflows)."
+            "Apply edits to the selected files and export them, or switch to Workflows to record and run saved steps."
         case .help:
-            "Learn Lutty with step-by-step tutorials. Also here, from the title: Updates (what is new in each release)."
+            "Learn Lutty with step-by-step tutorials, or switch to Updates to see what is new in each release."
         default: detail
         }
     }
@@ -115,7 +149,8 @@ enum Page: String, CaseIterable {
     var paletteKeywords: [String] {
         switch self {
         case .automation: ["automation", "repeat", "workflow"]
-        case .record: ["record", "capture", "composite", "stream", "camera", "screen recording"]
+        case .record: ["record", "capture", "stream", "camera", "screen recording"]
+        case .unify: ["compose", "unify", "composite", "reel", "storyboard", "scenes"]
         case .help: ["tutorials", "guide", "learn"]
         case .updates: ["changelog", "release notes", "what's new", "releases", "version", "history"]
         default: []
@@ -134,6 +169,23 @@ enum Page: String, CaseIterable {
         }
     }
 
+    /// Grouped destinations for the Go menu (`UX-023`, `UX-024`): the 11 rail tabs in exact rail order
+    /// (`⌘1`–`⌘9`, `⌘,`, `⌘?`), followed by the 3 header sub-pages (`⌥⌘1`, `⌥⌘8`, `⌥⌘?`).
+    /// Keeps every `Page` case covered so the Go menu can never drift from the rail or command palette.
+    static let goMenuGroups: [[Page]] = [
+        // Edit (⌘1–⌘5)
+        [.media, .looks, .picture, .audio, .text],
+        // Make (⌘6–⌘9)
+        [.record, .unify, .batch, .export],
+        // App (⌘, / ⌘?)
+        [.settings, .help],
+        // Header sub-pages (⌥⌘1, ⌥⌘8, ⌥⌘?)
+        [.generation, .automation, .updates],
+    ]
+
+    /// Flat ordered list of all 14 Go menu destinations derived from `goMenuGroups`.
+    static let goMenuDestinations: [Page] = goMenuGroups.flatMap { $0 }
+
     var shortcut: ShortcutAction? {
         switch self {
         case .media: .mediaTab
@@ -146,11 +198,11 @@ enum Page: String, CaseIterable {
         case .unify: .unifyTab
         case .batch: .batchTab
         case .generation: .generationTab
-        // ⌘9 (Go to Workflows, Alternate) opens this page too; both actions are kept so saved profiles resolve.
+        // Legacy `.workflowsTab` alias also resolves to this page for saved Scheme 1 shortcut profiles.
         case .automation: .automationTab
         case .settings: .settingsTab
-        case .help: nil
-        case .updates: nil
+        case .help: .helpTab
+        case .updates: .updatesTab
         }
     }
 }

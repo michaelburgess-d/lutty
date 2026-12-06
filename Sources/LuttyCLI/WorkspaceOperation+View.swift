@@ -85,14 +85,28 @@ extension WorkspaceOperation {
                 preferences.setSelector(SelectorSize(rawValue: size) ?? .strip)
                 if let fraction { preferences.setGridFraction(fraction) }
             }
-        case "view lanes", "view inspector":
-            let region: LayoutRegion = id == "view lanes" ? .lanes : .inspector
-            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: region.rawValue)
+        case "view lanes":
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: LayoutRegion.lanes.rawValue)
+            let currentEffective = WorkspaceSurface.effectiveLanes(
+                for: state.view.page,
+                storedLanes: state.view.layoutPreferences.lanes,
+                lanesOverride: state.view.surfaceLanesOverride
+            )
+            let nextLanes: Bool = switch choice {
+            case "on": true
+            case "off": false
+            default: !currentEffective
+            }
+            state.view.updateLayout { $0.setShown(nextLanes, .lanes) }
+            state.view.surfaceLanesOverride = WorkspaceSurface.lanesStartHidden(page: state.view.page) ? nextLanes : nil
+        case "view inspector":
+            let choice = try command.choice(args[0], from: ["on", "off", "toggle"], label: LayoutRegion.inspector.rawValue)
+            state.view.inspectorAutoRevealed = nil
             state.view.updateLayout { preferences in
                 switch choice {
-                case "on": preferences.setShown(true, region)
-                case "off": preferences.setShown(false, region)
-                default: preferences.toggle(region)
+                case "on": preferences.setShown(true, .inspector)
+                case "off": preferences.setShown(false, .inspector)
+                default: preferences.toggle(.inspector)
                 }
             }
         case "view preview":
@@ -145,6 +159,7 @@ extension WorkspaceOperation {
             }
         case "view layout-reset":
             state.view.resetLayout()
+            _ = try? SettingsStore.shared.reset(key: "appearance.layout.side")
         case "view zoom":
             switch args[0] {
             case "fit", "actual", "toggle":
@@ -174,22 +189,43 @@ extension WorkspaceOperation {
             ? (RecordSection(rawValue: state.view.recordSection ?? "capture") ?? .capture)
             : nil
         let recordPhase: RecordPhaseKind? = state.view.page == "record" ? .idle : nil
+        var preferences = state.view.layoutPreferences
+        if SettingsStore.shared.isOverridden("appearance.layout.side"),
+           let side = SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:)) {
+            preferences.setSide(side)
+        }
         return PreviewLayout.Inputs(
             page: state.view.page,
-            preferences: state.view.layoutPreferences,
+            preferences: preferences,
             mode: state.view.previewMode ?? .editor,
             media: PreviewMediaKind(url: source),
             hasLibraryMedia: !state.files.isEmpty,
             hasStoredMoments: hasMoments,
             durationReady: true,
             recordSection: recordSection,
-            recordPhase: recordPhase
+            recordPhase: recordPhase,
+            lanesOverride: state.view.surfaceLanesOverride
         )
     }
 
-    func previewLayout() async throws -> [String: Any] {
+    mutating func previewLayout() async throws -> (Any, WorkspaceState?) {
         let width = try command.number(command["width"] ?? "800", in: 1...32_768, label: "width")
         let height = try command.number(command["height"] ?? "600", in: 1...32_768, label: "height")
+        var updatedState: WorkspaceState? = nil
+        if let rawInspectorWidth = command["inspector-width"] {
+            let trimmed = rawInspectorWidth.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "auto" {
+                state.view.updateLayout { $0.setInspectorWidth(nil) }
+            } else if let parsed = Double(trimmed), parsed.isFinite, parsed > 0 {
+                state.view.updateLayout { $0.setInspectorWidth(parsed) }
+            } else {
+                throw CLIError.usage(
+                    "inspector-width must be a positive finite number in points " +
+                    "(clamped to \(Int(LayoutPreferences.inspectorWidthRange.lowerBound))...\(Int(LayoutPreferences.inspectorWidthRange.upperBound))) or auto."
+                )
+            }
+            updatedState = state
+        }
         let effectivePage: String
         if let rawPage = command["page"] {
             let normalized = WorkspaceState.ViewState.page(named: rawPage)
@@ -210,6 +246,9 @@ extension WorkspaceOperation {
         }
         var effectiveInputs = columnLayoutInputs
         effectiveInputs.page = effectivePage
+        if effectivePage != state.view.page {
+            effectiveInputs.lanesOverride = nil
+        }
         if effectivePage == "record" {
             effectiveInputs.recordSection = requestedRecordSection
                 ?? RecordSection(rawValue: state.view.recordSection ?? "capture")
@@ -224,6 +263,7 @@ extension WorkspaceOperation {
         let preview = PreviewLayout(in: CGSize(width: width, height: height), inputs: effectiveInputs)
         let preferences = preview.preferences
         let gallery = state.view.gallery
+        let timelineHeightClass: NLELane.HeightClass = height < 800 ? .compact : .standard
         var layout: [String: Any] = [
             "page": effectivePage, "surface": preview.surface.rawValue, "previewMode": preview.mode.rawValue,
             "showsInspector": preview.showsInspector,
@@ -233,8 +273,12 @@ extension WorkspaceOperation {
             "selectorRole": preview.selectorRole.rawValue,
             "showsLanes": preview.showsLanes,
             "lanesHeight": preview.lanesHeight,
+            "timelineHeightClass": timelineHeightClass.rawValue,
             "showsStyleCarousel": preview.showsStyleCarousel,
             "previewGallery": gallery.rawValue,
+            "side": preview.side.rawValue,
+            "inspectorWidth": preview.inspectorWidth.map { $0 as Any } ?? NSNull(),
+            "statusTrays": "split",
             // `canvasHeight` is the primary content above the tray: the preview canvas on every stage tab (editing
             // tabs, Record, Batch, AI Generation, Workflows, Settings and Help) or the Unify preview and storyboard.
             "canvasHeight": preview.canvasHeight, "filmstripHeight": preview.filmstripHeight,
@@ -255,7 +299,8 @@ extension WorkspaceOperation {
         if let top = preview.previewControlsTop { layout["previewControlsTop"] = top }
         layout["selector"] = preview.selector.rawValue
         if preview.selector == .grid { layout["gridFraction"] = preferences.gridFraction }
-        layout["lanes"] = preferences.lanes
+        layout["lanes"] = preview.effectiveLanes
+        layout["infoArea"] = await buildInfoArea(page: effectivePage)
         layout["previewArrangement"] = preferences.arrangement.rawValue
         layout["multiPerPage"] = preferences.multiPerPage
         layout["multiStyle"] = preferences.multiStyle.rawValue
@@ -348,7 +393,149 @@ extension WorkspaceOperation {
         }
         if let timelineTop = preview.timelineTop { layout["timelineTop"] = timelineTop }
         if let audioLaneTop = preview.audioLaneTop { layout["audioLaneTop"] = audioLaneTop }
-        return layout
+        return (layout, updatedState)
+    }
+
+    private func buildInfoArea(page: String) async -> [String: Any] {
+        let isReferenceTab = page == "settings" || page == "help" || page == "updates"
+
+        let currentEditInput: EditSummaryInput? = state.current.map { current in
+            let grade = (try? state.decision(current).grade(library: state.styleURLs)) ?? Grade()
+            return EditSummaryInput(grade: grade, moments: state.moments(for: current))
+        }
+
+        let identityValue: Any
+        if let current = state.current {
+            let url = URL(fileURLWithPath: current)
+            let isEdited = currentEditInput.map(EditSummaryGenerator.isEdited) ?? false
+            identityValue = [
+                "fileName": url.lastPathComponent,
+                "path": current,
+                "mediaKind": PreviewMediaKind(url: url).rawValue,
+                "isEdited": isEdited,
+                "muted": isReferenceTab,
+            ] as [String: Any]
+        } else {
+            identityValue = NSNull()
+        }
+
+        let scopeValue: Any
+        let appliedValue: [[String: Any]]
+        let progressValue: Any
+        let recoveryValue: [String]
+
+        if isReferenceTab {
+            scopeValue = NSNull()
+            appliedValue = []
+            progressValue = NSNull()
+            recoveryValue = []
+        } else {
+            let filteredFiles = state.filtered()
+            let filterActive = state.filter.kind != "all" || !state.filter.search.isEmpty || state.filter.mark != nil
+            let selectedCount = state.selected.count
+            let totalCount = state.files.count
+            let shownCount: Int? = (filterActive || filteredFiles.count != totalCount) ? filteredFiles.count : nil
+            if selectedCount == 0 && shownCount == nil && !filterActive {
+                scopeValue = NSNull()
+            } else {
+                var parts: [String] = []
+                if selectedCount > 0 { parts.append("\(selectedCount) selected") }
+                if let shownCount { parts.append("\(shownCount) of \(totalCount) shown") }
+                if filterActive { parts.append("Filtered") }
+                var scope: [String: Any] = [
+                    "selectedCount": selectedCount,
+                    "totalCount": totalCount,
+                    "filtered": filterActive,
+                    "summary": parts.joined(separator: " · "),
+                ]
+                if let shownCount { scope["shownCount"] = shownCount }
+                scopeValue = scope
+            }
+
+            if let currentEditInput {
+                let line = EditSummaryGenerator.editsLine(for: currentEditInput)
+                appliedValue = line.segments.map { segment in
+                    [
+                        "title": segment.title,
+                        "sectionID": segment.sectionID,
+                        "scope": segment.scope.rawValue,
+                    ] as [String: Any]
+                }
+            } else {
+                appliedValue = []
+            }
+
+            let activeStatuses: Set<String> = ["queued", "running", "cancelling", "waiting", "rendering", "publishing"]
+            let activeExports = state.jobs.count { activeStatuses.contains($0.status.lowercased()) }
+            let pausedExports = state.jobs.count { $0.status.lowercased() == "paused" }
+            let schedulerSummary = await AnalysisScheduler.shared.statusSummary()
+            let totalActive = activeExports + schedulerSummary.activeCount
+            let totalPaused = pausedExports + schedulerSummary.pausedCount
+            if totalActive == 0 && totalPaused == 0 {
+                progressValue = NSNull()
+            } else {
+                var parts: [String] = []
+                if totalActive > 0 { parts.append(totalActive == 1 ? "1 job" : "\(totalActive) jobs") }
+                if totalPaused > 0 { parts.append("\(totalPaused) paused") }
+                progressValue = [
+                    "summary": parts.joined(separator: " · "),
+                    "activeCount": totalActive,
+                    "pausedCount": totalPaused,
+                    "isPaused": totalActive == 0 && totalPaused > 0,
+                ] as [String: Any]
+            }
+
+            var recovery: [String] = []
+            let missingCount = state.files.count { !FileManager.default.fileExists(atPath: $0) }
+            if missingCount > 0 {
+                recovery.append(missingCount == 1 ? "1 missing media file" : "\(missingCount) missing media files")
+            }
+            if let pausedVolumes = state.pausedExportVolumes, !pausedVolumes.isEmpty {
+                recovery.append("Exports paused — low disk space")
+            }
+            recoveryValue = recovery
+        }
+
+        let versionValue = Self.runningVersionLabel()
+        return [
+            "identity": identityValue,
+            "scope": scopeValue,
+            "applied": appliedValue,
+            "mode": NSNull(),
+            "progress": progressValue,
+            "recovery": recoveryValue,
+            "version": versionValue,
+        ]
+    }
+
+    private static func runningVersionLabel(bundle: Bundle = .main) -> String {
+        let shortVersion = ReleaseChangelog.bundleShortVersion(bundle: bundle)
+        let rawBuild = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSHA = (bundle.object(forInfoDictionaryKey: "LuttyGitSHA") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let buildNumber: String? = if let rawBuild, !rawBuild.isEmpty, rawBuild != "0" {
+            rawBuild
+        } else if let rawSHA, !rawSHA.isEmpty {
+            rawSHA
+        } else {
+            nil
+        }
+        if let shortVersion, shortVersion.lowercased() != "dev" {
+            let normalized: String
+            if shortVersion.count >= 2,
+               shortVersion.first == "v" || shortVersion.first == "V",
+               let second = shortVersion.dropFirst().first, second.isNumber {
+                normalized = String(shortVersion.dropFirst())
+            } else {
+                normalized = shortVersion
+            }
+            return "v\(normalized)"
+        }
+        if let buildNumber {
+            return "dev (\(buildNumber))"
+        }
+        return "dev"
     }
 
     mutating func transport() async throws -> (Any, WorkspaceState?) {

@@ -120,6 +120,12 @@ public enum UnifyStyle: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var id: Self { self }
 
+    /// The four starter templates shown initially in the Unify template picker (UX-042).
+    public static var starterTemplates: [UnifyStyle] { [.slideshow, .cinematic, .memories, .highlights] }
+
+    /// Templates shown in the expanded Unify template grid; `beforeAfter` and `beatSync` remain as toggles (O-24).
+    public static var gridTemplates: [UnifyStyle] { allCases.filter { $0 != .beforeAfter && $0 != .beatSync } }
+
     public var title: String {
         switch self {
         case .slideshow: "Slideshow"

@@ -178,7 +178,7 @@ struct GenerationModelShelfGrid: View {
                         .foregroundStyle(LuttyTheme.primary)
                         .lineLimit(1)
                     Text(text.subtitle)
-                        .font(.system(size: 11))
+                        .font(LuttyTheme.captionFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .lineLimit(1)
                 }
@@ -292,10 +292,10 @@ private struct GenerationShelfSettingsGroup: View {
                 }
                 ForEach(unlisted, id: \.self) { id in
                     HStack(spacing: 8) {
-                        Image(systemName: "questionmark.circle").foregroundStyle(.orange).accessibilityHidden(true)
+                        Image(systemName: "questionmark.circle").foregroundStyle(LuttyTheme.warning).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(id).font(LuttyTheme.bodyFont).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                            Text(catalog.isEmpty ? "Saved. The catalog is not listed yet."
+                            Text(catalog.isEmpty ? "Saved. The catalogue is not listed yet."
                                  : "Not listed now. It stays hidden until it returns.")
                                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -361,9 +361,9 @@ struct GenerationModelSettingsControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Search models", text: $search)
+            LuttySearchField("Filter models", text: $search)
             Text("Choose up to six models for each group. AI Generation shows only these. A group left on Automatic "
-                 + "shows the first six models Lutty lists for it. The catalog comes from OpenRouter and is listed "
+                 + "shows the first six models Lutty lists for it. The catalogue comes from OpenRouter and is listed "
                  + "without a key.")
                 .font(LuttyTheme.secondaryFont).foregroundStyle(LuttyTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -371,11 +371,15 @@ struct GenerationModelSettingsControls: View {
                 LuttyIconButton(title: "Refresh Models", systemImage: "arrow.clockwise", showsTitle: true) {
                     Task { await generation.loadShelfCatalogs(refresh: true) }
                 }
-                LuttyIconButton(title: "Use Automatic for All", systemImage: "arrow.counterclockwise",
-                                detail: "Return Video, Image and Clean Up to the first six models listed.") {
-                    for shelf in GenerationShelf.allCases { generation.setShelf(shelf, models: nil) }
+                let allAutomatic = GenerationShelf.allCases.allSatisfy { generation.shelves.chosen($0) == nil }
+                if !allAutomatic {
+                    LuttyResetButton(
+                        title: "Reset All Model Groups",
+                        detail: "Return Video, Image and Clean Up to the first six models listed."
+                    ) {
+                        for shelf in GenerationShelf.allCases { generation.setShelf(shelf, models: nil) }
+                    }
                 }
-                .disabled(GenerationShelf.allCases.allSatisfy { generation.shelves.chosen($0) == nil })
                 Spacer(minLength: 0)
             }
             if let message = generation.message {

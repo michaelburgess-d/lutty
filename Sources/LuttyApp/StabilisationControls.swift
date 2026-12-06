@@ -24,6 +24,7 @@ struct StabilisationControls: View {
         LuttyDisclosure("Stabilisation", id: "picture.stabilisation",
                         systemImage: "camera.metering.center.weighted",
                         detail: headerDetail, busy: isAvailable && session.isAnalysing,
+                        expanded: isAvailable ? nil : .constant(false),
                         revealed: isAvailable && revealsStabilisation) {
             content
         }
@@ -32,23 +33,20 @@ struct StabilisationControls: View {
                 Button("Reanalyse") {
                     workspace.reanalyseStabilisation()
                 }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .foregroundStyle(LuttyTheme.accent)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
-                .buttonStyle(.plain)
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .buttonStyle(LuttyButtonStyle(compact: true))
                 .accessibilityLabel("Reanalyse camera motion")
                 .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
             }
         }
         .resetAction(title: "Reset Stabilisation",
                      detail: "Turn off stabilisation and restore its default settings.",
+                     target: "off",
                      disabled: !workspace.canResetStabilisation) {
             workspace.resetStabilisation()
         }
         .disabled(!isAvailable)
-        .opacity(isAvailable ? 1 : 0.45)
+        .opacity(isAvailable ? 1 : LuttyTheme.disabledOpacity)
         .modifier(StabilisationUnavailableTooltip(active: !isAvailable))
         .paletteTarget(.stabilisation)
     }
@@ -72,7 +70,7 @@ struct StabilisationControls: View {
         }
         switch session.state {
         case .stale:
-            return "Stale"
+            return "Outdated"
         case .analysing, .idle, .failed:
             return nil
         case .ready:
@@ -88,35 +86,61 @@ struct StabilisationControls: View {
 
     // MARK: - State Router
 
+    /// Engine detail for the shared status row's `OnDeviceBadge` tooltip (UX-201).
+    private var badgeDetail: String {
+        "Camera motion is analysed with Vision registration."
+    }
+
     @ViewBuilder
     private var content: some View {
         if !isAvailable {
-            Text(workspace.selection == nil
-                 ? "Select a video clip to stabilise camera motion."
-                 : "Video only — select a video clip to stabilise camera motion.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            LuttyEmptyState(workspace.selection == nil
+                            ? "Select a video clip to stabilise camera motion."
+                            : "Video only — select a video clip to stabilise camera motion.")
         } else {
             switch session.state {
             case .idle:
                 idleView
-            case .analysing(let progress):
-                analysingView(progress: progress)
+            case .analysing:
+                if let input = AnalysisStatusInput(stabilisation: session.state) {
+                    AnalysisInspectorStatusRow(
+                        input: input,
+                        actions: AnalysisStatusActions(cancel: { workspace.cancelStabilisationAnalysis() }),
+                        badgeDetail: badgeDetail
+                    )
+                }
             case .stale:
-                staleView
-            case .failed(let message):
-                failedView(message: message)
+                if let input = AnalysisStatusInput(stabilisation: session.state) {
+                    AnalysisInspectorStatusRow(
+                        input: input,
+                        actions: AnalysisStatusActions(reanalyse: { workspace.reanalyseStabilisation() }),
+                        badgeDetail: badgeDetail
+                    )
+                }
+            case .failed:
+                if let input = AnalysisStatusInput(stabilisation: session.state) {
+                    AnalysisInspectorStatusRow(
+                        input: input,
+                        actions: AnalysisStatusActions(
+                            retry: { workspace.retryStabilisationAnalysis() },
+                            secondaryTitle: "Disable",
+                            secondaryDetail: "Turn off stabilisation for this clip.",
+                            secondaryAction: { workspace.disableStabilisationFromFailure() }
+                        ),
+                        badgeDetail: badgeDetail
+                    )
+                }
             case .ready(let cached):
                 readyView(cached: cached)
             }
         }
     }
 
-    // MARK: - Idle
+    // MARK: - Idle (Plan 100 calm CTA + concise feedforward)
 
     private var idleView: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let defaultCropInPercent = Int((StabilisationSettings.defaultMaxZoom * 100).rounded())
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             Button {
                 workspace.enableStabilisation()
             } label: {
@@ -134,83 +158,9 @@ struct StabilisationControls: View {
                            action: .toggleStabilisation)
             .tutorialTarget(.stabilise, enabled: workspace.isVideo && workspace.selection != nil)
 
-            Text("On-device · Vision")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-        }
-    }
+            LuttyRowNote("Steadies handheld shake; crops in up to \(defaultCropInPercent)%. Analysis runs in the background.")
 
-    // MARK: - Analysing
-
-    private func analysingView(progress: Double) -> some View {
-        let clamped = min(1, max(0, progress))
-        let percent = Int((clamped * 100).rounded())
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Analysing camera motion… \(percent)%")
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("Cancel") {
-                    workspace.cancelStabilisationAnalysis()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel("Cancel motion analysis")
-            }
-            ProgressView(value: clamped, total: 1)
-                .progressViewStyle(.linear)
-                .accessibilityLabel("Motion analysis progress")
-                .accessibilityValue("\(percent) percent")
-            Text("On-device · Vision registration")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-        }
-    }
-
-    // MARK: - Stale
-
-    private var staleView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            amberBanner("Source clip changed · Reanalyse needed")
-            HStack(spacing: 8) {
-                Button {
-                    workspace.reanalyseStabilisation()
-                } label: {
-                    Label("Reanalyse", systemImage: "arrow.clockwise")
-                        .font(LuttyTheme.secondaryFont.weight(.medium))
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .accessibilityLabel("Reanalyse camera motion")
-                .optionTooltip("Reanalyse", detail: "Recompute motion analysis for this clip.")
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    // MARK: - Failed
-
-    private func failedView(message: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            amberBanner(message.isEmpty ? "Could not track camera motion reliably" : message)
-            HStack(spacing: 8) {
-                Button("Retry") {
-                    workspace.retryStabilisationAnalysis()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle(prominent: true))
-                .accessibilityLabel("Retry motion analysis")
-
-                Button("Disable") {
-                    workspace.disableStabilisationFromFailure()
-                }
-                .font(LuttyTheme.secondaryFont.weight(.medium))
-                .buttonStyle(LuttyButtonStyle())
-                .accessibilityLabel("Disable video stabilisation")
-
-                Spacer(minLength: 0)
-            }
+            OnDeviceBadge(detail: badgeDetail)
         }
     }
 
@@ -219,6 +169,12 @@ struct StabilisationControls: View {
     private func readyView(cached: Bool) -> some View {
         let settings = workspace.grade.stabilisation
         return VStack(alignment: .leading, spacing: 10) {
+            // Ready line with the shared badge slot. Reanalyse stays on the section header accessory,
+            // so the row itself carries no second copy of that action.
+            if let input = AnalysisStatusInput(stabilisation: session.state) {
+                AnalysisInspectorStatusRow(input: input, badgeDetail: badgeDetail)
+            }
+
             Toggle("Enable Stabilisation", isOn: enableBinding)
                 .font(LuttyTheme.secondaryFont)
                 .accessibilityLabel("Enable video stabilisation")
@@ -227,71 +183,109 @@ struct StabilisationControls: View {
                                action: .toggleStabilisation)
                 .tutorialTarget(.stabilise, enabled: !settings.enabled)
 
-            VStack(alignment: .leading, spacing: 10) {
-                LuttyFormRow("Mode") {
-                    Picker("Stabilisation mode", selection: modeBinding) {
-                        Text("Smooth").tag(StabilisationSettings.Mode.smooth)
-                        Text("Tripod").tag(StabilisationSettings.Mode.tripod)
+            stabilisationParametersGroup(settings: settings, includeAdvanced: true)
+                .disabled(!settings.enabled)
+                .opacity(settings.enabled ? 1 : LuttyTheme.disabledOpacity)
+
+            if settings.enabled, let solution = workspace.activeStabilisationSolution {
+                if solution.clampedFrameCount > 0 {
+                    // No banner button: the remedy is the Max Crop-In slider directly above, named in the text.
+                    LuttyErrorBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
+                }
+                Text(framingReadout(for: solution, settings: settings))
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(LuttyTheme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Stabilisation framing summary")
+            }
+        }
+    }
+
+    private func stabilisationParametersGroup(settings: StabilisationSettings, includeAdvanced: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LuttyFormRow("Mode") {
+                LuttySegments(
+                    title: "Stabilisation mode",
+                    selection: modeBinding,
+                    choices: [
+                        LuttyChoice(.smooth, "Smooth"),
+                        LuttyChoice(.tripod, "Tripod"),
+                    ],
+                    showsTitle: true,
+                    detail: { mode in
+                        switch mode {
+                        case .smooth: "Dampens handheld shake while keeping pans and tilts."
+                        case .tripod: "Locks the frame to a single reference pose."
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel("Stabilisation mode")
-                    .accessibilityValue(settings.mode.title)
-                }
-                .optionTooltip("Mode",
-                               detail: "Smooth dampens hand shake while keeping pans and tilts. Tripod locks the frame to a single reference pose.")
-
-                if settings.mode == .smooth {
-                    stabilisationSlider(
-                        "Strength",
-                        accessibilityName: "Stabilisation strength",
-                        value: strengthBinding,
-                        range: StabilisationSettings.strengthRange,
-                        step: 0.01,
-                        readout: "\(Int((settings.strength * 100).rounded()))%",
-                        resetTo: StabilisationSettings.defaultStrength,
-                        detail: "Controls how aggressively camera movement is smoothed. Higher values require more zoom."
-                    )
-                }
-
-                stabilisationSlider(
-                    "Max Zoom",
-                    accessibilityName: "Maximum stabilisation zoom",
-                    value: maxZoomBinding,
-                    range: StabilisationSettings.maxZoomRange,
-                    step: 0.01,
-                    readout: "\(Int((settings.maxZoom * 100).rounded()))%",
-                    resetTo: StabilisationSettings.defaultMaxZoom,
-                    detail: "Limits how far Lutty zooms in to hide warped edges. Extreme bumps softly relax instead of adding black bars."
                 )
+            }
+            .optionTooltip("Mode",
+                           detail: "Smooth dampens hand shake while keeping pans and tilts. Tripod locks the frame to a single reference pose.")
 
-                LuttyFormRow("Framing") {
-                    Picker("Stabilisation framing", selection: framingBinding) {
-                        Text("Crop to Fill").tag(StabilisationSettings.Framing.cropToFill)
-                        Text("Fit (Border)").tag(StabilisationSettings.Framing.keepFullFrame)
+            if settings.mode == .smooth {
+                stabilisationSlider(
+                    "Strength",
+                    accessibilityName: "Stabilisation strength",
+                    value: strengthBinding,
+                    range: StabilisationSettings.strengthRange,
+                    step: 0.01,
+                    readout: "\(Int((settings.strength * 100).rounded()))%",
+                    resetTo: StabilisationSettings.defaultStrength,
+                    detail: "Controls how aggressively camera movement is smoothed. Higher values require more crop-in."
+                )
+            }
+
+            stabilisationSlider(
+                "Max Crop-In",
+                accessibilityName: "Maximum stabilisation crop-in",
+                value: maxZoomBinding,
+                range: StabilisationSettings.maxZoomRange,
+                step: 0.01,
+                readout: "\(Int((settings.maxZoom * 100).rounded()))%",
+                resetTo: StabilisationSettings.defaultMaxZoom,
+                detail: "Limits how far Lutty crops in to hide warped edges. Extreme bumps softly relax instead of adding black bars."
+            )
+
+            LuttyFormRow("Framing") {
+                LuttySegments(
+                    title: "Stabilisation framing",
+                    selection: framingBinding,
+                    choices: [
+                        LuttyChoice(.cropToFill, "Crop to Fill"),
+                        LuttyChoice(.keepFullFrame, "Fit (Border)"),
+                    ],
+                    showsTitle: true,
+                    detail: { framing in
+                        switch framing {
+                        case .cropToFill: "Crops in by the minimum needed to hide black edges."
+                        case .keepFullFrame: "Shows raw warp edges without cropping."
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel("Stabilisation framing")
-                    .accessibilityValue(settings.framing.title)
-                }
-                .optionTooltip("Framing",
-                               detail: "Crop to Fill zooms in by the minimum needed to hide black edges. Keep Full Frame shows raw warp edges.")
+                )
+            }
+            .optionTooltip("Framing",
+                           detail: "Crop to Fill crops in by the minimum needed to hide black edges. Fit (Border) shows raw warp edges.")
 
+            if includeAdvanced {
                 LuttyDisclosure("Rolling Shutter & Lock", id: "picture.stabilisation.advanced",
                                 detail: advancedDetail, level: .group) {
                     VStack(alignment: .leading, spacing: 8) {
                         LuttyFormRow("Rolling Shutter") {
-                            Picker("Rolling shutter reduction", selection: rollingShutterBinding) {
-                                Text("Off").tag(StabilisationSettings.RollingShutterLevel.off)
-                                Text("Low").tag(StabilisationSettings.RollingShutterLevel.low)
-                                Text("Med").tag(StabilisationSettings.RollingShutterLevel.medium)
-                                Text("High").tag(StabilisationSettings.RollingShutterLevel.high)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .accessibilityLabel("Rolling shutter reduction")
-                            .accessibilityValue(settings.rollingShutter.title)
+                            LuttySegments(
+                                title: "Rolling shutter reduction",
+                                selection: rollingShutterBinding,
+                                choices: [
+                                    LuttyChoice(.off, "Off"),
+                                    LuttyChoice(.low, "Low"),
+                                    LuttyChoice(.medium, "Med"),
+                                    LuttyChoice(.high, "High"),
+                                ],
+                                showsTitle: true,
+                                detail: { _ in
+                                    "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on."
+                                }
+                            )
                         }
                         .optionTooltip("Rolling Shutter",
                                        detail: "Reduces diagonal CMOS skew (jello) from fast horizontal shake. Re-runs optical-flow strip analysis when turned on.")
@@ -316,31 +310,15 @@ struct StabilisationControls: View {
                             }
                         }
                     }
-                    .padding(.leading, 19)
+                    .padding(.leading, LuttyTheme.groupIndent)
                 }
                 .resetAction(title: "Reset Rolling Shutter & Lock",
                              detail: "Reset rolling shutter reduction and tripod reference lock.",
+                             target: "off",
                              disabled: !workspace.canResetStabilisationAdvanced) {
                     workspace.resetStabilisationAdvanced()
                 }
             }
-            .disabled(!settings.enabled)
-            .opacity(settings.enabled ? 1 : 0.55)
-
-            if settings.enabled, let solution = workspace.activeStabilisationSolution {
-                if solution.clampedFrameCount > 0 {
-                    amberBanner(driftWarningText(for: solution, maxZoom: settings.maxZoom))
-                }
-                Text(framingReadout(for: solution, settings: settings))
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Stabilisation framing summary")
-            }
-
-            Text(cached ? "On-device · Cached" : "On-device · Vision")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
         }
     }
 
@@ -452,9 +430,9 @@ struct StabilisationControls: View {
             let end = formatTimestamp(max(startSec, endSec))
             let span = start == end ? start : "\(start)–\(end)"
             let extra = solution.clampedRanges.count > 1 ? " (+\(solution.clampedRanges.count - 1) more)" : ""
-            return "Drift exceeds \(budget)% zoom on \(span)\(extra); raise Max Zoom or trim clip"
+            return "Drift exceeds \(budget)% crop-in on \(span)\(extra); raise Max Crop-In or trim clip"
         }
-        return "Drift exceeds \(budget)% zoom on \(solution.clampedFrameCount) frames; raise Max Zoom or trim clip"
+        return "Drift exceeds \(budget)% crop-in on \(solution.clampedFrameCount) frames; raise Max Crop-In or trim clip"
     }
 
     private func formatTimestamp(_ seconds: Double) -> String {
@@ -464,25 +442,6 @@ struct StabilisationControls: View {
         let secs = (totalTenths % 600) / 10
         let tenths = totalTenths % 10
         return String(format: "%d:%02d.%d", minutes, secs, tenths)
-    }
-
-    private func amberBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Color.orange)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(Color.orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color.orange.opacity(0.10))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
-        }
     }
 
     private func stabilisationSlider(
@@ -502,32 +461,31 @@ struct StabilisationControls: View {
             let next = min(range.upperBound, max(range.lowerBound, range.lowerBound + steps * step))
             if next != value.wrappedValue { value.wrappedValue = next }
         }
-        return VStack(alignment: .leading, spacing: 2) {
-            LuttySliderHeader(title: title, value: readout)
-            Slider(value: position, in: range, label: { Text(accessibilityName) },
-                   onEditingChanged: workspace.sliderEditing)
-                .labelsHidden()
-                .accessibilityLabel(accessibilityName)
-                .accessibilityValue(readout)
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: position.wrappedValue += step
-                    case .decrement: position.wrappedValue -= step
-                    @unknown default: break
-                    }
-                }
-                .onKeyPress(phases: [.down, .repeat]) { press in
-                    switch press.key {
-                    case .rightArrow, .upArrow: position.wrappedValue += step
-                    case .leftArrow, .downArrow: position.wrappedValue -= step
-                    case .home: position.wrappedValue = range.lowerBound
-                    case .end: position.wrappedValue = range.upperBound
-                    default: return .ignored
-                    }
-                    return .handled
-                }
-                .sliderReset(accessibilityName, value: value, to: defaultValue,
-                             onReset: { workspace.sliderEditing(false) })
+        return LuttySlider(
+            title: title,
+            value: position,
+            range: range,
+            readout: readout,
+            resetTo: defaultValue,
+            accessibilityTitle: accessibilityName,
+            onEditingChanged: workspace.sliderEditing
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: position.wrappedValue += step
+            case .decrement: position.wrappedValue -= step
+            @unknown default: break
+            }
+        }
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            switch press.key {
+            case .rightArrow, .upArrow: position.wrappedValue += step
+            case .leftArrow, .downArrow: position.wrappedValue -= step
+            case .home: position.wrappedValue = range.lowerBound
+            case .end: position.wrappedValue = range.upperBound
+            default: return .ignored
+            }
+            return .handled
         }
         .optionTooltip(title, detail: detail)
     }
@@ -539,7 +497,7 @@ private struct StabilisationUnavailableTooltip: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if active {
-            content.optionTooltip("Stabilisation", detail: "Video only. Select a video clip to stabilise handheld camera shake.")
+            content.optionTooltip("Stabilisation", detail: "Works on video clips. Select a video to use it.")
         } else {
             content
         }

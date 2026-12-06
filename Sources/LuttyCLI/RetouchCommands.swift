@@ -129,32 +129,9 @@ enum RetouchCommands {
             )
             result["candidates"] = try json(candidates)
             if command["accept"] != nil {
-                var accepted: [RetouchOperation] = []
-                for candidate in candidates {
-                    if operations.count >= RetouchOperation.maximumCount { break }
-                    let clampedRadius = min(RetouchStroke.radiusRange.upperBound,
-                                            max(RetouchStroke.radiusRange.lowerBound, candidate.radius))
-                    var offset = candidate.sourceOffset
-                    var origin: CGPoint?
-                    if let off = offset, off.x.isFinite, off.y.isFinite, off != .zero,
-                       (-1...1).contains(off.x), (-1...1).contains(off.y) {
-                        origin = CGPoint(x: candidate.center.x + off.x, y: candidate.center.y + off.y)
-                    } else {
-                        offset = nil
-                        origin = nil
-                    }
-                    guard let stroke = try? RetouchStroke(
-                        tool: .spotHeal,
-                        points: [RetouchPoint(point: candidate.center)],
-                        radius: clampedRadius,
-                        hardness: 0.6,
-                        sourceOrigin: origin,
-                        sourceOffset: offset
-                    ) else { continue }
-                    let op = RetouchOperation.stroke(stroke)
-                    operations.append(op)
-                    accepted.append(op)
-                }
+                let room = max(0, RetouchOperation.maximumCount - operations.count)
+                let accepted = RetouchDustDetector.makeSpotHealOperations(from: candidates, limit: room)
+                operations.append(contentsOf: accepted)
                 result["accepted"] = accepted.count
             } else {
                 result["accepted"] = 0
@@ -244,7 +221,7 @@ enum RetouchCommands {
         let flow = try command["flow"].map {
             try command.number($0, in: 0...1, label: "flow")
         } ?? 1.0
-        let aligned = try command["aligned"].map { try parseBool($0, label: "aligned") } ?? true
+        let aligned = try command["aligned"].map { try parseCLIBool($0, option: "aligned", command: command) } ?? true
         let blendMode: RetouchBlendMode
         if let rawBlend = command["blend"] {
             guard let parsed = RetouchBlendMode(rawValue: rawBlend.lowercased()) else {
@@ -261,8 +238,8 @@ enum RetouchCommands {
         let sourceRotation = try command["source-rotation"].map {
             try command.number($0, in: RetouchSourceTransform.rotationRange, label: "source-rotation")
         } ?? 0.0
-        let flipHorizontal = try command["flip-horizontal"].map { try parseBool($0, label: "flip-horizontal") } ?? false
-        let flipVertical = try command["flip-vertical"].map { try parseBool($0, label: "flip-vertical") } ?? false
+        let flipHorizontal = try command["flip-horizontal"].map { try parseCLIBool($0, option: "flip-horizontal", command: command) } ?? false
+        let flipVertical = try command["flip-vertical"].map { try parseCLIBool($0, option: "flip-vertical", command: command) } ?? false
 
         guard (command["source-x"] == nil) == (command["source-y"] == nil) else {
             throw CLIError.usage("Give both --source-x and --source-y.")
@@ -300,7 +277,7 @@ enum RetouchCommands {
         let strength = try command["strength"].map {
             try command.number($0, in: 0...1, label: "strength")
         } ?? 0.5
-        let protectTones = try command["protect-tones"].map { try parseBool($0, label: "protect-tones") } ?? true
+        let protectTones = try command["protect-tones"].map { try parseCLIBool($0, option: "protect-tones", command: command) } ?? true
 
         if !isVideo, command["start"] != nil || command["end"] != nil {
             throw CLIError.usage("Retouch --start and --end time ranges require a video.")
@@ -409,7 +386,7 @@ enum RetouchCommands {
                 stroke.opacity = try command.number(rawOpacity, in: 0...1, label: "opacity")
             }
             if let rawVisible = command["visible"] {
-                stroke.visible = try parseBool(rawVisible, label: "visible")
+                stroke.visible = try parseCLIBool(rawVisible, option: "visible", command: command)
             }
             if let rawStart = command["start"] {
                 stroke.start = try command.number(rawStart, in: 0...86_400, label: "start")
@@ -447,7 +424,7 @@ enum RetouchCommands {
                 patch.opacity = try command.number(rawOpacity, in: 0...1, label: "opacity")
             }
             if let rawVisible = command["visible"] {
-                patch.visible = try parseBool(rawVisible, label: "visible")
+                patch.visible = try parseCLIBool(rawVisible, option: "visible", command: command)
             }
             if let rawStart = command["start"] {
                 patch.start = try command.number(rawStart, in: 0...86_400, label: "start")
@@ -476,7 +453,7 @@ enum RetouchCommands {
                 spot.opacity = try command.number(rawOpacity, in: 0...1, label: "opacity")
             }
             if let rawVisible = command["visible"] {
-                let vis = try parseBool(rawVisible, label: "visible")
+                let vis = try parseCLIBool(rawVisible, option: "visible", command: command)
                 if !vis { spot.opacity = 0 } else if spot.opacity == 0 { spot.opacity = 1 }
             }
             if let rawRadius = command["radius"] {
@@ -546,14 +523,6 @@ enum RetouchCommands {
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         let d = number.doubleValue
         return d.isFinite ? d : nil
-    }
-
-    private static func parseBool(_ raw: String, label: String) throws -> Bool {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "true", "yes", "on", "1": true
-        case "false", "no", "off", "0": false
-        default: throw CLIError.usage("\(label) must be true or false.")
-        }
     }
 
     private static func makeSpot(_ command: Invocation, source: URL, decision: Decision, previous: RetouchSpot?,

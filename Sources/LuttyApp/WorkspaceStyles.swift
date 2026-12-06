@@ -1,8 +1,124 @@
+import CoreImage
 import Foundation
 import LuttyCore
 import SwiftUI
 
-/// The last Auto Style Controls result for one asset, so the panel can show why each value was chosen.
+/// View preference for Style Library tile previews (`UX-051`, `O-13`): default is the user's current picture,
+/// with the shared sample scene available as an explicit cross-file reference.
+enum StyleTilePreviewMode: String, CaseIterable, Identifiable {
+    case thisPicture
+    case sampleScene
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .thisPicture: "This Picture"
+        case .sampleScene: "Sample Scene"
+        }
+    }
+
+    static let defaultsKey = "LuttyStyleTilePreviewMode"
+}
+
+/// Detected log/HDR input mismatch on the open clip (`UX-050`), surfaced as a top banner in Styles when
+/// `grade.input == .display` disagrees with the container's camera log or HDR metadata.
+struct SourceInputProblem: Equatable, Sendable {
+    let profile: InputProfile?
+    let shortName: String
+
+    var bannerMessage: String {
+        "This clip looks like \(shortName). Set Input Profile in Source."
+    }
+}
+
+/// Shared transient Undo notice center for destructive-but-undoable Styles actions (`UX-048`, `UXP-7`),
+/// such as single-clicking a Style Library tile to replace a 2+ layer stack.
+@MainActor
+enum StylesUndoNotices {
+    static let shared = UndoNoticeCenter()
+}
+
+/// Transient conflict-pulse feedback shown when the user clicks a Style Library tile while brush painting
+/// is active (`UX-057`), so the stack is never silently replaced mid-stroke.
+@MainActor
+final class StylesBrushConflictNotice: ObservableObject {
+    static let shared = StylesBrushConflictNotice()
+
+    @Published private(set) var message: String?
+    private var clearTask: Task<Void, Never>?
+
+    func pulse(_ text: String) {
+        message = text
+        clearTask?.cancel()
+        clearTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2.4)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.message = nil
+            self.clearTask = nil
+        }
+        AccessibilityNotification.Announcement(text).post()
+    }
+
+    func clear() {
+        clearTask?.cancel()
+        clearTask = nil
+        if message != nil { message = nil }
+    }
+}
+
+/// Side-effect-free Style Library hover preview controller backed by Wave 1's `HoverPreviewScheduler` (`UX-051`,
+/// `UXP-13`). Obeys `editing.stylePreviewDelay` and writes only `workspace.styleHoverPreview`.
+@MainActor
+final class StyleTileHoverController {
+    struct Target: Equatable {
+        let id: UUID
+        let lookID: UUID?
+        let lookFingerprint: String?
+    }
+
+    static let shared = StyleTileHoverController()
+
+    private let scheduler = HoverPreviewScheduler<Target>()
+    private weak var boundWorkspace: Workspace?
+    private var pendingLook: Cube?
+
+    func schedule(_ look: Cube?, in workspace: Workspace) {
+        guard workspace.page == .looks || workspace.hasPhotoStyles, let source = workspace.selection else { return }
+        boundWorkspace = workspace
+        pendingLook = look
+        let id = look?.id ?? workspace.originalStyleID
+        let target = Target(id: id, lookID: look?.id, lookFingerprint: look?.contentFingerprint)
+        scheduler.onActiveChanged = { [weak self, weak workspace] active in
+            guard let self, let workspace else { return }
+            if let active {
+                let previewLook = active.lookID == nil ? nil : self.pendingLook
+                workspace.styleHoverPreview = StyleHoverPreview(id: active.id, look: previewLook)
+            } else if workspace.styleHoverPreview != nil {
+                workspace.styleHoverPreview = nil
+            }
+        }
+        scheduler.schedule(target) { [weak workspace] in
+            guard let workspace else { return false }
+            return (workspace.page == .looks || workspace.hasPhotoStyles) && workspace.selection == source
+        }
+    }
+
+    func end(_ look: Cube?, in workspace: Workspace) {
+        let id = look?.id ?? workspace.originalStyleID
+        let target = Target(id: id, lookID: look?.id, lookFingerprint: look?.contentFingerprint)
+        scheduler.end(target)
+        workspace.endStylePreview(look)
+    }
+
+    func cancel(in workspace: Workspace? = nil) {
+        scheduler.cancel()
+        pendingLook = nil
+        (workspace ?? boundWorkspace)?.cancelStylePreview()
+    }
+}
+
+/// The last Auto Adjust result for one asset, so the panel can show why each value was chosen.
 struct StyleAutoReport: Equatable {
     let asset: URL
     let estimate: StyleAutoEstimate
@@ -23,6 +139,117 @@ extension Workspace {
     func tileMembership(_ look: Cube?, whole: StyleLayerDecision?) -> StyleTileMembership? {
         guard let key = styleToken(look) else { return nil }
         return StyleTileMembership(key: key, layers: grade.styleLayers, whole: whole)
+    }
+
+    /// Unified in-use pill text for a Style Library tile (`UX-058`): `"100% · Layer 2"`, `"Brush · Layer 1"`, etc.
+    func tileInUsePill(for look: Cube?, whole: StyleLayerDecision?) -> String? {
+        guard let key = styleToken(look) else { return nil }
+        return StyleStackEditing.tilePill(for: key, layers: displayedStyleLayers.wrappedValue, whole: whole)
+    }
+
+    /// Current still or video frame packaged for `StyleThumbnailRenderer` (`UX-051`, `O-13`).
+    /// Returns `nil` when no pixels are decoded yet, letting tiles show the sample scene as a loading fallback.
+    var styleLibraryThumbnailPhoto: StyleThumbnailRenderer.Photo? {
+        if let stillImage {
+            return StyleThumbnailRenderer.Photo(
+                revision: frameRevision,
+                image: stillImage,
+                input: stillInput,
+                rendering: grade.rendering,
+                technicalLook: grade.input.isLog ? grade.technicalLook : nil
+            )
+        }
+        if isVideo, let pixels = lastPixels {
+            let image = videoGeometry.map { $0.present(pixels, using: previewEngine, input: grade.input) }
+                ?? previewEngine.videoFrame(pixels, orientation: orientation, input: grade.input)
+            return StyleThumbnailRenderer.Photo(
+                revision: frameRevision,
+                image: image,
+                input: grade.input,
+                rendering: grade.rendering,
+                technicalLook: grade.input.isLog ? grade.technicalLook : nil
+            )
+        }
+        return nil
+    }
+
+    /// Non-nil when a video clip's container metadata indicates camera log or HDR while `Input Profile` is
+    /// `Display` (`UX-050`), raising the top source-problem banner in Styles.
+    var sourceInputProblem: SourceInputProblem? {
+        guard isVideo, let url = selection, grade.input == .display else { return nil }
+        if let tagged = PreviewMedia.CameraLogTags.shared.profile(for: url) ?? nil, tagged.isLog {
+            return SourceInputProblem(profile: tagged, shortName: Self.shortInputProfileName(tagged))
+        }
+        let mediaDefault = MediaFiles.input(for: url)
+        if mediaDefault.isLog {
+            return SourceInputProblem(profile: mediaDefault, shortName: Self.shortInputProfileName(mediaDefault))
+        }
+        if sourceIsHighDynamicRange {
+            return SourceInputProblem(profile: .hlg, shortName: "HDR")
+        }
+        return nil
+    }
+
+    private static func shortInputProfileName(_ profile: InputProfile) -> String {
+        switch profile {
+        case .appleLog: "Apple Log"
+        case .slog3Cine, .slog3Gamut3: "S-Log3"
+        case .hlg: "HLG HDR"
+        case .pq: "PQ HDR"
+        case .cameraRaw: "Camera RAW"
+        case .display: "Display"
+        }
+    }
+
+    /// Style choices with readable kind qualifiers when two styles share a display name (`UX-051`):
+    /// `"Warm — Built-in"`, `"Warm — LUT file"`, `"Warm — Preset"`.
+    var qualifiedStyleLayerChoices: [StyleLayerChoice] {
+        let all = stockStyles + looks
+        let repeated = EditorLabels.repeatedTitles(all.map(\.title))
+        return all.compactMap { cube in
+            guard let id = styleToken(cube) else { return nil }
+            let title: String
+            if let kind = styleKindQualifier(cube, repeated: repeated) {
+                title = "\(cube.title) — \(kind)"
+            } else {
+                title = cube.title
+            }
+            return StyleLayerChoice(id: id, title: title)
+        }
+    }
+
+    /// Readable kind qualifier for duplicate tile names (`UX-051`), replacing 8 pt filenames in tiles and menus.
+    func styleKindQualifier(_ look: Cube, repeated: Set<String>) -> String? {
+        guard repeated.contains(look.title.lowercased()) else { return nil }
+        if look.stockLook != nil { return "Built-in" }
+        switch look.kind {
+        case .cube, .cube1D, .threeDL: return "LUT file"
+        default: return "Preset"
+        }
+    }
+
+    /// Library tile activation with `UX-057` brush conflict lock and `UX-048` transient Undo notice when
+    /// single-clicking replaces a stack of 2 or more layers.
+    func activateStyleTileFromLibrary(_ look: Cube?, mode: StyleTileSelection = .only) {
+        StyleTileHoverController.shared.cancel(in: self)
+        if brushEditing {
+            let notice = "Finish painting to change styles"
+            StylesBrushConflictNotice.shared.pulse(notice)
+            status = notice
+            return
+        }
+        let previousCount = displayedStyleLayers.wrappedValue.count
+        let previousGrade = grade
+        activateStyleTile(look, mode: mode)
+        if mode == .only, previousCount >= 2,
+           (grade.styleLayers != previousGrade.styleLayers || grade.look?.id != previousGrade.look?.id) {
+            StylesUndoNotices.shared.show(
+                "Replaced \(previousCount) layers",
+                systemImage: "square.3.layers.3d"
+            ) { [weak self] in
+                self?.performHistory(.undo)
+            }
+        }
     }
 
     /// Brush layers painted with this style, top layer first as in Style Layers.
@@ -160,17 +387,20 @@ extension Workspace {
     func startBrushing(_ id: UUID) {
         guard let layer = grade.styleLayers.first(where: { $0.id == id }), layer.mask.usesBrush, layer.enabled,
               layer.hasActiveContent else { return }
-        cancelStylePreview()
+        StyleTileHoverController.shared.cancel(in: self)
+        StylesBrushConflictNotice.shared.clear()
         selectedStyleLayer = id
         if page != .looks { page = .looks }
         styleBrush.enabled = true
+        viewerRedraw.send()
     }
 
     /// Adds a brush layer for the style above the current stack and starts painting it. Earlier layers keep their
     /// order, strength, visibility and masks.
     func brushInStyle(key: String, title: String, inverse: Bool = false) {
         guard selection != nil else { return }
-        cancelStylePreview()
+        StyleTileHoverController.shared.cancel(in: self)
+        StylesBrushConflictNotice.shared.clear()
         var settings = grade
         promoteLegacyStyle(in: &settings)
         let id = StyleStackEditing.brushIn(key: key, name: title, inverse: inverse, to: &settings.styleLayers)
@@ -218,11 +448,11 @@ extension Workspace {
     }
 
     static func styleAutoLabel(_ controls: Set<StyleAutoControl>) -> String {
-        if controls == StyleAutoControl.all { return "Auto Style Controls" }
-        if controls == StyleAutoControl.temperature { return "Auto Temperature" }
-        if controls == StyleAutoControl.tone { return "Auto Tone" }
+        if controls == StyleAutoControl.all { return "Auto Adjust" }
+        if controls == StyleAutoControl.temperature { return "Auto Warmth & Tint" }
+        if controls == StyleAutoControl.tone { return "Auto Adjust Tone" }
         if controls.count == 1, let control = controls.first { return "Auto " + control.title }
-        return "Auto Style Controls"
+        return "Auto Adjust"
     }
 
     /// Measures the picture as it reaches the Style Controls and sets the requested controls. Other controls and
@@ -258,7 +488,7 @@ extension Workspace {
                 self.status = error.localizedDescription
             case .success(let estimate):
                 guard self.grade.picture == settings.picture else {
-                    self.status = "Kept your newer Style Controls edit."
+                    self.status = "Kept your newer Adjustments edit."
                     return
                 }
                 self.styleAutoReport = StyleAutoReport(asset: asset, estimate: estimate, controls: controls)

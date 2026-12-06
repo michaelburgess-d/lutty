@@ -90,7 +90,7 @@ enum AudioMatchText {
             switch part {
             case .highPass(let hz): "rumble filter \(Int(hz.rounded())) hertz"
             case .denoise(let amount): "denoise \(Int((amount * 100).rounded())) percent"
-            case .eq: "equalizer adjusted"
+            case .eq: "equaliser adjusted"
             }
         }.joined(separator: ", ")
     }
@@ -122,40 +122,20 @@ enum AudioMatchText {
     }
 }
 
-/// A warning with a Re-measure button, for stale previews, measuring failures and track choices.
+/// A warning with an optional Re-measure button, for stale previews, measuring failures and track choices.
 struct AudioMatchBanner: View {
     let message: String
     let canRemeasure: Bool
     let remeasure: @MainActor () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if canRemeasure {
-                LuttyIconButton(title: "Re-measure", systemImage: "arrow.clockwise",
-                                detail: "Measure the clips again and update the preview.", showsTitle: true,
-                                action: remeasure)
-                    .accessibilityIdentifier("lutty.audioMatch.banner.remeasure")
-            }
-        }
-        .padding(10)
-        .background { LuttyTheme.optionSurface(selected: false) }
-        .accessibilityElement(children: .contain)
+        LuttyBanner(
+            severity: .warning,
+            message: message,
+            actionTitle: canRemeasure ? "Re-measure" : nil,
+            action: canRemeasure ? { remeasure() } : nil
+        )
         .accessibilityIdentifier("lutty.audioMatch.banner")
-    }
-}
-
-/// A hairline between a sheet's header, body and footer.
-struct AudioMatchDivider: View {
-    var body: some View {
-        Rectangle().fill(LuttyTheme.divider).frame(height: 1)
     }
 }
 
@@ -205,21 +185,24 @@ struct AudioMatchTrackChoices: View {
 struct BatchAudioMatchSheet: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var controller: BatchAudioMatchController
+    @StateObject private var uiState = SheetUIState()
+
+    @MainActor
+    private final class SheetUIState: ObservableObject {
+        @Published var levelsExpanded = false
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
                 .padding(16)
-            AudioMatchDivider()
+            LuttyDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    controls
+                VStack(alignment: .leading, spacing: LuttyTheme.controlSpacing) {
+                    primaryControls
                     if let message = bannerMessage {
-                        AudioMatchBanner(message: message,
-                                         canRemeasure: !controller.profiling
-                                            && (controller.isStale || !controller.failedClips.isEmpty)) {
-                            controller.remeasure(workspace: workspace)
-                        }
+                        LuttyBanner(severity: .warning, message: message)
+                            .accessibilityIdentifier("lutty.audioMatch.banner")
                     }
                     // Kept while a chosen track is measured, so the picker and VoiceOver focus stay put.
                     if !controller.trackChoices.isEmpty {
@@ -230,10 +213,11 @@ struct BatchAudioMatchSheet: View {
                         .disabled(controller.profiling)
                     }
                     table
+                    levelsSection
                 }
                 .padding(16)
             }
-            AudioMatchDivider()
+            LuttyDivider()
             footer
                 .padding(16)
         }
@@ -281,47 +265,81 @@ struct BatchAudioMatchSheet: View {
 
     private var isOff: Bool { controller.options.mode == .off }
 
-    private var controls: some View {
-        HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 10) {
+    private var primaryControls: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            HStack(alignment: .center, spacing: 20) {
                 LuttyPicker("Match", selection: $controller.options.mode,
                             choices: AudioMatch.Mode.allCases.map { LuttyChoice($0, $0.title) })
                     .accessibilityIdentifier("lutty.audioMatch.mode")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 LuttyPicker("Reference", selection: reference,
                             choices: [LuttyChoice<URL?>(nil, "Set Median")]
                                 + controller.audibleClips.map { LuttyChoice(Optional($0), workspace.mediaTitle($0)) })
                     .disabled(isOff)
                     .accessibilityIdentifier("lutty.audioMatch.reference")
-                Toggle("Keep reference unchanged", isOn: $controller.options.keepReferenceUnchanged)
-                    .disabled(!usesClipReference || isOff)
-                    .accessibilityHint("The reference clip sets the baseline but keeps its own audio settings.")
-                Text(isOff ? "Match is Off, so no clip changes."
-                     : usesClipReference
-                     ? "The chosen clip sets the level and tone the others move towards, so Speech Target is not used."
-                     : "Clips move towards the set’s median tone, with speech at the Speech Target.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 10) {
-                LuttySlider(title: "Speech Target", value: $controller.options.speechTargetLUFS,
-                            range: AudioMatch.speechTargetRange, step: 0.5,
-                            readout: AudioMatchText.number(controller.options.speechTargetLUFS) + " LUFS",
-                            resetTo: AudioMatch.defaultSpeechTargetLUFS)
-                    .disabled(usesClipReference || isOff)
-                LuttySlider(title: "Ambience Level", value: $controller.options.ambienceOffsetDB,
-                            range: AudioMatch.ambienceOffsetRange, step: 0.5,
-                            readout: AudioMatchText.number(controller.options.ambienceOffsetDB) + " dB below speech",
-                            resetTo: AudioMatch.defaultAmbienceOffsetDB)
-                    .disabled(isOff)
-                LuttySlider(title: "Maximum Boost", value: $controller.options.maxBoostDB,
-                            range: AudioMatch.maxBoostRange, step: 0.5,
-                            readout: AudioMatchText.gain(controller.options.maxBoostDB),
-                            resetTo: AudioMatch.defaultMaxBoostDB)
-                    .disabled(isOff)
+            Toggle("Keep reference unchanged", isOn: $controller.options.keepReferenceUnchanged)
+                .disabled(!usesClipReference || isOff)
+                .accessibilityHint("The reference clip sets the baseline but keeps its own audio settings.")
+        }
+    }
+
+    private var levelsDetail: String {
+        "\(AudioMatchText.lufs(controller.options.speechTargetLUFS)) · \(AudioMatchText.gain(controller.options.maxBoostDB)) max"
+    }
+
+    private var levelsSection: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    uiState.levelsExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Text("Levels")
+                        .font(LuttyTheme.secondaryFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .layoutPriority(1)
+                    Spacer(minLength: 6)
+                    Text(levelsDetail)
+                        .font(LuttyTheme.captionFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .rotationEffect(.degrees(uiState.levelsExpanded ? 90 : 0))
+                        .frame(width: 12)
+                }
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Levels, \(levelsDetail)")
+            .accessibilityValue(uiState.levelsExpanded ? "Expanded" : "Collapsed")
+            .accessibilityAddTraits(.isHeader)
+
+            if uiState.levelsExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    LuttySlider(title: "Speech Target", value: $controller.options.speechTargetLUFS,
+                                range: AudioMatch.speechTargetRange, step: 0.5,
+                                readout: AudioMatchText.number(controller.options.speechTargetLUFS) + " LUFS",
+                                resetTo: AudioMatch.defaultSpeechTargetLUFS)
+                        .disabled(usesClipReference || isOff)
+                    LuttySlider(title: "Ambience Level", value: $controller.options.ambienceOffsetDB,
+                                range: AudioMatch.ambienceOffsetRange, step: 0.5,
+                                readout: AudioMatchText.number(controller.options.ambienceOffsetDB) + " dB below speech",
+                                resetTo: AudioMatch.defaultAmbienceOffsetDB)
+                        .disabled(isOff)
+                    LuttySlider(title: "Maximum Boost", value: $controller.options.maxBoostDB,
+                                range: AudioMatch.maxBoostRange, step: 0.5,
+                                readout: AudioMatchText.gain(controller.options.maxBoostDB),
+                                resetTo: AudioMatch.defaultMaxBoostDB)
+                        .disabled(isOff)
+                }
+                .padding(.top, 2)
+            }
         }
     }
 
@@ -346,7 +364,7 @@ struct BatchAudioMatchSheet: View {
             Section {
                 ForEach(Array(controller.orderedVideoClips.enumerated()), id: \.element) { index, clip in
                     row(clip, index: index)
-                    Rectangle().fill(LuttyTheme.divider.opacity(0.5)).frame(height: 1)
+                    LuttyDivider().opacity(0.5)
                 }
             } header: {
                 tableHeader
@@ -373,7 +391,7 @@ struct BatchAudioMatchSheet: View {
             .foregroundStyle(LuttyTheme.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            AudioMatchDivider()
+            LuttyDivider()
         }
         .background(LuttyTheme.inspector)
         .accessibilityHidden(true)
@@ -404,7 +422,7 @@ struct BatchAudioMatchSheet: View {
                     .help(title)
                 if isReference {
                     Text("Reference")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                         .foregroundStyle(LuttyTheme.accent)
                 }
             }
@@ -428,7 +446,7 @@ struct BatchAudioMatchSheet: View {
                 Text(status)
                     .foregroundStyle(previewRow?.disposition == .matched ? LuttyTheme.accent : LuttyTheme.secondary)
                 if let tone {
-                    Text(tone).font(.system(size: 11)).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
+                    Text(tone).font(LuttyTheme.captionFont).foregroundStyle(LuttyTheme.secondary).lineLimit(1)
                 }
             }
             .frame(width: Column.status, alignment: .leading)

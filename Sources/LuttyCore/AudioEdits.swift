@@ -74,6 +74,8 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     public static let eqRange = -12.0...12.0
     public static let noiseRange = 0.0...1.0
     public static let highPassRangeHz = 20.0...200.0
+    /// Default cutoff in Hz when the user enables Reduce Rumble (`UX-074`).
+    public static let defaultHighPassHz = 80.0
 
     public var muted = false
     public var removed = false
@@ -92,6 +94,9 @@ public struct AudioEdits: Codable, Equatable, Sendable {
     public var rightEQ: ChannelEQ?
     /// Optional rumble high-pass cutoff in Hz (`highPassRangeHz`), or `nil` when inactive.
     public var highPassHz: Double?
+    /// Optional origin EQ preset raw identifier (`UX-072`), set when applying a preset, preserved across
+    /// band edits, and cleared by Flat or Reset Equaliser.
+    public var eqPresetID: String?
     /// An explicit target, or nil for Automatic: Social for YouTube, Instagram and WhatsApp exports,
     /// Podcast elsewhere. Settings saved before Automatic existed decode with an explicit Podcast target.
     public var loudnessTarget: LoudnessTarget?
@@ -135,6 +140,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         highMidDB = nil
         leftEQ = nil
         rightEQ = nil
+        eqPresetID = nil
     }
 
     public var hasLevelAdjustments: Bool {
@@ -157,10 +163,12 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         highPassHz = nil
     }
 
-    /// Equivalent settings compare equal here: a target has no effect while Normalize Loudness is off.
+    /// Equivalent settings compare equal here: a target has no effect while Normalize Loudness is off,
+    /// and EQ provenance has no effect while all bands are flat.
     var canonical: Self {
         var copy = self
         if !copy.normalizeLoudness { copy.loudnessTarget = nil }
+        if !copy.hasEQAdjustments { copy.eqPresetID = nil }
         return copy
     }
 
@@ -197,7 +205,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case muted, removed, leftMuted, rightMuted, normalizeLoudness, gainDB, bassDB, midDB, trebleDB
-        case noiseReduction, voiceMode, lowMidDB, highMidDB, leftEQ, rightEQ, highPassHz, loudnessTarget
+        case noiseReduction, voiceMode, lowMidDB, highMidDB, leftEQ, rightEQ, highPassHz, eqPresetID, loudnessTarget
     }
 
     /// Version 2 writes `"loudnessTarget": "automatic"` for Normalize Loudness with no explicit target.
@@ -224,6 +232,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         leftEQ = try container.decodeIfPresent(ChannelEQ.self, forKey: .leftEQ)
         rightEQ = try container.decodeIfPresent(ChannelEQ.self, forKey: .rightEQ)
         highPassHz = try container.decodeIfPresent(Double.self, forKey: .highPassHz)
+        eqPresetID = try container.decodeIfPresent(String.self, forKey: .eqPresetID)
         if container.contains(.loudnessTarget) {
             let setting = try container.decodeIfPresent(LoudnessTargetSetting.self, forKey: .loudnessTarget)
             loudnessTarget = setting?.target
@@ -250,6 +259,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         try container.encodeIfPresent(leftEQ, forKey: .leftEQ)
         try container.encodeIfPresent(rightEQ, forKey: .rightEQ)
         try container.encodeIfPresent(highPassHz, forKey: .highPassHz)
+        try container.encodeIfPresent(eqPresetID, forKey: .eqPresetID)
         if loudnessTarget != nil || normalizeLoudness {
             try container.encode(LoudnessTargetSetting(loudnessTarget), forKey: .loudnessTarget)
         }
@@ -271,6 +281,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         var leftEQ: ChannelEQChange?
         var rightEQ: ChannelEQChange?
         var highPassHz: Double?
+        var eqPresetID: String?
         var noiseReduction: Double?
         var voiceMode: VoiceMode?
         /// Steps recorded before Automatic existed hold an explicit target, including Podcast.
@@ -279,8 +290,8 @@ public struct AudioEdits: Codable, Equatable, Sendable {
         var isEmpty: Bool {
             muted == nil && removed == nil && leftMuted == nil && rightMuted == nil && normalizeLoudness == nil &&
                 gainDB == nil && bassDB == nil && midDB == nil && trebleDB == nil && lowMidDB == nil && highMidDB == nil &&
-                leftEQ == nil && rightEQ == nil && highPassHz == nil && noiseReduction == nil && voiceMode == nil &&
-                loudnessTarget == nil
+                leftEQ == nil && rightEQ == nil && highPassHz == nil && eqPresetID == nil && noiseReduction == nil &&
+                voiceMode == nil && loudnessTarget == nil
         }
 
         init?(before: AudioEdits, after: AudioEdits) {
@@ -302,6 +313,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             leftEQ = ChannelEQChange(before: before.leftEQ, after: after.leftEQ)
             rightEQ = ChannelEQChange(before: before.rightEQ, after: after.rightEQ)
             highPassHz = before.highPassHz == after.highPassHz ? nil : after.highPassHz ?? 0
+            eqPresetID = before.eqPresetID == after.eqPresetID ? nil : (after.eqPresetID ?? "")
             noiseReduction = changed(\.noiseReduction)
             voiceMode = changed(\.voiceMode)
             loudnessTarget = before.loudnessTarget == after.loudnessTarget ? nil : LoudnessTargetSetting(after.loudnessTarget)
@@ -322,6 +334,7 @@ public struct AudioEdits: Codable, Equatable, Sendable {
             leftEQ?.apply(to: &audio.leftEQ)
             rightEQ?.apply(to: &audio.rightEQ)
             if let highPassHz { audio.highPassHz = highPassHz == 0 ? nil : highPassHz }
+            if let eqPresetID { audio.eqPresetID = eqPresetID.isEmpty ? nil : eqPresetID }
             if let noiseReduction { audio.noiseReduction = noiseReduction }
             if let voiceMode { audio.voiceMode = voiceMode }
             if let loudnessTarget { audio.loudnessTarget = loudnessTarget.target }

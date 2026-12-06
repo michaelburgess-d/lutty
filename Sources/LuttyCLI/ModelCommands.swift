@@ -30,6 +30,7 @@ enum ModelCommands {
                     "delivery": delivery,
                     "status": delivery,
                     "available": available,
+                    "updateAvailable": false,
                     "version": resource.version,
                     "fileName": resource.fileName,
                     "bundledBytes": resource.byteCount,
@@ -52,6 +53,7 @@ enum ModelCommands {
                     "delivery": delivery,
                     "status": delivery,
                     "available": available,
+                    "updateAvailable": false,
                 ])
 
             case .download(let package):
@@ -75,6 +77,7 @@ enum ModelCommands {
                         "available": available,
                         "version": package.version,
                         "installedVersion": bundledVersion,
+                        "updateAvailable": modelStatus.hasUpdateAvailable(latestVersion: package.version),
                         "weightClass": package.weightClass.rawValue,
                         "minMacOS": package.minMacOS,
                         "requiresAppleSilicon": package.requiresAppleSilicon,
@@ -114,6 +117,7 @@ enum ModelCommands {
                     "available": available,
                     "version": package.version,
                     "installedVersion": installedVersion ?? NSNull(),
+                    "updateAvailable": modelStatus.hasUpdateAvailable(latestVersion: package.version),
                     "weightClass": package.weightClass.rawValue,
                     "minMacOS": package.minMacOS,
                     "requiresAppleSilicon": package.requiresAppleSilicon,

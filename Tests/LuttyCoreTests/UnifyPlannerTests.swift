@@ -549,3 +549,211 @@ private func motionPath(_ kind: UnifyMotion) -> UnifyPlan.Motion? {
         try JSONDecoder().decode(UnifyCommit.self, from: Data(#"{"files":["relative.jpg"]}"#.utf8))
     }
 }
+
+// MARK: Plan 68 — Template overrides, starter templates, orientation mismatch & item issues
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyOptionsTemplateOverrideSummariesAndReset() {
+    var options = UnifyOptions(style: .slideshow)
+    #expect(!options.hasTemplateOverrides)
+    #expect(options.templateOverrideSummaries.isEmpty)
+
+    // Matching the active template's recipe values does not count as an override.
+    options.photoSeconds = 5
+    options.maxClipSeconds = 12
+    options.transition = .dissolve
+    options.transitionSeconds = 0.8
+    options.motion = .gentle
+    options.beforeAfter = false
+    options.beatSync = false
+    options.audio.clipAudio = .keep
+    options.audio.noiseReduction = 0.25
+    #expect(!options.hasTemplateOverrides)
+    #expect(options.usesStyleDefaults)
+    #expect(options.templateOverrideSummaries.isEmpty)
+
+    // Explicit overrides produce plain-English summaries comparing against template defaults.
+    options.photoSeconds = 3
+    options.maxClipSeconds = 6
+    options.targetSeconds = 45
+    options.transition = .cut
+    options.motion = UnifyMotion.none
+    options.styling = .keepEdits
+    options.vibeStrength = 0.5
+    options.beforeAfter = true
+    options.beatSync = true
+    options.audio.clipAudio = .mute
+    options.audio.noiseReduction = 0.6
+    // Non-template settings that must survive resetTemplateOverrides().
+    options.title = UnifyCard(title: "Holiday", subtitle: "2026")
+    options.endCard = UnifyCard(title: "Fin")
+    options.audio.soundtrack = URL(fileURLWithPath: "/music/track.m4a")
+    options.audio.soundtrackVolume = 0.6
+    options.audio.normalize = false
+    options.audio.duck = false
+    options.audio.fadeOutSeconds = 4
+    options.canvas = .portrait1080
+    options.order = .date
+    options.seed = 99
+    options.fps = 60
+
+    #expect(options.hasTemplateOverrides)
+    #expect(!options.usesStyleDefaults)
+    let summaries = options.templateOverrideSummaries
+    #expect(summaries.contains("Photo duration 3 s (template: 5 s)"))
+    #expect(summaries.contains("Longest file 6 s (template: 12 s)"))
+    #expect(summaries.contains("Target length 45 s (template: None)"))
+    #expect(summaries.contains("Transition: Cut (template: Dissolve)"))
+    #expect(summaries.contains("Motion: None (template: Gentle Ken Burns)"))
+    #expect(summaries.contains("Grading: Keep each file's edits (template: Template grading)"))
+    #expect(summaries.contains("Grading strength 50% (template: 100%)"))
+    #expect(summaries.contains("Before / After: On (template: Off)"))
+    #expect(summaries.contains("Beat Sync: On (template: Off)"))
+    #expect(summaries.contains("File audio: Mute (template: Keep)"))
+    #expect(summaries.contains("Noise reduction 60% (template: 25%)"))
+
+    // withStyleDefaults() shares the exact same 12-field reset semantics as resetTemplateOverrides().
+    let viaWithStyleDefaults = options.withStyleDefaults()
+    options.resetTemplateOverrides()
+    #expect(options == viaWithStyleDefaults)
+    #expect(!options.hasTemplateOverrides)
+    #expect(options.usesStyleDefaults)
+    #expect(options.templateOverrideSummaries.isEmpty)
+    #expect(options.photoSeconds == nil && options.maxClipSeconds == nil && options.targetSeconds == nil)
+    #expect(options.transition == nil && options.transitionSeconds == nil && options.motion == nil)
+    #expect(options.styling == .vibe && options.vibeStrength == 1.0)
+    #expect(options.beforeAfter == nil && options.beatSync == nil)
+    #expect(options.audio.clipAudio == .style && options.audio.noiseReduction == nil)
+    // Preserved fields.
+    #expect(options.title == UnifyCard(title: "Holiday", subtitle: "2026"))
+    #expect(options.endCard == UnifyCard(title: "Fin"))
+    #expect(options.audio.soundtrack?.path == "/music/track.m4a" && options.audio.soundtrackVolume == 0.6)
+    #expect(!options.audio.normalize && !options.audio.duck && options.audio.fadeOutSeconds == 4)
+    #expect(options.canvas == .portrait1080)
+    #expect(options.order == .date && options.seed == 99 && options.fps == 60)
+
+    // Transition length is reported when effective transition is not .cut.
+    var dissolveLength = UnifyOptions(style: .slideshow)
+    dissolveLength.transitionSeconds = 0.4
+    #expect(dissolveLength.templateOverrideSummaries == ["Transition length 0.4 s (template: 0.8 s)"])
+
+    // Highlights carries a 30 s default target length.
+    var highlights = UnifyOptions(style: .highlights)
+    highlights.targetSeconds = 30
+    #expect(!highlights.hasTemplateOverrides)
+    highlights.targetSeconds = 60
+    #expect(highlights.templateOverrideSummaries == ["Target length 60 s (template: 30 s)"])
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPrepareCollectingIssuesIsolatesPerFileReadErrors() async throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appending(path: "LuttyUnifyIssues-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFElEQVR4nGNoIBEwjGoY1TB8NQAAJYSAEGy7FvQAAAAASUVORK5CYII="
+    let pngData = try #require(Data(base64Encoded: pngBase64))
+    let goodURL = dir.appending(path: "good.png")
+    let badURL = dir.appending(path: "corrupt.jpg")
+    try pngData.write(to: goodURL)
+    try Data("not-a-valid-jpeg".utf8).write(to: badURL)
+
+    let project = try await Unify.prepareCollectingIssues(
+        [UnifySource(url: goodURL), UnifySource(url: badURL)],
+        options: UnifyOptions()
+    )
+    #expect(project.items.count == 1)
+    #expect(project.items[0].url == goodURL)
+    #expect(project.plan.itemIssues.count == 1)
+    #expect(project.plan.itemIssues[0].file == "corrupt.jpg")
+    #expect(!project.plan.itemIssues[0].readError.isEmpty)
+
+    // Throws when zero readable items remain.
+    await #expect(throws: LuttyError.self) {
+        _ = try await Unify.prepareCollectingIssues([UnifySource(url: badURL)], options: UnifyOptions())
+    }
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyStyleStarterAndGridTemplatesKeepLegacyStyles() throws {
+    #expect(UnifyStyle.starterTemplates == [.slideshow, .cinematic, .memories, .highlights])
+    #expect(!UnifyStyle.gridTemplates.contains(.beforeAfter))
+    #expect(!UnifyStyle.gridTemplates.contains(.beatSync))
+    #expect(UnifyStyle.gridTemplates.count == UnifyStyle.allCases.count - 2)
+    #expect(UnifyStyle.starterTemplates.allSatisfy { UnifyStyle.gridTemplates.contains($0) })
+
+    // Backward-compatible CLI raw values and planning continue to work identically.
+    let beforeAfter = try #require(UnifyStyle(rawValue: "before-after"))
+    let beatSync = try #require(UnifyStyle(rawValue: "beat-sync"))
+    #expect(beforeAfter == .beforeAfter && beatSync == .beatSync)
+    let baPlan = try Unify.plan(items: photos(2), options: UnifyOptions(style: beforeAfter))
+    #expect(baPlan.style == .beforeAfter && baPlan.segments.allSatisfy { $0.comparison != nil })
+    let bsPlan = try Unify.plan(items: photos(2), options: UnifyOptions(style: beatSync), soundtrack: soundtrack)
+    #expect(bsPlan.style == .beatSync && bsPlan.beatSynced)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyOrientationMismatchDetectsStrictMajority() {
+    func sizedPhoto(_ name: String, width: Int, height: Int) -> UnifyItem {
+        UnifyItem(url: URL(fileURLWithPath: "/media/\(name).jpg"), kind: .photo, width: width, height: height)
+    }
+    let portrait = [sizedPhoto("p1", width: 1080, height: 1920), sizedPhoto("p2", width: 1080, height: 1920)]
+    let landscape = [sizedPhoto("l1", width: 1920, height: 1080), sizedPhoto("l2", width: 1920, height: 1080)]
+
+    // Strict majority of >= 2 portrait items on a landscape canvas suggests Portrait 1080p (Instagram Reel 9:16).
+    let twoPortrait = UnifyPlan.orientationMismatch(items: portrait, canvas: .landscape1080)
+    #expect(twoPortrait?.mismatchedCount == 2 && twoPortrait?.totalCount == 2 && twoPortrait?.suggestedCanvas == .portrait1080)
+    let majorityPortrait = Unify.orientationMismatch(items: portrait + [landscape[0]], canvas: .landscape4K)
+    #expect(majorityPortrait?.mismatchedCount == 2 && majorityPortrait?.totalCount == 3 && majorityPortrait?.suggestedCanvas == .portrait1080)
+
+    // Strict majority of >= 2 landscape items on a portrait canvas suggests Landscape 1080p.
+    let majorityLandscape = UnifyPlan.orientationMismatch(items: landscape + [portrait[0]], canvas: .portrait1080)
+    #expect(majorityLandscape?.mismatchedCount == 2 && majorityLandscape?.totalCount == 3 && majorityLandscape?.suggestedCanvas == .landscape1080)
+    let onFourByFive = UnifyPlan.orientationMismatch(items: landscape, canvas: .portrait4x5)
+    #expect(onFourByFive?.mismatchedCount == 2 && onFourByFive?.totalCount == 2 && onFourByFive?.suggestedCanvas == .landscape1080)
+
+    // Single item, ties, square canvas, or matching orientation do not trigger a mismatch.
+    #expect(UnifyPlan.orientationMismatch(items: [portrait[0]], canvas: .landscape1080) == nil)
+    #expect(UnifyPlan.orientationMismatch(items: [portrait[0], landscape[0]], canvas: .landscape1080) == nil)
+    #expect(UnifyPlan.orientationMismatch(items: portrait, canvas: .square1080) == nil)
+    #expect(UnifyPlan.orientationMismatch(items: landscape, canvas: .landscape1080) == nil)
+    #expect(UnifyPlan.orientationMismatch(items: portrait, canvas: .portrait1080) == nil)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyPlanItemIssuesRoundTripAndDecodeLegacyJSON() throws {
+    let issues = [
+        UnifyPlan.ItemIssue(file: "/media/offline.mov", readError: "Can't read this file. It may have moved or be offline."),
+    ]
+    let planWithIssues = try Unify.plan(items: photos(2), options: UnifyOptions(), itemIssues: issues)
+    #expect(planWithIssues.itemIssues == issues)
+    let encodedWithIssues = try JSONEncoder().encode(planWithIssues)
+    let decodedWithIssues = try JSONDecoder().decode(UnifyPlan.self, from: encodedWithIssues)
+    #expect(decodedWithIssues == planWithIssues)
+    #expect(decodedWithIssues.itemIssues == issues)
+
+    // Empty itemIssues is omitted on encode and decodes cleanly from legacy JSON without the key.
+    let cleanPlan = try Unify.plan(items: photos(2), options: UnifyOptions())
+    #expect(cleanPlan.itemIssues.isEmpty)
+    let cleanData = try JSONEncoder().encode(cleanPlan)
+    let cleanObject = try #require(try JSONSerialization.jsonObject(with: cleanData) as? [String: Any])
+    #expect(cleanObject["itemIssues"] == nil)
+    let decodedClean = try JSONDecoder().decode(UnifyPlan.self, from: cleanData)
+    #expect(decodedClean == cleanPlan && decodedClean.itemIssues.isEmpty)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func unifyBeforeAfterShortShotsHoldOriginalForHalfSecond() throws {
+    let items = [photo("a"), clip("short", duration: 1.5), photo("b")]
+    for transition in UnifyTransition.allCases {
+        var options = UnifyOptions(style: .beforeAfter)
+        options.transition = transition
+        options.photoSeconds = 1.5
+        options.maxClipSeconds = 1.5
+        let plan = try Unify.plan(items: items, options: options)
+        let segment = try #require(plan.segments.first { $0.kind == .clip })
+        let comparison = try #require(segment.comparison)
+        let span = plan.clearSpan(of: segment.index)
+        #expect(comparison.beforeEnd - span.lowerBound >= UnifyPlan.Comparison.shortBeforeHold - 1e-9, "\(transition)")
+        #expect(comparison.wipeEnd > comparison.beforeEnd && comparison.wipeEnd <= span.upperBound + 1e-9, "\(transition)")
+    }
+
+    // Shots shorter than 0.8 s clamp cleanly without overlapping transitions or collapsing the wipe.
+    let subThreshold = UnifyPlan.Comparison.fitted(duration: 0.6, clearIn: 0, clearOut: 0.6)
+    #expect(subThreshold.beforeEnd > 0 && subThreshold.wipeEnd > subThreshold.beforeEnd && subThreshold.wipeEnd < 0.6)
+}

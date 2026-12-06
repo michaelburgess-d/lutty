@@ -1,6 +1,94 @@
 import Foundation
 import LuttyCore
 
+/// Coordinates focusing the Level 1 inline text editor in `TextPanel` when a new text layer is added
+/// or when the user double-clicks preview text while the inspector is visible (`UX-078`).
+@MainActor
+final class TextInlineEditFocusBus: ObservableObject {
+    static let shared = TextInlineEditFocusBus()
+
+    struct Request: Equatable {
+        let serial: Int
+        let overlayID: UUID
+        let selectAll: Bool
+    }
+
+    @Published private(set) var request: Request?
+    private var serial = 0
+
+    func focus(_ overlayID: UUID, selectAll: Bool) {
+        serial += 1
+        request = Request(serial: serial, overlayID: overlayID, selectAll: selectAll)
+    }
+
+    func consume(serial: Int) {
+        if request?.serial == serial {
+            request = nil
+        }
+    }
+
+    func clear() {
+        request = nil
+    }
+}
+
+/// Side-effect-free hover and keyboard-focus preview coordinator for `Add Text` preset tiles (`UX-077`).
+///
+/// Wraps Wave 1's shared `HoverPreviewScheduler<TextPreset>`: hovering or keyboard-focusing a tile
+/// builds a transient `TextOverlay` with the preset's real default words and asks the viewer to redraw.
+/// It never writes `Workspace.grade`, undo history, or Automation records, and never leaks into export.
+/// Batch 2 wires `applyHoverOverlay(to:page:hasSelection:)` into `Viewer.swift` alongside `applyHoverStyle(to:)`
+/// and calls `cancel()` on Escape in `WorkspaceShortcuts.swift`.
+@MainActor
+final class TextPresetHoverPreviewHost: ObservableObject {
+    static let shared = TextPresetHoverPreviewHost()
+
+    let scheduler = HoverPreviewScheduler<TextPreset>()
+    @Published private(set) var activePreset: TextPreset?
+    @Published private(set) var activeOverlay: TextOverlay?
+    @Published private(set) var revision: UInt64 = 0
+    private weak var boundWorkspace: Workspace?
+
+    init() {
+        scheduler.onActiveChanged = { [weak self] preset in
+            guard let self else { return }
+            self.activePreset = preset
+            self.activeOverlay = preset?.overlay()
+            self.revision &+= 1
+            self.boundWorkspace?.requestViewerRedraw()
+        }
+    }
+
+    var hasActivePreview: Bool { activeOverlay != nil }
+
+    func bind(workspace: Workspace) {
+        boundWorkspace = workspace
+    }
+
+    func schedule(_ preset: TextPreset, workspace: Workspace) {
+        boundWorkspace = workspace
+        scheduler.schedule(preset) { [weak workspace] in
+            guard let workspace else { return false }
+            return workspace.page == .text && workspace.selection != nil
+        }
+    }
+
+    func end(_ preset: TextPreset) {
+        scheduler.end(preset)
+    }
+
+    func cancel() {
+        scheduler.cancel()
+    }
+
+    /// Auditions the hovered text preset on a throwaway render `Grade` through the exact same
+    /// `GradeEngine.compositeText` renderer used by export (`UXP-13`).
+    func applyHoverOverlay(to grade: inout Grade, page: Page, hasSelection: Bool) {
+        guard page == .text, hasSelection, let overlay = activeOverlay else { return }
+        grade.textOverlays.append(overlay)
+    }
+}
+
 /// On-demand capture metadata cache for text token rendering when `MediaCatalog` has not loaded an item yet.
 @MainActor
 final class TextTokenMetadataStore {

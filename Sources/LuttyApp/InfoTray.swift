@@ -1,0 +1,640 @@
+import Foundation
+import LuttyCore
+import SwiftUI
+
+/// Shared running-version formatter (`UX-209`) so `InfoTray`, About / What’s New, and Debug Info always agree.
+///
+/// Packaged builds read `CFBundleShortVersionString` (displaying e.g. `v0.10.0`) and `CFBundleVersion`; unpackaged
+/// development builds fall back to `dev` plus any non-zero build number or commit SHA.
+struct AppVersion: Equatable, Sendable {
+    let shortVersion: String?
+    let buildNumber: String?
+    let channel: String
+
+    /// Current running app version from `Bundle.main`.
+    static var current: AppVersion { AppVersion(bundle: .main) }
+
+    init(bundle: Bundle = .main) {
+        let short = ReleaseChangelog.bundleShortVersion(bundle: bundle)
+        let rawBuild = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSHA = (bundle.object(forInfoDictionaryKey: "LuttyGitSHA") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBuild: String? = if let rawBuild, !rawBuild.isEmpty, rawBuild != "0" {
+            rawBuild
+        } else if let rawSHA, !rawSHA.isEmpty {
+            rawSHA
+        } else {
+            nil
+        }
+        self.init(shortVersion: short, buildNumber: resolvedBuild)
+    }
+
+    init(shortVersion: String?, buildNumber: String?, channel: String? = nil) {
+        let trimmedShort = shortVersion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedShort = (trimmedShort?.isEmpty == false) ? trimmedShort : nil
+        let trimmedBuild = buildNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedBuild = (trimmedBuild?.isEmpty == false && trimmedBuild != "0") ? trimmedBuild : nil
+
+        self.shortVersion = cleanedShort
+        self.buildNumber = cleanedBuild
+
+        if let channel, !channel.isEmpty {
+            self.channel = channel
+        } else if let cleanedShort, cleanedShort.lowercased() != "dev" {
+            self.channel = cleanedShort.contains("-") ? "Pre-release" : "Release"
+        } else {
+            self.channel = "Development"
+        }
+    }
+
+    /// True when the running build carries a release/pre-release `CFBundleShortVersionString` rather than `dev`.
+    var isPackagedRelease: Bool {
+        guard let shortVersion else { return false }
+        return shortVersion.lowercased() != "dev"
+    }
+
+    /// Bare version without a leading `v` (e.g. `"0.10.0"` or `"dev"`).
+    var rawVersion: String {
+        guard let shortVersion, shortVersion.lowercased() != "dev" else { return "dev" }
+        if shortVersion.count >= 2,
+           shortVersion.first == "v" || shortVersion.first == "V",
+           let second = shortVersion.dropFirst().first, second.isNumber {
+            return String(shortVersion.dropFirst())
+        }
+        return shortVersion
+    }
+
+    /// Compact label for the trailing `InfoTray` slot: `"v0.10.0"` for packaged builds, or `"dev (228)"` / `"dev"`
+    /// for unpackaged development builds.
+    var displayLabel: String {
+        if isPackagedRelease {
+            return "v\(rawVersion)"
+        }
+        if let buildNumber {
+            return "dev (\(buildNumber))"
+        }
+        return "dev"
+    }
+
+    /// Full hover tooltip for `UX-209`: `"Lutty 0.10.0 (228) · Release — Click for What’s New & About"`.
+    var detailTooltip: String {
+        let buildPart = buildNumber.map { " (\($0))" } ?? ""
+        return "Lutty \(rawVersion)\(buildPart) · \(channel) — Click for What’s New & About"
+    }
+}
+
+/// CLT-safe state holder for `InfoTray`'s details popover (no `@State`).
+@MainActor
+private final class InfoTrayPopoverState: ObservableObject {
+    @Published var isShowingDetails = false
+}
+
+/// The state tray under the inspector + rail column (`UX-132`, `UX-209`, `A1-06`, `A1-12`).
+///
+/// Shows at most **Identity + one highest-precedence status slot** inline, keeping the rest accessible through
+/// a single quiet `ⓘ` details popover reusing `fullTooltipLines` verbatim. Canvas tool mode lives in
+/// `CanvasModeBar`; the `mode` slot here is recording-only.
+struct InfoTray: View {
+    let model: InfoAreaModel
+    var onTapIdentity: (() -> Void)? = nil
+    var onClearFilters: (() -> Void)? = nil
+    var onOpenSection: ((String) -> Void)? = nil
+    var onTapMode: (() -> Void)? = nil
+    var onTapRecording: (() -> Void)? = nil
+    var onTapProgress: (() -> Void)? = nil
+    var onRecoveryAction: (() -> Void)? = nil
+    var onTapVersion: (() -> Void)? = nil
+    var onTapTip: ((InfoTip) -> Void)? = nil
+    var onDismissTip: (() -> Void)? = nil
+
+    @StateObject private var popoverState = InfoTrayPopoverState()
+
+    /// Highest-precedence non-identity status slot to display alongside Identity (mode is recording-only here).
+    private var primaryStatusSlot: InfoSlotKind? {
+        if model.effectiveRecordingMode != nil { return .mode }
+        if !model.recoveryMessages.isEmpty { return .recovery }
+        if model.progress != nil { return .progress }
+        if let scope = model.scope, !scope.isEmpty { return .scope }
+        if !model.applied.isEmpty, !model.isRecoveryOverridingApplied { return .applied }
+        if model.hasContent(.tip) { return .tip }
+        if model.hasContent(.version) { return .version }
+        return nil
+    }
+
+    private var hasExtraDetails: Bool {
+        let lines = model.fullTooltipLines
+        if lines.count > 2 { return true }
+        if model.identity?.detail != nil { return true }
+        if primaryStatusSlot != .version && model.hasContent(.version) { return true }
+        return false
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                // 1. Identity (with detail when no competing status slot) + single status slot.
+                trayRow(
+                    compactIdentity: primaryStatusSlot != nil && primaryStatusSlot != .version,
+                    truncateIdentity: false,
+                    fixedWidth: true
+                )
+
+                // 2. Truncated Identity + single status slot.
+                trayRow(
+                    compactIdentity: true,
+                    truncateIdentity: true,
+                    fixedWidth: true
+                )
+
+                // 3. Guaranteed-fit flexible fallback.
+                trayRow(
+                    compactIdentity: true,
+                    truncateIdentity: false,
+                    fixedWidth: false
+                )
+            }
+
+            if hasExtraDetails {
+                Spacer(minLength: 2)
+                infoDetailsButton
+            }
+        }
+        .font(LuttyTheme.secondaryFont)
+        .foregroundStyle(LuttyTheme.secondary)
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        .padding(.horizontal, LuttyTheme.controlSpacing)
+        .padding(.vertical, 5)
+        .help(model.fullTooltip)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Workspace Info")
+        .accessibilityIdentifier("lutty.status.info-area")
+    }
+
+    private func trayRow(
+        compactIdentity: Bool,
+        truncateIdentity: Bool,
+        fixedWidth: Bool
+    ) -> some View {
+        let status = primaryStatusSlot
+        let showIdentity = model.identity != nil
+        return HStack(alignment: .center, spacing: 6) {
+            if showIdentity {
+                slotView(
+                    for: .identity,
+                    compactIdentity: compactIdentity,
+                    truncateIdentity: truncateIdentity,
+                    compactTip: true,
+                    fixedWidth: fixedWidth
+                )
+            }
+            if let status {
+                if status == .version {
+                    Spacer(minLength: LuttyTheme.rowSpacing)
+                    versionSlot(fixedWidth: fixedWidth)
+                } else {
+                    if showIdentity {
+                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                    }
+                    slotView(
+                        for: status,
+                        compactIdentity: compactIdentity,
+                        truncateIdentity: truncateIdentity,
+                        compactTip: true,
+                        fixedWidth: fixedWidth
+                    )
+                }
+            }
+        }
+    }
+
+    private var infoDetailsButton: some View {
+        Button {
+            popoverState.isShowingDetails.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .font(LuttyTheme.captionFont.weight(.medium))
+                .foregroundStyle(popoverState.isShowingDetails ? LuttyTheme.accent : LuttyTheme.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .optionTooltip("Workspace Info", detail: "Show full file, scope, edits, and version details.")
+        .accessibilityLabel("Workspace Info Details")
+        .accessibilityIdentifier("lutty.status.info-details")
+        .popover(isPresented: $popoverState.isShowingDetails, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                ForEach(Array(model.fullTooltipLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.versionLabel != nil, let onTapVersion {
+                    LuttyDivider()
+                    Button("What’s New & About…") {
+                        popoverState.isShowingDetails = false
+                        onTapVersion()
+                    }
+                    .buttonStyle(LuttyLinkButtonStyle())
+                }
+            }
+            .padding(LuttyTheme.controlSpacing)
+            .frame(minWidth: 220, maxWidth: 320, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func slotView(
+        for kind: InfoSlotKind,
+        compactIdentity: Bool,
+        truncateIdentity: Bool,
+        compactTip: Bool,
+        fixedWidth: Bool
+    ) -> some View {
+        switch kind {
+        case .identity:
+            if let identity = model.identity {
+                identitySlot(identity, compact: compactIdentity,
+                             truncateName: truncateIdentity, fixedWidth: fixedWidth)
+                    .accessibilitySortPriority(InfoSlotKind.identity.accessibilitySortPriority)
+            }
+        case .scope:
+            if let scope = model.scope, !scope.isEmpty {
+                scopeSlot(scope, fixedWidth: fixedWidth)
+                    .accessibilitySortPriority(InfoSlotKind.scope.accessibilitySortPriority)
+            }
+        case .applied:
+            if !model.applied.isEmpty, !model.isRecoveryOverridingApplied {
+                appliedSlot(model.applied, fixedWidth: fixedWidth)
+                    .accessibilitySortPriority(InfoSlotKind.applied.accessibilitySortPriority)
+            }
+        case .recovery:
+            if !model.recoveryMessages.isEmpty {
+                recoverySlot(model.recoveryMessages, fixedWidth: fixedWidth)
+                    .accessibilitySortPriority(InfoSlotKind.recovery.accessibilitySortPriority)
+            }
+        case .mode:
+            modeSlot(fixedWidth: fixedWidth)
+                .accessibilitySortPriority(InfoSlotKind.mode.accessibilitySortPriority)
+        case .progress:
+            if let progress = model.progress {
+                progressSlot(progress, fixedWidth: fixedWidth)
+                    .accessibilitySortPriority(InfoSlotKind.progress.accessibilitySortPriority)
+            }
+        case .tip:
+            if model.hasContent(.tip) {
+                tipSlot(fixedWidth: fixedWidth && !compactTip, compact: compactTip)
+                    .accessibilitySortPriority(InfoSlotKind.tip.accessibilitySortPriority)
+            }
+        case .version:
+            versionSlot(fixedWidth: fixedWidth)
+        }
+    }
+
+    // MARK: Slots
+
+    private func identitySlot(
+        _ identity: InfoIdentity,
+        compact: Bool,
+        truncateName: Bool,
+        fixedWidth: Bool
+    ) -> some View {
+        let tooltipDetail: String = {
+            var parts: [String] = []
+            if let detail = identity.detail, !detail.isEmpty { parts.append(detail) }
+            if identity.isEdited { parts.append("Edited") }
+            if onTapIdentity != nil { parts.append("Click to inspect in Media.") }
+            return parts.isEmpty ? "Current open file." : parts.joined(separator: " · ")
+        }()
+
+        let label = HStack(spacing: 5) {
+            Text(identity.fileName)
+                .font(LuttyTheme.secondaryFont.weight(identity.muted ? .regular : .medium))
+                .foregroundStyle(identity.muted ? LuttyTheme.secondary : LuttyTheme.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: truncateName ? 104 : nil, alignment: .leading)
+            if identity.isEdited, !identity.muted {
+                Circle()
+                    .fill(LuttyTheme.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+            if !compact, let detail = identity.detail, !detail.isEmpty {
+                LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                Text(detail)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(minHeight: 24)
+        .contentShape(Rectangle())
+
+        let axLabel = identity.isEdited ? "\(identity.fileName), edited" : identity.fileName
+        return Group {
+            if let onTapIdentity {
+                Button(action: onTapIdentity) { label }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(axLabel)
+            } else {
+                label
+                    .accessibilityLabel(axLabel)
+            }
+        }
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+        .optionTooltip(identity.fileName, detail: tooltipDetail)
+        .accessibilityValue(identity.detail ?? "")
+        .accessibilityIdentifier("lutty.status.identity")
+    }
+
+    private func scopeSlot(_ scope: InfoScope, fixedWidth: Bool) -> some View {
+        let counts = scope.countSummary
+        return HStack(spacing: 6) {
+            if !counts.isEmpty {
+                Text(counts)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: fixedWidth, vertical: false)
+            }
+            if scope.filtered {
+                if !counts.isEmpty {
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                }
+                Button {
+                    onClearFilters?()
+                } label: {
+                    LuttyStatusPill(
+                        "Filtered",
+                        icon: "xmark",
+                        tint: LuttyTheme.accent,
+                        style: .capsule
+                    )
+                    .frame(minHeight: 24)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(onClearFilters == nil)
+                .fixedSize(horizontal: true, vertical: false)
+                .optionTooltip("Clear Filters", detail: "Clear active library filters and show all files.")
+                .accessibilityLabel("Filtered. Clear Filters")
+                .accessibilityIdentifier("lutty.status.clear-filters")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.status.scope")
+    }
+
+    private func appliedSlot(_ segments: [InfoAppliedSegment], fixedWidth: Bool) -> some View {
+        HStack(spacing: 5) {
+            ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                if index > 0 {
+                    LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                }
+                if let sectionID = segment.sectionID, let onOpenSection {
+                    Button {
+                        onOpenSection(sectionID)
+                    } label: {
+                        Text(segment.title)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(LuttyTheme.accent)
+                            .lineLimit(1)
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .optionTooltip(segment.title, detail: "Jump to the section that made this edit.")
+                    .accessibilityLabel("Edit: \(segment.title)")
+                } else {
+                    Text(segment.title)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .frame(minHeight: 24)
+                }
+            }
+        }
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Applied edits: \(model.appliedText)")
+        .accessibilityIdentifier("lutty.status.applied")
+    }
+
+    private func recoverySlot(_ messages: [String], fixedWidth: Bool) -> some View {
+        let primaryMessage = messages.first ?? ""
+        let detailText = messages.joined(separator: "\n")
+        let content = HStack(spacing: 5) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.warning)
+                .accessibilityHidden(true)
+            Text(primaryMessage)
+                .font(LuttyTheme.secondaryFont.weight(.medium))
+                .foregroundStyle(LuttyTheme.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if onRecoveryAction != nil {
+                Text("Details…")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.warning)
+                    .lineLimit(1)
+            }
+        }
+        .frame(minHeight: 24)
+        .contentShape(Rectangle())
+
+        let axLabel = "Attention needed: \(primaryMessage)"
+        return Group {
+            if let onRecoveryAction {
+                Button(action: onRecoveryAction) { content }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(axLabel)
+            } else {
+                content
+                    .accessibilityLabel(axLabel)
+            }
+        }
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+        .optionTooltip("Attention Needed", detail: detailText)
+        .accessibilityIdentifier("lutty.status.recovery")
+    }
+
+    /// Recording-only mode slot (`A1-06`): canvas tool modes live exclusively in `CanvasModeBar`.
+    private func modeSlot(fixedWidth: Bool) -> some View {
+        Group {
+            if let recording = model.effectiveRecordingMode {
+                let recordAction = onTapRecording ?? onTapMode
+                let pill = LuttyStatusPill(
+                    recording.displayLabel,
+                    icon: "record.circle.fill",
+                    tint: LuttyTheme.live,
+                    style: .capsule
+                )
+                .frame(minHeight: 24)
+                .contentShape(Capsule())
+
+                let recordingAXLabel = "Record Steps: \(recording.displayLabel)"
+                Group {
+                    if let recordAction {
+                        Button(action: recordAction) { pill }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(recordingAXLabel)
+                    } else {
+                        pill
+                            .accessibilityLabel(recordingAXLabel)
+                    }
+                }
+                .fixedSize(horizontal: fixedWidth, vertical: false)
+                .optionTooltip(
+                    "Record Steps",
+                    detail: recording.tooltipDetail ?? recording.detail ?? "Recording workflow steps. Click to pause recording."
+                )
+                .accessibilityIdentifier("lutty.status.recording")
+                .tutorialTarget(.pause)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func progressSlot(_ progress: InfoProgress, fixedWidth: Bool) -> some View {
+        let tint: Color = progress.isPaused ? LuttyTheme.warning : LuttyTheme.accent
+        let label = HStack(spacing: 6) {
+            if progress.isPaused {
+                Image(systemName: "pause.circle.fill")
+                    .font(LuttyTheme.captionFont.weight(.semibold))
+                    .foregroundStyle(LuttyTheme.warning)
+                    .accessibilityHidden(true)
+            } else if let fraction = progress.fraction {
+                miniProgressBar(fraction: fraction, tint: tint)
+            } else {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityHidden(true)
+            }
+            Text(progress.summary)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(progress.isPaused ? LuttyTheme.warning : LuttyTheme.secondary)
+                .lineLimit(1)
+        }
+        .frame(minHeight: 24)
+        .contentShape(Rectangle())
+
+        let detail = "\(progress.summary). Click to view Background Jobs."
+        return Group {
+            if let onTapProgress {
+                Button(action: onTapProgress) { label }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(progress.summary)
+            } else {
+                label
+                    .accessibilityLabel(progress.summary)
+            }
+        }
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+        .optionTooltip("Background Jobs", detail: detail)
+        .accessibilityIdentifier("lutty.status.progress")
+    }
+
+    private func miniProgressBar(fraction: Double, tint: Color) -> some View {
+        let clamped = min(max(fraction, 0), 1)
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(LuttyTheme.divider)
+                .frame(width: 36, height: 5)
+            Capsule()
+                .fill(tint)
+                .frame(width: max(4, 36 * clamped), height: 5)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func tipSlot(fixedWidth: Bool, compact: Bool = false) -> some View {
+        let tipModel = model.activeTip
+        let text = model.effectiveTipText ?? ""
+        return HStack(spacing: 4) {
+            if let tipModel, let onTapTip {
+                Button {
+                    onTapTip(tipModel)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: tipModel.symbol)
+                            .font(LuttyTheme.captionFont.weight(.semibold))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .fixedSize()
+                            .accessibilityHidden(true)
+                        Text(text)
+                            .font(LuttyTheme.secondaryFont.weight(.medium))
+                            .foregroundStyle(LuttyTheme.accent)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: compact ? 132 : nil, alignment: .leading)
+                    }
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .optionTooltip(tipModel.actionLabel, detail: tipModel.detail)
+                .accessibilityLabel(text)
+                .accessibilityHint(tipModel.detail)
+                .accessibilityIdentifier("lutty.status.tip.action")
+            } else {
+                Text(text)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: compact ? 132 : nil, alignment: .leading)
+            }
+            if let onDismissTip {
+                Button(action: onDismissTip) {
+                    Image(systemName: "xmark")
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .optionTooltip("Dismiss Tip", detail: "Hide this tip.")
+                .accessibilityLabel("Dismiss Tip")
+                .accessibilityIdentifier("lutty.status.dismiss-tip")
+            }
+        }
+        .frame(minHeight: 24)
+        .fixedSize(horizontal: fixedWidth, vertical: false)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lutty.status.tip")
+    }
+
+    @ViewBuilder
+    private func versionSlot(fixedWidth: Bool) -> some View {
+        if let label = model.versionLabel, !label.isEmpty {
+            let tooltipDetail = model.versionTooltip ?? "Click for What’s New & About."
+            let text = Text(label)
+                .font(LuttyTheme.secondaryFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                .lineLimit(1)
+                .frame(minHeight: 24)
+                .contentShape(Rectangle())
+
+            let versionAXLabel = "Lutty \(label)"
+            Group {
+                if let onTapVersion {
+                    Button(action: onTapVersion) { text }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(versionAXLabel)
+                } else {
+                    text
+                        .accessibilityLabel(versionAXLabel)
+                }
+            }
+            .fixedSize(horizontal: fixedWidth, vertical: false)
+            .optionTooltip(label, detail: tooltipDetail)
+            .accessibilitySortPriority(InfoSlotKind.version.accessibilitySortPriority)
+            .accessibilityIdentifier("lutty.status.version")
+        }
+    }
+}

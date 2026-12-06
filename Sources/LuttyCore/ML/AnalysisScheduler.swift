@@ -30,6 +30,19 @@ public enum AnalysisPauseReason: String, Equatable, Sendable {
     case thermalSerious = "Mac is warm"
     case thermalCritical = "Waiting for Mac to cool"
     case memoryPressure = "Low memory"
+    case playbackActive = "playing"
+    case userPaused = "Paused"
+
+    public var statusLine: String {
+        switch self {
+        case .userPaused: rawValue
+        default: "Paused · \(rawValue)"
+        }
+    }
+
+    package var pauseReason: AnalysisScheduler.PauseReason {
+        AnalysisScheduler.PauseReason(analysisPauseReason: self)
+    }
 }
 
 // MARK: - Scheduler Package Types
@@ -99,6 +112,12 @@ package struct AnalysisJobSnapshot: Equatable, Sendable {
     package let subscriberCount: Int
     package let overridePause: Bool
     package let showInJobsTrayAfter: Duration
+
+    /// Structured high-level pause reason for Jobs UI and CLI (`UX-208`).
+    package var pauseReason: AnalysisScheduler.PauseReason? {
+        guard case .paused(let reason) = state else { return nil }
+        return reason.pauseReason
+    }
 }
 
 package struct AnalysisJobContext: Sendable {
@@ -126,23 +145,30 @@ package struct SystemResourceState: Equatable, Sendable {
     package var isLowPowerModeEnabled: Bool
     package var thermalState: ProcessInfo.ThermalState
     package var memoryPressureCritical: Bool
+    package var isPlaybackActive: Bool
 
     package init(
         isLowPowerModeEnabled: Bool = false,
         thermalState: ProcessInfo.ThermalState = .nominal,
-        memoryPressureCritical: Bool = false
+        memoryPressureCritical: Bool = false,
+        isPlaybackActive: Bool = false
     ) {
         self.isLowPowerModeEnabled = isLowPowerModeEnabled
         self.thermalState = thermalState
         self.memoryPressureCritical = memoryPressureCritical
+        self.isPlaybackActive = isPlaybackActive
     }
 
-    package static func current(memoryPressureCritical: Bool = false) -> SystemResourceState {
+    package static func current(
+        memoryPressureCritical: Bool = false,
+        isPlaybackActive: Bool = false
+    ) -> SystemResourceState {
         let info = ProcessInfo.processInfo
         return SystemResourceState(
             isLowPowerModeEnabled: info.isLowPowerModeEnabled,
             thermalState: info.thermalState,
-            memoryPressureCritical: memoryPressureCritical
+            memoryPressureCritical: memoryPressureCritical,
+            isPlaybackActive: isPlaybackActive
         )
     }
 }
@@ -161,22 +187,35 @@ package final class SystemResourceMonitor: @unchecked Sendable {
         onChange: @escaping @Sendable () -> Void
     ) {
         self.center = notificationCenter
-        let powerToken = ObserverToken(raw: notificationCenter.addObserver(
+        start(onChange: onChange)
+    }
+
+    internal init(notificationCenter: NotificationCenter = .default) {
+        self.center = notificationCenter
+    }
+
+    internal func start(onChange: @escaping @Sendable () -> Void) {
+        let powerToken = ObserverToken(raw: center.addObserver(
             forName: .NSProcessInfoPowerStateDidChange,
             object: nil,
             queue: nil
         ) { _ in
             onChange()
         })
-        let thermalToken = ObserverToken(raw: notificationCenter.addObserver(
+        let thermalToken = ObserverToken(raw: center.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
             object: nil,
             queue: nil
         ) { _ in
             onChange()
         })
-        observers.withLock { list in
+        let previous = observers.withLock { list -> [ObserverToken] in
+            let old = list
             list = [powerToken, thermalToken]
+            return old
+        }
+        for token in previous {
+            center.removeObserver(token.raw)
         }
     }
 
@@ -215,6 +254,94 @@ package enum AnalysisSchedulerError: Error, LocalizedError, Sendable {
 /// host-RAM concurrency caps, power/thermal/memory-pressure checkpoint pauses, and Jobs events.
 package actor AnalysisScheduler {
     package static let shared = AnalysisScheduler()
+
+    /// Structured pause reasons surfaced in Background Jobs rows, group headers, and CLI `analysis status` (`UX-208`).
+    package enum PauseReason: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
+        case lowPowerMode = "low-power-mode"
+        case thermalState = "thermal"
+        case memoryPressure = "memory-pressure"
+        case playbackActive = "playing"
+        case userPaused = "user"
+
+        /// Plain-language cause label (`Low Power Mode`, `Mac is warm`, `Low memory`, `playing`, `Paused`).
+        package var label: String {
+            switch self {
+            case .lowPowerMode: "Low Power Mode"
+            case .thermalState: "Mac is warm"
+            case .memoryPressure: "Low memory"
+            case .playbackActive: "playing"
+            case .userPaused: "Paused"
+            }
+        }
+
+        /// Full status line (`Paused · Low Power Mode`, `Paused · Mac is warm`, `Paused · Low memory`, `Paused · playing`, `Paused`).
+        package var statusLine: String {
+            switch self {
+            case .lowPowerMode: "Paused · Low Power Mode"
+            case .thermalState: "Paused · Mac is warm"
+            case .memoryPressure: "Paused · Low memory"
+            case .playbackActive: "Paused · playing"
+            case .userPaused: "Paused"
+            }
+        }
+
+        /// Canonical CLI slug (`low-power-mode`, `thermal`, `memory-pressure`, `playing`, `user`).
+        package var cliSlug: String { rawValue }
+
+        /// True when waiting on a system/playback condition rather than an explicit user pause.
+        package var isSystemCondition: Bool { self != .userPaused }
+
+        package init?(cliSlug: String) {
+            self.init(rawValue: cliSlug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+
+        package init(analysisPauseReason: AnalysisPauseReason) {
+            switch analysisPauseReason {
+            case .lowPowerMode:
+                self = .lowPowerMode
+            case .thermalSerious, .thermalCritical:
+                self = .thermalState
+            case .memoryPressure:
+                self = .memoryPressure
+            case .playbackActive:
+                self = .playbackActive
+            case .userPaused:
+                self = .userPaused
+            }
+        }
+    }
+
+    /// Snapshot summary for `lutty-cli analysis status` and status-tray indicators (`UX-208`).
+    package struct StatusSummary: Codable, Equatable, Sendable {
+        package let activeCount: Int
+        package let runningCount: Int
+        package let queuedCount: Int
+        package let pausedCount: Int
+        package let pauseReason: PauseReason?
+        package let pausedByReason: [String: Int]
+        package let isLowPowerModeEnabled: Bool
+        package let isPlaybackActive: Bool
+
+        package init(
+            activeCount: Int,
+            runningCount: Int,
+            queuedCount: Int,
+            pausedCount: Int,
+            pauseReason: PauseReason?,
+            pausedByReason: [String: Int],
+            isLowPowerModeEnabled: Bool,
+            isPlaybackActive: Bool
+        ) {
+            self.activeCount = activeCount
+            self.runningCount = runningCount
+            self.queuedCount = queuedCount
+            self.pausedCount = pausedCount
+            self.pauseReason = pauseReason
+            self.pausedByReason = pausedByReason
+            self.isLowPowerModeEnabled = isLowPowerModeEnabled
+            self.isPlaybackActive = isPlaybackActive
+        }
+    }
 
     private final class SubscriberGate: @unchecked Sendable {
         private enum State {
@@ -383,8 +510,10 @@ package actor AnalysisScheduler {
         let work: @Sendable (AnalysisJobContext) async throws -> any Sendable
         var subscribers: [UUID: SubscriberGate]
         var phase: JobPhase = .queued
+        var queuedPauseReason: AnalysisPauseReason?
         var progress: AnalysisProgress?
         var overridePause: Bool = false
+        var userPaused: Bool = false
         var workerTask: Task<Void, Never>?
         var checkpointWaiters: [UUID: CheckpointGate] = [:]
     }
@@ -398,18 +527,20 @@ package actor AnalysisScheduler {
     private var effectiveThermalState: ProcessInfo.ThermalState
     private var thermalResumeTask: Task<Void, Never>?
     private var thermalCooldownToken: UInt64 = 0
-    private nonisolated(unsafe) var resourceMonitor: SystemResourceMonitor?
+    private let resourceMonitor: SystemResourceMonitor?
 
     private var entries: [String: JobEntry] = [:]
     private var drainingWorkers: [UUID: ModelWeightClass] = [:]
     private var sequenceCounter: UInt64 = 0
     private var primaryEventHandler: (@Sendable (UUID, AnalysisJobEvent) -> Void)?
     private var extraEventHandlers: [UUID: @Sendable (UUID, AnalysisJobEvent) -> Void] = [:]
+    private var systemPauseObservers: [UUID: @Sendable (PauseReason?) -> Void] = [:]
+    private var lastNotifiedSystemPauseReason: PauseReason?
 
     package init(
         cache: AnalysisCache? = .shared,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
-        pauseOnLowPowerMode: Bool = true,
+        pauseOnLowPowerMode: Bool? = nil,
         thermalResumeHysteresis: Duration = .seconds(15),
         initialResourceState: SystemResourceState? = nil,
         observeSystemNotifications: Bool = true
@@ -417,13 +548,16 @@ package actor AnalysisScheduler {
         self.cache = cache
         self.isCompactRAM = physicalMemoryBytes <= 8 * 1024 * 1024 * 1024
         self.pauseOnLowPowerMode = pauseOnLowPowerMode
+            ?? SettingsStore.shared.bool(for: "models.pauseOnLowPowerMode")
         self.thermalResumeHysteresis = thermalResumeHysteresis
         let initial = initialResourceState ?? SystemResourceState.current()
         self.resourceState = initial
         self.effectiveThermalState = initial.thermalState
 
-        if observeSystemNotifications {
-            self.resourceMonitor = SystemResourceMonitor { [weak self] in
+        let monitor = observeSystemNotifications ? SystemResourceMonitor() : nil
+        self.resourceMonitor = monitor
+        if let monitor {
+            monitor.start { [weak self] in
                 Task {
                     await self?.refreshSystemPowerAndThermalState()
                 }
@@ -464,6 +598,35 @@ package actor AnalysisScheduler {
         extraEventHandlers.removeValue(forKey: id)
     }
 
+    /// Subscribes to changes in `currentSystemPauseReason()` regardless of whether any jobs are
+    /// currently registered in `entries`, returning the observer handle and current pause reason
+    /// atomically on the scheduler actor.
+    @discardableResult
+    package func addSystemPauseObserver(
+        _ handler: @escaping @Sendable (PauseReason?) -> Void
+    ) -> (id: UUID, current: PauseReason?) {
+        let id = UUID()
+        let current = currentSystemPauseReason()
+        if systemPauseObservers.isEmpty {
+            lastNotifiedSystemPauseReason = current
+        }
+        systemPauseObservers[id] = handler
+        return (id, current)
+    }
+
+    package func removeSystemPauseObserver(_ id: UUID) {
+        systemPauseObservers.removeValue(forKey: id)
+    }
+
+    private func notifySystemPauseObserversIfChanged() {
+        let current = currentSystemPauseReason()
+        guard current != lastNotifiedSystemPauseReason else { return }
+        lastNotifiedSystemPauseReason = current
+        for observer in systemPauseObservers.values {
+            observer(current)
+        }
+    }
+
     package func activeJobs() -> [AnalysisJobSnapshot] {
         entries.values
             .sorted { $0.enqueueSequence < $1.enqueueSequence }
@@ -471,7 +634,7 @@ package actor AnalysisScheduler {
                 let state: AnalysisJobSnapshot.State
                 switch entry.phase {
                 case .queued, .waitingForSlot:
-                    if let reason = pauseReason(for: entry.priority, overridePause: entry.overridePause) {
+                    if let reason = pauseReason(for: entry) {
                         state = .paused(reason)
                     } else {
                         state = .queued
@@ -639,7 +802,60 @@ package actor AnalysisScheduler {
         scheduleNext()
     }
 
-    /// Resumes a paused job immediately despite Low Power Mode, thermal, or memory pressure limits.
+    /// Pauses a queued, running, or waiting job until `resume(jobID:)` or `runNow(jobID:)` is called.
+    /// Running jobs park at their next `AnalysisJobContext.checkpoint()`.
+    package func pause(jobID: UUID) {
+        guard let digest = entries.values.first(where: { $0.id == jobID })?.digest,
+              var entry = entries[digest] else {
+            return
+        }
+        guard !entry.userPaused else { return }
+        entry.userPaused = true
+        entry.overridePause = false
+        switch entry.phase {
+        case .queued:
+            let previousReason = entry.queuedPauseReason
+            entry.queuedPauseReason = .userPaused
+            entries[digest] = entry
+            if previousReason != .userPaused {
+                emit(jobID: entry.id, event: .paused(.userPaused))
+            }
+        case .waitingForSlot:
+            entry.phase = .pausedAtCheckpoint(.userPaused)
+            entries[digest] = entry
+            emit(jobID: entry.id, event: .paused(.userPaused))
+        case .pausedAtCheckpoint(let existingReason):
+            entry.phase = .pausedAtCheckpoint(.userPaused)
+            entries[digest] = entry
+            if existingReason != .userPaused {
+                emit(jobID: entry.id, event: .paused(.userPaused))
+            }
+        case .running:
+            entries[digest] = entry
+        }
+    }
+
+    /// Resumes a user-paused job. If a system hold (thermal, Low Power Mode, playback) is active,
+    /// the job waits on that system condition until it clears or `runNow(jobID:)` is called.
+    package func resume(jobID: UUID) {
+        guard let digest = entries.values.first(where: { $0.id == jobID })?.digest,
+              var entry = entries[digest],
+              entry.userPaused else {
+            return
+        }
+        entry.userPaused = false
+        entry.boostSequence = nextSequence()
+        entries[digest] = entry
+        switch entry.phase {
+        case .queued, .pausedAtCheckpoint, .waitingForSlot:
+            resumeIfUnpaused(digest: digest)
+        case .running:
+            break
+        }
+        scheduleNext()
+    }
+
+    /// Resumes a paused job immediately despite Low Power Mode, thermal, playback, memory pressure, or user pause holds.
     package func runNow(jobID: UUID) {
         guard let digest = entries.values.first(where: { $0.id == jobID })?.digest else {
             return
@@ -647,9 +863,45 @@ package actor AnalysisScheduler {
         resumeOverride(digest: digest)
     }
 
+    /// Resumes all currently paused jobs (or only those waiting on `reason`) immediately,
+    /// overriding thermal, power, playback, memory pressure, and user pauses.
+    @discardableResult
+    package func runAllPausedNow(reason: PauseReason? = nil) -> [UUID] {
+        let matching = entries.values
+            .sorted { $0.enqueueSequence < $1.enqueueSequence }
+            .compactMap { entry -> (digest: String, id: UUID)? in
+                let effectiveReason: AnalysisPauseReason?
+                switch entry.phase {
+                case .pausedAtCheckpoint(let checkpointReason):
+                    effectiveReason = checkpointReason
+                case .queued, .waitingForSlot:
+                    effectiveReason = pauseReason(for: entry)
+                case .running:
+                    effectiveReason = entry.userPaused ? .userPaused : nil
+                }
+                guard let effectiveReason else { return nil }
+                if let reason, effectiveReason.pauseReason != reason {
+                    return nil
+                }
+                return (entry.digest, entry.id)
+            }
+        guard !matching.isEmpty else { return [] }
+        for item in matching {
+            guard var entry = entries[item.digest] else { continue }
+            entry.userPaused = false
+            entry.overridePause = true
+            entry.boostSequence = nextSequence()
+            entries[item.digest] = entry
+            resumeIfUnpaused(digest: item.digest)
+        }
+        scheduleNext()
+        return matching.map(\.id)
+    }
+
     /// Resumes a paused job identified by its cache digest immediately.
     package func resumeOverride(digest: String) {
         guard var entry = entries[digest] else { return }
+        entry.userPaused = false
         entry.overridePause = true
         entry.boostSequence = nextSequence()
         entries[digest] = entry
@@ -661,6 +913,7 @@ package actor AnalysisScheduler {
 
     package func setPauseOnLowPowerMode(_ enabled: Bool) {
         pauseOnLowPowerMode = enabled
+        notifySystemPauseObserversIfChanged()
         reevaluatePausedJobs()
         scheduleNext()
     }
@@ -683,10 +936,73 @@ package actor AnalysisScheduler {
         updateResourceState(next)
     }
 
+    package func setPlaybackActive(_ active: Bool) {
+        var next = resourceState
+        next.isPlaybackActive = active
+        updateResourceState(next)
+    }
+
+    /// The highest-precedence system/playback hold currently active on the scheduler, if any.
+    package func currentSystemPauseReason() -> PauseReason? {
+        if effectiveThermalState == .critical || effectiveThermalState == .serious {
+            return .thermalState
+        }
+        if resourceState.memoryPressureCritical {
+            return .memoryPressure
+        }
+        if pauseOnLowPowerMode && resourceState.isLowPowerModeEnabled {
+            return .lowPowerMode
+        }
+        if resourceState.isPlaybackActive {
+            return .playbackActive
+        }
+        return nil
+    }
+
+    /// Structured summary for CLI (`lutty-cli analysis status`) and Jobs badges.
+    package func statusSummary() -> StatusSummary {
+        let snapshots = activeJobs()
+        var runningCount = 0
+        var queuedCount = 0
+        var pausedCount = 0
+        var pausedByReason: [String: Int] = [:]
+        var observedReasons: Set<PauseReason> = []
+
+        for job in snapshots {
+            switch job.state {
+            case .running:
+                runningCount += 1
+            case .queued:
+                queuedCount += 1
+            case .paused(let rawReason):
+                pausedCount += 1
+                let reason = rawReason.pauseReason
+                observedReasons.insert(reason)
+                pausedByReason[reason.cliSlug, default: 0] += 1
+            }
+        }
+
+        let priorityOrder: [PauseReason] = [.thermalState, .memoryPressure, .lowPowerMode, .playbackActive, .userPaused]
+        let dominantReason = priorityOrder.first(where: { observedReasons.contains($0) })
+            ?? currentSystemPauseReason()
+
+        return StatusSummary(
+            activeCount: runningCount + queuedCount,
+            runningCount: runningCount,
+            queuedCount: queuedCount,
+            pausedCount: pausedCount,
+            pauseReason: dominantReason,
+            pausedByReason: pausedByReason,
+            isLowPowerModeEnabled: resourceState.isLowPowerModeEnabled,
+            isPlaybackActive: resourceState.isPlaybackActive
+        )
+    }
+
     package func updateResourceState(_ newState: SystemResourceState) {
         let previousThermal = resourceState.thermalState
         resourceState = newState
         updateThermalHysteresis(previous: previousThermal, current: newState.thermalState)
+        notifySystemPauseObserversIfChanged()
         reevaluatePausedJobs()
         scheduleNext()
     }
@@ -755,6 +1071,7 @@ package actor AnalysisScheduler {
         guard expectedToken == thermalCooldownToken else { return }
         thermalResumeTask = nil
         effectiveThermalState = resourceState.thermalState
+        notifySystemPauseObserversIfChanged()
         reevaluatePausedJobs()
         scheduleNext()
     }
@@ -769,10 +1086,22 @@ package actor AnalysisScheduler {
         }
     }
 
+    private func pauseReason(for entry: JobEntry) -> AnalysisPauseReason? {
+        pauseReason(
+            for: entry.priority,
+            overridePause: entry.overridePause,
+            userPaused: entry.userPaused
+        )
+    }
+
     private func pauseReason(
         for priority: AnalysisPriority,
-        overridePause: Bool
+        overridePause: Bool,
+        userPaused: Bool = false
     ) -> AnalysisPauseReason? {
+        if userPaused {
+            return .userPaused
+        }
         if overridePause {
             return nil
         }
@@ -789,6 +1118,9 @@ package actor AnalysisScheduler {
             if pauseOnLowPowerMode && resourceState.isLowPowerModeEnabled {
                 return .lowPowerMode
             }
+            if resourceState.isPlaybackActive {
+                return .playbackActive
+            }
         }
         return nil
     }
@@ -801,20 +1133,38 @@ package actor AnalysisScheduler {
 
     private func resumeIfUnpaused(digest: String) {
         guard var entry = entries[digest] else { return }
+        let currentReason = pauseReason(for: entry)
         switch entry.phase {
-        case .pausedAtCheckpoint:
-            guard pauseReason(for: entry.priority, overridePause: entry.overridePause) == nil else {
+        case .pausedAtCheckpoint(let existingReason):
+            if let currentReason {
+                if currentReason != existingReason {
+                    entry.phase = .pausedAtCheckpoint(currentReason)
+                    entries[digest] = entry
+                    emit(jobID: entry.id, event: .paused(currentReason))
+                }
                 return
             }
             entry.phase = .waitingForSlot
             entries[digest] = entry
         case .waitingForSlot:
-            if let reason = pauseReason(for: entry.priority, overridePause: entry.overridePause) {
-                entry.phase = .pausedAtCheckpoint(reason)
+            if let currentReason {
+                entry.phase = .pausedAtCheckpoint(currentReason)
                 entries[digest] = entry
-                emit(jobID: entry.id, event: .paused(reason))
+                emit(jobID: entry.id, event: .paused(currentReason))
             }
-        case .queued, .running:
+        case .queued:
+            if let currentReason {
+                if entry.queuedPauseReason != currentReason {
+                    entry.queuedPauseReason = currentReason
+                    entries[digest] = entry
+                    emit(jobID: entry.id, event: .paused(currentReason))
+                }
+            } else if entry.queuedPauseReason != nil {
+                entry.queuedPauseReason = nil
+                entries[digest] = entry
+                emit(jobID: entry.id, event: .resumed)
+            }
+        case .running:
             break
         }
     }
@@ -853,7 +1203,7 @@ package actor AnalysisScheduler {
         }
 
         let seq = nextSequence()
-        let entry = JobEntry(
+        var entry = JobEntry(
             id: request.id,
             digest: digest,
             request: request,
@@ -863,8 +1213,13 @@ package actor AnalysisScheduler {
             work: work,
             subscribers: [subscriberID: gate]
         )
+        let initialPause = pauseReason(for: entry)
+        entry.queuedPauseReason = initialPause
         entries[digest] = entry
         emit(jobID: entry.id, event: .queued)
+        if let initialPause {
+            emit(jobID: entry.id, event: .paused(initialPause))
+        }
         scheduleNext()
     }
 
@@ -942,7 +1297,7 @@ package actor AnalysisScheduler {
         let totalRunning = runningHeavy + runningMedium + runningLight
         let candidates = entries.values.filter { entry in
             guard entry.phase == .queued || entry.phase == .waitingForSlot else { return false }
-            guard pauseReason(for: entry.priority, overridePause: entry.overridePause) == nil else {
+            guard pauseReason(for: entry) == nil else {
                 return false
             }
             return canStart(
@@ -1009,6 +1364,7 @@ package actor AnalysisScheduler {
     private func startJob(digest: String) {
         guard var entry = entries[digest], entry.phase == .queued else { return }
         entry.phase = .running
+        entry.queuedPauseReason = nil
 
         let jobID = entry.id
         let work = entry.work
@@ -1081,7 +1437,7 @@ package actor AnalysisScheduler {
 
     private func currentPauseReasonForJob(digest: String, jobID: UUID) -> AnalysisPauseReason? {
         guard let entry = entries[digest], entry.id == jobID else { return nil }
-        return pauseReason(for: entry.priority, overridePause: entry.overridePause)
+        return pauseReason(for: entry)
     }
 
     private func parkCheckpointWaiter(
@@ -1095,7 +1451,7 @@ package actor AnalysisScheduler {
             gate.cancel()
             return
         }
-        guard let reason = pauseReason(for: entry.priority, overridePause: entry.overridePause) else {
+        guard let reason = pauseReason(for: entry) else {
             gate.resume()
             return
         }

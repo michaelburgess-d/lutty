@@ -5,65 +5,35 @@ import UniformTypeIdentifiers
 
 // MARK: - Compact Floating / Top Studio Toolbar
 
-/// Compact Studio bar mounted above the Capture or Composite canvas: quick Add Text / Add Image,
-/// magnetic Snap & Safe-Margin toggles, preset picker, Lock/Unlock, Undo/Redo, and optional Pause Preview.
+/// Flat edge-to-edge Studio top strip mounted above the Capture or Composite canvas:
+/// layout template picker, quick Add Text / Add Image, magnetic Snap & Safe-Margin toggles,
+/// selected-part Lock/Unlock, Undo/Redo, optional Pause Preview, and optional Studio Done button.
 struct RecordLayoutStudioToolbar: View {
     let studio: RecordLayoutStudioAdapter
     var previewPaused: Bool? = nil
     var onTogglePreviewPaused: (() -> Void)? = nil
+    var onDoneStudio: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button {
-                studio.onAddTextPart()
-            } label: {
-                Label("Text", systemImage: "text.badge.plus")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .disabled(!studio.isEditable)
-            .help("Add a styled text overlay layer to the canvas.")
+        ViewThatFits(in: .horizontal) {
+            strip(compactTools: false)
+            strip(compactTools: true)
+        }
+    }
 
-            Button {
-                studio.presentAddImagePanel()
-            } label: {
-                Label("Image", systemImage: "photo.badge.plus")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .disabled(!studio.isEditable)
-            .help("Import a PNG/WebP/SVG image overlay onto the canvas.")
-
-            Divider().frame(height: 16)
-
-            Button {
-                studio.onSetSnapEnabled(!studio.snapEnabled)
-            } label: {
-                Label("Snap", systemImage: "magnet")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: studio.snapEnabled))
-            .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
-
-            Button {
-                studio.onSetShowSafeMargins(!studio.showSafeMargins)
-            } label: {
-                Label("Safe", systemImage: "viewfinder")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .buttonStyle(LuttyButtonStyle(prominent: studio.showSafeMargins))
-            .help("Show 16 px / 32 px safe-margin guides.")
-
+    private func strip(compactTools: Bool) -> some View {
+        PreviewTopStripBar {
             Menu {
-                Section("Built-in Templates") {
-                    ForEach(CompositeLayout.builtIn, id: \.id) { preset in
+                Section("Built-in Layouts") {
+                    ForEach(RecordWorkspace.layoutOptions) { option in
                         Button {
-                            studio.onSwitchPresetLayout(preset.id)
+                            studio.onSwitchPresetLayout(option.id)
                         } label: {
-                            if studio.layout.id == preset.id {
-                                Label("\(preset.number). \(preset.name)", systemImage: "checkmark")
+                            let label = "\(option.number)  \(option.name)"
+                            if studio.layout.id == option.id {
+                                Label(label, systemImage: "checkmark")
                             } else {
-                                Text("\(preset.number). \(preset.name)")
+                                Text(label)
                             }
                         }
                     }
@@ -83,84 +53,127 @@ struct RecordLayoutStudioToolbar: View {
                         }
                     }
                 }
-                Divider()
-                if let applyAll = studio.onApplyLayoutToAllScenes {
-                    Button("Apply Layout to All Scenes", action: applyAll)
+                if let revealLayout = studio.onRevealLayoutSection {
+                    Divider()
+                    Button("Show Layout Section in Inspector", action: revealLayout)
                 }
-                Button("Reset Layout to Template", action: studio.onResetLayout)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "rectangle.3.group")
-                        .font(.system(size: 11))
-                    Text(studio.layout.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                }
-                .foregroundStyle(LuttyTheme.primary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 5) }
+                PreviewTopStripMenuLabel(title: studio.layout.name, systemImage: "rectangle.3.group")
             }
             .menuIndicator(.hidden)
             .menuStyle(.button)
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(!studio.isEditable)
-            .help("Switch layout template or reset customizations.")
+            .accessibilityLabel("Layout")
+            .accessibilityValue(studio.layout.name)
+            .help("Choose a layout template.")
+
+            PreviewTopStripDivider()
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Text",
+                systemImage: "text.badge.plus",
+                accessibilityLabel: "Text",
+                action: studio.onAddTextPart
+            )
+            .fixedSize()
+            .disabled(!studio.isEditable)
+            .help("Add a styled text overlay layer to the canvas.")
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Image",
+                systemImage: "photo.badge.plus",
+                accessibilityLabel: "Image",
+                action: studio.presentAddImagePanel
+            )
+            .fixedSize()
+            .disabled(!studio.isEditable)
+            .help("Import a PNG/WebP/SVG image overlay onto the canvas.")
+
+            PreviewTopStripDivider()
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Snap",
+                systemImage: "magnet",
+                isSelected: studio.snapEnabled,
+                accessibilityLabel: "Snap"
+            ) {
+                studio.onSetSnapEnabled(!studio.snapEnabled)
+            }
+            .fixedSize()
+            .help("Toggle magnetic alignment snap guides (hold ⌘ while dragging to bypass).")
+
+            PreviewTopStripButton(
+                compactTools ? nil : "Safe",
+                systemImage: "viewfinder",
+                isSelected: studio.showSafeMargins,
+                accessibilityLabel: "Safe"
+            ) {
+                studio.onSetShowSafeMargins(!studio.showSafeMargins)
+            }
+            .fixedSize()
+            .help("Show 16 px / 32 px safe-margin guides.")
 
             if let selectedID = studio.selectedPartID {
-                Divider().frame(height: 16)
+                PreviewTopStripDivider()
                 Text(studio.partName(for: selectedID))
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(LuttyTheme.secondaryFont.weight(.semibold))
                     .foregroundStyle(LuttyTheme.accent)
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1)
 
-                Button {
+                PreviewTopStripButton(
+                    systemImage: studio.isLocked(selectedID) ? "lock.fill" : "lock.open",
+                    isSelected: studio.isLocked(selectedID),
+                    accessibilityLabel: studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part"
+                ) {
                     studio.toggleLock(selectedID)
-                } label: {
-                    Image(systemName: studio.isLocked(selectedID) ? "lock.fill" : "lock.open")
-                        .font(.system(size: 11))
                 }
-                .buttonStyle(LuttyButtonStyle(prominent: studio.isLocked(selectedID)))
+                .fixedSize()
                 .disabled(!studio.isEditable)
-                .help(studio.isLocked(selectedID) ? "Unlock selected layer" : "Lock selected layer")
+                .help(studio.isLocked(selectedID) ? "Unlock selected part" : "Lock selected part")
             }
-
-            Spacer(minLength: 0)
-
-            Button(action: studio.onUndo) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 11))
-            }
-            .buttonStyle(LuttyButtonStyle())
+        } trailing: {
+            PreviewTopStripButton(
+                systemImage: "arrow.uturn.backward",
+                accessibilityLabel: studio.undoTitle ?? "Undo Layout Change",
+                action: studio.onUndo
+            )
+            .fixedSize()
             .disabled(!studio.canUndo || !studio.isEditable)
             .help(studio.undoTitle ?? "Undo Layout Change")
 
-            Button(action: studio.onRedo) {
-                Image(systemName: "arrow.uturn.forward")
-                    .font(.system(size: 11))
-            }
-            .buttonStyle(LuttyButtonStyle())
+            PreviewTopStripButton(
+                systemImage: "arrow.uturn.forward",
+                accessibilityLabel: studio.redoTitle ?? "Redo Layout Change",
+                action: studio.onRedo
+            )
+            .fixedSize()
             .disabled(!studio.canRedo || !studio.isEditable)
             .help(studio.redoTitle ?? "Redo Layout Change")
 
             if let paused = previewPaused, let toggle = onTogglePreviewPaused {
-                Divider().frame(height: 16)
-                Button(action: toggle) {
-                    Label(paused ? "Resume Preview" : "Pause Preview",
-                          systemImage: paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(LuttyButtonStyle(prominent: paused))
+                PreviewTopStripDivider()
+                PreviewTopStripButton(
+                    paused ? "Resume" : "Pause",
+                    systemImage: paused ? "play.fill" : "pause.fill",
+                    isSelected: paused,
+                    action: toggle
+                )
+                .fixedSize()
                 .help(paused ? "Resume live camera, microphone, and screen preview."
                              : "Pause live preview monitors without changing your sources.")
             }
+
+            if let onDoneStudio {
+                PreviewTopStripDivider()
+                PreviewTopStripButton("Done", systemImage: "checkmark", isSelected: true, action: onDoneStudio)
+                    .fixedSize()
+                    .help("Leave Layout Studio and keep this layout active.")
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(LuttyTheme.inspector.opacity(0.95), in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.divider) }
     }
 }
 
@@ -177,6 +190,8 @@ struct RecordLayoutEditorCanvas: View {
     let canvasSize: CGSize
     var allowKeyboardCapture: Bool = true
     var suppressTabKey: Bool = false
+    /// Invoked when the user double-clicks a slot or overlay part on the canvas to open its inspector config.
+    var onInspectPart: ((String) -> Void)? = nil
 
     @MainActor
     final class InteractionState: ObservableObject {
@@ -236,7 +251,7 @@ struct RecordLayoutEditorCanvas: View {
                         RecordSlotShape(shape: hoveredLayer.shape)
                             .strokeBorder(LuttyTheme.accent, lineWidth: 2.5)
                         Text("Drop into \(hoveredLayer.name)")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(LuttyTheme.captionFont.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -258,8 +273,6 @@ struct RecordLayoutEditorCanvas: View {
             if allowKeyboardCapture && studio.isEditable {
                 RecordStudioKeyMonitorView(
                     isEnabled: true,
-                    suppressTabKey: suppressTabKey,
-                    hasSelectedPart: studio.selectedPartID != nil,
                     onKeyEvent: handleKeyEvent
                 )
                 .frame(width: 0, height: 0)
@@ -385,10 +398,10 @@ struct RecordLayoutEditorCanvas: View {
                 HStack(spacing: 4) {
                     if layer.isLocked {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 9))
+                            .font(LuttyTheme.microFont)
                     }
                     Text(layer.name)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
@@ -407,6 +420,15 @@ struct RecordLayoutEditorCanvas: View {
             guard studio.isEditable else { return }
             studio.onSelectPart(layer.id)
         }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard studio.isEditable else { return }
+            studio.onSelectPart(layer.id)
+            if let onInspectPart {
+                onInspectPart(layer.id)
+            } else {
+                studio.onRevealLayoutSection?()
+            }
+        })
         .gesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { value in
@@ -448,12 +470,25 @@ struct RecordLayoutEditorCanvas: View {
                     interaction.draggingPartID = nil
                     interaction.dragStartFrame = nil
                     interaction.activeSnapGuides = []
-                    studio.onCommitPreviewedLayout("Move \(layer.name)")
+                    studio.onCommitPreviewedLayout("Move Part · \(layer.name)")
                 }
         )
-        .contextMenu {
-            partContextMenu(for: layer)
-        }
+        .luttyContextMenu(
+            isEnabled: true,
+            hitTest: { point, size in
+                RecordSlotShape(shape: layer.shape)
+                    .path(in: CGRect(origin: .zero, size: size))
+                    .contains(point)
+            },
+            onOpen: {
+                if studio.isEditable {
+                    studio.onSelectPart(layer.id)
+                }
+            },
+            makeMenu: {
+                partNativeContextMenu(for: layer)
+            }
+        )
     }
 
     // MARK: - 8-Point Resize Handles
@@ -463,103 +498,94 @@ struct RecordLayoutEditorCanvas: View {
             .filter { $0.id != layer.id && !$0.isHidden }
             .map(\.frame)
 
-        return ForEach(CompositeResizeHandle.allCases, id: \.self) { handle in
-            let point = handlePoint(handle, in: layer.rect)
-            ZStack {
-                Color.clear.frame(width: 18, height: 18)
-                Group {
-                    if handle.isCorner {
-                        Circle()
-                            .fill(Color.white)
-                            .overlay { Circle().stroke(LuttyTheme.accent, lineWidth: 1.5) }
-                            .frame(width: 9, height: 9)
-                    } else {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.white)
-                            .overlay { RoundedRectangle(cornerRadius: 2).stroke(LuttyTheme.accent, lineWidth: 1.5) }
-                            .frame(
-                                width: (handle == .top || handle == .bottom) ? 12 : 7,
-                                height: (handle == .left || handle == .right) ? 12 : 7
+        return ZStack(alignment: .topLeading) {
+            LuttyResizeHandles(
+                rect: layer.rect,
+                tint: LuttyTheme.accent,
+                onDragChanged: { handle, value in
+                    guard studio.isEditable, !layer.isLocked else { return }
+                    if interaction.resizingHandle != handle || interaction.draggingPartID != layer.id {
+                        interaction.draggingPartID = layer.id
+                        interaction.resizingHandle = handle
+                        if layer.shape == .circle, canvasSize.width > 0, canvasSize.height > 0 {
+                            interaction.dragStartFrame = CompositeRect(
+                                x: Double(layer.rect.minX / canvasSize.width),
+                                y: Double(layer.rect.minY / canvasSize.height),
+                                width: Double(layer.rect.width / canvasSize.width),
+                                height: Double(layer.rect.height / canvasSize.height)
                             )
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .position(point)
-            .onTapGesture(count: 2) {
-                guard handle.isCorner else { return }
-                interaction.cornerPopoverPartID = layer.id
-            }
-            .popover(isPresented: Binding(
-                get: { handle == .topLeft && interaction.cornerPopoverPartID == layer.id },
-                set: { if !$0 { interaction.cornerPopoverPartID = nil } }
-            )) {
-                cornerRadiusPopover(for: layer)
-            }
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        guard studio.isEditable, !layer.isLocked else { return }
-                        if interaction.resizingHandle != handle || interaction.draggingPartID != layer.id {
-                            interaction.draggingPartID = layer.id
-                            interaction.resizingHandle = handle
-                            if layer.shape == .circle, canvasSize.width > 0, canvasSize.height > 0 {
-                                interaction.dragStartFrame = CompositeRect(
-                                    x: Double(layer.rect.minX / canvasSize.width),
-                                    y: Double(layer.rect.minY / canvasSize.height),
-                                    width: Double(layer.rect.width / canvasSize.width),
-                                    height: Double(layer.rect.height / canvasSize.height)
-                                )
-                            } else {
-                                interaction.dragStartFrame = layer.frame
-                            }
-                        }
-                        guard let startFrame = interaction.dragStartFrame,
-                              canvasSize.width > 0, canvasSize.height > 0 else { return }
-                        let dx = Double(value.translation.width / canvasSize.width)
-                        let dy = Double(value.translation.height / canvasSize.height)
-                        let flags = NSEvent.modifierFlags
-                        let lockAspect = flags.contains(.shift) || layer.shape == .circle
-                        let symmetric = flags.contains(.option)
-                        let bypassSnap = flags.contains(.command) || !studio.snapEnabled
-
-                        let resized = CompositeLayoutGeometry.resize(
-                            frame: startFrame,
-                            handle: handle,
-                            deltaX: dx,
-                            deltaY: dy,
-                            canvasSize: studio.logicalCanvasSize,
-                            lockAspect: lockAspect,
-                            symmetricAroundCenter: symmetric
-                        )
-
-                        let finalFrame: CompositeRect
-                        if bypassSnap || lockAspect || symmetric {
-                            finalFrame = resized
-                            interaction.activeSnapGuides = []
                         } else {
-                            let snapped = CompositeLayoutGeometry.snapResize(
-                                resized,
-                                handle: handle,
-                                canvasSize: studio.logicalCanvasSize,
-                                siblingFrames: siblingFrames
-                            )
-                            finalFrame = snapped.frame
-                            interaction.activeSnapGuides = snapped.activeGuides
+                            interaction.dragStartFrame = layer.frame
                         }
+                    }
+                    guard let startFrame = interaction.dragStartFrame,
+                          canvasSize.width > 0, canvasSize.height > 0 else { return }
+                    let dx = Double(value.translation.width / canvasSize.width)
+                    let dy = Double(value.translation.height / canvasSize.height)
+                    let flags = NSEvent.modifierFlags
+                    let lockAspect = flags.contains(.shift) || layer.shape == .circle
+                    let symmetric = flags.contains(.option)
+                    let bypassSnap = flags.contains(.command) || !studio.snapEnabled
 
-                        let updated = applyFrame(finalFrame, to: layer.id)
-                        studio.onPreviewLayout(updated)
-                    }
-                    .onEnded { _ in
-                        guard interaction.draggingPartID == layer.id else { return }
-                        interaction.draggingPartID = nil
-                        interaction.resizingHandle = nil
-                        interaction.dragStartFrame = nil
+                    let resized = CompositeLayoutGeometry.resize(
+                        frame: startFrame,
+                        handle: handle,
+                        deltaX: dx,
+                        deltaY: dy,
+                        canvasSize: studio.logicalCanvasSize,
+                        lockAspect: lockAspect,
+                        symmetricAroundCenter: symmetric
+                    )
+
+                    let finalFrame: CompositeRect
+                    if bypassSnap || lockAspect || symmetric {
+                        finalFrame = resized
                         interaction.activeSnapGuides = []
-                        studio.onCommitPreviewedLayout("Resize \(layer.name)")
+                    } else {
+                        let snapped = CompositeLayoutGeometry.snapResize(
+                            resized,
+                            handle: handle,
+                            canvasSize: studio.logicalCanvasSize,
+                            siblingFrames: siblingFrames
+                        )
+                        finalFrame = snapped.frame
+                        interaction.activeSnapGuides = snapped.activeGuides
                     }
+
+                    let updated = applyFrame(finalFrame, to: layer.id)
+                    studio.onPreviewLayout(updated)
+                },
+                onDragEnded: { _, _ in
+                    guard interaction.draggingPartID == layer.id else { return }
+                    interaction.draggingPartID = nil
+                    interaction.resizingHandle = nil
+                    interaction.dragStartFrame = nil
+                    interaction.activeSnapGuides = []
+                    studio.onCommitPreviewedLayout("Resize Part · \(layer.name)")
+                },
+                onDragCancelled: {
+                    guard interaction.resizingHandle != nil else { return }
+                    interaction.draggingPartID = nil
+                    interaction.resizingHandle = nil
+                    interaction.dragStartFrame = nil
+                    interaction.activeSnapGuides = []
+                },
+                onDoubleTap: { handle in
+                    guard handle.isCorner else { return }
+                    interaction.cornerPopoverPartID = layer.id
+                }
             )
+
+            Color.clear
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .position(CompositeResizeHandle.topLeft.point(in: layer.rect))
+                .popover(isPresented: Binding(
+                    get: { interaction.cornerPopoverPartID == layer.id },
+                    set: { if !$0 { interaction.cornerPopoverPartID = nil } }
+                )) {
+                    cornerRadiusPopover(for: layer)
+                }
         }
     }
 
@@ -592,26 +618,13 @@ struct RecordLayoutEditorCanvas: View {
                 resetTo: 0.06,
                 onEditingChanged: { editing in
                     if !editing {
-                        studio.onCommitPreviewedLayout("Adjust Corner Radius")
+                        studio.onCommitPreviewedLayout("Change Shape · \(layer.name)")
                     }
                 }
             )
         }
         .padding(12)
         .frame(width: 220)
-    }
-
-    private func handlePoint(_ handle: CompositeResizeHandle, in rect: CGRect) -> CGPoint {
-        switch handle {
-        case .topLeft: CGPoint(x: rect.minX, y: rect.minY)
-        case .top: CGPoint(x: rect.midX, y: rect.minY)
-        case .topRight: CGPoint(x: rect.maxX, y: rect.minY)
-        case .right: CGPoint(x: rect.maxX, y: rect.midY)
-        case .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
-        case .bottom: CGPoint(x: rect.midX, y: rect.maxY)
-        case .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY)
-        case .left: CGPoint(x: rect.minX, y: rect.midY)
-        }
     }
 
     private func applyFrame(_ frame: CompositeRect, to id: String) -> CompositeLayout {
@@ -641,10 +654,10 @@ struct RecordLayoutEditorCanvas: View {
                     path.addLine(to: CGPoint(x: size.width, y: y))
                 }
                 let color: Color = switch guide.kind {
-                case .canvasCenter: .cyan
-                case .safeMargin: .yellow
-                case .siblingEdge, .siblingCenter: .orange
-                default: .cyan.opacity(0.8)
+                case .canvasCenter: LuttyTheme.accent
+                case .safeMargin: LuttyTheme.warning
+                case .siblingEdge, .siblingCenter: LuttyTheme.warning.opacity(0.85)
+                default: LuttyTheme.accent.opacity(0.8)
                 }
                 context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
@@ -661,226 +674,329 @@ struct RecordLayoutEditorCanvas: View {
                 let rect = CGRect(x: insetX, y: insetY, width: max(0, size.width - insetX * 2), height: max(0, size.height - insetY * 2))
                 context.stroke(
                     Path(rect),
-                    with: .color(Color.yellow.opacity(opacity)),
+                    with: .color(LuttyTheme.warning.opacity(opacity)),
                     style: StrokeStyle(lineWidth: 1, dash: [5, 5])
                 )
             }
         }
     }
 
-    // MARK: - 7-Group Right-Click Studio Context Menu
+    // MARK: - 7-Group Right-Click Studio Context Menu (Native AppKit NSMenu, IDEAS #4)
 
-    @ViewBuilder
-    private func partContextMenu(for layer: CanvasLayer) -> some View {
+    @MainActor
+    private func partNativeContextMenu(for layer: CanvasLayer) -> NSMenu {
         let id = layer.id
+        let editable = studio.isEditable
+        let unlocked = editable && !layer.isLocked
+        let notEditableReason = editable ? nil : "Stop recording to edit the layout."
+        let resizeDisabledReason: String? = !editable
+            ? "Stop recording to edit the layout."
+            : (layer.isLocked ? "Unlock this layer to resize or move it." : nil)
+
+        let menu = LuttyNativeMenu.menu(title: layer.name)
 
         // Group 1: Quick Resize & Snap
-        Menu("Quick Resize & Snap") {
-            Button("Fill Canvas") { studio.applyQuickResize(.fillCanvas, to: id) }
-            Button("Fit Inside Canvas") { studio.applyQuickResize(.fitInsideCanvas(), to: id) }
-            Divider()
-            Button("Half Left") { studio.applyQuickResize(.halfLeft, to: id) }
-            Button("Half Right") { studio.applyQuickResize(.halfRight, to: id) }
-            Button("Top Half") { studio.applyQuickResize(.topHalf, to: id) }
-            Button("Bottom Half") { studio.applyQuickResize(.bottomHalf, to: id) }
-            Button("Left 1/3") { studio.applyQuickResize(.leftThird, to: id) }
-            Button("Right 2/3") { studio.applyQuickResize(.rightTwoThirds, to: id) }
-            Divider()
-            Menu("Quarter Corner") {
-                Button("Top Left") { studio.applyQuickResize(.quarterCorner(.topLeft), to: id) }
-                Button("Top Right") { studio.applyQuickResize(.quarterCorner(.topRight), to: id) }
-                Button("Bottom Left") { studio.applyQuickResize(.quarterCorner(.bottomLeft), to: id) }
-                Button("Bottom Right") { studio.applyQuickResize(.quarterCorner(.bottomRight), to: id) }
+        LuttyNativeMenu.addSubmenu(
+            to: menu,
+            title: "Quick Resize & Snap",
+            enabled: unlocked,
+            toolTip: resizeDisabledReason
+        ) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Fill Canvas") { studio.applyQuickResize(.fillCanvas, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Fit Inside Canvas") { studio.applyQuickResize(.fitInsideCanvas(), to: id) }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Half Left") { studio.applyQuickResize(.halfLeft, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Half Right") { studio.applyQuickResize(.halfRight, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Top Half") { studio.applyQuickResize(.topHalf, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Bottom Half") { studio.applyQuickResize(.bottomHalf, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Left 1/3") { studio.applyQuickResize(.leftThird, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Right 2/3") { studio.applyQuickResize(.rightTwoThirds, to: id) }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Quarter Corner") { cornerMenu in
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Top Left") { studio.applyQuickResize(.quarterCorner(.topLeft), to: id) }
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Top Right") { studio.applyQuickResize(.quarterCorner(.topRight), to: id) }
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Bottom Left") { studio.applyQuickResize(.quarterCorner(.bottomLeft), to: id) }
+                LuttyNativeMenu.addItem(to: cornerMenu, title: "Bottom Right") { studio.applyQuickResize(.quarterCorner(.bottomRight), to: id) }
             }
-            Menu("PiP Small") {
-                pipCornerItems(size: .small, id: id)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "PiP Small") { pipMenu in
+                addPiPCornerItems(to: pipMenu, size: .small, id: id)
             }
-            Menu("PiP Medium") {
-                pipCornerItems(size: .medium, id: id)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "PiP Medium") { pipMenu in
+                addPiPCornerItems(to: pipMenu, size: .medium, id: id)
             }
-            Menu("PiP Large") {
-                pipCornerItems(size: .large, id: id)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "PiP Large") { pipMenu in
+                addPiPCornerItems(to: pipMenu, size: .large, id: id)
             }
-            Divider()
-            Button("Centre Horizontally") { studio.applyQuickResize(.centerHorizontally, to: id) }
-            Button("Centre Vertically") { studio.applyQuickResize(.centerVertically, to: id) }
-            Button("Match Source Aspect") {
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Centre Horizontally") { studio.applyQuickResize(.centerHorizontally, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Centre Vertically") { studio.applyQuickResize(.centerVertically, to: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Match Source Aspect") {
                 let sourceSize = studio.sourceSizeForPart(id) ?? CGSize(width: 16, height: 9)
                 studio.applyQuickResize(.matchSourceAspect(sourceSize: sourceSize), to: id)
             }
             if !layer.isCustomPart {
-                Button("Reset Part to Template") { studio.onResetPart(id) }
+                LuttyNativeMenu.addItem(to: submenu, title: "Reset Part to Template") { studio.onResetPart(id) }
             }
         }
-        .disabled(!studio.isEditable || layer.isLocked)
 
-        // Group 2: Layer Order
-        Menu("Layer Order") {
-            Button("Bring to Front") { studio.bringToFront(id) }
-            Button("Bring Forward") { studio.bringForward(id) }
-            Button("Send Backward") { studio.sendBackward(id) }
-            Button("Send to Back") { studio.sendToBack(id) }
+        // Group 2: Part Order
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Part Order", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Bring to Front") { studio.bringToFront(id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Bring Forward") { studio.bringForward(id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Send Backward") { studio.sendBackward(id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Send to Back") { studio.sendToBack(id) }
         }
-        .disabled(!studio.isEditable)
 
         // Group 3: Change Shape (all 6 variants + quick radii)
-        Menu("Change Shape") {
-            Button("Rectangle") { studio.setShape(.rectangle, for: id) }
-            Button("Rounded (Small 4%)") { studio.setShape(.rounded(cornerFraction: 0.04), for: id) }
-            Button("Rounded (Medium 8%)") { studio.setShape(.rounded(cornerFraction: 0.08), for: id) }
-            Button("Rounded (Large 16%)") { studio.setShape(.rounded(cornerFraction: 0.16), for: id) }
-            Divider()
-            Button("Circle") { studio.setShape(.circle, for: id) }
-            Button("Oval / Ellipse") { studio.setShape(.ellipse, for: id) }
-            Button("Squircle") { studio.setShape(.squircle(cornerFraction: CompositeSlotShape.defaultSquircleCornerFraction), for: id) }
-            Button("Capsule / Pill") { studio.setShape(.pill, for: id) }
-            Divider()
-            Button("Match Source Circle (1:1)") { studio.setMatchSourceCircle(for: id) }
-            Button("Clear Shape") { studio.setShape(.rectangle, for: id) }
+        let currentShape = studio.shape(of: id) ?? layer.shape
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Change Shape", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Rectangle", checked: currentShape == .rectangle) {
+                studio.setShape(.rectangle, for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Rounded (Small 4%)", checked: currentShape == .rounded(cornerFraction: 0.04)) {
+                studio.setShape(.rounded(cornerFraction: 0.04), for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Rounded (Medium 8%)", checked: currentShape == .rounded(cornerFraction: 0.08)) {
+                studio.setShape(.rounded(cornerFraction: 0.08), for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Rounded (Large 16%)", checked: currentShape == .rounded(cornerFraction: 0.16)) {
+                studio.setShape(.rounded(cornerFraction: 0.16), for: id)
+            }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Circle", checked: currentShape == .circle) {
+                studio.setShape(.circle, for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Oval / Ellipse", checked: currentShape == .ellipse) {
+                studio.setShape(.ellipse, for: id)
+            }
+            let defaultSquircle = CompositeSlotShape.squircle(cornerFraction: CompositeSlotShape.defaultSquircleCornerFraction)
+            LuttyNativeMenu.addItem(to: submenu, title: "Squircle", checked: currentShape == defaultSquircle) {
+                studio.setShape(defaultSquircle, for: id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Capsule / Pill", checked: currentShape == .pill) {
+                studio.setShape(.pill, for: id)
+            }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Match Source Circle (1:1)") { studio.setMatchSourceCircle(for: id) }
+            LuttyNativeMenu.addItem(to: submenu, title: "Clear Shape") { studio.setShape(.rectangle, for: id) }
         }
-        .disabled(!studio.isEditable)
 
         // Group 4: Framing & Source
-        Menu("Framing & Source") {
-            Button {
+        let currentFit = studio.fit(of: id)
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Framing & Source", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addItem(to: submenu, title: "Fill Slot (Crop)", checked: currentFit == .fill) {
                 studio.setFit(.fill, for: id)
-            } label: {
-                if studio.fit(of: id) == .fill { Label("Fill Slot (Crop)", systemImage: "checkmark") }
-                else { Text("Fill Slot (Crop)") }
             }
-            Button {
+            LuttyNativeMenu.addItem(to: submenu, title: "Fit Whole Source", checked: currentFit == .fit) {
                 studio.setFit(.fit, for: id)
-            } label: {
-                if studio.fit(of: id) == .fit { Label("Fit Whole Source", systemImage: "checkmark") }
-                else { Text("Fit Whole Source") }
             }
-            Divider()
-            Button {
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Flip Horizontal (Mirror)", checked: studio.isMirrored(id)) {
                 studio.toggleMirror(id)
-            } label: {
-                if studio.isMirrored(id) { Label("Flip Horizontal (Mirror)", systemImage: "checkmark") }
-                else { Text("Flip Horizontal (Mirror)") }
             }
-
             if let role = layer.role,
                (role == .focus || role == .secondary),
                !studio.assignableSources.isEmpty,
                let assignSource = studio.onAssignSource {
-                Divider()
-                Menu("Assign Source") {
-                    Button("Auto") { assignSource(role, nil) }
-                    ForEach(studio.assignableSources, id: \.id) { source in
-                        Button(source.label) { assignSource(role, source.id) }
+                LuttyNativeMenu.addSeparator(to: submenu)
+                LuttyNativeMenu.addSubmenu(to: submenu, title: "Assign Source") { sourceMenu in
+                    LuttyNativeMenu.addItem(to: sourceMenu, title: "Automatic") { assignSource(role, nil) }
+                    for source in studio.assignableSources {
+                        LuttyNativeMenu.addItem(to: sourceMenu, title: source.label) { assignSource(role, source.id) }
                     }
                 }
             }
-
-            if layer.role == .focus, let setFocusRegion = studio.onSetFocusRegion {
-                Menu("Zoom to Focus Region") {
-                    ForEach(CompositeFocusRegionPreset.allCases) { preset in
-                        Button(preset.rawValue) { setFocusRegion(preset.rect) }
-                    }
-                }
-            }
-        }
-        .disabled(!studio.isEditable)
-
-        // Group 5: Style
-        Menu("Style") {
-            Menu("Apply Style") {
-                Section("Built-in") {
-                    ForEach(RecordPartStyle.builtIn) { style in
-                        Button(style.name) { studio.onApplyStyle(style, id) }
-                    }
-                }
-                if !studio.userStyles.isEmpty {
-                    Section("Saved Styles") {
-                        ForEach(studio.userStyles) { style in
-                            Button(style.name) { studio.onApplyStyle(style, id) }
+            if layer.role == .focus {
+                if let enterFocus = studio.onEnterFocusRegionMode {
+                    LuttyNativeMenu.addItem(to: submenu, title: "Zoom to Focus Region…") { enterFocus() }
+                } else if let setFocusRegion = studio.onSetFocusRegion {
+                    LuttyNativeMenu.addSubmenu(to: submenu, title: "Zoom to Focus Region") { regionMenu in
+                        for preset in CompositeFocusRegionPreset.allCases {
+                            LuttyNativeMenu.addItem(to: regionMenu, title: preset.rawValue) { setFocusRegion(preset.rect) }
                         }
                     }
                 }
             }
-            Divider()
-            Button("Copy Part Style") { studio.onCopyStyle(id) }
-            Button("Paste Part Style") { studio.onPasteStyle(id) }
-                .disabled(studio.copiedStyle == nil)
-            Button("Save Selection as Style") {
+            if let role = layer.role,
+               role != .card,
+               let fixSource = studio.onFixSourceInEditor {
+                LuttyNativeMenu.addSeparator(to: submenu)
+                LuttyNativeMenu.addSubmenu(to: submenu, title: "Fix in Editor…") { fixMenu in
+                    LuttyNativeMenu.addItem(to: fixMenu, title: "Styles") { fixSource(role, .looks) }
+                    LuttyNativeMenu.addItem(to: fixMenu, title: "Picture") { fixSource(role, .picture) }
+                    LuttyNativeMenu.addItem(to: fixMenu, title: "Audio") { fixSource(role, .audio) }
+                }
+            }
+        }
+
+        // Group 5: Style
+        let activeStyleID = studio.styleID(of: id)
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Style", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Apply Style") { styleMenu in
+                LuttyNativeMenu.addSectionHeader(to: styleMenu, title: "Built-in")
+                for style in RecordPartStyle.builtIn {
+                    LuttyNativeMenu.addItem(
+                        to: styleMenu,
+                        title: style.name,
+                        checked: activeStyleID == style.id
+                    ) { studio.onApplyStyle(style, id) }
+                }
+                if !studio.userStyles.isEmpty {
+                    LuttyNativeMenu.addSeparator(to: styleMenu)
+                    LuttyNativeMenu.addSectionHeader(to: styleMenu, title: "Saved Styles")
+                    for style in studio.userStyles {
+                        LuttyNativeMenu.addItem(
+                            to: styleMenu,
+                            title: style.name,
+                            checked: activeStyleID == style.id
+                        ) { studio.onApplyStyle(style, id) }
+                    }
+                }
+            }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addItem(to: submenu, title: "Copy Part Style") { studio.onCopyStyle(id) }
+            let hasCopiedStyle = studio.copiedStyle != nil
+            LuttyNativeMenu.addItem(
+                to: submenu,
+                title: hasCopiedStyle ? "Paste Part Style" : "Paste Part Style (nothing copied)",
+                enabled: hasCopiedStyle,
+                toolTip: hasCopiedStyle ? nil : "Copy a part style first."
+            ) {
+                studio.onPasteStyle(id)
+            }
+            LuttyNativeMenu.addItem(to: submenu, title: "Save Selection as Style") {
                 studio.onSaveStyle(id, "\(layer.name) Style")
             }
         }
-        .disabled(!studio.isEditable)
 
-        // Group 6: Visual Border & Effects
-        Menu("Visual Border & Effects") {
-            Menu("Visual Border Frame") {
-                Button("None") { studio.setVisualBorder(nil, for: id) }
-                Divider()
-                ForEach(RecordBuiltInBorders.catalog) { item in
-                    Button(item.title) {
-                        var next = studio.visualBorder(of: id) ?? VisualBorderSpec()
+        // Group 6: Frame & Effects
+        let currentVisualBorder = studio.visualBorder(of: id)
+        let currentSolidBorder = studio.border(of: id)
+        let currentShadowPreset = RecordStudioShadowPreset.matching(studio.shadow(of: id))
+        let currentBackdrop = studio.backdropStyle(of: id)
+        let hairlineDark = CompositeSlotBorder(widthFraction: 0.004, colorHex: "#2A2E37")
+        let hairlineWhite = CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF66")
+        let accentRing = CompositeSlotBorder(widthFraction: 0.010, colorHex: "#38BDF8")
+        let boldWhite = CompositeSlotBorder(widthFraction: 0.012, colorHex: "#FFFFFF")
+
+        LuttyNativeMenu.addSubmenu(to: menu, title: "Frame & Effects", enabled: editable, toolTip: notEditableReason) { submenu in
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Frame") { frameMenu in
+                LuttyNativeMenu.addItem(to: frameMenu, title: "No Frame", checked: currentVisualBorder == nil) {
+                    studio.setVisualBorder(nil, for: id)
+                }
+                LuttyNativeMenu.addSeparator(to: frameMenu)
+                for item in RecordBuiltInBorders.catalog {
+                    LuttyNativeMenu.addItem(
+                        to: frameMenu,
+                        title: item.title,
+                        checked: currentVisualBorder?.assetID == item.id && currentVisualBorder?.relativePath == nil
+                    ) {
+                        var next = currentVisualBorder ?? VisualBorderSpec()
                         next.assetID = item.id
                         next.relativePath = nil
                         studio.setVisualBorder(next, for: id)
                     }
                 }
-                Divider()
-                Button("Set Visual Border Image…") {
+                LuttyNativeMenu.addSeparator(to: frameMenu)
+                LuttyNativeMenu.addItem(
+                    to: frameMenu,
+                    title: "Import Frame Image…",
+                    checked: currentVisualBorder?.relativePath != nil
+                ) {
                     studio.presentVisualBorderPanel(for: id)
                 }
             }
-            Button("Clear Visual Border") { studio.setVisualBorder(nil, for: id) }
-                .disabled(studio.visualBorder(of: id) == nil)
-            Divider()
-            Menu("Solid Border") {
-                Button("Off") { studio.setSolidBorder(nil, for: id) }
-                Button("Hairline Dark") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#2A2E37"), for: id) }
-                Button("Hairline White") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.004, colorHex: "#FFFFFF66"), for: id) }
-                Button("Accent Ring") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.010, colorHex: "#38BDF8"), for: id) }
-                Button("Bold White") { studio.setSolidBorder(CompositeSlotBorder(widthFraction: 0.012, colorHex: "#FFFFFF"), for: id) }
+            let hasVisualBorder = currentVisualBorder != nil
+            LuttyNativeMenu.addItem(
+                to: submenu,
+                title: hasVisualBorder ? "Clear Visual Border" : "Clear Visual Border (no border set)",
+                enabled: hasVisualBorder,
+                toolTip: hasVisualBorder ? nil : "No visual border is applied."
+            ) {
+                studio.setVisualBorder(nil, for: id)
             }
-            Menu("Soft Shadow") {
-                ForEach(RecordStudioShadowPreset.allCases) { preset in
-                    Button(preset.rawValue) { studio.setShadow(preset.spec, for: id) }
+            LuttyNativeMenu.addSeparator(to: submenu)
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Solid Border") { borderMenu in
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Off", checked: currentSolidBorder == nil) {
+                    studio.setSolidBorder(nil, for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline Dark", checked: currentSolidBorder == hairlineDark) {
+                    studio.setSolidBorder(hairlineDark, for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Hairline White", checked: currentSolidBorder == hairlineWhite) {
+                    studio.setSolidBorder(hairlineWhite, for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Accent Ring", checked: currentSolidBorder == accentRing) {
+                    studio.setSolidBorder(accentRing, for: id)
+                }
+                LuttyNativeMenu.addItem(to: borderMenu, title: "Bold White", checked: currentSolidBorder == boldWhite) {
+                    studio.setSolidBorder(boldWhite, for: id)
                 }
             }
-            Menu("Backdrop") {
-                ForEach(CompositeBackdropStyle.allCases, id: \.self) { style in
-                    Button(style.displayName) { studio.setBackdrop(style, for: id) }
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Soft Shadow") { shadowMenu in
+                for preset in RecordStudioShadowPreset.allCases {
+                    LuttyNativeMenu.addItem(
+                        to: shadowMenu,
+                        title: preset.rawValue,
+                        checked: currentShadowPreset == preset
+                    ) { studio.setShadow(preset.spec, for: id) }
+                }
+            }
+            LuttyNativeMenu.addSubmenu(to: submenu, title: "Backdrop") { backdropMenu in
+                for style in CompositeBackdropStyle.allCases {
+                    LuttyNativeMenu.addItem(
+                        to: backdropMenu,
+                        title: style.displayName,
+                        checked: currentBackdrop == style
+                    ) { studio.setBackdrop(style, for: id) }
                 }
             }
         }
-        .disabled(!studio.isEditable)
 
-        Divider()
+        LuttyNativeMenu.addSeparator(to: menu)
 
         // Group 7: Manage
         if layer.isCustomPart {
-            Button("Duplicate Part") { studio.duplicateCustomPart(id) }
-                .disabled(!studio.isEditable)
+            LuttyNativeMenu.addItem(to: menu, title: "Duplicate Part", enabled: editable, toolTip: notEditableReason) {
+                studio.duplicateCustomPart(id)
+            }
         }
-        Button(layer.isLocked ? "Unlock Position" : "Lock Position") {
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: layer.isLocked ? "Unlock Position" : "Lock Position",
+            enabled: editable,
+            toolTip: notEditableReason
+        ) {
             studio.toggleLock(id)
         }
-        .disabled(!studio.isEditable)
-        Button(layer.isHidden ? "Show Part" : "Hide Part") {
+        LuttyNativeMenu.addItem(
+            to: menu,
+            title: layer.isHidden ? "Show Part" : "Hide Part",
+            enabled: editable,
+            toolTip: notEditableReason
+        ) {
             studio.toggleHidden(id)
         }
-        .disabled(!studio.isEditable)
         if layer.isCustomPart {
-            Button("Delete Custom Part", role: .destructive) {
+            LuttyNativeMenu.addItem(
+                to: menu,
+                title: "Delete Custom Part",
+                symbol: "trash",
+                enabled: unlocked,
+                toolTip: resizeDisabledReason
+            ) {
                 studio.deleteCustomPart(id)
             }
-            .disabled(!studio.isEditable || layer.isLocked)
         }
+        return menu
     }
 
-    @ViewBuilder
-    private func pipCornerItems(size: CompositePiPSize, id: String) -> some View {
-        Button("Top Left") { studio.applyQuickResize(.pip(size, .topLeft), to: id) }
-        Button("Top Right") { studio.applyQuickResize(.pip(size, .topRight), to: id) }
-        Button("Bottom Left") { studio.applyQuickResize(.pip(size, .bottomLeft), to: id) }
-        Button("Bottom Right") { studio.applyQuickResize(.pip(size, .bottomRight), to: id) }
+    @MainActor
+    private func addPiPCornerItems(to menu: NSMenu, size: CompositePiPSize, id: String) {
+        LuttyNativeMenu.addItem(to: menu, title: "Top Left") { studio.applyQuickResize(.pip(size, .topLeft), to: id) }
+        LuttyNativeMenu.addItem(to: menu, title: "Top Right") { studio.applyQuickResize(.pip(size, .topRight), to: id) }
+        LuttyNativeMenu.addItem(to: menu, title: "Bottom Left") { studio.applyQuickResize(.pip(size, .bottomLeft), to: id) }
+        LuttyNativeMenu.addItem(to: menu, title: "Bottom Right") { studio.applyQuickResize(.pip(size, .bottomRight), to: id) }
     }
 
     // MARK: - Keyboard Handling
@@ -901,10 +1017,16 @@ struct RecordLayoutEditorCanvas: View {
             return true
         }
 
-        // Escape clears selection
-        if event.keyCode == 53, mods.isEmpty, studio.selectedPartID != nil {
-            studio.onSelectPart(nil)
-            return true
+        // Escape clears selection, or exits Layout Studio when nothing is selected (UX-111)
+        if event.keyCode == 53, mods.isEmpty {
+            if studio.selectedPartID != nil {
+                studio.onSelectPart(nil)
+                return true
+            }
+            if let exitStudio = studio.onExitStudio {
+                exitStudio()
+                return true
+            }
         }
 
         // Backspace / Forward Delete deletes selected unlocked custom part (core slots guarded)
@@ -1052,8 +1174,6 @@ struct RecordLayoutEditorCanvas: View {
 /// carefully yielding whenever a text field, modal sheet, or panel has keyboard focus.
 private struct RecordStudioKeyMonitorView: NSViewRepresentable {
     let isEnabled: Bool
-    let suppressTabKey: Bool
-    let hasSelectedPart: Bool
     let onKeyEvent: @MainActor (NSEvent) -> Bool
 
     @MainActor

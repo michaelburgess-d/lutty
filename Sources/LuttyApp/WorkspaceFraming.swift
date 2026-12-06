@@ -7,12 +7,36 @@ import LuttyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Picture page framing: crop drafts, geometry and Auto Frame.
+/// Picture page framing: explicit crop drafts (O-3/O-4), live geometry (O-14), destinations, and Auto Frame.
 @MainActor
 extension Workspace {
+    /// Projects the active framing canvas into the preview viewport using the live viewer `zoom` and `pan`,
+    /// so crop handles stay aligned when the viewer is magnified during crop editing (UX-060).
+    func cropCanvasFrame(in pointSize: CGSize, displayScale: CGFloat) -> CGRect {
+        let canvas = (cropEditing ? activeFraming : currentFraming).canvas.size
+        guard canvas.width > 0, canvas.height > 0, pointSize.width > 0, pointSize.height > 0 else { return .zero }
+        let drawable = viewerMetrics.resolvedDrawableSize(for: pointSize, displayScale: displayScale)
+        guard drawable.width >= 1, drawable.height >= 1 else { return .zero }
+        let pixelPan = CGSize(
+            width: pan.width * (drawable.width / pointSize.width),
+            height: pan.height * (drawable.height / pointSize.height)
+        )
+        guard let fit = PictureFit(
+            extent: CGRect(origin: .zero, size: canvas),
+            in: drawable,
+            zoom: zoom,
+            pan: pixelPan,
+            anchor: pictureAnchor
+        ), let projected = fit.projected(to: pointSize) else { return .zero }
+        return projected.flippedFrame
+    }
+
+    /// Enters explicit crop editing (O-3). Leaves conflicting canvas modes and keeps playback running (UX-059).
     func beginCrop() {
-        // Retouch and crop editing share the viewer. An explicit crop request leaves Retouch, keeping its spots.
+        // Retouch, depth focus picking, and crop editing share the viewer.
         if retouchEditing { endRetouch(resumeCrop: false) }
+        if depthSession.isPickingFocus { endPickingDepthFocus() }
+        if depthSession.cinematicFocus.isPickingSubject { endChoosingCinematicFocus() }
         guard !cropEditing, sourceSize.width > 0, sourceSize.height > 0 else { return }
         let rectangle = grade.normalizedCrop(for: sourceSize)
         if cropPreset != grade.crop { cropPreset = grade.crop }
@@ -22,9 +46,12 @@ extension Workspace {
         if cropRegion.rect != rectangle { cropRegion.rect = rectangle }
         cropDragStart = nil
         cropRegion.endInteraction()
+        cropRegion.pendingDraftTransition = nil
+        cropRegion.savedVariantStagedNotice = nil
+        cropRegion.autoFrameReason = nil
+        cropRegion.autoFrameHasPendingSuggestion = false
         autoFrameUndo = nil
         autoFrameResult = nil
-        if playing { togglePlayback() }
         cropEditing = true
         updateStabilisationCropPreview()
     }
@@ -40,16 +67,108 @@ extension Workspace {
             cropRegion.variants != grade.cropVariants
     }
 
+    /// True when leaving Picture, switching file, or entering a conflicting tool must prompt O-4 (`Apply crop?`).
+    var cropDraftNeedsConfirmation: Bool {
+        cropEditing && cropDraftChanged
+    }
+
+    /// Leaves crop editing cleanly before running `proceed` (O-4):
+    /// - Not cropping: runs `proceed` immediately.
+    /// - Unchanged crop draft: closes the draft quietly with no prompt or undo entry, then runs `proceed`.
+    /// - Changed crop draft: presents `"Apply crop?"` (`[Apply] [Discard] [Keep Editing]`) and runs `proceed`
+    ///   only after Apply or Discard.
+    func leaveCropOrConfirm(then proceed: @escaping @MainActor () -> Void) {
+        guard cropEditing else {
+            proceed()
+            return
+        }
+        guard cropDraftChanged else {
+            cancelCrop()
+            proceed()
+            return
+        }
+        cropRegion.pendingDraftTransition = .init(proceed: proceed)
+    }
+
+    /// Carries out the user's answer to the O-4 `"Apply crop?"` sheet.
+    func resolveCropDraftDecision(_ decision: CanvasModeDraftDecision) {
+        let pending = cropRegion.pendingDraftTransition
+        cropRegion.pendingDraftTransition = nil
+        switch decision {
+        case .apply:
+            finishCrop()
+            pending?.proceed()
+        case .discard:
+            cancelCrop()
+            pending?.proceed()
+        case .keepEditing:
+            break
+        }
+    }
+
     /// Saved crops as the Picture page shows them: the draft's while the canvas is open.
     var activeCropVariants: [String: CGRect] { cropEditing ? cropRegion.variants : grade.cropVariants }
+
+    /// The variant key for the active crop ratio, or `nil` for Original (UX-063).
+    var activeCropVariantKey: String? {
+        let preset = activeCropPreset
+        guard preset != .original else { return nil }
+        if preset == .custom {
+            return activeCustomCropRatio.map(FrameCrop.formatRatio)
+        }
+        return preset.rawValue
+    }
+
+    /// True when a saved crop already exists for `preset`.
+    func hasSavedCropVariant(for preset: FrameCrop) -> Bool {
+        guard preset != .original else { return false }
+        let key: String?
+        if preset == .custom {
+            key = activeCustomCropRatio.map(FrameCrop.formatRatio)
+        } else {
+            key = preset.rawValue
+        }
+        guard let key, let rect = activeCropVariants[key] else { return false }
+        return CropGeometry.isValid(rect)
+    }
+
+    /// Active delivered pixel size for Crop Scale readout and persistent crop readout (UX-060, UX-068).
+    var activeCropPixelSize: (width: Int, height: Int) {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return (0, 0) }
+        let framing = activeFraming
+        let rect = cropEditing ? cropRegion.rect : grade.normalizedCrop(for: sourceSize)
+        let size = framing.pixels(rect).size
+        return (max(1, Int(size.width)), max(1, Int(size.height)))
+    }
+
+    /// Inline upscale preflight notice when the kept crop width falls below the active export preset's width (UX-068).
+    var activeCropUpscaleWarning: String? {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return nil }
+        let kept = activeCropPixelSize
+        guard kept.width > 0 else { return nil }
+        guard let definition = ExportPresetCatalog.definition(for: activeExportBaseTarget.rawValue),
+              let presetWidth = definition.dimensions.width, presetWidth > 0 else {
+            return nil
+        }
+        let targetWidth: Int
+        if definition.autoOrientFixedSize, let presetHeight = definition.dimensions.height, presetHeight > 0 {
+            let cropLandscape = kept.width > kept.height
+            targetWidth = cropLandscape ? max(presetWidth, presetHeight) : min(presetWidth, presetHeight)
+        } else {
+            targetWidth = presetWidth
+        }
+        guard kept.width < targetWidth else { return nil }
+        return "Below \(activeExportPresetTitle)'s \(targetWidth) px width; export will upscale."
+    }
 
     /// Whether resizing the draft keeps its aspect ratio.
     var cropAspectLocked: Bool {
         cropPreset != .original && (cropPreset != .custom || cropRegion.customRatio != nil)
     }
 
+    /// Applies an aspect ratio preset. When calm (`!cropEditing`), commits in one undo step without entering crop
+    /// editing (O-3, UX-062); when cropping, updates the open crop draft. Always loads any saved variant for that ratio.
     func setCropPreset(_ preset: FrameCrop) {
-        if !cropEditing { beginCrop() }
         if cropEditing {
             cropPreset = preset
             if preset == .custom, cropRegion.customRatio == nil {
@@ -66,32 +185,65 @@ extension Workspace {
                 centered.geometry = cropRegion.geometry
                 cropRegion.rect = centered.normalizedCrop(for: sourceSize)
             }
+            cropRegion.autoFrameReason = nil
+            cropRegion.autoFrameHasPendingSuggestion = false
             updateStabilisationCropPreview()
         } else {
-            grade.crop = preset
-            if preset == .custom, grade.customCropRatio == nil { grade.customCropRatio = 1.6 }
-            grade.cropRectangle = nil
+            var settings = grade
+            settings.crop = preset
+            if preset == .custom, settings.customCropRatio == nil {
+                settings.customCropRatio = 1.6
+            }
+            let variantKey = preset == .custom
+                ? settings.customCropRatio.map(FrameCrop.formatRatio) : preset.rawValue
+            if let key = variantKey, let saved = settings.cropVariants[key], CropGeometry.isValid(saved) {
+                let framing = settings.framing(in: CGRect(origin: .zero, size: sourceSize))
+                settings.cropRectangle = sourceSize.width > 0 && sourceSize.height > 0 ? framing.fit(saved) : saved
+            } else {
+                settings.cropRectangle = nil
+            }
+            edit("Set Aspect Ratio", scope: .picture, grade: settings)
+        }
+    }
+
+    /// Picks a named framing destination (UX-062): one undoable ratio edit (loading any saved per-ratio crop),
+    /// plus a separate view-only Safe-Zone Guide update for Instagram destinations outside undo and Automation.
+    func selectFramingDestination(preset: FrameCrop, safeZoneGuide: SafeZoneGuide?) {
+        setCropPreset(preset)
+        if let safeZoneGuide {
+            setSafeZoneGuide(safeZoneGuide)
         }
     }
 
     func setCustomCropRatio(_ ratio: Double) {
         guard ratio.isFinite, FrameCrop.customRatioRange.contains(ratio) else { return }
-        if !cropEditing { beginCrop() }
+        let key = FrameCrop.formatRatio(ratio)
         if cropEditing {
             cropPreset = .custom
             cropRegion.customRatio = ratio
-            var centered = Grade()
-            centered.crop = .custom
-            centered.customCropRatio = ratio
-            centered.geometry = cropRegion.geometry
-            cropRegion.rect = centered.normalizedCrop(for: sourceSize)
+            if let saved = cropRegion.variants[key], CropGeometry.isValid(saved) {
+                cropRegion.rect = activeFraming.fit(saved)
+            } else {
+                var centered = Grade()
+                centered.crop = .custom
+                centered.customCropRatio = ratio
+                centered.geometry = cropRegion.geometry
+                cropRegion.rect = centered.normalizedCrop(for: sourceSize)
+            }
+            cropRegion.autoFrameReason = nil
+            cropRegion.autoFrameHasPendingSuggestion = false
             updateStabilisationCropPreview()
         } else {
             var settings = grade
             settings.crop = .custom
             settings.customCropRatio = ratio
-            settings.cropRectangle = nil
-            grade = settings
+            if let saved = settings.cropVariants[key], CropGeometry.isValid(saved) {
+                let framing = settings.framing(in: CGRect(origin: .zero, size: sourceSize))
+                settings.cropRectangle = sourceSize.width > 0 && sourceSize.height > 0 ? framing.fit(saved) : saved
+            } else {
+                settings.cropRectangle = nil
+            }
+            edit("Set Custom Aspect Ratio", scope: .picture, grade: settings)
         }
     }
 
@@ -123,6 +275,10 @@ extension Workspace {
         autoFrameResult = nil
         cropDragStart = nil
         cropRegion.endInteraction()
+        cropRegion.pendingDraftTransition = nil
+        cropRegion.savedVariantStagedNotice = nil
+        cropRegion.autoFrameReason = nil
+        cropRegion.autoFrameHasPendingSuggestion = false
         geometryDragging = false
         cropEditing = false
         updateStabilisationCropPreview()
@@ -170,12 +326,9 @@ extension Workspace {
         guard CropGeometry.isValid(rect) else { return }
         if cropEditing {
             cropRegion.variants[key] = rect
-            // A crop saved under an unapplied turn, flip or correction is in the draft's coordinates, so it waits
-            // for Apply. Escape discards it with the draft.
-            guard cropRegion.geometry.normalized == grade.geometry.normalized else {
-                reportCrop("Saved the \(key) crop. Apply to keep it with the new geometry.")
-                return
-            }
+            cropRegion.savedVariantStagedNotice = "Will be saved when you apply the crop."
+            reportCrop("Will be saved when you apply the crop.")
+            return
         }
         var settings = grade
         settings.cropVariants[key] = rect
@@ -184,30 +337,71 @@ extension Workspace {
 
     func selectCropVariant(_ key: String) {
         guard let rect = activeCropVariants[key], CropGeometry.isValid(rect) else { return }
-        if !cropEditing { beginCrop() }
-        if let preset = FrameCrop(rawValue: key) {
-            cropPreset = preset
-            cropRegion.customRatio = nil
-        } else if let ratio = FrameCrop.parseRatio(key) {
-            cropPreset = .custom
-            cropRegion.customRatio = ratio
+        if cropEditing {
+            if let preset = FrameCrop(rawValue: key) {
+                cropPreset = preset
+                cropRegion.customRatio = nil
+            } else if let ratio = FrameCrop.parseRatio(key) {
+                cropPreset = .custom
+                cropRegion.customRatio = ratio
+            }
+            cropRegion.rect = activeFraming.fit(rect)
+            cropRegion.autoFrameReason = nil
+            cropRegion.autoFrameHasPendingSuggestion = false
+            updateStabilisationCropPreview()
+        } else {
+            var settings = grade
+            if let preset = FrameCrop(rawValue: key) {
+                settings.crop = preset
+                settings.customCropRatio = nil
+            } else if let ratio = FrameCrop.parseRatio(key) {
+                settings.crop = .custom
+                settings.customCropRatio = ratio
+            }
+            let framing = settings.framing(in: CGRect(origin: .zero, size: sourceSize))
+            settings.cropRectangle = sourceSize.width > 0 && sourceSize.height > 0 ? framing.fit(rect) : rect
+            edit("Load Saved \(key) Crop", scope: .picture, grade: settings)
         }
-        cropRegion.rect = activeFraming.fit(rect)
-        updateStabilisationCropPreview()
     }
 
+    /// Live rotate (O-14): commits immediately as one undo step; if a crop draft is open, carries the draft box
+    /// and draft variants along inside the rotated quad so the crop box remains a pending draft.
     func turnPicture(clockwise: Bool) {
         guard selection != nil, sourceSize.width > 0, sourceSize.height > 0 else { return }
-        var settings = currentDraftGrade()
-        settings.turnPicture(clockwise: clockwise, sourceSize: sourceSize)
-        applyFramingMutation(settings, label: clockwise ? "Rotate Right" : "Rotate Left")
+        let label = clockwise ? "Rotate Right" : "Rotate Left"
+        var committed = grade
+        committed.turnPicture(clockwise: clockwise, sourceSize: sourceSize)
+        edit(label, scope: .picture, grade: committed)
+        if cropEditing {
+            var draft = currentDraftGrade()
+            draft.turnPicture(clockwise: clockwise, sourceSize: sourceSize)
+            cropPreset = draft.crop
+            cropRegion.customRatio = draft.customCropRatio
+            cropRegion.geometry = committed.geometry
+            cropRegion.variants = draft.cropVariants
+            cropRegion.rect = draft.normalizedCrop(for: sourceSize)
+            updateStabilisationCropPreview()
+        }
     }
 
+    /// Live flip (O-14): commits immediately as one undo step; if a crop draft is open, carries the draft box
+    /// and draft variants along so the crop box remains a pending draft.
     func flipPicture(horizontal: Bool) {
         guard selection != nil else { return }
-        var settings = currentDraftGrade()
-        settings.flipPicture(horizontal: horizontal)
-        applyFramingMutation(settings, label: horizontal ? "Flip Horizontal" : "Flip Vertical")
+        let label = horizontal ? "Flip Horizontal" : "Flip Vertical"
+        var committed = grade
+        committed.flipPicture(horizontal: horizontal)
+        edit(label, scope: .picture, grade: committed)
+        if cropEditing {
+            var draft = currentDraftGrade()
+            draft.flipPicture(horizontal: horizontal)
+            cropPreset = draft.crop
+            cropRegion.customRatio = draft.customCropRatio
+            cropRegion.geometry = committed.geometry
+            cropRegion.variants = draft.cropVariants
+            cropRegion.rect = draft.normalizedCrop(for: sourceSize)
+            updateStabilisationCropPreview()
+        }
     }
 
     func swapCropOrientation() {
@@ -238,14 +432,28 @@ extension Workspace {
         return max(1, scaleReference.width / max(1e-9, rect.width))
     }
 
+    /// Resizes the crop around its centre (UX-060, O-14). Never auto-enters crop editing when calm; commits live
+    /// onto `grade.cropRectangle` outside a crop draft, or updates `cropRegion.rect` while a crop draft is open.
     func setCropScale(_ scale: Double) {
-        beginCrop()
-        guard cropEditing, scale >= 1 else { return }
-        let rect = cropRegion.rect
+        guard selection != nil, sourceSize.width > 0, sourceSize.height > 0, scale >= 1 else { return }
         let reference = scaleReference
-        cropRegion.rect = activeFraming.place(size: CGSize(width: reference.width / scale, height: reference.height / scale),
-                                              near: CGPoint(x: rect.midX, y: rect.midY))
-        updateStabilisationCropPreview()
+        if cropEditing {
+            let rect = cropRegion.rect
+            cropRegion.rect = activeFraming.place(
+                size: CGSize(width: reference.width / scale, height: reference.height / scale),
+                near: CGPoint(x: rect.midX, y: rect.midY)
+            )
+            updateStabilisationCropPreview()
+        } else {
+            let rect = grade.normalizedCrop(for: sourceSize)
+            let placed = activeFraming.place(
+                size: CGSize(width: reference.width / scale, height: reference.height / scale),
+                near: CGPoint(x: rect.midX, y: rect.midY)
+            )
+            var settings = grade
+            settings.cropRectangle = placed
+            grade = settings
+        }
     }
 
     func geometryBinding(_ keyPath: WritableKeyPath<PictureGeometry, Double>) -> Binding<Double> {
@@ -266,29 +474,68 @@ extension Workspace {
         )
     }
 
+    /// Commits a geometry slider field live (O-14) without starting a crop draft. Coalesces slider drags via
+    /// `Workspace.continuousEditKey` + `sliderEditing`. If a crop draft is already open, commits geometry live
+    /// and carries `cropRegion.rect` inside the updated quad so the crop box remains a pending draft.
     func setGeometryField(_ keyPath: WritableKeyPath<PictureGeometry, Double>, to value: Double) {
+        setGeometryFieldLive(keyPath, to: value, carryReference: nil)
+    }
+
+    /// Live geometry setter with optional carried-crop reference so dragging a slider out and back returns the
+    /// crop to where the drag started instead of leaving it shrunk (UX-064, O-14).
+    func setGeometryFieldLive(
+        _ keyPath: WritableKeyPath<PictureGeometry, Double>,
+        to value: Double,
+        carryReference: (rect: CGRect, geometry: PictureGeometry, keepAspect: Bool)?
+    ) {
         guard selection != nil else { return }
-        var settings = currentDraftGrade()
-        settings.geometry[keyPath: keyPath] = value
-        if settings.geometry.hasPerspective, settings.geometry.focalLength35 == nil, let detectedFocalLength35 {
-            settings.geometry.focalLength35 = detectedFocalLength35
+        var committed = grade
+        committed.geometry[keyPath: keyPath] = value
+        if committed.geometry.hasPerspective, committed.geometry.focalLength35 == nil, let detectedFocalLength35 {
+            committed.geometry.focalLength35 = detectedFocalLength35
         }
-        settings.geometry = settings.geometry.normalized
-        if sourceSize.width > 0, sourceSize.height > 0 {
-            let framing = settings.framing(in: CGRect(origin: .zero, size: sourceSize))
-            if let existing = settings.cropRectangle {
-                settings.cropRectangle = framing.fit(existing)
+        committed.geometry = committed.geometry.normalized
+        let size = sourceSize
+        if size.width > 0, size.height > 0 {
+            let source = CGRect(origin: .zero, size: size)
+            let framing = committed.framing(in: source)
+            if !cropEditing, let carry = carryReference {
+                let carried = framing.carry(
+                    carry.rect,
+                    from: PictureFraming(source: source, geometry: carry.geometry),
+                    keepingAspect: carry.keepAspect
+                )
+                committed.cropRectangle = carried
+            } else if let existing = committed.cropRectangle {
+                committed.cropRectangle = framing.fit(existing)
             } else if !framing.isRectilinear {
-                settings.cropRectangle = framing.largest(aspect: settings.effectiveCropRatio ?? framing.baseAspect)
+                committed.cropRectangle = framing.largest(aspect: committed.effectiveCropRatio ?? framing.baseAspect)
             }
         }
+        grade = committed
+
         if cropEditing {
             objectWillChange.send()
-            cropRegion.geometry = settings.geometry
-            if let rect = settings.cropRectangle { cropRegion.rect = rect }
+            let previousGeometry = cropRegion.geometry
+            cropRegion.geometry = committed.geometry
+            if size.width > 0, size.height > 0 {
+                let source = CGRect(origin: .zero, size: size)
+                let newFraming = PictureFraming(source: source, geometry: committed.geometry)
+                if let carry = carryReference {
+                    cropRegion.rect = newFraming.carry(
+                        carry.rect,
+                        from: PictureFraming(source: source, geometry: carry.geometry),
+                        keepingAspect: carry.keepAspect
+                    )
+                } else {
+                    cropRegion.rect = newFraming.carry(
+                        cropRegion.rect,
+                        from: PictureFraming(source: source, geometry: previousGeometry),
+                        keepingAspect: cropAspectLocked
+                    )
+                }
+            }
             updateStabilisationCropPreview()
-        } else {
-            grade = settings
         }
     }
 
@@ -302,6 +549,8 @@ extension Workspace {
         beginCrop()
         guard cropEditing else { return }
         stopAutoFrame()
+        cropRegion.autoFrameReason = nil
+        cropRegion.autoFrameHasPendingSuggestion = false
         let settings = currentDraftGrade()
         let engine = previewEngine
         autoFrameRequest += 1
@@ -330,6 +579,8 @@ extension Workspace {
             switch outcome {
             case .success(let value): advice = value
             case .failure(let error):
+                cropRegion.autoFrameReason = error.localizedDescription
+                cropRegion.autoFrameHasPendingSuggestion = false
                 reportCrop(error.localizedDescription)
                 return
             }
@@ -342,7 +593,10 @@ extension Workspace {
             }
             // Say why nothing was suggested: a face the crop would cut, frames that disagree, or nothing to fix.
             guard let suggestion = advice.suggestion else {
-                reportCrop(advice.summary.isEmpty ? "Framing already looks good." : advice.summary)
+                let summary = advice.summary.isEmpty ? "Framing already looks good." : advice.summary
+                cropRegion.autoFrameReason = summary
+                cropRegion.autoFrameHasPendingSuggestion = false
+                reportCrop(summary)
                 return
             }
             autoFrameUndo = settings
@@ -350,6 +604,8 @@ extension Workspace {
             cropRegion.rect = activeFraming.fit(suggestion.rectangle)
             updateStabilisationCropPreview()
             autoFrameResult = (mode, currentDraftGrade())
+            cropRegion.autoFrameReason = suggestion.reason
+            cropRegion.autoFrameHasPendingSuggestion = true
             reportCrop("\(suggestion.reason). Apply to keep it, or Undo to go back.")
         }
     }
@@ -369,6 +625,8 @@ extension Workspace {
         guard cropEditing, let before = autoFrameUndo else { return false }
         autoFrameUndo = nil
         autoFrameResult = nil
+        cropRegion.autoFrameReason = nil
+        cropRegion.autoFrameHasPendingSuggestion = false
         stopAutoFrame()
         cropDragStart = nil
         cropRegion.endInteraction()
@@ -402,6 +660,35 @@ extension Workspace {
 
     func applyFramingMutation(_ settings: Grade, label: String) {
         if cropEditing {
+            // O-14: geometry mutations (perspective, lens, reset geometry) commit live even while a crop draft is
+            // open, carrying the draft crop box inside the updated quad so the crop box remains a pending draft.
+            if settings.geometry.normalized != grade.geometry.normalized {
+                let previousGeometry = cropRegion.geometry
+                var committed = grade
+                committed.geometry = settings.geometry.normalized
+                if sourceSize.width > 0, sourceSize.height > 0 {
+                    let framing = committed.framing(in: CGRect(origin: .zero, size: sourceSize))
+                    if let existing = committed.cropRectangle {
+                        committed.cropRectangle = framing.fit(existing)
+                    } else if !framing.isRectilinear {
+                        committed.cropRectangle = framing.largest(aspect: committed.effectiveCropRatio ?? framing.baseAspect)
+                    }
+                }
+                edit(label, scope: .picture, grade: committed)
+                cropRegion.geometry = committed.geometry
+                if sourceSize.width > 0, sourceSize.height > 0 {
+                    let source = CGRect(origin: .zero, size: sourceSize)
+                    let newFraming = PictureFraming(source: source, geometry: committed.geometry)
+                    cropRegion.rect = newFraming.carry(
+                        cropRegion.rect,
+                        from: PictureFraming(source: source, geometry: previousGeometry),
+                        keepingAspect: cropAspectLocked
+                    )
+                }
+                updateStabilisationCropPreview()
+                refreshRawLensPreview()
+                return
+            }
             cropPreset = settings.crop
             cropRegion.customRatio = settings.customCropRatio
             cropRegion.geometry = settings.geometry

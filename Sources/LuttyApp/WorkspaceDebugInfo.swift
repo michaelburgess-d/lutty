@@ -17,8 +17,8 @@ extension Workspace {
         processInfo: ProcessInfo = .processInfo,
         recentLogLines: [String]? = nil
     ) -> String {
-        let shortVersion = (bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
-        let buildNumber = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "0"
+        let appVersion = AppVersion(bundle: bundle)
+        let versionPart = appVersion.buildNumber.map { " (\($0))" } ?? ""
         let osVersion = processInfo.operatingSystemVersionString
         #if arch(arm64)
         let arch = "arm64"
@@ -29,7 +29,7 @@ extension Workspace {
         #endif
 
         var lines: [String] = [
-            "Lutty \(shortVersion) (\(buildNumber)) · macOS \(osVersion) · \(arch)",
+            "Lutty \(appVersion.rawVersion)\(versionPart) · \(appVersion.channel) · macOS \(osVersion) · \(arch)",
             "Page: \(page.automationName)",
             "Media: \(media.count)",
             "Styles: \(looks.count)",

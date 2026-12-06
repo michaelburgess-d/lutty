@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import Dispatch
 import Foundation
+import os
 import VideoToolbox
 
 /// Runtime availability of hardware optical-flow frame synthesis (`VTFrameRateConversionConfiguration`).
@@ -88,6 +89,47 @@ public enum SlowMotionSynthesizer {
 /// Reusable serial-queue-owned VideoToolbox optical-flow frame rate conversion session.
 /// Falls back cleanly (returning `nil`) when macOS < 15.4, unsupported hardware, or incompatible buffers.
 final class OpticalFlowSession {
+    @available(macOS 15.4, *)
+    private final class ProcessCompletionBox: @unchecked Sendable {
+        private struct State: Sendable {
+            var finished = false
+            var timedOut = false
+            var error: (any Error)?
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        private let processor: VTFrameProcessor
+        private let retainedDestination: CVPixelBuffer
+
+        init(processor: VTFrameProcessor, destinationBuffer: CVPixelBuffer) {
+            self.processor = processor
+            self.retainedDestination = destinationBuffer
+        }
+
+        func complete(error: (any Error)?) {
+            let shouldEndRetiredSession = state.withLock { current -> Bool in
+                current.finished = true
+                current.error = error
+                return current.timedOut
+            }
+            if shouldEndRetiredSession {
+                DispatchQueue.global(qos: .utility).async { [self] in
+                    self.processor.endSession()
+                }
+            }
+            withExtendedLifetime(retainedDestination) {}
+        }
+
+        func finalizeWait(didTimeOut: Bool) -> (finished: Bool, timedOut: Bool, error: (any Error)?) {
+            state.withLock { current in
+                if !current.finished && didTimeOut {
+                    current.timedOut = true
+                }
+                return (current.finished, current.timedOut, current.error)
+            }
+        }
+    }
+
     private var activeDimensions: (width: Int, height: Int)?
     private var lastPair: (CMTime, CMTime)?
     private var processorStorage: AnyObject?
@@ -105,6 +147,10 @@ final class OpticalFlowSession {
                 processor.endSession()
             }
         }
+        detachTaintedSession()
+    }
+
+    private func detachTaintedSession() {
         processorStorage = nil
         configurationStorage = nil
         activeDimensions = nil
@@ -208,17 +254,25 @@ final class OpticalFlowSession {
         }
 
         let semaphore = DispatchSemaphore(value: 0)
-        final class ResultBox: @unchecked Sendable {
-            var error: Error?
-        }
-        let resultBox = ResultBox()
+        let completionBox = ProcessCompletionBox(processor: processor, destinationBuffer: destinationBuffer)
         processor.process(parameters: parameters) { _, error in
-            resultBox.error = error
+            completionBox.complete(error: error)
             semaphore.signal()
         }
         let waitResult = semaphore.wait(timeout: .now() + .seconds(10))
-        guard waitResult == .success, resultBox.error == nil else {
-            lastPair = nil
+        let outcome = completionBox.finalizeWait(didTimeOut: waitResult == .timedOut)
+        guard waitResult == .success, outcome.finished, !outcome.timedOut, outcome.error == nil else {
+            if outcome.timedOut {
+                // Request is still in flight inside VideoToolbox: detach without ending the session
+                // here (the late callback will end it) so the next call creates a clean session and
+                // never races on `processor` or `destinationBuffer`.
+                detachTaintedSession()
+            } else if waitResult == .timedOut {
+                // Callback finished right as the wait expired; safe to retire the slow session now.
+                endSession()
+            } else {
+                lastPair = nil
+            }
             return nil
         }
 

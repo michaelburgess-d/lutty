@@ -1,8 +1,84 @@
+import AVFoundation
+#if canImport(Cinematic)
+import Cinematic
+#endif
 import CoreGraphics
 import CoreMedia
 import Foundation
 import LuttyCore
 import SwiftUI
+
+/// Simple staged Background Blur preset choices (UX-066).
+enum BackgroundBlurPreset: String, CaseIterable, Identifiable, Sendable {
+    case off
+    case light
+    case strong
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .light: "Light"
+        case .strong: "Strong"
+        }
+    }
+
+    var amount: Double {
+        switch self {
+        case .off: 0.0
+        case .light: 0.35
+        case .strong: 0.70
+        }
+    }
+
+    static func matching(amount: Double) -> BackgroundBlurPreset? {
+        if amount <= 0.005 { return .off }
+        if abs(amount - 0.35) <= 0.02 { return .light }
+        if abs(amount - 0.70) <= 0.02 { return .strong }
+        return nil
+    }
+}
+
+/// One user-placed Cinematic Focus subject decision at a clip timestamp (UX-253).
+struct CinematicFocusDecision: Equatable, Identifiable, Sendable {
+    let id: UUID
+    let sourceTime: Double
+    let normalizedPoint: CGPoint
+
+    init(id: UUID = UUID(), sourceTime: Double, normalizedPoint: CGPoint) {
+        self.id = id
+        self.sourceTime = sourceTime
+        self.normalizedPoint = normalizedPoint
+    }
+}
+
+/// Session state for Cinematic-mode video focus editing (UX-253; hidden on non-Cinematic media).
+struct CinematicFocusState: Equatable, Sendable {
+    var isCinematicClip = false
+    var recordedAperture: Double = 4.5
+    var aperture: Double = 4.5
+    var apertureRange: ClosedRange<Double> = 2.0...16.0
+    var decisions: [CinematicFocusDecision] = []
+    var isPickingSubject = false
+
+    var isEdited: Bool {
+        !decisions.isEmpty || abs(aperture - recordedAperture) > 0.05
+    }
+
+    var formattedAperture: String {
+        String(format: "f/%.1f", aperture)
+    }
+
+    /// UXP-3 summary for the Cinematic Focus group header (`"Recorded focus · f/4.5"` or `"Edited focus · N changes"`).
+    var headerSummary: String {
+        if !isEdited {
+            return "Recorded focus · \(formattedAperture)"
+        }
+        let changes = decisions.count + (abs(aperture - recordedAperture) > 0.05 ? 1 : 0)
+        return changes == 1 ? "Edited focus · 1 change" : "Edited focus · \(changes) changes"
+    }
+}
 
 /// Determinate/stage video depth analysis progress for `DepthEffectsControls` and `BackgroundJobs`.
 struct DepthAnalysisProgressState: Equatable {
@@ -50,11 +126,13 @@ final class DepthSession: ObservableObject {
     struct VideoAnalysisRun {
         let runID: UUID
         var task: Task<Void, Never>?
-        var jobDelayTask: Task<Void, Never>?
-        var jobID: UUID?
+        var delayedJob: DelayedBackgroundJob?
+        var schedulerJobID: UUID?
+        var schedulerEventHandlerID: UUID?
     }
 
     @Published var isPickingFocus = false
+    @Published var cinematicFocus = CinematicFocusState()
     @Published var depthMaskPickLayerID: UUID?
     @Published var overlayMode: DepthOverlayMode = .off
     @Published var interactiveDepth = false
@@ -84,8 +162,9 @@ final class DepthSession: ObservableObject {
     }
 
     func endPickingFocus() -> Bool {
-        let changed = isPickingFocus || clearHover()
+        let changed = isPickingFocus || cinematicFocus.isPickingSubject || clearHover()
         if isPickingFocus { isPickingFocus = false }
+        if cinematicFocus.isPickingSubject { cinematicFocus.isPickingSubject = false }
         return changed
     }
 
@@ -96,16 +175,17 @@ final class DepthSession: ObservableObject {
     }
 
     func cancelVideoAnalysis(finishingJobs jobs: BackgroundJobs?) {
+        _ = jobs
         guard let run = videoAnalysisRun else {
             if analysisProgress != nil { analysisProgress = nil }
             return
         }
         videoAnalysisRun = nil
-        run.jobDelayTask?.cancel()
         run.task?.cancel()
-        if let jobID = run.jobID {
-            jobs?.finish(jobID, state: .cancelled)
+        if let handlerID = run.schedulerEventHandlerID {
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
         }
+        run.delayedJob?.finish(state: .cancelled)
         analysisProgress = nil
     }
 
@@ -119,6 +199,7 @@ final class DepthSession: ObservableObject {
         cancelVideoAnalysis(finishingJobs: jobs)
         lastResolvedTaskKey = nil
         if isPickingFocus { isPickingFocus = false }
+        if cinematicFocus != CinematicFocusState() { cinematicFocus = CinematicFocusState() }
         if depthMaskPickLayerID != nil { depthMaskPickLayerID = nil }
         if overlayMode != .off { overlayMode = .off }
         if interactiveDepth { interactiveDepth = false }
@@ -237,6 +318,149 @@ extension Workspace {
             needsDepth: needs,
             hasDepthMap: grade.depthMap != nil
         )
+    }
+
+    /// True when `DepthFocusOverlay` should mount for Cinematic Focus subject picking (UX-253).
+    var cinematicFocusOverlayActive: Bool {
+        guard page == .picture,
+              selection != nil,
+              isVideo,
+              sourceSize.width > 0, sourceSize.height > 0,
+              depthSession.cinematicFocus.isCinematicClip,
+              depthSession.cinematicFocus.isPickingSubject,
+              compareMode == nil,
+              matchReferenceSession == nil,
+              exportPreviewPlan == nil,
+              !cropEditing,
+              !retouchEditing,
+              !brushEditing else {
+            return false
+        }
+        return true
+    }
+
+    /// Probes whether the selected video is an iPhone Cinematic-mode clip (`CNAssetInfo`, UX-253).
+    /// Always sets `isCinematicClip = false` on stills and non-Cinematic videos.
+    func refreshCinematicFocusAvailability() async {
+        guard let asset = selection, GradeEngine.isVideo(asset) else {
+            if depthSession.cinematicFocus.isCinematicClip {
+                depthSession.cinematicFocus = CinematicFocusState()
+            }
+            return
+        }
+        let detected: (isCinematic: Bool, fNumber: Double)? = await Task.detached(priority: .utility) {
+            #if canImport(Cinematic)
+            if #available(macOS 14.0, *) {
+                let avAsset = AVURLAsset(url: asset)
+                guard let info = try? await CNAssetInfo(asset: avAsset) else { return nil }
+                _ = info
+                return (true, 4.5)
+            }
+            #endif
+            return nil
+        }.value
+        guard !Task.isCancelled, selection == asset else { return }
+        if let detected, detected.isCinematic {
+            var state = depthSession.cinematicFocus
+            if !state.isCinematicClip {
+                state.isCinematicClip = true
+                state.recordedAperture = detected.fNumber
+                state.aperture = detected.fNumber
+                depthSession.cinematicFocus = state
+            }
+        } else if depthSession.cinematicFocus.isCinematicClip {
+            depthSession.cinematicFocus = CinematicFocusState()
+        }
+    }
+
+    /// Enters explicit Cinematic Focus subject-picking mode, honouring O-4 on a dirty crop draft (UX-253).
+    func beginChoosingCinematicFocus() {
+        guard selection != nil, isVideo, depthSession.cinematicFocus.isCinematicClip else { return }
+        if page != .picture { page = .picture }
+        leaveCropOrConfirm { [weak self] in
+            guard let self else { return }
+            if self.retouchEditing { self.endRetouch(resumeCrop: false) }
+            if self.depthSession.isPickingFocus { _ = self.depthSession.endPickingFocus() }
+            if self.compareMode != nil { self.compareMode = nil }
+            if self.isComparingMatchReference { self.endMatchReferenceComparison() }
+            if self.styleBrush.enabled { self.styleBrush.enabled = false }
+            self.depthSession.cinematicFocus.isPickingSubject = true
+            self.viewerRedraw.send()
+            self.announceDepthStatus("Cinematic Focus: click a subject to focus from the playhead.")
+        }
+    }
+
+    func endChoosingCinematicFocus() {
+        guard depthSession.cinematicFocus.isPickingSubject else { return }
+        depthSession.cinematicFocus.isPickingSubject = false
+        _ = depthSession.clearHover()
+        viewerRedraw.send()
+    }
+
+    func toggleChoosingCinematicFocus() {
+        if depthSession.cinematicFocus.isPickingSubject {
+            endChoosingCinematicFocus()
+        } else {
+            beginChoosingCinematicFocus()
+        }
+    }
+
+    /// Records a Cinematic Focus subject decision at the current playhead (UX-253).
+    func pickCinematicFocusSubject(at normalizedSourcePoint: CGPoint) {
+        guard selection != nil, isVideo, depthSession.cinematicFocus.isCinematicClip,
+              normalizedSourcePoint.x.isFinite, normalizedSourcePoint.y.isFinite else { return }
+        let clamped = CGPoint(
+            x: min(1.0, max(0.0, normalizedSourcePoint.x)),
+            y: min(1.0, max(0.0, normalizedSourcePoint.y))
+        )
+        let sourceTime = depthSourceTime() ?? 0
+        depthSession.cinematicFocus.decisions.append(
+            CinematicFocusDecision(sourceTime: sourceTime, normalizedPoint: clamped)
+        )
+        pinDepthFocusReticle(at: clamped)
+        viewerRedraw.send()
+        announceDepthStatus("Focused subject at \(Self.formatDepthTimecode(sourceTime)).")
+    }
+
+    func setCinematicAperture(_ fNumber: Double) {
+        guard depthSession.cinematicFocus.isCinematicClip, fNumber.isFinite else { return }
+        let range = depthSession.cinematicFocus.apertureRange
+        let clamped = min(range.upperBound, max(range.lowerBound, fNumber))
+        guard abs(depthSession.cinematicFocus.aperture - clamped) > 1e-4 else { return }
+        depthSession.cinematicFocus.aperture = clamped
+        viewerRedraw.send()
+    }
+
+    /// Restores the camera's recorded Cinematic Focus decisions and aperture (UX-253).
+    func revertCinematicFocusToRecorded() {
+        guard depthSession.cinematicFocus.isCinematicClip, depthSession.cinematicFocus.isEdited else { return }
+        depthSession.cinematicFocus.decisions.removeAll()
+        depthSession.cinematicFocus.aperture = depthSession.cinematicFocus.recordedAperture
+        depthSession.cinematicFocus.isPickingSubject = false
+        viewerRedraw.send()
+        announceDepthStatus("Reverted to recorded camera focus.")
+    }
+
+    /// Applies one of the staged Background Blur presets (`Off | Light | Strong`) with Auto Foreground focus (UX-066).
+    func setBackgroundBlurPreset(_ preset: BackgroundBlurPreset) {
+        guard selection != nil else { return }
+        var next = grade
+        var depth = next.picture.effectiveDepth
+        depth.blur.amount = preset.amount
+        if preset != .off {
+            depth.blur.focusMode = .autoForeground
+            depth.blur.focusPoint = nil
+            if let autoFocus = grade.depthMap?.statistics.autoForegroundFocus {
+                depth.blur.focus = Self.clampDepthUnit(autoFocus)
+            }
+            if !canResolveDepthNow && grade.depthMap == nil {
+                depthSession.showDownloadPrompt = true
+            }
+        }
+        next.picture.depth = Self.storedDepth(depth)
+        guard next.picture.depth != grade.picture.depth else { return }
+        edit("Background Blur", scope: .picture, grade: next)
+        viewerRedraw.send()
     }
 
     /// True when `DepthFocusOverlay` should mount and capture viewer pointer events.
@@ -437,7 +661,7 @@ extension Workspace {
             let percent = clipEditedSeconds > 0
                 ? Int(((analyzedEditedSeconds / clipEditedSeconds) * 100).rounded())
                 : 0
-            summaryParts.append("Depth stabilized \(percent)% of clip")
+            summaryParts.append("Depth stabilised \(percent)% of clip")
         }
         if !markers.isEmpty {
             summaryParts.append("\(markers.count) focus keyframe" + (markers.count == 1 ? "" : "s"))
@@ -518,18 +742,15 @@ extension Workspace {
 
         // Check availability before running ML inference (never block non-depth editing).
         if !depthSession.hasCameraAuxiliaryDepth {
-            let state = models.availability(CoreMLDepthBackend.manifestModelID)
-            if state == .unknown {
-                await models.refresh()
-                guard !Task.isCancelled, selection == asset else { return }
-            }
+            let availability = await models.ensureAvailability(modelID: CoreMLDepthBackend.manifestModelID)
+            guard !Task.isCancelled, selection == asset else { return }
             let refreshedKey = depthTaskKey
             guard refreshedKey.needsDepth else {
                 depthSession.lastResolvedTaskKey = nil
                 if case .estimating = depthSession.status { depthSession.status = .idle }
                 return
             }
-            if !models.isReady(CoreMLDepthBackend.manifestModelID) {
+            if availability != .ready {
                 // Still check disk/memory cache read-only in case a cached map exists.
                 let snapshot = grade
                 let anchor = depthSourceTime()
@@ -642,14 +863,21 @@ extension Workspace {
     func beginPickingDepthFocus() {
         guard let asset = selection else { return }
         if page != .picture { page = .picture }
+        // O-4: starting Pick Focus while a changed crop draft is pending prompts Apply / Discard / Keep Editing.
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.selection == asset else { return }
+            self.startPickingDepthFocusAfterCropCheck(for: asset)
+        }
+    }
+
+    private func startPickingDepthFocusAfterCropCheck(for asset: URL) {
         LuttySectionRegistry.open("picture.depth")
         if !canResolveDepthNow && grade.depthMap == nil {
-            let state = models.availability(CoreMLDepthBackend.manifestModelID)
-            if state == .unknown {
+            if models.availability(CoreMLDepthBackend.manifestModelID) == .unknown {
                 depthSession.modelCheckTask?.cancel()
                 depthSession.modelCheckTask = Task { [weak self] in
                     guard let self else { return }
-                    await self.models.refresh()
+                    _ = await self.models.ensureAvailability(modelID: CoreMLDepthBackend.manifestModelID)
                     guard !Task.isCancelled, self.selection == asset, self.page == .picture else { return }
                     if self.canResolveDepthNow {
                         self.activateDepthFocusPicker()
@@ -666,9 +894,8 @@ extension Workspace {
     }
 
     private func activateDepthFocusPicker() {
-        // Focus picking shares the Picture viewer; settle crop draft and leave conflicting viewer modes.
-        if cropEditing { finishCrop() }
         if retouchEditing { endRetouch(resumeCrop: false) }
+        if depthSession.cinematicFocus.isPickingSubject { endChoosingCinematicFocus() }
         if compareMode != nil { compareMode = nil }
         if isComparingMatchReference { endMatchReferenceComparison() }
         if styleBrush.enabled { styleBrush.enabled = false }
@@ -682,12 +909,10 @@ extension Workspace {
     }
 
     func endPickingDepthFocus(resumeCrop: Bool = false) {
+        _ = resumeCrop
         let changed = depthSession.endPickingFocus()
         if changed {
             viewerRedraw.send()
-        }
-        if resumeCrop, page == .picture, !retouchEditing {
-            beginCrop()
         }
     }
 
@@ -769,7 +994,7 @@ extension Workspace {
         setDepthMaskRange(nextRange, on: layerID, label: "Depth Mask")
         pinDepthFocusReticle(at: clamped)
         let pct = Int((center * 100).rounded())
-        announceDepthStatus("Depth mask centered at \(pct) percent.")
+        announceDepthStatus("Depth mask centred at \(pct) percent.")
     }
 
     /// Live hover update from `DepthFocusOverlay` in top-left normalized `[0, 1]^2` source coordinates.
@@ -1074,7 +1299,7 @@ extension Workspace {
         cancelVideoDepthAnalysis()
         depthSession.showDownloadPrompt = false
         let runID = UUID()
-        let initialStage = scope == .clip ? "Stabilizing clip depth…" : "Stabilizing shot depth…"
+        let initialStage = scope == .clip ? "Stabilising clip depth…" : "Stabilising shot depth…"
         depthSession.analysisProgress = DepthAnalysisProgressState(
             fraction: 0,
             stage: initialStage,
@@ -1082,24 +1307,34 @@ extension Workspace {
             scope: scope
         )
 
-        let jobTitle = scope == .clip ? "Analyze Clip Depth" : "Analyze Shot Depth"
-        let jobDelayTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self,
-                  self.depthSession.videoAnalysisRun?.runID == runID,
-                  self.depthSession.videoAnalysisRun?.jobID == nil else { return }
-            let progress = self.depthSession.analysisProgress
-            let jobID = self.jobs.start(
-                jobTitle,
-                kind: .analysis,
-                detail: progress?.stage ?? asset.lastPathComponent,
-                cancellation: { [weak self] in self?.cancelVideoDepthAnalysis() }
-            )
-            if let fraction = progress?.fraction {
-                self.jobs.updateFraction(jobID, fraction: fraction, detail: progress?.detail.isEmpty == false ? progress?.detail : progress?.stage)
-            }
-            self.depthSession.videoAnalysisRun?.jobID = jobID
-        }
+        let jobTitle = scope == .clip ? "Analyse Clip Depth" : "Analyse Shot Depth"
+        let canonicalAsset = asset.resolvingSymlinksInPath().standardizedFileURL
+        let dedupKey = "depth-analyze:\(asset.standardizedFileURL.path):\(scope == .clip ? "clip" : "shot")"
+        let delayedJob = jobs.startDelayed(
+            after: .milliseconds(500),
+            jobTitle,
+            kind: .analysis,
+            detail: initialStage,
+            scope: asset.lastPathComponent,
+            resumable: true,
+            sourceDestination: .picture(file: asset, section: "picture.depth"),
+            deduplicationKey: dedupKey,
+            pauseControls: BackgroundJob.PauseControls(
+                onPause: { [weak self] in
+                    self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .pause)
+                },
+                onResume: { [weak self] in
+                    self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .resume)
+                },
+                onRunNow: { [weak self] in
+                    self?.controlDepthAnalysisScheduler(canonicalAsset: canonicalAsset, action: .runNow)
+                }
+            ),
+            isStillValid: { [weak self] in
+                self?.depthSession.videoAnalysisRun?.runID == runID
+            },
+            cancellation: { [weak self] in self?.cancelVideoDepthAnalysis() }
+        )
 
         let gradeSnapshot = grade
         let snapshotInput = gradeSnapshot.input.supported(for: asset)
@@ -1108,6 +1343,45 @@ extension Workspace {
 
         let task = Task { [weak self] in
             guard let self else { return }
+
+            let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] eventJobID, event in
+                switch event {
+                case .queued, .started, .paused, .resumed:
+                    break
+                default:
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          self.depthSession.videoAnalysisRun?.runID == runID else { return }
+                    if self.depthSession.videoAnalysisRun?.schedulerJobID == nil {
+                        let active = await AnalysisScheduler.shared.activeJobs()
+                        guard self.depthSession.videoAnalysisRun?.runID == runID else { return }
+                        if active.contains(where: {
+                            $0.id == eventJobID
+                                && $0.featureID == "depth.map"
+                                && $0.sourceURL.resolvingSymlinksInPath().standardizedFileURL == canonicalAsset
+                        }) {
+                            self.depthSession.videoAnalysisRun?.schedulerJobID = eventJobID
+                        }
+                    }
+                    guard self.depthSession.videoAnalysisRun?.schedulerJobID == eventJobID else { return }
+                    switch event {
+                    case .paused(let rawReason):
+                        self.depthSession.videoAnalysisRun?.delayedJob?.markPaused(reason: rawReason.pauseReason)
+                    case .resumed:
+                        self.depthSession.videoAnalysisRun?.delayedJob?.markResumed()
+                    default:
+                        break
+                    }
+                }
+            }
+            if self.depthSession.videoAnalysisRun?.runID == runID {
+                self.depthSession.videoAnalysisRun?.schedulerEventHandlerID = handlerID
+            } else {
+                await AnalysisScheduler.shared.removeEventHandler(handlerID)
+                return
+            }
 
             let progressCallback: @Sendable (AnalysisProgress) -> Void = { [weak self] progress in
                 Task { @MainActor [weak self] in
@@ -1120,9 +1394,10 @@ extension Workspace {
                         detail: detailText,
                         scope: scope
                     )
-                    if let jobID = self.depthSession.videoAnalysisRun?.jobID {
-                        self.jobs.updateFraction(jobID, fraction: progress.fraction, detail: detailText.isEmpty ? progress.stage : detailText)
-                    }
+                    self.depthSession.videoAnalysisRun?.delayedJob?.updateFraction(
+                        progress.fraction,
+                        detail: detailText.isEmpty ? progress.stage : detailText
+                    )
                 }
             }
 
@@ -1147,53 +1422,80 @@ extension Workspace {
                 outcome = .failure(error)
             }
 
+            await AnalysisScheduler.shared.removeEventHandler(handlerID)
+
             guard self.depthSession.videoAnalysisRun?.runID == runID else { return }
             let run = self.depthSession.videoAnalysisRun
             self.depthSession.videoAnalysisRun = nil
-            run?.jobDelayTask?.cancel()
             self.depthSession.analysisProgress = nil
 
             if Task.isCancelled || self.selection != asset {
-                if let jobID = run?.jobID { self.jobs.finish(jobID, state: .cancelled) }
+                run?.delayedJob?.finish(state: .cancelled)
                 return
             }
 
             switch outcome {
             case .failure(let error):
                 if error is CancellationError {
-                    if let jobID = run?.jobID { self.jobs.finish(jobID, state: .cancelled) }
+                    run?.delayedJob?.finish(state: .cancelled)
                     return
                 }
                 let reason = error.localizedDescription
-                if let jobID = run?.jobID { self.jobs.finish(jobID, state: .failed, detail: reason) }
+                run?.delayedJob?.finish(state: .failed, detail: reason)
                 self.depthSession.status = .failed(reason)
                 self.status = reason
                 self.announceDepthStatus(reason)
 
             case .success(let report):
-                if let jobID = run?.jobID {
-                    self.jobs.finish(jobID, state: .completed, detail: "Stabilized \(report.framesAnalyzed) frames")
-                }
+                run?.delayedJob?.finish(state: .completed, detail: "Stabilised \(report.framesAnalyzed) frames")
                 guard self.grade.input.supported(for: asset) == snapshotInput,
                       (!self.isRawStill || self.grade.geometry.rawLensCorrection) == snapshotLensCorrection else {
                     return
                 }
                 self.attachResolvedDepthMap(report.map)
                 self.depthSession.lastResolvedTaskKey = self.depthTaskKey.signature
-                self.announceDepthStatus("Depth stabilized across \(report.framesAnalyzed) frames.")
+                self.announceDepthStatus("Depth stabilised across \(report.framesAnalyzed) frames.")
             }
         }
 
         depthSession.videoAnalysisRun = DepthSession.VideoAnalysisRun(
             runID: runID,
             task: task,
-            jobDelayTask: jobDelayTask,
-            jobID: nil
+            delayedJob: delayedJob
         )
     }
 
     func cancelVideoDepthAnalysis() {
         depthSession.cancelVideoAnalysis(finishingJobs: jobs)
+    }
+
+    private enum DepthSchedulerAction {
+        case pause, resume, runNow
+    }
+
+    private func controlDepthAnalysisScheduler(
+        canonicalAsset: URL,
+        action: DepthSchedulerAction
+    ) {
+        let cachedID = depthSession.videoAnalysisRun?.schedulerJobID
+        Task {
+            let targetID: UUID?
+            if let cachedID {
+                targetID = cachedID
+            } else {
+                let active = await AnalysisScheduler.shared.activeJobs()
+                targetID = active.first(where: {
+                    $0.featureID == "depth.map"
+                        && $0.sourceURL.resolvingSymlinksInPath().standardizedFileURL == canonicalAsset
+                })?.id
+            }
+            guard let targetID else { return }
+            switch action {
+            case .pause: await AnalysisScheduler.shared.pause(jobID: targetID)
+            case .resume: await AnalysisScheduler.shared.resume(jobID: targetID)
+            case .runNow: await AnalysisScheduler.shared.runNow(jobID: targetID)
+            }
+        }
     }
 
     var isVideoDepthFullyStabilized: Bool {
@@ -1367,7 +1669,7 @@ extension Workspace {
         guard let track = active?.track,
               let first = track.coverageRanges.first,
               let last = track.coverageRanges.last else { return nil }
-        return "Stabilized · \(Self.formatDepthTimecode(first.start))–\(Self.formatDepthTimecode(last.end))"
+        return "Stabilised · \(Self.formatDepthTimecode(first.start))–\(Self.formatDepthTimecode(last.end))"
     }
 
     static func formatDepthTimecode(_ seconds: Double) -> String {

@@ -11,14 +11,66 @@ import UniformTypeIdentifiers
 /// selection and decoding stills and video for the viewer.
 @MainActor
 extension Workspace {
+    /// Directory containing bundled sample media and styles (`--samples` override or `Lutty.app/Contents/Resources/Samples`).
+    var bundledSamplesDirectory: URL? {
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
+            return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+        }
+        return Bundle.main.resourceURL?.appending(path: "Samples")
+    }
+
+    /// True when bundled sample media folders exist on disk and can be loaded on demand (`IDEAS #3`).
+    var hasBundledExamples: Bool {
+        guard let samples = bundledSamplesDirectory else { return false }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: samples.appending(path: "Media").path)
+            || fm.fileExists(atPath: samples.appending(path: "Extra").path)
+    }
+
+    /// Initial app launch bootstrap: restores library state and bundled looks without auto-populating
+    /// bundled sample media on normal interactive launch (`IDEAS #3`). Explicit capture, CLI, tutorial,
+    /// `--examples`, and `--samples` launch paths still load examples automatically.
+    func loadStartup() async {
+        let arguments = CommandLine.arguments
+        let autoLoadExamples = arguments.contains("--capture-receipt")
+            || arguments.contains("--capture-tutorial")
+            || arguments.contains("--tutorial")
+            || arguments.contains("--examples")
+            || arguments.contains("--samples")
+        await performStartup(loadBundledExampleMedia: autoLoadExamples)
+    }
+
+    /// Loads bundled sample photos and videos on demand (or runs full startup including examples
+    /// when invoked directly before startup completes, e.g. from tests or scripts) (`IDEAS #3`).
     func loadExamples() async {
-        guard !loadedExamples else { return }
+        if !loadedExamples {
+            await performStartup(loadBundledExampleMedia: true)
+            return
+        }
         if let loadExamplesTask {
             await loadExamplesTask.value
             return
         }
         let task = Task {
-            await restoreLibraryAndExamples()
+            await loadBundledExamplesIfNeeded()
+        }
+        loadExamplesTask = task
+        await task.value
+        loadExamplesTask = nil
+    }
+
+    private func performStartup(loadBundledExampleMedia: Bool) async {
+        guard !loadedExamples else { return }
+        if let loadExamplesTask {
+            await loadExamplesTask.value
+            if loadBundledExampleMedia {
+                await loadBundledExamplesIfNeeded()
+            }
+            return
+        }
+        let task = Task {
+            await restoreLibraryAndExamples(loadBundledExampleMedia: loadBundledExampleMedia)
             installKeyboardControls()
             observeStyleFiles()
             loadedExamples = true
@@ -28,7 +80,77 @@ extension Workspace {
         loadExamplesTask = nil
     }
 
-    private func restoreLibraryAndExamples() async {
+    /// Scans the bundled `Media` and `Extra` sample folders recursively off or on the main actor.
+    nonisolated static func scanBundledSamplesDirectory(_ samplesDirectory: URL) -> [URL] {
+        let exampleFolders = [
+            samplesDirectory.appending(path: "Media"),
+            samplesDirectory.appending(path: "Extra"),
+        ]
+        return exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
+    }
+
+    /// Ensures bundled sample media are discovered in `examples` and bundled looks are loaded.
+    func ensureBundledExampleSamplesLoaded() {
+        guard examples.isEmpty,
+              let samplesDir = bundledSamplesDirectory,
+              FileManager.default.fileExists(atPath: samplesDir.path) else {
+            return
+        }
+        examples = Self.scanBundledSamplesDirectory(samplesDir)
+        let looksDir = samplesDir.appending(path: "Looks")
+        if FileManager.default.fileExists(atPath: looksDir.path) {
+            add([looksDir], styleOnly: true)
+        }
+    }
+
+    /// Prepares bundled samples, layout regions, and batch export mode required by `guide`.
+    func prepareTutorialLayoutAndSamples(
+        for guide: TutorialGuide,
+        clearSelectionOnSelectStep: Bool
+    ) -> [URL] {
+        ensureBundledExampleSamplesLoaded()
+        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
+        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
+        let kinds = Set(guide.steps.map(\.action.kind))
+        if clearSelectionOnSelectStep, kinds.contains(.select) { clearSelection() }
+        // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
+        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead is
+        // in the video lane, so collapsed lanes expand. One layout change.
+        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
+        changeLayout { layout in
+            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
+            if inspectorSteps { layout.setShown(true, .inspector) }
+            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
+        }
+        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
+            batchExportMode = .files
+        }
+        return samples
+    }
+
+    private func loadBundledExamplesIfNeeded() async {
+        guard let samples = bundledSamplesDirectory,
+              FileManager.default.fileExists(atPath: samples.path) else { return }
+        let looksDirectory = samples.appending(path: "Looks")
+        let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
+        if examples.isEmpty {
+            examples = await Task.detached(priority: .utility) {
+                Self.scanBundledSamplesDirectory(samples)
+            }.value
+        }
+        let missingExamples = examples.filter { !media.contains($0) }
+        var toAdd: [URL] = []
+        if hasLooks { toAdd.append(looksDirectory) }
+        toAdd.append(contentsOf: missingExamples)
+        if !toAdd.isEmpty {
+            await addAndWait(toAdd)
+        }
+        if selection == nil, let first = examples.first(where: { media.contains($0) }) {
+            select(first)
+        }
+    }
+
+    private func restoreLibraryAndExamples(loadBundledExampleMedia: Bool) async {
         let arguments = CommandLine.arguments
         func value(_ name: String) -> String? {
             guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
@@ -37,11 +159,7 @@ extension Workspace {
         captureReceipt = value("--capture-receipt").map { URL(fileURLWithPath: $0) }
         captureContent = value("--capture-content").map { URL(fileURLWithPath: $0) }
         captureTargetTime = value("--capture-time").flatMap(Double.init)
-        let samples = if let index = arguments.firstIndex(of: "--samples"), arguments.indices.contains(index + 1) {
-            URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
-        } else {
-            Bundle.main.resourceURL?.appending(path: "Samples")
-        }
+        let samples = bundledSamplesDirectory
         if captureReceipt == nil {
             await loadLibrary(samplesDirectory: samples)
         } else {
@@ -57,11 +175,19 @@ extension Workspace {
             record.section = section
         }
         if let samples, FileManager.default.fileExists(atPath: samples.path) {
-            let exampleFolders = [samples.appending(path: "Media"), samples.appending(path: "Extra")]
-            examples = await Task.detached(priority: .utility) {
-                exampleFolders.flatMap { (try? MediaFiles.scan($0, recursive: true)) ?? [] }
-            }.value
-            await addAndWait([samples.appending(path: "Looks")] + examples)
+            let looksDirectory = samples.appending(path: "Looks")
+            let hasLooks = FileManager.default.fileExists(atPath: looksDirectory.path)
+            if loadBundledExampleMedia {
+                examples = await Task.detached(priority: .utility) {
+                    Self.scanBundledSamplesDirectory(samples)
+                }.value
+                await addAndWait((hasLooks ? [looksDirectory] : []) + examples)
+            } else if hasLooks {
+                await addAndWait([looksDirectory], styleOnly: true)
+                if media.isEmpty {
+                    status = "Open a folder or drop files to start."
+                }
+            }
         }
         if let filePath = value("--capture-file") {
             let file = URL(fileURLWithPath: filePath).standardizedFileURL
@@ -90,10 +216,136 @@ extension Workspace {
             generation.selectMode(mode, persist: false)
             if value("--capture-file") != nil { generation.clearJobPreview() }
         }
-        if isCaptureSession, let name = value("--capture-tutorial"), let guide = TutorialGuide(rawValue: name) {
+        let explicitURLs = Self.explicitLaunchURLs(from: arguments)
+        let isTutorialLaunch = value("--capture-tutorial") != nil || value("--tutorial") != nil
+        let isCleanInteractiveLaunch = captureReceipt == nil
+            && value("--capture-page") == nil
+            && !isTutorialLaunch
+            && explicitURLs.isEmpty
+
+        if !explicitURLs.isEmpty {
+            _ = dropFiles(explicitURLs)
+        } else if isCleanInteractiveLaunch {
+            let configuredStartPage = SettingsStore.shared.string(for: "general.startPage") ?? "media"
+            let startupResolution = Self.resolveStartupPage(
+                configured: configuredStartPage,
+                lastSavedPage: libraryGlobal.page
+            )
+            if startupResolution.page != page {
+                page = startupResolution.page
+            }
+            let reopenLastFolder = SettingsStore.shared.value(for: "general.reopenLastFolder")?.boolValue ?? true
+            if reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, currentFolder == nil,
+               let lastFolder = recentFolders.first,
+               !VolumeSpace.isUnmountedVolumePath(lastFolder) {
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: lastFolder.path, isDirectory: &isDirectory),
+                   isDirectory.boolValue {
+                    let hint = startupResolution.hint
+                    openFolder(lastFolder) { [weak self] in
+                        if let hint {
+                            self?.lastCommandNotice = hint
+                            self?.status = hint
+                        }
+                    }
+                }
+            } else if !reopenLastFolder, !loadBundledExampleMedia, media.isEmpty, startupResolution.hint == nil {
+                status = "Open a folder or drop files to start."
+            }
+            if let hint = startupResolution.hint {
+                lastCommandNotice = hint
+                status = hint
+            }
+        }
+
+        if let name = value("--capture-tutorial") ?? value("--tutorial"), let guide = TutorialGuide(rawValue: name) {
             page = .help
             beginTutorial(guide)
         }
+    }
+
+    /// Saves the active tab into `libraryGlobal.page` so `general.startPage = lastUsed` can restore it safely
+    /// on the next launch (`UX-256`). Ignored during captures or before startup finishes.
+    func recordLastUsedPage(_ next: Page) {
+        guard !isCaptureSession, saveEnabled, loadedExamples else { return }
+        let pageName = next.automationName
+        guard libraryGlobal.page != pageName else { return }
+        libraryGlobal.page = pageName
+        pendingLibraryMutations.page = .some(pageName)
+        scheduleLibraryWrite()
+    }
+
+    /// Resolves the startup landing tab from `general.startPage` and the saved `LibraryGlobalState.page` (`UX-256`).
+    /// Safely excludes `.record` and `.settings` even under `lastUsed`; when Record was last open, lands on `.media`
+    /// with a quiet non-blocking hint showing Record's shortcut.
+    static func resolveStartupPage(
+        configured: String,
+        lastSavedPage: String?
+    ) -> (page: Page, hint: String?) {
+        let normalized = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized == "lastUsed" || normalized == "last-used" || normalized == "last_used" {
+            let saved = lastSavedPage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if saved == Page.record.automationName {
+                let recordKey = LuttySettings.shared.shortcuts.bindings(for: .recordTab).first?.display ?? "⌘6"
+                return (.media, "Record was open last time — press \(recordKey) or Go › Record to return.")
+            }
+            if saved == Page.settings.automationName || saved == nil || saved?.isEmpty == true {
+                return (.media, nil)
+            }
+            if let matched = Page.allCases.first(where: {
+                $0.automationName == saved || $0.rawValue.lowercased() == saved
+            }), matched != .record && matched != .settings {
+                return (matched, nil)
+            }
+            return (.media, nil)
+        }
+
+        let lowered = normalized.lowercased()
+        if lowered.isEmpty || lowered == Page.record.automationName || lowered == Page.settings.automationName {
+            return (.media, nil)
+        }
+        if let matched = Page.allCases.first(where: {
+            $0.automationName == lowered || $0.rawValue.lowercased() == lowered
+        }), matched != .record && matched != .settings {
+            return (matched, nil)
+        }
+        return (.media, nil)
+    }
+
+    /// Extracts explicit file or folder paths passed on the command line (Finder/CLI launch), ignoring flags and
+    /// macOS launch arguments (`-psn_*`, `-NS*`, `-Apple*`).
+    private static func explicitLaunchURLs(from arguments: [String]) -> [URL] {
+        let valueFlags: Set<String> = [
+            "--samples", "--capture-receipt", "--capture-content", "--capture-time", "--capture-page",
+            "--capture-section", "--capture-file", "--capture-look", "--capture-text-preset",
+            "--capture-generation-mode", "--capture-tutorial", "--tutorial", "--capture-side",
+            "--profile", "--profile-out",
+        ]
+        var urls: [URL] = []
+        var index = 1
+        while index < arguments.count {
+            let arg = arguments[index]
+            if valueFlags.contains(arg) {
+                index += 2
+                continue
+            }
+            if arg.hasPrefix("-") {
+                // macOS defaults flags like -NSDocumentRevisionsDebugMode YES take a trailing value.
+                if (arg.hasPrefix("-NS") || arg.hasPrefix("-Apple")),
+                   index + 1 < arguments.count, !arguments[index + 1].hasPrefix("-") {
+                    index += 2
+                } else {
+                    index += 1
+                }
+                continue
+            }
+            let url = URL(fileURLWithPath: arg).standardizedFileURL
+            if FileManager.default.fileExists(atPath: url.path) {
+                urls.append(url)
+            }
+            index += 1
+        }
+        return urls
     }
 
     /// Starts a guided tutorial. Batch, Workflows and Unify work on several samples, which have to be in the library
@@ -101,28 +353,12 @@ extension Workspace {
     /// first, and a library filter that would hide one is cleared. Single-file steps still open their example from
     /// Media, so a sample named only by an `example` step is not added.
     func beginTutorial(_ guide: TutorialGuide) {
-        let names = Set(guide.steps.filter { $0.action.kind != .example }.flatMap(\.samples))
-        let samples = examples.filter { names.contains($0.deletingPathExtension().lastPathComponent) }
-        let kinds = Set(guide.steps.map(\.action.kind))
         // The steps say "Apply to 2" and "Export 2": an earlier selection must not be edited or exported with the
         // samples.
-        if kinds.contains(.select) { clearSelection() }
-        // Select and Add steps are done in the media selector, which is their spotlight target, so a hidden one shows.
-        // Steps whose control is in the inspector need it on screen, so a hidden inspector shows. Split at Playhead is
-        // in the video lane, so collapsed lanes expand. One layout change.
-        let inspectorSteps = guide.steps.contains(where: { $0.target?.area == .inspector })
-        changeLayout { layout in
-            if kinds.contains(.select) || kinds.contains(.reelAdd) { layout.setShown(true, .selector) }
-            if inspectorSteps { layout.setShown(true, .inspector) }
-            if kinds.contains(.split) || kinds.contains(.speed) || kinds.contains(.freeze) { layout.setShown(true, .lanes) }
-        }
-        if kinds.contains(.batchPreset) || kinds.contains(.batchExport) {
-            batchExportMode = .files
-        }
-        if kinds.contains(.record) {
-            // The Record step needs the Record button, and its steps must not join a saved workflow left open.
+        let samples = prepareTutorialLayoutAndSamples(for: guide, clearSelectionOnSelectStep: true)
+        if guide.steps.contains(where: { $0.action.kind == .record }) {
+            // Pause any active recording before `onRunBegan` → `beginTutorialWorkflowDraft()` stashes the user's open workflow intact.
             pauseWorkflowRecording()
-            if automation.canEdit, !automation.unsaved, automation.draft.actionableCount > 0 { automation.select(nil) }
         }
         tutorials.begin(guide)
         guard !samples.isEmpty else { return }
@@ -153,13 +389,16 @@ extension Workspace {
     }
 
     func openFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        if panel.runModal() == .OK, let url = panel.url { openFolder(url) }
+        if let url = FileDialogService.chooseFolder() { openFolder(url) }
     }
 
     func openFolder(_ url: URL, completion: (() -> Void)? = nil) {
+        if cropDraftNeedsConfirmation {
+            leaveCropOrConfirm { [weak self] in
+                self?.openFolder(url, completion: completion)
+            }
+            return
+        }
         folderScan?.cancel()
         missingReconcileTask?.cancel()
         missingReconcileTask = nil
@@ -216,6 +455,8 @@ extension Workspace {
                         missingFiles = sampleMissingFiles
                     }
                     currentFolder = folder
+                    // UX-034: opening a user folder hides bundled examples unless the user explicitly toggled them.
+                    setShowExamplesDefault(false)
                     recentFolders.removeAll { $0 == folder }
                     recentFolders.insert(folder, at: 0)
                     recentFolders = Array(recentFolders.prefix(LuttySettings.shared.recentFoldersLimit))
@@ -233,6 +474,25 @@ extension Workspace {
                 }, completion: { [self] in
                     folderScan = nil
                     requestedFolder = nil
+                    // UX-095 / O-16: apply capture-date folder defaults (Captured / Day vs Name / None)
+                    // once metadata loads, preserving any explicit per-folder choice.
+                    let folderKey = folder.standardizedFileURL
+                    if mediaCatalog.folderOrderMemory[folderKey] != nil {
+                        pendingFolderDefaultOrderFor = nil
+                        applyFolderDefaultOrderIfNeeded()
+                    } else if !mediaCatalog.hasAppliedFolderDefault(folderKey), !media.isEmpty {
+                        pendingFolderDefaultOrderFor = folderKey
+                        if mediaCatalog.phase == .finished {
+                            pendingFolderDefaultOrderFor = nil
+                            applyFolderDefaultOrderIfNeeded()
+                        } else if mediaCatalog.phase == .idle {
+                            var seen = Set<URL>()
+                            let files = (media + examples).filter { seen.insert($0).inserted }
+                            mediaCatalog.refresh(files, needed: true, retryFailed: false, folder: folder)
+                        }
+                    } else {
+                        pendingFolderDefaultOrderFor = nil
+                    }
                     scheduleFolderEnhance()
                     scheduleFolderAnalyze()
                     updateFolderWatcher()
@@ -431,19 +691,19 @@ extension Workspace {
     }
 
     func importLooks() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = Cube.supportedExtensions.map { UTType(filenameExtension: $0) ?? .data }
-        if panel.runModal() == .OK { add(panel.urls, styleOnly: true) }
+        let types = Cube.supportedExtensions.map { UTType(filenameExtension: $0) ?? .data }
+        if let urls = FileDialogService.chooseFiles(allowedContentTypes: types, allowsMultipleSelection: true) {
+            add(urls, styleOnly: true)
+        }
     }
 
     func importMedia() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
+        let types = MediaFormats.stillExtensions.union(MediaFormats.videoExtensions)
             .compactMap { UTType(filenameExtension: $0) }
-        guard panel.runModal() == .OK else { return }
-        let files = panel.urls.filter(MediaFiles.isMedia)
+        guard let urls = FileDialogService.chooseFiles(allowedContentTypes: types, allowsMultipleSelection: true) else {
+            return
+        }
+        let files = urls.filter(MediaFiles.isMedia)
         guard !files.isEmpty else { return }
         page = .media
         let firstFile = files[0].standardizedFileURL
@@ -500,32 +760,41 @@ extension Workspace {
                     && !loadedLibraryFiles.contains(LibraryPathKey.normalizedFilePath($0.path))
             }
             : []
-        func finish(_ parsed: [StyleImportOutcome]) {
+        func finish(on workspace: Workspace, _ parsed: [StyleImportOutcome]) {
             guard isCurrent?() != false else { return }
             prepareMedia?()
-            finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
-                      styleOnly: styleOnly, dates: mediaDates)
+            workspace.finishAdd(ordered, styles: styles, parsed: parsed, messages: messages, replaceMedia: replaceMedia,
+                                styleOnly: styleOnly, dates: mediaDates)
             completion?()
         }
 
         let previousImport = styleImportTask
         let followsStyleImport = previousImport != nil && (!styles.isEmpty || !unloadedMedia.isEmpty || completion != nil)
         guard followsStyleImport || !unloadedMedia.isEmpty || styles.contains(where: { !importedLooks.contains($0) }) else {
-            finish([])
+            finish(on: self, [])
             return
         }
         // Preserve request order while file parsing and library slice loads run away from the main actor.
         pendingStyleImports += 1
-        styleImportTask = Task {
-            await previousImport?.value
-            if !unloadedMedia.isEmpty, isCurrent?() != false {
-                await loadLibrarySlice(forFiles: unloadedMedia)
+        styleImportTask = Task { [weak self] in
+            var decremented = false
+            defer {
+                if !decremented, let self {
+                    self.pendingStyleImports = max(0, self.pendingStyleImports - 1)
+                    if self.pendingStyleImports == 0 { self.styleImportTask = nil }
+                }
             }
-            var knownStyles = importedLooks
+            await previousImport?.value
+            guard !Task.isCancelled else { return }
+            if !unloadedMedia.isEmpty, isCurrent?() != false {
+                await self?.loadLibrarySlice(forFiles: unloadedMedia)
+            }
+            guard !Task.isCancelled, let initialKnown = self?.importedLooks else { return }
+            var knownStyles = initialKnown
             let library = Array(knownStyles) + ordered
             var parsed: [StyleImportOutcome] = []
             for url in styles where !knownStyles.contains(url) {
-                guard isCurrent?() != false else { break }
+                guard !Task.isCancelled, isCurrent?() != false else { break }
                 // Record the revision from before the read so a concurrent on-disk change is reloaded later.
                 let revision = UnifyFileFingerprint.resolved(url)
                 do {
@@ -536,9 +805,12 @@ extension Workspace {
                     parsed.append((url, revision, .failure(error)))
                 }
             }
-            pendingStyleImports -= 1
-            if pendingStyleImports == 0 { styleImportTask = nil }
-            finish(parsed)
+            guard let self else { return }
+            decremented = true
+            self.pendingStyleImports = max(0, self.pendingStyleImports - 1)
+            if self.pendingStyleImports == 0 { self.styleImportTask = nil }
+            guard !Task.isCancelled else { return }
+            finish(on: self, parsed)
         }
     }
     private typealias StyleImportOutcome = (URL, UnifyFileFingerprint?, Result<Cube, any Error>)
@@ -769,6 +1041,12 @@ extension Workspace {
     func select(_ url: URL?) {
         if page == .generation, generationLoaded, url != nil { generation.clearJobPreview() }
         guard selection != url else { return }
+        if url != nil, cropDraftNeedsConfirmation {
+            leaveCropOrConfirm { [weak self] in
+                self?.select(url)
+            }
+            return
+        }
         let styleWarning = reloadChangedStyleFiles()
         if let profile = LuttyProfiler.active {
             let kind = url.map { GradeEngine.isVideo($0) ? "video" : "still" } ?? "none"
@@ -785,7 +1063,7 @@ extension Workspace {
         selectedTimelineSegment = nil
         selectedMomentID = nil
         momentMarkerFocused = false
-        styleBrush.enabled = false
+        endBrushing()
         frameRevision += 1
         loadedAutoKey = nil
         if let selection { decisions[selection] = gradeWithoutSmartMattes() }

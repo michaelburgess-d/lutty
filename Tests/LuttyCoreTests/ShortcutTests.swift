@@ -40,7 +40,8 @@ import Testing
     #expect(profile.conflicts(for: chord, assigning: .previousMedia).contains(.selectVisible))
     #expect(profile.conflicts(for: chord, assigning: .resetPicture).contains(.selectVisible))
     #expect(profile.conflicts(for: chord, assigning: .nextRetouchSource).contains(.selectVisible))
-    #expect(ShortcutAction.selectVisible.defaults.isEmpty && ShortcutAction.clearSelection.defaults.isEmpty)
+    #expect(ShortcutAction.selectVisible.defaults == [ShortcutChord("a", [.command, .option])])
+    #expect(ShortcutAction.clearSelection.defaults == [ShortcutChord("a", [.command, .shift])])
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func browserScopeMigrationPreservesExistingPictureShortcuts() throws {
@@ -53,12 +54,14 @@ import Testing
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func newNavigationDefaultsPreserveExistingCustomBindings() throws {
-    var previous = ShortcutProfile()
+    // Legacy scheme-1 profile: custom ⌘9 and ⇧⌘I bindings win over legacy workflowsTab / importMedia defaults.
+    var previous = ShortcutProfile(schemeVersion: 1)
     let workflowsDefault = ShortcutChord("9", .command)
     let importDefault = ShortcutChord("i", [.command, .shift])
     previous.set(workflowsDefault, for: .quickExport)
     previous.set(importDefault, for: .openFolder)
     let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
+    #expect(migrated.schemeVersion == 1)
     #expect(migrated.validationProblems().isEmpty)
     #expect(migrated.bindings(for: .quickExport) == [workflowsDefault])
     #expect(migrated.bindings(for: .openFolder) == [importDefault])
@@ -67,7 +70,7 @@ import Testing
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func unifyTabDefaultYieldsToExistingCustomBinding() throws {
-    let unifyDefault = ShortcutChord("u", [.command, .shift])
+    let unifyDefault = ShortcutChord("7", .command)
     #expect(ShortcutAction.unifyTab.defaults == [unifyDefault])
     #expect(ShortcutProfile().conflicts(for: unifyDefault, assigning: .unifyTab).isEmpty)
     var previous = ShortcutProfile()
@@ -140,14 +143,17 @@ import Testing
     #expect(migrated.matching(chord, in: [.video]) == .split)
 }
 
-/// Repeat and Workflows merged into one Workflows page. ⌘8 and ⌘9 both stay, so saved profiles still resolve, and
-/// neither title names the old pages.
+/// Repeat and Workflows merged into one Workflows page. In scheme 2 (Plan 57 UX-024), Workflows uses ⌥⌘8,
+/// the duplicate ⌘9 default on `workflowsTab` is removed (freeing ⌘9 for Export), and `workflowsTab` stays
+/// as a legacy decode alias so saved profiles still load and resolve cleanly.
 @Test(.fastTest, .timeLimit(.minutes(1))) func bothWorkflowsTabActionsSurviveTheMerge() {
-    #expect(ShortcutAction.automationTab.defaults == [ShortcutChord("8", .command)])
-    #expect(ShortcutAction.workflowsTab.defaults == [ShortcutChord("9", .command)])
+    #expect(ShortcutAction.automationTab.defaults == [ShortcutChord("8", [.command, .option])])
+    #expect(ShortcutAction.workflowsTab.defaults.isEmpty)
+    #expect(ShortcutAction.workflowsTab.defaults(forScheme: 1) == [ShortcutChord("9", .command)])
     for action in [ShortcutAction.automationTab, .workflowsTab] {
         #expect(action.title.hasPrefix("Go to Workflows"))
         #expect(action.group == .navigation)
+        #expect(ShortcutContext.shortcutPages[action] == "automation")
     }
     #expect(!ShortcutAction.allCases.contains { $0.title.contains("Repeat") || $0.title.contains("Automation") })
 }
@@ -211,14 +217,15 @@ import Testing
     #expect(migrated.bindings(for: .toggleTimelineLanes) == ShortcutAction.toggleTimelineLanes.defaults)
 }
 
-/// Plan 82: Go to Record (⇧⌘R) works everywhere; ⌘Return and ⌃1–⌃3 act only on the Record tab and take free chords.
+/// Plan 82 + Plan 57 UX-024: Go to Record (⌘6, with hidden ⇧⌘R compatibility alias) works everywhere;
+/// ⌘Return, ⌃1, and ⌃3 act only on the Record tab while ⌃2 (Show Composite) is global so it works from Compose and Record.
 @Test(.fastTest, .timeLimit(.minutes(1))) func recordShortcutsTakeFreeChordsScopedToTheRecordTab() throws {
     let profile = ShortcutProfile()
     #expect(profile.validationProblems().isEmpty)
-    #expect(ShortcutAction.recordTab.defaults == [ShortcutChord("r", [.command, .shift])])
+    #expect(ShortcutAction.recordTab.defaults == [ShortcutChord("6", .command)])
     #expect(ShortcutAction.recordTab.scope == .global && ShortcutAction.recordTab.group == .navigation)
     #expect(ShortcutAction.startRecording.defaults == [ShortcutChord("return", .command)])
-    for action in [ShortcutAction.startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab] {
+    for action in [ShortcutAction.startRecording, .recordCaptureTab, .recordStreamTab] {
         #expect(action.scope == .record && action.group == .record)
         for chord in action.defaults {
             #expect(chord.isValid && !chord.isReserved)
@@ -227,15 +234,22 @@ import Testing
             #expect(profile.matching(chord, in: [.media, .browser, .video, .asset]) == nil)
         }
     }
+    #expect(ShortcutAction.recordCompositeTab.scope == .global && ShortcutAction.recordCompositeTab.group == .record)
+    for chord in ShortcutAction.recordCompositeTab.defaults {
+        #expect(chord.isValid && !chord.isReserved)
+        #expect(profile.conflicts(for: chord, assigning: .recordCompositeTab).isEmpty)
+        #expect(profile.matching(chord, in: [.record, .browser, .video]) == .recordCompositeTab)
+        #expect(profile.matching(chord, in: [.global, .browser]) == .recordCompositeTab)
+    }
     for action in [ShortcutAction.recordTab] {
         for chord in action.defaults { #expect(profile.conflicts(for: chord, assigning: action).isEmpty) }
     }
-    // A saved profile that already used ⇧⌘R keeps it; Go to Record then has no chord.
+    // A saved profile that already used ⌘6 keeps it; Go to Record then yields cleanly.
     var previous = ShortcutProfile()
-    previous.set(ShortcutChord("r", [.command, .shift]), for: .resetGeometry)
+    previous.set(ShortcutChord("6", .command), for: .resetGeometry)
     let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: JSONEncoder().encode(previous))
     #expect(migrated.validationProblems().isEmpty)
-    #expect(migrated.bindings(for: .resetGeometry) == [ShortcutChord("r", [.command, .shift])])
+    #expect(migrated.bindings(for: .resetGeometry) == [ShortcutChord("6", .command)])
     #expect(migrated.bindings(for: .recordTab).isEmpty)
 }
 
@@ -382,6 +396,39 @@ import Testing
     let encodedGraphDoc = try JSONEncoder().encode(HistoryDocument.workflowGraph)
     let decodedGraphDoc = try JSONDecoder().decode(HistoryDocument.self, from: encodedGraphDoc)
     #expect(decodedGraphDoc == .workflowGraph)
+
+    // Compose › Composite (`page == "unify"` + `recordCompositeActive == true`) resolves `.composite` transport & scope.
+    let composeComposite = ShortcutContext(
+        page: "unify",
+        unifyHasPlan: true,
+        recordCompositeActive: true,
+        compositeHasDuration: true,
+        hasCompositeReturnTarget: true
+    )
+    #expect(composeComposite.activeTrayTransport == .composite)
+    let composeCompositeScopes = composeComposite.activeScopes()
+    #expect(composeCompositeScopes.contains(.composite))
+    #expect(!composeCompositeScopes.contains(.video))
+    for (action, key) in expected {
+        #expect(profile.matching(ShortcutChord(key), in: composeCompositeScopes) == action)
+    }
+    #expect(composeComposite.canPerformHeadlessShortcut(.returnToComposite) == false)
+    #expect(composeComposite.canPerformAppShortcut(.returnToComposite) == false)
+    #expect(composeComposite.canPerformHeadlessShortcut(.switchTrayToTakes) == true)
+    #expect(composeComposite.canPerformAppShortcut(.switchTrayToTakes) == true)
+
+    let composeUnify = ShortcutContext(
+        page: "unify",
+        unifyHasPlan: true,
+        recordCompositeActive: false,
+        hasCompositeReturnTarget: true
+    )
+    #expect(composeUnify.activeTrayTransport == .storyboard)
+    #expect(!composeUnify.activeScopes().contains(.composite))
+    #expect(composeUnify.canPerformHeadlessShortcut(.returnToComposite) == true)
+    #expect(composeUnify.canPerformAppShortcut(.returnToComposite) == true)
+    #expect(composeUnify.canPerformHeadlessShortcut(.switchTrayToTakes) == false)
+    #expect(composeUnify.canPerformAppShortcut(.switchTrayToTakes) == false)
 }
 
 @Test(.fastTest, .timeLimit(.minutes(1))) func autoMomentsShortcutsHaveNoConflictsAndRespectMigrationGuard() throws {
@@ -429,4 +476,220 @@ import Testing
     #expect(migrated.bindings(for: .zoomFit) == [ShortcutChord("d")])
     #expect(migrated.bindings(for: .pickFocusPoint).isEmpty)
     #expect(migrated.bindings(for: .toggleDepthOverlay).isEmpty)
+}
+
+/// Plan 57 UX-024: `⌘1`–`⌘9` walk straight down the rail from Media to Export, `⌘,` opens Settings,
+/// `⌘?` opens Help, header sub-pages add `⌥` (`⌥⌘1` AI Generation, `⌥⌘8` Workflows, `⌥⌘?` Updates),
+/// and one-release compatibility aliases (`⇧⌘R`, `⇧⌘U`, `⌘0`) work only as unobtrusive fallbacks.
+@Test(.fastTest, .timeLimit(.minutes(1))) func railAlignedTabShortcutsWalkRailOrderAndSubPages() {
+    let profile = ShortcutProfile()
+    #expect(profile.schemeVersion == ShortcutProfile.currentSchemeVersion)
+    #expect(profile.usesCurrentScheme)
+    #expect(profile.validationProblems().isEmpty)
+
+    let railOrder: [(key: String, action: ShortcutAction, page: String)] = [
+        ("1", .mediaTab, "media"),
+        ("2", .stylesTab, "looks"),
+        ("3", .pictureTab, "picture"),
+        ("4", .audioTab, "audio"),
+        ("5", .textTab, "text"),
+        ("6", .recordTab, "record"),
+        ("7", .unifyTab, "unify"),
+        ("8", .batchTab, "batch"),
+        ("9", .exportTab, "export"),
+    ]
+    for entry in railOrder {
+        let chord = ShortcutChord(entry.key, .command)
+        #expect(entry.action.defaults == [chord])
+        #expect(profile.bindings(for: entry.action) == [chord])
+        #expect(profile.matching(chord, in: [.media, .asset, .video]) == entry.action)
+        #expect(ShortcutContext.shortcutPages[entry.action] == entry.page)
+        #expect(entry.action.scope == .global && entry.action.group == .navigation && entry.action.worksWhileTyping)
+    }
+
+    // Bottom-pinned App tabs and header sub-pages.
+    let extraTabs: [(chord: ShortcutChord, display: String, action: ShortcutAction, page: String)] = [
+        (ShortcutChord(",", .command), "⌘,", .settingsTab, "settings"),
+        (ShortcutChord("?", .command), "⌘?", .helpTab, "help"),
+        (ShortcutChord("1", [.command, .option]), "⌥⌘1", .generationTab, "generation"),
+        (ShortcutChord("8", [.command, .option]), "⌥⌘8", .automationTab, "automation"),
+        (ShortcutChord("?", [.command, .option]), "⌥⌘?", .updatesTab, "updates"),
+    ]
+    for entry in extraTabs {
+        #expect(entry.chord.isValid && !entry.chord.isReserved)
+        #expect(entry.chord.display == entry.display)
+        #expect(entry.action.defaults == [entry.chord])
+        #expect(profile.bindings(for: entry.action) == [entry.chord])
+        #expect(profile.matching(entry.chord, in: [.media, .asset, .video]) == entry.action)
+        #expect(ShortcutContext.shortcutPages[entry.action] == entry.page)
+        #expect(entry.action.scope == .global && entry.action.group == .navigation && entry.action.worksWhileTyping)
+    }
+
+    // Duplicate ⌘9 default on workflowsTab is deleted; ⌘9 belongs exclusively to Export.
+    #expect(ShortcutAction.workflowsTab.defaults.isEmpty)
+    #expect(profile.bindings(for: .workflowsTab).isEmpty)
+    #expect(profile.matching(ShortcutChord("9", .command), in: [.media]) == .exportTab)
+
+    // Hidden compatibility aliases match on fresh scheme-2 profiles without appearing in primary bindings.
+    let compatPairs: [(chord: ShortcutChord, action: ShortcutAction)] = [
+        (ShortcutChord("r", [.command, .shift]), .recordTab),
+        (ShortcutChord("u", [.command, .shift]), .unifyTab),
+        (ShortcutChord("0", .command), .audioTab),
+    ]
+    for pair in compatPairs {
+        #expect(!profile.bindings(for: pair.action).contains(pair.chord))
+        #expect(profile.matching(pair.chord, in: [.media, .asset]) == pair.action)
+        #expect(profile.conflicts(for: pair.chord, assigning: .addTitle).isEmpty)
+    }
+
+    // User-remapped primary binding takes precedence over a hidden compatibility alias.
+    var remapped = ShortcutProfile()
+    remapped.set(ShortcutChord("r", [.command, .shift]), for: .addTitle)
+    #expect(remapped.validationProblems().isEmpty)
+    #expect(remapped.matching(ShortcutChord("r", [.command, .shift]), in: [.text]) == .addTitle)
+
+    // Explicitly disabling or rebinding a tab suppresses its hidden compatibility alias.
+    var disabledRecord = ShortcutProfile()
+    disabledRecord.set(nil, for: .recordTab)
+    #expect(disabledRecord.matching(ShortcutChord("r", [.command, .shift]), in: [.media]) == nil)
+}
+
+/// Plan 57 UX-024: verify zero unintended collisions via `ShortcutScope.canOverlap` across EVERY action
+/// in both the current scheme (v2) and the legacy scheme (v1).
+@Test(.fastTest, .timeLimit(.minutes(1))) func allDefaultShortcutsHaveZeroUnintendedCollisions() {
+    for scheme in [1, ShortcutProfile.currentSchemeVersion] {
+        let profile = ShortcutProfile(schemeVersion: scheme)
+        #expect(profile.validationProblems().isEmpty)
+        for action in ShortcutAction.allCases {
+            for chord in profile.bindings(for: action) {
+                #expect(chord.isValid && !chord.isReserved,
+                        "Scheme \(scheme) \(action.rawValue) has invalid/reserved default \(chord.display)")
+                let conflicts = profile.conflicts(for: chord, assigning: action)
+                #expect(conflicts.isEmpty,
+                        "Scheme \(scheme) \(action.rawValue) (\(chord.display)) conflicts with \(conflicts.map(\.rawValue))")
+            }
+        }
+    }
+}
+
+/// Plan 57 UX-024: legacy saved user profiles load untouched (including legacy `workflowsTab` key),
+/// while unmodified legacy factory profiles and fresh profiles receive scheme 2.
+@Test(.fastTest, .timeLimit(.minutes(1))) func legacyUserProfileMigrationPreservesCustomizationsAndUpgradesUnmodifiedFactory() throws {
+    // 1. Unmodified legacy JSON (no `schemeVersion`, empty overrides) upgrades cleanly to scheme 2.
+    let unmodifiedLegacyJSON = Data(#"{"version":1,"overrides":{}}"#.utf8)
+    let upgraded = try JSONDecoder().decode(ShortcutProfile.self, from: unmodifiedLegacyJSON)
+    #expect(upgraded.schemeVersion == ShortcutProfile.currentSchemeVersion)
+    #expect(upgraded.usesCurrentScheme)
+    #expect(upgraded.validationProblems().isEmpty)
+    #expect(upgraded.bindings(for: .audioTab) == [ShortcutChord("4", .command)])
+    #expect(upgraded.bindings(for: .exportTab) == [ShortcutChord("9", .command)])
+    #expect(upgraded.bindings(for: .helpTab) == [ShortcutChord("?", .command)])
+    #expect(upgraded.bindings(for: .generationTab) == [ShortcutChord("1", [.command, .option])])
+    #expect(upgraded.bindings(for: .automationTab) == [ShortcutChord("8", [.command, .option])])
+    #expect(upgraded.bindings(for: .updatesTab) == [ShortcutChord("?", [.command, .option])])
+
+    // 2. Customized legacy JSON (no `schemeVersion`, custom overrides including `workflowsTab`)
+    //    stays on scheme 1 and never overwrites user-remapped chords.
+    let customLegacyJSON = Data(#"""
+    {
+      "version": 1,
+      "overrides": {
+        "workflowsTab": { "chord": { "key": "w", "modifiers": 3 } },
+        "exportTab": { "chord": { "key": "e", "modifiers": 3 } },
+        "playPause": { "chord": null }
+      }
+    }
+    """#.utf8)
+    let preserved = try JSONDecoder().decode(ShortcutProfile.self, from: customLegacyJSON)
+    #expect(preserved.schemeVersion == 1)
+    #expect(!preserved.usesCurrentScheme)
+    #expect(preserved.validationProblems().isEmpty)
+    #expect(preserved.bindings(for: .workflowsTab) == [ShortcutChord("w", [.command, .option])])
+    #expect(preserved.bindings(for: .exportTab) == [ShortcutChord("e", [.command, .option])])
+    #expect(preserved.bindings(for: .playPause).isEmpty)
+    // Non-overridden bindings in a customised legacy profile stay on scheme 1 (no surprise remaps).
+    #expect(preserved.bindings(for: .audioTab) == [ShortcutChord("0", .command)])
+    #expect(preserved.bindings(for: .textTab) == [ShortcutChord("4", .command)])
+    #expect(preserved.bindings(for: .batchTab) == [ShortcutChord("6", .command)])
+    #expect(preserved.bindings(for: .recordTab) == [ShortcutChord("r", [.command, .shift])])
+    #expect(preserved.bindings(for: .unifyTab) == [ShortcutChord("u", [.command, .shift])])
+
+    // Round-tripping the preserved legacy profile keeps scheme 1 and all custom overrides intact.
+    let reencoded = try JSONEncoder().encode(preserved)
+    let reloaded = try JSONDecoder().decode(ShortcutProfile.self, from: reencoded)
+    #expect(reloaded == preserved)
+    #expect(reloaded.schemeVersion == 1)
+
+    // 3. Explicit factory reset produces a fresh scheme-2 profile.
+    let fresh = ShortcutProfile()
+    #expect(fresh.schemeVersion == ShortcutProfile.currentSchemeVersion)
+    #expect(fresh.overrides.isEmpty)
+
+    // 4. Unsupported schemeVersion is flagged by validationProblems().
+    let futureJSON = Data(#"{"version":1,"schemeVersion":99,"overrides":{}}"#.utf8)
+    let futureProfile = try JSONDecoder().decode(ShortcutProfile.self, from: futureJSON)
+    #expect(!futureProfile.validationProblems().isEmpty)
+}
+
+/// Plan 57 UX-024: newly assigned required defaults (Revert Edits, Save Frame, Copy Frame, Show History,
+/// Select Shown, Clear Selection) and clean candidates (Segment Speed, Add Text) are non-empty,
+/// conflict-free, scope-accurate, and yield cleanly to existing custom bindings on decode.
+@Test(.fastTest, .timeLimit(.minutes(1))) func newlyAssignedDefaultsAreNonEmptyConflictFreeAndYieldOnMigration() throws {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+
+    let expected: [(action: ShortcutAction, chord: ShortcutChord, activeScopes: Set<ShortcutScope>, inactiveScopes: Set<ShortcutScope>?)] = [
+        (.resetEdits, ShortcutChord("r", [.command, .option, .shift]), [.global], nil),
+        (.grabFrame, ShortcutChord("s", [.command, .shift]), [.video, .asset], [.picture, .asset]),
+        (.copyFrame, ShortcutChord("c", [.command, .option, .shift]), [.video, .asset], [.picture, .asset]),
+        (.showHistory, ShortcutChord("h", [.command, .shift]), [.global], nil),
+        (.selectVisible, ShortcutChord("a", [.command, .option]), [.browser, .media], nil),
+        (.clearSelection, ShortcutChord("a", [.command, .shift]), [.browser, .media], nil),
+        (.openSegmentSpeed, ShortcutChord("s"), [.video, .timelineSelection], [.video, .asset]),
+        (.addText, ShortcutChord("t"), [.text, .asset], [.picture, .asset]),
+    ]
+    for item in expected {
+        #expect(!item.action.defaults.isEmpty)
+        #expect(item.action.defaults == [item.chord])
+        #expect(item.chord.isValid && !item.chord.isReserved)
+        #expect(profile.conflicts(for: item.chord, assigning: item.action).isEmpty)
+        #expect(profile.matching(item.chord, in: item.activeScopes) == item.action)
+        if let inactive = item.inactiveScopes {
+            #expect(profile.matching(item.chord, in: inactive) != item.action)
+        }
+    }
+
+    // Existing custom bindings win during migration when they already use one of the new defaults.
+    var custom = ShortcutProfile()
+    custom.set(ShortcutChord("s", [.command, .shift]), for: .quickExport)
+    custom.set(ShortcutChord("r", [.command, .option, .shift]), for: .openFolder)
+    custom.set(ShortcutChord("s"), for: .split)
+    custom.set(ShortcutChord("t"), for: .addTitle)
+    let encodedCustom = try JSONEncoder().encode(custom)
+    let migrated = try JSONDecoder().decode(ShortcutProfile.self, from: encodedCustom)
+    #expect(migrated.validationProblems().isEmpty)
+    #expect(migrated.bindings(for: .quickExport) == [ShortcutChord("s", [.command, .shift])])
+    #expect(migrated.bindings(for: .openFolder) == [ShortcutChord("r", [.command, .option, .shift])])
+    #expect(migrated.bindings(for: .split) == [ShortcutChord("s")])
+    #expect(migrated.bindings(for: .addTitle) == [ShortcutChord("t")])
+    #expect(migrated.bindings(for: .grabFrame).isEmpty)
+    #expect(migrated.bindings(for: .resetEdits).isEmpty)
+    #expect(migrated.bindings(for: .openSegmentSpeed).isEmpty)
+    #expect(migrated.bindings(for: .addText).isEmpty)
+}
+
+@Test(.fastTest, .timeLimit(.minutes(1))) func openModelsShortcutIsGlobalUnboundAndAvailableEverywhere() {
+    let profile = ShortcutProfile()
+    #expect(profile.validationProblems().isEmpty)
+    #expect(ShortcutAction.openModels.scope == .global)
+    #expect(ShortcutAction.openModels.group == .navigation)
+    #expect(ShortcutAction.openModels.worksWhileTyping)
+    #expect(ShortcutAction.openModels.title == "Open On-Device Models")
+    #expect(ShortcutAction.openModels.defaults.isEmpty)
+    #expect(profile.bindings(for: .openModels).isEmpty)
+
+    let context = ShortcutContext(page: "media", hasSelection: false, isVideo: false)
+    #expect(context.canPerformAppShortcut(.openModels) == true)
+    #expect(context.canPerformHeadlessShortcut(.openModels) == true)
+    #expect(context.headlessPaletteUnavailableReason(for: .openModels) == nil)
 }

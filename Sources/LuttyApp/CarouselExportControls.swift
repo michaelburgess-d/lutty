@@ -1,6 +1,7 @@
 import AppKit
 import LuttyCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Panoramic split controls placed inside Export › Output Settings (`export.settings`) for Instagram still presets.
 struct CarouselSplitControls: View {
@@ -91,35 +92,61 @@ struct CarouselSplitControls: View {
     }
 }
 
-/// Multi-item Carousel delivery controls placed inside Batch › Export (`batch.export`) when Mode is Carousel.
+/// Multi-item Carousel delivery controls placed inside Batch › Export (`batch.export`) when Mode is Carousel (`UX-251`).
 struct BatchCarouselExportControls: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var session = BatchApplySessionStore.shared
     let targets: [URL]
     let plan: CarouselBatchPlan
+    @StateObject private var stripState = SlideStripState()
+
+    @MainActor
+    private final class SlideStripState: ObservableObject {
+        @Published var draggedURL: URL?
+        @Published var focusedSlideURL: URL?
+    }
 
     var body: some View {
         let options = workspace.batchCarouselOptions
-        VStack(alignment: .leading, spacing: 6) {
+        let orderMode = workspace.effectiveBatchCarouselOrderMode
+        let framingBinding = Binding<ExportFramingChoice>(
+            get: {
+                let aspect = ExportAspect(rawValue: workspace.batchCarouselOptions.aspect) ?? .keep
+                return ExportFramingChoice.from(aspect: aspect, fill: workspace.batchCarouselOptions.fill)
+            },
+            set: { next in
+                switch next {
+                case .fillFrame:
+                    workspace.batchCarouselOptions.aspect = ExportAspect.set.rawValue
+                case .fitWholePicture:
+                    workspace.batchCarouselOptions.aspect = ExportAspect.keep.rawValue
+                    workspace.batchCarouselOptions.fill = .color
+                case .blurredBackdrop:
+                    workspace.batchCarouselOptions.aspect = ExportAspect.keep.rawValue
+                    workspace.batchCarouselOptions.fill = .blur
+                case .matteColour:
+                    workspace.batchCarouselOptions.aspect = ExportAspect.keep.rawValue
+                    workspace.batchCarouselOptions.fill = .matte
+                }
+            }
+        )
+        VStack(alignment: .leading, spacing: 8) {
             LuttyPicker(
                 "Carousel Frame",
                 selection: $workspace.batchCarouselOptions.frame,
                 choices: CarouselFrame.allCases.map { .init($0, $0.title) }
             )
             LuttyPicker(
-                "Framing",
-                selection: aspectBinding,
-                choices: [.init(ExportAspect.keep, "Keep Crop"), .init(ExportAspect.set, "Crop to Fit")]
+                "When shapes differ",
+                selection: framingBinding,
+                choices: ExportFramingChoice.allCases.map { .init($0, $0.title) }
             )
-            if options.aspect == "keep" {
-                LuttyPicker(
-                    "Fill",
-                    selection: $workspace.batchCarouselOptions.fill,
-                    choices: ProductionExport.FillMode.allCases.map { .init($0, $0.title) }
-                )
+            if options.aspect == ExportAspect.keep.rawValue {
                 if options.fill == .color {
-                    LuttyFormRow("Fill color") {
-                        ColorPicker("Fill color", selection: fillColorBinding, supportsOpacity: false).labelsHidden()
+                    LuttyFormRow("Fill colour") {
+                        ColorPicker("Fill colour", selection: fillColorBinding, supportsOpacity: false).labelsHidden()
                     }
+                    .optionTooltip("Fill Colour", detail: "The colour around a slide when its shape differs from the carousel frame.")
                 }
                 if options.fill == .matte {
                     VStack(alignment: .leading, spacing: 2) {
@@ -133,45 +160,199 @@ struct BatchCarouselExportControls: View {
                             .sliderReset("Matte border", value: $workspace.batchCarouselOptions.matteWidth,
                                          to: ProductionExport.defaultMatteWidth)
                     }
-                    LuttyFormRow("Matte color") {
-                        ColorPicker("Matte color", selection: matteColorBinding, supportsOpacity: false).labelsHidden()
+                    LuttyFormRow("Matte colour") {
+                        ColorPicker("Matte colour", selection: matteColorBinding, supportsOpacity: false).labelsHidden()
                     }
+                    .optionTooltip("Matte Colour", detail: "The colour of the matte border around each slide.")
                 }
             }
-            Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)
-            if workspace.hasCustomProfileGridOrder {
-                Toggle("Use Profile Grid order", isOn: $workspace.batchCarouselUseGridOrder)
-                    .optionTooltip("Use Profile Grid Order", detail: "Export carousel slides in your custom Profile Grid drag order instead of library sort order.")
-            }
-            if !plan.skipped.isEmpty {
-                Label(
-                    plan.slides.isEmpty
-                        ? "All \(targets.count) selected \(targets.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title)."
-                        : "\(plan.skipped.count) of \(targets.count) selected \(plan.skipped.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title) and will be skipped.",
-                    systemImage: "exclamationmark.triangle"
+
+            // Order source picker + Reset to Library Order (`UX-251`).
+            HStack(spacing: 6) {
+                LuttyPicker(
+                    "Slide order",
+                    selection: Binding(
+                        get: { orderMode },
+                        set: { workspace.setBatchCarouselOrderMode($0) }
+                    ),
+                    choices: BatchCarouselOrderMode.allCases.map { .init($0, $0.rawValue) }
                 )
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
+                .optionTooltip(
+                    "Slide Order",
+                    detail: "Choose slide order for export. Reordering here shares the per-folder order with Profile Grid."
+                )
+            }
+            if orderMode != .library || workspace.hasCustomProfileGridOrder {
+                LuttyIconButton(
+                    title: "Reset to Library Order",
+                    systemImage: "arrow.counterclockwise",
+                    detail: "Restore library order for both Carousel export and Profile Grid.",
+                    showsTitle: true
+                ) {
+                    workspace.resetBatchCarouselOrderToLibrary()
+                }
+                .accessibilityIdentifier("lutty.batch.carousel.resetOrder")
+            }
+
+            // Inline numbered aspect-cropped slide strip (`UX-251`, `UXP-12`).
+            if !targets.isEmpty {
+                slideStrip(options: options)
+            }
+
+            Toggle("Number prefix (01_, 02_, …)", isOn: $workspace.batchCarouselOptions.numberPrefix)
+
+            if !plan.skipped.isEmpty {
+                LuttyBanner(
+                    severity: .warning,
+                    message: plan.slides.isEmpty
+                        ? "All \(targets.count) selected \(targets.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title)."
+                        : "\(plan.skipped.count) of \(targets.count) selected \(plan.skipped.count == 1 ? "item is" : "items are") incompatible with \(options.frame.title) and will be skipped."
+                )
             }
             ForEach(plan.preflight) { notice in
                 Label(notice.message, systemImage: notice.severity == .warning ? "exclamationmark.triangle" : "info.circle")
                     .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(notice.severity == .warning ? Color.orange : LuttyTheme.secondary)
+                    .foregroundStyle(notice.severity == .warning ? LuttyTheme.warning : LuttyTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Exports an ordered subfolder with unified \(options.frame.rawValue) framing. Library crops are never modified.")
-                .font(LuttyTheme.secondaryFont)
-                .foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Destination: export-carousel/ beside source (fixed for Carousel)")
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let example = workspace.batchExampleFilenameLine(for: targets) {
+                    Text(example)
+                        .font(LuttyTheme.secondaryFont.monospacedDigit())
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Text("Exports an ordered subfolder with unified \(options.frame.rawValue) framing. Library crops are never modified.")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private var aspectBinding: Binding<ExportAspect> {
-        Binding {
-            ExportAspect(rawValue: workspace.batchCarouselOptions.aspect) ?? .keep
-        } set: { next in
-            workspace.batchCarouselOptions.aspect = next.rawValue
+    @ViewBuilder
+    private func slideStrip(options: CarouselBatchOptions) -> some View {
+        let aspectRatio = CGFloat(options.frame.width) / CGFloat(max(1, options.frame.height))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text("Slides (\(targets.count)) — drag or press ⌥← / ⌥→ to reorder")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                Spacer(minLength: 0)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 56), spacing: 6)], spacing: 6) {
+                ForEach(Array(targets.enumerated()), id: \.element) { index, url in
+                    let focused = stripState.focusedSlideURL == url
+                    let badge = String(format: "%02d", index + 1)
+                    ZStack(alignment: .topLeading) {
+                        Color.clear
+                            .aspectRatio(aspectRatio, contentMode: .fit)
+                            .overlay {
+                                if let image = workspace.posters.images[url] {
+                                    Image(decorative: image, scale: 1)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    Rectangle()
+                                        .fill(LuttyTheme.raised)
+                                        .overlay {
+                                            Image(systemName: GradeEngine.isVideo(url) ? "film" : "photo")
+                                                .foregroundStyle(LuttyTheme.secondary)
+                                        }
+                                }
+                            }
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
+                                    .strokeBorder(focused ? LuttyTheme.accent : LuttyTheme.divider, lineWidth: focused ? 2 : 1)
+                            }
+
+                        Text(badge)
+                            .font(LuttyTheme.microFont.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
+                            .padding(3)
+                    }
+                    .contentShape(Rectangle())
+                    .focusable()
+                    .onTapGesture {
+                        stripState.focusedSlideURL = url
+                        workspace.chooseMedia(url, modifiers: [])
+                    }
+                    .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                        guard press.modifiers.contains(.option) else { return .ignored }
+                        let delta = press.key == .leftArrow ? -1 : 1
+                        let targetIndex = index + delta
+                        guard targets.indices.contains(targetIndex) else { return .handled }
+                        workspace.reorderBatchCarouselSlides(from: targets, moving: url, toIndex: targetIndex)
+                        stripState.focusedSlideURL = url
+                        return .handled
+                    }
+                    .onDrag {
+                        stripState.draggedURL = url
+                        return NSItemProvider(object: url.path as NSString)
+                    }
+                    .onDrop(of: [UTType.text], delegate: CarouselSlideDropDelegate(
+                        destinationURL: url,
+                        targets: targets,
+                        draggedURL: Binding(
+                            get: { stripState.draggedURL },
+                            set: { stripState.draggedURL = $0 }
+                        ),
+                        onMove: { source, destIndex in
+                            workspace.reorderBatchCarouselSlides(from: targets, moving: source, toIndex: destIndex)
+                        }
+                    ))
+                    .task(id: workspace.posters.revision) {
+                        await workspace.loadMediaThumbnail(url)
+                    }
+                    .accessibilityLabel("Slide \(badge), \(workspace.mediaTitle(url))")
+                    .accessibilityHint("Drag or press Option-Left and Option-Right to reorder. Shared with Profile Grid order.")
+                    .optionTooltip(
+                        "Slide \(badge) · \(workspace.mediaTitle(url))",
+                        detail: "Drag or press ⌥← / ⌥→ to reorder. Changes stay in sync with Profile Grid order."
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+            .accessibilityIdentifier("lutty.batch.carousel.slideStrip")
+
+            if let focusedURL = stripState.focusedSlideURL,
+               let focusedIndex = targets.firstIndex(of: focusedURL) {
+                HStack(spacing: 6) {
+                    Text("Slide \(String(format: "%02d", focusedIndex + 1)): \(workspace.mediaTitle(focusedURL))")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    LuttyIconButton(
+                        title: "Move Earlier",
+                        systemImage: "chevron.left",
+                        detail: "Move slide earlier (⌥←)."
+                    ) {
+                        workspace.reorderBatchCarouselSlides(from: targets, moving: focusedURL, toIndex: focusedIndex - 1)
+                    }
+                    .disabled(focusedIndex == 0)
+                    LuttyIconButton(
+                        title: "Move Later",
+                        systemImage: "chevron.right",
+                        detail: "Move slide later (⌥→)."
+                    ) {
+                        workspace.reorderBatchCarouselSlides(from: targets, moving: focusedURL, toIndex: focusedIndex + 1)
+                    }
+                    .disabled(focusedIndex + 1 >= targets.count)
+                }
+            }
         }
     }
 
@@ -221,6 +402,29 @@ struct BatchCarouselExportControls: View {
     }
 }
 
+private struct CarouselSlideDropDelegate: DropDelegate {
+    let destinationURL: URL
+    let targets: [URL]
+    @Binding var draggedURL: URL?
+    let onMove: (URL, Int) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged = draggedURL,
+              dragged != destinationURL,
+              let destinationIndex = targets.firstIndex(of: destinationURL) else { return }
+        onMove(dragged, destinationIndex)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedURL = nil
+        return true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+}
+
 /// Grouped queue row for multi-slide Carousel and Split Panorama export jobs inside `export.queue`.
 struct CarouselQueueGroupRow: View {
     @ObservedObject var workspace: Workspace
@@ -266,7 +470,7 @@ struct CarouselQueueGroupRow: View {
                 ForEach(warnings, id: \.self) { warning in
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(LuttyTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

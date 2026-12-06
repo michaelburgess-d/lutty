@@ -12,14 +12,13 @@ struct PhotoStyleCarousel: View {
             HStack {
                 Text("Preview Styles").font(LuttyTheme.sectionFont)
                 Spacer()
-                Button {
+                LuttyIconButton(
+                    title: "Open Styles",
+                    systemImage: "arrow.up.right",
+                    detail: "Open the style library and layers."
+                ) {
                     workspace.page = .looks
-                } label: {
-                    Image(systemName: "arrow.up.right").frame(width: 22, height: 20)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open Styles")
-                .optionTooltip("Open Styles", detail: "Open the style library and layers.")
             }
             .padding(.horizontal, 12)
             ScrollView(.horizontal) {
@@ -30,7 +29,7 @@ struct PhotoStyleCarousel: View {
                     let repeated = EditorLabels.repeatedTitles(styles.map(\.title))
                     ForEach(styles) { look in
                         StyleTile(title: look.title, look: look, workspace: workspace, photo: photo,
-                                  qualifier: workspace.styleQualifier(look, repeated: repeated))
+                                  qualifier: workspace.styleKindQualifier(look, repeated: repeated))
                             .frame(width: StyleTile.carouselWidth)
                     }
                 }

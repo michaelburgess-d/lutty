@@ -1,0 +1,2007 @@
+"""Record, record tray, layout studio, composite, composite regions, and streaming CLI scenarios."""
+
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+from uuid import uuid4
+import zlib
+
+from .fixtures import (
+    make_video,
+    write_alpha_cutout_ring_png,
+    write_solid_png,
+    write_solid_rgba_png,
+    write_tone_wav,
+)
+from .harness import CLI, ROOT, probe
+
+
+def record_cli(cli, root):
+    # 1. composite layouts returns all 9 built-in layouts without a workspace
+    layouts_res = cli.call("composite", "layouts", without_workspace=True)
+    layouts = layouts_res["layouts"]
+    assert len(layouts) == 9, layouts_res
+    assert [layout["id"] for layout in layouts] == [
+        "presenter", "presenter-thumbnail", "side-by-side", "screen",
+        "picture-in-picture", "camera", "camera-panel", "two-up", "title-card",
+    ], layouts
+    assert [layout["number"] for layout in layouts] == list(range(1, 10)), layouts
+
+    # 2. record devices returns JSON with expected top-level keys without a workspace or hardware assertions
+    devices = cli.call("record", "devices", without_workspace=True)
+    assert {"permissions", "cameras", "microphones", "screen"} <= set(devices.keys()), devices
+    assert isinstance(devices["cameras"], list), devices
+    assert isinstance(devices["microphones"], list), devices
+    assert isinstance(devices["screen"], dict) and "available" in devices["screen"], devices
+    for cam in devices["cameras"]:
+        assert isinstance(cam.get("supportsHDR"), bool), cam
+    for mic in devices["microphones"]:
+        assert "inputChannelCount" in mic and (mic["inputChannelCount"] is None or isinstance(mic["inputChannelCount"], int)), mic
+
+    # 3. record plan writes nothing to disk, reports files, estimate, and missing-attachment warnings
+    sessions_root = root / "record-sessions"
+    sessions_root.mkdir()
+    missing_bg = root / "missing-bg.mp4"
+    existing_slide = root / "slides.mp4"
+    existing_slide.write_bytes(b"placeholder")
+    missing_demo = root / "missing-demo.mov"
+    plan = cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--microphone", "mic-test",
+        "--display", "1",
+        "--system-audio",
+        "--voice-wav",
+        "--background", missing_bg,
+        "--content", f"{existing_slide},{missing_demo}",
+        "--layout", "presenter",
+        "--screen-fps", "60",
+        "--folder", sessions_root,
+        "--name", "CLI Demo",
+        without_workspace=True,
+    )
+    assert list(sessions_root.iterdir()) == [], "record plan must not write any files or directories"
+    file_names = [entry["fileName"] for entry in plan["files"]]
+    assert file_names == ["camera.mov", "screen.mov", "voice.wav"], plan
+    assert plan["estimatedBytesPerMinute"] > 0, plan
+    assert plan["nextTakeNumber"] == 1 and plan["takeFolderName"] == "Take 1", plan
+    assert any(str(missing_bg) in warning for warning in plan["warnings"]), plan["warnings"]
+    assert any(str(missing_demo) in warning for warning in plan["warnings"]), plan["warnings"]
+    attachments_by_path = {item["path"]: item for item in plan["attachments"]}
+    assert attachments_by_path[str(missing_bg)]["exists"] is False, plan["attachments"]
+    assert attachments_by_path[str(existing_slide)]["exists"] is True, plan["attachments"]
+    assert attachments_by_path[str(missing_demo)]["exists"] is False, plan["attachments"]
+
+    # record plan with --app + --display pairing and Stage 4 flags (--pointer-log, --hide-cursor)
+    stage4_plan = cli.call(
+        "record", "plan",
+        "--app", "com.apple.Keynote",
+        "--display", "1",
+        "--pointer-log",
+        "--hide-cursor",
+        "--folder", sessions_root,
+        "--name", "Keynote Demo",
+        without_workspace=True,
+    )
+    assert stage4_plan["recordPointerLog"] is True, stage4_plan
+    assert stage4_plan["showsCursor"] is False, stage4_plan
+    assert stage4_plan["settings"]["recordPointerLog"] is True, stage4_plan["settings"]
+    assert stage4_plan["settings"]["showsCursor"] is False, stage4_plan["settings"]
+    assert stage4_plan["settings"]["screen"]["kind"] == "application", stage4_plan["settings"]["screen"]
+    assert stage4_plan["settings"]["screen"]["bundleIdentifier"] == "com.apple.Keynote", stage4_plan["settings"]["screen"]
+    assert stage4_plan["settings"]["screen"]["displayID"] == 1, stage4_plan["settings"]["screen"]
+    assert stage4_plan["microphoneChannelMode"] == "mono" and stage4_plan["cameraHDR"] is False, stage4_plan
+
+    # record plan with --mic-channels and --hdr flags (Plan 64, UX-290)
+    pro_plan = cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--microphone", "mic-test",
+        "--mic-channels", "stereo",
+        "--hdr", "on",
+        "--folder", sessions_root,
+        "--name", "Pro Audio HDR",
+        without_workspace=True,
+    )
+    assert pro_plan["microphoneChannelMode"] == "stereo" and pro_plan["cameraHDR"] is True, pro_plan
+    assert pro_plan["settings"]["microphoneChannelMode"] == "stereo", pro_plan["settings"]
+    assert pro_plan["settings"]["cameraHDR"] is True, pro_plan["settings"]
+    cli.call(
+        "record", "plan",
+        "--microphone", "mic-test",
+        "--mic-channels", "quad",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--hdr", "maybe",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    # Reject --window combined with --display or --app
+    cli.call(
+        "record", "plan",
+        "--window", "42",
+        "--display", "1",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "record", "plan",
+        "--window", "42",
+        "--app", "com.apple.Keynote",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    # record plan with no sources fails with E_USAGE
+    cli.call("record", "plan", "--folder", sessions_root, expected=("E_USAGE", 2), without_workspace=True)
+
+    # record plan with unknown layout fails with E_USAGE
+    cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--layout", "not-a-real-layout",
+        "--folder", sessions_root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    # 4. record session show validates a v1 synthetic take folder (backward compatibility)
+    take_dir = root / "Synthetic 2026-12-04" / "Take 1"
+    take_dir.mkdir(parents=True)
+    voice_file = take_dir / "voice.wav"
+    voice_file.write_bytes(b"RIFF\x24\x00\x00\x00WAVE")
+    manifest = {
+        "version": 1,
+        "id": str(uuid4()),
+        "name": "Synthetic",
+        "takeNumber": 1,
+        "createdAt": "2026-12-04T15:30:00Z",
+        "status": "completed",
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+            "endNanoseconds": 3000000000,
+        },
+        "streams": {
+            "microphone": {
+                "kind": "microphone",
+                "status": "completed",
+                "writerOutcome": "finalized",
+                "fileName": "voice.wav",
+                "container": "wav",
+                "isFragmented": False,
+                "timing": {
+                    "firstSampleNanoseconds": 1005000000,
+                    "lastSampleNanoseconds": 2995000000,
+                    "startOffsetNanoseconds": 5000000,
+                    "durationNanoseconds": 1990000000,
+                    "isVariableFrameRate": False,
+                },
+                "audio": {
+                    "content": "microphone",
+                    "codec": "pcm",
+                    "sampleRate": 48000,
+                    "channels": 1,
+                },
+                "sourceDevice": {
+                    "deviceID": "mic-1",
+                    "displayName": "Test Mic",
+                },
+            }
+        },
+    }
+    (take_dir / "session.json").write_text(json.dumps(manifest))
+
+    shown = cli.call("record", "session", "show", take_dir, without_workspace=True)
+    assert shown["validation"]["valid"] is True, shown
+    assert shown["validation"]["streamCount"] == 1, shown
+    assert shown["validation"]["allDeclaredFilesReadable"] is True, shown
+    assert shown["manifest"]["name"] == "Synthetic", shown
+    assert shown["manifest"]["takeNumber"] == 1, shown
+
+    # 5. v2 synthetic session.json with layoutID, attachments, and cues round-trips through record session show
+    v2_take_dir = root / "SyntheticV2 2026-12-05" / "Take 1"
+    v2_take_dir.mkdir(parents=True)
+    (v2_take_dir / "voice.wav").write_bytes(b"RIFF\x24\x00\x00\x00WAVE")
+    v2_manifest = {
+        "version": 2,
+        "id": str(uuid4()),
+        "name": "Synthetic V2",
+        "takeNumber": 1,
+        "createdAt": "2026-12-05T07:00:00Z",
+        "status": "completed",
+        "layoutID": "side-by-side",
+        "attachments": [
+            {
+                "role": "background",
+                "index": 0,
+                "originalPath": "/tmp/beach.mp4",
+                "copiedFileName": "attachments/beach.mp4",
+            },
+            {
+                "role": "content",
+                "index": 0,
+                "originalPath": "/tmp/missing.mov",
+                "copyError": "Attachment file not found",
+            },
+        ],
+        "cues": [
+            {"kind": {"kind": "mark"}, "clockNanoseconds": 1000000000},
+            {"kind": {"kind": "layout", "number": 3}, "clockNanoseconds": 1500000000},
+            {"kind": {"kind": "focus-next"}, "clockNanoseconds": 2000000000},
+            {"kind": {"kind": "content-start", "index": 0}, "clockNanoseconds": 2500000000},
+            {"kind": {"kind": "redo-from-here"}, "clockNanoseconds": 3000000000},
+        ],
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+            "endNanoseconds": 3000000000,
+        },
+        "streams": manifest["streams"],
+    }
+    (v2_take_dir / "session.json").write_text(json.dumps(v2_manifest))
+
+    shown_v2 = cli.call("record", "session", "show", v2_take_dir, without_workspace=True)
+    assert shown_v2["validation"]["valid"] is True, shown_v2
+    assert shown_v2["validation"]["version"] == 2, shown_v2
+    assert shown_v2["validation"]["layoutID"] == "side-by-side", shown_v2
+    assert shown_v2["validation"]["attachmentCount"] == 2, shown_v2
+    assert shown_v2["validation"]["cueCount"] == 5, shown_v2
+    assert shown_v2["manifest"]["layoutID"] == "side-by-side", shown_v2
+    assert shown_v2["manifest"]["attachments"] == v2_manifest["attachments"], shown_v2
+    assert shown_v2["manifest"]["cues"] == v2_manifest["cues"], shown_v2
+
+    # 5b. Check that record session show reports pointerLogFileName when present
+    v2_ptr_dir = root / "PointerTake 2026-12-05" / "Take 1"
+    v2_ptr_dir.mkdir(parents=True)
+    (v2_ptr_dir / "voice.wav").write_bytes(b"RIFF\x24\x00\x00\x00WAVE")
+    (v2_ptr_dir / "pointer.ndjson").write_text('{"clockNanoseconds":100000000,"x":0.5,"y":0.5,"displayID":1}\n')
+    ptr_manifest = dict(v2_manifest)
+    ptr_manifest["id"] = str(uuid4())
+    ptr_manifest["name"] = "PointerTake"
+    ptr_manifest["pointerLogFileName"] = "pointer.ndjson"
+    (v2_ptr_dir / "session.json").write_text(json.dumps(ptr_manifest))
+    shown_ptr = cli.call("record", "session", "show", v2_ptr_dir, without_workspace=True)
+    assert shown_ptr["validation"]["valid"] is True, shown_ptr
+    assert shown_ptr["validation"]["pointerLogFileName"] == "pointer.ndjson", shown_ptr
+    assert shown_ptr["manifest"]["pointerLogFileName"] == "pointer.ndjson", shown_ptr
+
+    # Missing folder fails with E_IO; invalid manifest fails with E_INVALID
+    cli.call("record", "session", "show", root / "does-not-exist", expected=("E_IO", 1), without_workspace=True)
+    bad_dir = root / "bad-take"
+    bad_dir.mkdir()
+    (bad_dir / "session.json").write_text("{not valid json")
+    cli.call("record", "session", "show", bad_dir, expected=("E_INVALID", 1), without_workspace=True)
+
+    # 6. record session recover repairs a SIGKILL-unfinalized WAV in an in-progress take and updates session.json
+    recover_dir = root / "Recoverable 2026-12-05" / "Take 1"
+    recover_dir.mkdir(parents=True)
+    expected_frames = 4800
+    pcm_payload = struct.pack(f"<{expected_frames}f", *([0.125] * expected_frames))
+    # Build a 44-byte Float32 PCM WAV with zeroed RIFF and data chunk sizes plus 3 trailing partial-frame bytes.
+    unfinalized_wav = (
+        b"RIFF" + struct.pack("<I", 0) + b"WAVE"
+        + b"fmt " + struct.pack("<IHHIIHH", 16, 3, 1, 48000, 192000, 4, 32)
+        + b"data" + struct.pack("<I", 0)
+        + pcm_payload
+        + b"\xAB\xCD\xEF"
+    )
+    recover_wav = recover_dir / "voice.wav"
+    recover_wav.write_bytes(unfinalized_wav)
+    in_progress_manifest = {
+        "version": 2,
+        "id": str(uuid4()),
+        "name": "Recoverable",
+        "takeNumber": 1,
+        "createdAt": "2026-12-05T08:00:00Z",
+        "status": "in-progress",
+        "layoutID": "presenter",
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+        },
+        "streams": {
+            "microphone": {
+                "kind": "microphone",
+                "status": "recording",
+                "writerOutcome": "unfinalized",
+                "fileName": "voice.wav",
+                "container": "wav",
+                "isFragmented": False,
+                "timing": {
+                    "firstSampleNanoseconds": 1020000000,
+                    "startOffsetNanoseconds": 20000000,
+                    "isVariableFrameRate": False,
+                },
+                "audio": {
+                    "content": "microphone",
+                    "codec": "pcm",
+                    "sampleRate": 48000,
+                    "channels": 1,
+                },
+                "sourceDevice": {
+                    "deviceID": "mic-1",
+                    "displayName": "Test Mic",
+                },
+            }
+        },
+    }
+    (recover_dir / "session.json").write_text(json.dumps(in_progress_manifest))
+
+    recovered = cli.call("record", "session", "recover", recover_dir, without_workspace=True)
+    assert recovered["validation"]["valid"] is True, recovered
+    assert recovered["validation"]["status"] == "partially-recovered", recovered
+    assert recovered["manifest"]["status"] == "partially-recovered", recovered
+    assert recovered["validation"]["allDeclaredFilesReadable"] is True, recovered
+    assert len(recovered["validation"]["streams"]) == 1, recovered
+    mic_stream = recovered["validation"]["streams"][0]
+    assert mic_stream["kind"] == "microphone", mic_stream
+    assert mic_stream["status"] == "partially-recovered", mic_stream
+    assert mic_stream["codecPlayability"] == "playable", mic_stream
+    assert mic_stream["byteCount"] == 44 + len(pcm_payload), mic_stream
+    # Verify WAV header sizes were actually repaired and trailing partial bytes truncated.
+    repaired_bytes = recover_wav.read_bytes()
+    assert len(repaired_bytes) == 44 + len(pcm_payload), len(repaired_bytes)
+    assert struct.unpack("<I", repaired_bytes[4:8])[0] == 36 + len(pcm_payload)
+    assert struct.unpack("<I", repaired_bytes[40:44])[0] == len(pcm_payload)
+    # Persisted session.json reflects recovered state and re-running recover is rejected.
+    shown_recovered = cli.call("record", "session", "show", recover_dir, without_workspace=True)
+    assert shown_recovered["manifest"]["status"] == "partially-recovered", shown_recovered
+    cli.call("record", "session", "recover", recover_dir, expected=("E_RECORD", 1), without_workspace=True)
+    cli.call("record", "session", "recover", root / "does-not-exist", expected=("E_IO", 1), without_workspace=True)
+
+    # 7. Unmounted /Volumes/<name> target warns in record plan and fails cleanly in record run
+    missing_volume_folder = "/Volumes/NonexistentLUTTYHardeningVolume/Takes"
+    unmounted_plan = cli.call(
+        "record", "plan",
+        "--camera", "cam-test",
+        "--folder", missing_volume_folder,
+        "--name", "External Drive Check",
+        without_workspace=True,
+    )
+    assert any("not mounted" in warning.lower() for warning in unmounted_plan["warnings"]), unmounted_plan["warnings"]
+    cli.call(
+        "record", "run",
+        "--camera", "cam-test",
+        "--folder", missing_volume_folder,
+        "--duration", "0.2",
+        expected=("E_IO", 1),
+        without_workspace=True,
+    )
+
+
+def record_tray_integration(cli, root):
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny record_tray_integration fixtures."
+
+    screen_clip = root / "screen.mp4"
+    cam_clip = root / "camera.mp4"
+    bg_png = root / "background.png"
+    slides_png = root / "slides.png"
+    overlay_png = root / "overlay.png"
+    voice_wav = root / "voice.wav"
+
+    make_video(screen_clip, "0x3366CC", duration=0.5)
+    make_video(cam_clip, "0xCC3333", duration=0.5)
+    write_solid_png(bg_png, 64, 36, (24, 28, 36))
+    write_solid_png(slides_png, 64, 36, (240, 240, 240))
+    write_solid_png(overlay_png, 64, 36, (220, 120, 40))
+    write_tone_wav(voice_wav, duration=0.3)
+
+    cli.call("workspace", "init")
+    cli.call("media", "add", screen_clip, cam_clip, bg_png, slides_png, overlay_png)
+    cli.call("media", "select", screen_clip)
+    cli.call("media", "moments", "add", "0.2", "--start", "0.1", "--end", "0.3")
+
+    # 1. Record › Capture (idle, countdown, recording, finalising)
+    capture_default = cli.call("view", "layout", "--width", 840, "--height", 700, "--page", "record", "--record-section", "capture")
+    assert capture_default["page"] == "record"
+    assert capture_default["recordSection"] == "capture"
+    assert capture_default["recordPhase"] == "idle"
+    assert capture_default["trayTransport"] == "none"
+    assert capture_default["selectorRole"] == "recordAttachments"
+    assert capture_default["traySelector"] == "recordAttachments"
+    assert capture_default["lanesHeight"] == 0
+    assert capture_default["showsLanes"] is False
+    assert capture_default["showsPreviewControls"] is False
+    for key in ("timelineTop", "audioLaneTop", "momentsLaneTop"):
+        assert key not in capture_default, (key, capture_default)
+
+    for phase in ("idle", "countdown", "recording", "finalising"):
+        lay = cli.call("view", "layout", "--width", 840, "--height", 700,
+                       "--page", "record", "--record-section", "capture", "--record-phase", phase)
+        assert lay["recordPhase"] == phase
+        assert lay["trayTransport"] == "none", phase
+        assert lay["selectorRole"] == "recordAttachments", phase
+        assert lay["traySelector"] == "recordAttachments", phase
+        assert lay["lanesHeight"] == 0, phase
+        assert lay["showsPreviewControls"] is False, phase
+
+    # 2. Record › Capture › Review
+    review_on = cli.call("view", "layout", "--width", 840, "--height", 700,
+                         "--page", "record", "--record-section", "capture", "--record-phase", "review")
+    assert review_on["trayTransport"] == "recordReview", review_on
+    assert review_on["selectorRole"] == "recordAttachments", review_on
+    assert review_on["traySelector"] == "recordAttachments", review_on
+    assert review_on["showsLanes"] is True and review_on["lanesHeight"] == 44, review_on
+    assert review_on["showsPreviewControls"] is False, review_on
+
+    cli.call("view", "lanes", "off")
+    review_off = cli.call("view", "layout", "--width", 840, "--height", 700,
+                          "--page", "record", "--record-section", "capture", "--record-phase", "review")
+    assert review_off["trayTransport"] == "recordReview", review_off
+    assert review_off["showsLanes"] is False and review_off["lanesHeight"] == 0, review_off
+    assert review_off["lanesCollapsed"] is True, review_off
+    cli.call("view", "lanes", "on")
+
+    # 3. Record › Composite (video clip with moment selected -> still zero duplicate clip lanes)
+    comp_on = cli.call("view", "layout", "--width", 840, "--height", 700,
+                       "--page", "record", "--record-section", "composite")
+    assert comp_on["trayTransport"] == "composite", comp_on
+    assert comp_on["selectorRole"] == "compositeSources", comp_on
+    assert comp_on["traySelector"] == "compositeSources", comp_on
+    assert comp_on["showsLanes"] is True and comp_on["lanesHeight"] == 122, comp_on
+    assert comp_on["showsPreviewControls"] is False, comp_on
+    for key in ("timelineTop", "audioLaneTop", "momentsLaneTop"):
+        assert key not in comp_on, (key, comp_on)
+
+    cli.call("view", "lanes", "off")
+    comp_off = cli.call("view", "layout", "--width", 840, "--height", 700,
+                        "--page", "record", "--record-section", "composite")
+    assert comp_off["trayTransport"] == "composite", comp_off
+    assert comp_off["showsLanes"] is False and comp_off["lanesHeight"] == 0, comp_off
+    assert comp_off["lanesCollapsed"] is True, comp_off
+    cli.call("view", "lanes", "on")
+
+    # 4. Record › Stream
+    stream_lay = cli.call("view", "layout", "--width", 840, "--height", 700,
+                          "--page", "record", "--record-section", "stream")
+    assert stream_lay["trayTransport"] == "none", stream_lay
+    assert stream_lay["selectorRole"] == "recordAttachments", stream_lay
+    assert stream_lay["traySelector"] == "recordAttachments", stream_lay
+    assert stream_lay["lanesHeight"] == 0 and stream_lay["showsLanes"] is False, stream_lay
+    assert stream_lay["showsPreviewControls"] is False, stream_lay
+
+    # 5. Usage error when --record-section or --record-phase passed on non-record page
+    cli.call("view", "layout", "--page", "media", "--record-section", "capture", expected=("E_USAGE", 2))
+    cli.call("view", "layout", "--page", "media", "--record-phase", "review", expected=("E_USAGE", 2))
+
+    # Active record page inherits recordSection without --page override
+    cli.call("view", "page", "record", "--section", "composite")
+    inherited_comp = cli.call("view", "layout", "--width", 840, "--height", 700)
+    assert inherited_comp["page"] == "record" and inherited_comp["recordSection"] == "composite"
+    assert inherited_comp["trayTransport"] == "composite" and inherited_comp["selectorRole"] == "compositeSources"
+    cli.call("view", "page", "media")
+
+    # 6. composite sources add-selection (workspace-backed): role inference, starter layout, duplicates, undo/redo
+    cli.call("media", "select", screen_clip, cam_clip, bg_png, slides_png)
+    ws_add = cli.call("composite", "sources", "add-selection", "--fit-layout")
+    assert ws_add["historyRecorded"] is True, ws_add
+    assert ws_add["skippedDuplicates"] == [], ws_add
+    assert ws_add["layoutID"] == "presenter-thumbnail", ws_add
+    assert [s["role"] for s in ws_add["addedSources"]] == ["screen", "camera", "background", "content"], ws_add["addedSources"]
+    assert "projectPath" not in ws_add, ws_add
+
+    ws_dup = cli.call("composite", "sources", "add-selection")
+    assert ws_dup["addedSources"] == [] and len(ws_dup["skippedDuplicates"]) == 4, ws_dup
+    assert ws_dup["historyRecorded"] is False, ws_dup
+
+    cli.call("history", "undo")
+    ws_after_undo = cli.call("workspace", "status")
+    assert ws_after_undo.get("compositeProject") is None, ws_after_undo.get("compositeProject")
+
+    cli.call("history", "redo")
+    ws_after_redo = cli.call("workspace", "status")
+    assert len(ws_after_redo["compositeProject"]["sources"]) == 4, ws_after_redo["compositeProject"]
+    assert ws_after_redo["compositeProject"]["scenes"][0]["layoutID"] == "presenter-thumbnail", ws_after_redo["compositeProject"]
+
+    # 7. composite sources add-selection (file-backed PROJECT.json) including audio-only role inference & undo/redo
+    proj_path = root / "tray-selection.composite.json"
+    cli.call("media", "select", screen_clip, bg_png)
+    stored = json.loads(cli.workspace.read_text())
+    stored["state"]["selected"].append(str(voice_wav.resolve()))
+    cli.workspace.write_text(json.dumps(stored))
+
+    file_add_1 = cli.call("composite", "sources", "add-selection", proj_path, "--fit-layout")
+    assert file_add_1["historyRecorded"] is True, file_add_1
+    assert file_add_1["projectPath"] == str(proj_path.resolve()), file_add_1
+    assert [s["role"] for s in file_add_1["addedSources"]] == ["screen", "background", "voice"], file_add_1["addedSources"]
+    assert file_add_1["layoutID"] == "screen", file_add_1
+    assert proj_path.is_file()
+
+    cli.call("media", "select", cam_clip, slides_png)
+    file_add_2 = cli.call("composite", "sources", "add-selection", "--project", proj_path, "--fit-layout")
+    assert file_add_2["historyRecorded"] is True, file_add_2
+    assert [s["role"] for s in file_add_2["addedSources"]] == ["camera", "content"], file_add_2["addedSources"]
+    assert file_add_2["layoutID"] == "presenter-thumbnail", file_add_2
+    assert len(file_add_2["sources"]) == 5, file_add_2
+
+    # Conflicting positional and --project raises usage error
+    cli.call("composite", "sources", "add-selection", proj_path, "--project", root / "other.json", expected=("E_USAGE", 2))
+
+    # Undo restores BOTH workspace state AND PROJECT.json on disk
+    cli.call("history", "undo")
+    on_disk_undo = json.loads(proj_path.read_text())
+    ws_file_undo = cli.call("workspace", "status")["compositeProject"]
+    assert len(on_disk_undo["sources"]) == 3 and on_disk_undo["scenes"][0]["layoutID"] == "screen", on_disk_undo
+    assert len(ws_file_undo["sources"]) == 3 and ws_file_undo["scenes"][0]["layoutID"] == "screen", ws_file_undo
+
+    # Redo restores BOTH workspace state AND PROJECT.json on disk
+    cli.call("history", "redo")
+    on_disk_redo = json.loads(proj_path.read_text())
+    ws_file_redo = cli.call("workspace", "status")["compositeProject"]
+    assert len(on_disk_redo["sources"]) == 5 and on_disk_redo["scenes"][0]["layoutID"] == "presenter-thumbnail", on_disk_redo
+    assert len(ws_file_redo["sources"]) == 5 and ws_file_redo["scenes"][0]["layoutID"] == "presenter-thumbnail", ws_file_redo
+
+    # 8. record attach: background, content (content1 then content2), overlay, fallback to current, clear, undo/redo
+    att_bg = cli.call("record", "attach", "--slot", "background", "--file", bg_png)
+    assert att_bg["slot"] == "background" and att_bg["historyRecorded"] is True, att_bg
+    assert att_bg["attachments"]["background"] == str(bg_png.resolve()), att_bg
+
+    # Fallback to selected current media when --file omitted, plus secondary->content alias (Plan 64, UX-112)
+    cli.call("media", "select", screen_clip)
+    att_c1 = cli.call("record", "attach", "--slot", "secondary")
+    assert att_c1["slot"] == "content", att_c1
+    assert att_c1["file"] == str(screen_clip.resolve()) and att_c1["historyRecorded"] is True, att_c1
+    assert att_c1["attachments"]["content1"] == str(screen_clip.resolve()), att_c1
+    assert att_c1["attachments"]["content2"] is None, att_c1
+
+    # Second --slot content fills content2
+    att_c2 = cli.call("record", "attach", "--slot", "content", "--file", cam_clip)
+    assert att_c2["historyRecorded"] is True, att_c2
+    assert att_c2["attachments"]["content1"] == str(screen_clip.resolve()), att_c2
+    assert att_c2["attachments"]["content2"] == str(cam_clip.resolve()), att_c2
+
+    # Overlay attach & idempotent duplicate
+    att_ov = cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
+    assert att_ov["historyRecorded"] is True and att_ov["attachments"]["overlays"] == [str(overlay_png.resolve())], att_ov
+    att_ov_dup = cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
+    assert att_ov_dup["historyRecorded"] is False, att_ov_dup
+
+    # Clear single slot (--slot background --clear) and verify undo/redo
+    clr_bg = cli.call("record", "attach", "--slot", "background", "--clear")
+    assert clr_bg["historyRecorded"] is True and clr_bg["attachments"]["background"] is None, clr_bg
+    assert clr_bg["attachments"]["content1"] == str(screen_clip.resolve()), clr_bg
+    assert clr_bg["attachments"]["content2"] == str(cam_clip.resolve()), clr_bg
+    assert clr_bg["attachments"]["overlays"] == [str(overlay_png.resolve())], clr_bg
+
+    cli.call("history", "undo")
+    ws_bg_restored = cli.call("workspace", "status")["recordAttachments"]
+    assert ws_bg_restored["background"] == str(bg_png.resolve()), ws_bg_restored
+
+    cli.call("history", "redo")
+    ws_bg_cleared = cli.call("workspace", "status")["recordAttachments"]
+    assert ws_bg_cleared.get("background") is None, ws_bg_cleared
+
+    # Clear all slots (--slot clear) and verify undo/redo
+    clr_all = cli.call("record", "attach", "--slot", "clear")
+    assert clr_all["historyRecorded"] is True, clr_all
+    assert clr_all["attachments"] == {"background": None, "content1": None, "content2": None, "overlays": []}, clr_all
+
+    cli.call("history", "undo")
+    ws_all_restored = cli.call("workspace", "status")["recordAttachments"]
+    assert ws_all_restored["content1"] == str(screen_clip.resolve()), ws_all_restored
+    assert ws_all_restored["content2"] == str(cam_clip.resolve()), ws_all_restored
+    assert ws_all_restored["overlays"] == [str(overlay_png.resolve())], ws_all_restored
+
+    cli.call("history", "redo")
+    assert cli.call("workspace", "status").get("recordAttachments") is None
+
+    # Error cases for record attach
+    cli.call("record", "attach", "--slot", "clear", "--file", bg_png, expected=("E_USAGE", 2))
+    cli.call("record", "attach", "--slot", "background", "--file", root / "missing.png", expected=("E_MEDIA", 1))
+    cli.call("record", "attach", "--slot", "background", "--file", voice_wav, expected=("E_MEDIA", 1))
+    cli.call("record", "attach", "--slot", "overlay", "--file", screen_clip, expected=("E_MEDIA", 1))
+
+    # 9. record attach additional combinations: explicit content1/content2, --slot content --clear,
+    #    --slot overlay --clear --file, and E_MEDIA when neither --file nor state.current is set
+    overlay_2 = root / "overlay-2.png"
+    write_solid_png(overlay_2, 64, 36, (40, 180, 90))
+    cli.call("record", "attach", "--slot", "background", "--file", bg_png)
+    att_exp_1 = cli.call("record", "attach", "--slot", "content1", "--file", screen_clip)
+    assert att_exp_1["attachments"]["content1"] == str(screen_clip.resolve()), att_exp_1
+    att_exp_2 = cli.call("record", "attach", "--slot", "content2", "--file", cam_clip)
+    assert att_exp_2["attachments"]["content2"] == str(cam_clip.resolve()), att_exp_2
+    cli.call("record", "attach", "--slot", "overlay", "--file", overlay_png)
+    cli.call("record", "attach", "--slot", "overlay", "--file", overlay_2)
+
+    clr_content = cli.call("record", "attach", "--slot", "content", "--clear")
+    assert clr_content["attachments"]["content1"] is None and clr_content["attachments"]["content2"] is None, clr_content
+    assert clr_content["attachments"]["background"] == str(bg_png.resolve()), clr_content
+    assert len(clr_content["attachments"]["overlays"]) == 2, clr_content
+
+    clr_one_ov = cli.call("record", "attach", "--slot", "overlay", "--clear", "--file", overlay_png)
+    assert clr_one_ov["attachments"]["overlays"] == [str(overlay_2.resolve())], clr_one_ov
+
+    # Neither --file nor state.current set -> E_MEDIA
+    stored = json.loads(cli.workspace.read_text())
+    stored["state"]["current"] = None
+    stored["state"]["selected"] = []
+    cli.workspace.write_text(json.dumps(stored))
+    cli.call("record", "attach", "--slot", "background", expected=("E_MEDIA", 1))
+
+    # 10. composite sources add-selection error paths: empty selection (E_USAGE) & missing file (E_MEDIA)
+    cli.call("composite", "sources", "add-selection", expected=("E_USAGE", 2))
+    ghost = root / "ghost-deleted.png"
+    write_solid_png(ghost, 64, 36, (10, 10, 10))
+    cli.call("media", "add", ghost)
+    cli.call("media", "select", ghost)
+    ghost.unlink()
+    cli.call("composite", "sources", "add-selection", expected=("E_MEDIA", 1))
+
+    # 11. Initial creation undo/redo on a brand-new --project file starting from nil workspace.compositeProject
+    fresh_ws = root / "fresh-composite-ws.lutty.json"
+    fresh_cli = CLI(cli.binary, fresh_ws)
+    fresh_cli.call("workspace", "init")
+    fresh_cli.call("media", "add", screen_clip, cam_clip)
+    fresh_cli.call("media", "select", screen_clip)
+    created_proj = root / "initial-created.composite.json"
+    assert not created_proj.exists()
+    init_add = fresh_cli.call("composite", "sources", "add-selection", "--project", created_proj, "--fit-layout")
+    assert init_add["historyRecorded"] is True and created_proj.is_file(), init_add
+
+    # Undo initial creation: removes the newly created file from disk AND restores state.compositeProject to nil
+    fresh_cli.call("history", "undo")
+    assert not created_proj.exists(), "Undoing initial creation must delete newly created project file"
+    assert fresh_cli.call("workspace", "status").get("compositeProject") is None
+
+    # Redo recreates the project file on disk AND restores state.compositeProject
+    fresh_cli.call("history", "redo")
+    assert created_proj.is_file(), "Redoing initial creation must recreate project file"
+    assert len(json.loads(created_proj.read_text())["sources"]) == 1
+    assert len(fresh_cli.call("workspace", "status")["compositeProject"]["sources"]) == 1
+
+    # 12. Multi-step `history undo --to` failure atomicity: external .composite.json stays untouched on E_HISTORY
+    fresh_cli.call("media", "mark", "pick")
+    hist_after_mark = fresh_cli.call("history", "list")["undo"]
+    mark_seq = next(item["sequence"] for item in hist_after_mark if item["command"] == "media mark")
+    fresh_cli.call("media", "select", cam_clip)
+    fresh_cli.call("composite", "sources", "add-selection", "--project", created_proj, "--fit-layout")
+    before_fail_bytes = created_proj.read_bytes()
+    assert len(json.loads(before_fail_bytes)["sources"]) == 2
+
+    # Corrupt the saved mark out-of-band so the earlier entry in `--to mark_seq` fails validation with E_HISTORY
+    fresh_json = json.loads(fresh_ws.read_text())
+    fresh_json["state"]["marks"][str(screen_clip.resolve())] = "reject"
+    fresh_ws.write_text(json.dumps(fresh_json))
+
+    fresh_cli.call("history", "undo", "--to", str(mark_seq), expected=("E_HISTORY", 1))
+    assert created_proj.read_bytes() == before_fail_bytes, "External project file must remain untouched when multi-step undo fails"
+
+    # 13. Headless `ui action key` on Record › Composite (Space / K / B) and `.toggleTimelineLanes` gating
+    fresh_cli.call("view", "page", "record", "--section", "composite")
+    play_state = fresh_cli.call("ui", "action", "key", "--value", '{"key":"space"}')["state"]
+    assert play_state["shortcutAction"] == "playPause" and play_state["playing"] is True, play_state
+
+    seq_stop = fresh_cli.call(
+        "ui", "action", "sequence", "--value",
+        json.dumps([
+            {"action": "key", "value": {"key": "space"}},
+            {"action": "key", "value": {"key": "k"}},
+        ]),
+    )["state"]
+    assert seq_stop["shortcutAction"] == "stop" and seq_stop["playing"] is False, seq_stop
+
+    cut_key = fresh_cli.call("ui", "action", "key", "--value", '{"key":"b"}')["state"]
+    assert cut_key["shortcutAction"] == "compositeCutScene", cut_key
+
+    # `.toggleTimelineLanes` disabled on Capture setup & Stream with exact palette reasons
+    fresh_cli.call("view", "page", "record", "--section", "capture")
+    lanes_capture = fresh_cli.call("ui", "action", "key", "--value", '{"key":"l","command":true,"option":true}')["state"]
+    assert lanes_capture.get("shortcutAction") is None and lanes_capture["lanes"] is True, lanes_capture
+    cap_pal = [r for r in fresh_cli.call("palette", "search", "Timeline Lanes", "--limit", "5") if r["id"] == "action:toggleTimelineLanes"]
+    assert cap_pal and not cap_pal[0]["enabled"] and cap_pal[0]["disabledReason"] == "Not used while setting up Capture.", cap_pal
+
+    fresh_cli.call("view", "page", "record", "--section", "stream")
+    lanes_stream = fresh_cli.call("ui", "action", "key", "--value", '{"key":"l","command":true,"option":true}')["state"]
+    assert lanes_stream.get("shortcutAction") is None and lanes_stream["lanes"] is True, lanes_stream
+    stream_pal = [r for r in fresh_cli.call("palette", "search", "Timeline Lanes", "--limit", "5") if r["id"] == "action:toggleTimelineLanes"]
+    assert stream_pal and not stream_pal[0]["enabled"] and stream_pal[0]["disabledReason"] == "Not used while streaming.", stream_pal
+
+
+def record_layout_studio_cli(cli, root):
+    import zlib
+
+    def decode_png_rgba(path):
+        data = path.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Not a PNG: {path}"
+        pos = 8
+        width = height = bit_depth = color_type = None
+        idat = bytearray()
+        while pos < len(data):
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            kind = data[pos + 4:pos + 8]
+            chunk_data = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if kind == b"IHDR":
+                width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+            elif kind == b"IDAT":
+                idat.extend(chunk_data)
+            elif kind == b"IEND":
+                break
+        assert bit_depth == 8 and color_type in (2, 6), (width, height, bit_depth, color_type)
+        bpp = 4 if color_type == 6 else 3
+        stride = width * bpp
+        raw = zlib.decompress(bytes(idat))
+        out = bytearray(height * stride)
+        in_pos = 0
+        for y in range(height):
+            flt = raw[in_pos]
+            in_pos += 1
+            row = bytearray(raw[in_pos:in_pos + stride])
+            in_pos += stride
+            prev_offset = (y - 1) * stride
+            out_offset = y * stride
+            for i in range(stride):
+                a = out[out_offset + i - bpp] if i >= bpp else 0
+                b = out[prev_offset + i] if y > 0 else 0
+                c = out[prev_offset + i - bpp] if (y > 0 and i >= bpp) else 0
+                val = row[i]
+                if flt == 1:
+                    val = (val + a) & 0xFF
+                elif flt == 2:
+                    val = (val + b) & 0xFF
+                elif flt == 3:
+                    val = (val + ((a + b) >> 1)) & 0xFF
+                elif flt == 4:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    val = (val + pr) & 0xFF
+                out[out_offset + i] = val
+        return width, height, bpp, bytes(out)
+
+    # 1. Prepare tiny synthetic PNG assets (no ffmpeg or bundled samples needed)
+    cam_png = root / "camera-green.png"
+    screen_png = root / "screen-blue.png"
+    bg_png = root / "bg-dark.png"
+    ring_png = root / "red-ring.png"
+    badge_png = root / "yellow-badge.png"
+    write_solid_rgba_png(cam_png, 128, 128, (0, 240, 0, 255))
+    write_solid_rgba_png(screen_png, 128, 128, (20, 90, 220, 255))
+    write_solid_rgba_png(bg_png, 128, 128, (18, 22, 28, 255))
+    write_alpha_cutout_ring_png(ring_png, size=128, inner_frac=0.72, outer_frac=0.96)
+    write_solid_rgba_png(badge_png, 32, 32, (240, 210, 20, 255))
+
+    # 2. Create project and inspect initial layout
+    proj_path = root / "studio.composite.json"
+    cli.call(
+        "composite", "new", proj_path,
+        "--camera", cam_png,
+        "--screen", screen_png,
+        "--background", bg_png,
+        "--layout", "presenter",
+        "--width", "128",
+        "--height", "128",
+        "--fps", "24",
+        "--name", "Layout Studio Test",
+        without_workspace=True,
+    )
+    inspected = cli.call("composite", "layout", "inspect", proj_path, without_workspace=True)
+    assert inspected["layoutID"] == "presenter", inspected
+    assert inspected["unifiedLayerOrder"] == ["background", "focus", "camera"], inspected
+
+    # Standalone LAYOUT.json file support
+    standalone_path = root / "standalone-layout.json"
+    standalone_path.write_text(json.dumps(inspected["layout"], indent=2))
+    standalone_inspected = cli.call("composite", "layout", "inspect", standalone_path, without_workspace=True)
+    assert standalone_inspected["targetKind"] == "layout-file", standalone_inspected
+
+    # 3. composite layout slot set across all 6 shapes + properties + workflow emission
+    for shape_name, extra in [
+        ("rectangle", []),
+        ("rounded", ["--corner-fraction", "0.08"]),
+        ("circle", []),
+        ("squircle", ["--corner-fraction", "0.18"]),
+        ("ellipse", []),
+        ("pill", []),
+    ]:
+        res = cli.call(
+            "composite", "layout", "slot", "set", standalone_path, "focus",
+            "--shape", shape_name, *extra,
+            without_workspace=True,
+        )
+        assert res["slot"]["shape"]["kind"] == shape_name, res["slot"]
+
+    workflow_path = root / "studio-workflow.json"
+    styled_slot = cli.call(
+        "composite", "layout", "slot", "set", proj_path, "focus",
+        "--rect", "0.10,0.10,0.80,0.80",
+        "--shape", "squircle",
+        "--corner-fraction", "0.14",
+        "--opacity", "0.95",
+        "--backdrop", "frosted-glass",
+        "--border-width", "0.005",
+        "--border-color", "#FFFFFF40",
+        "--shadow", "medium",
+        "--fit", "fill",
+        "--mirror", "true",
+        "--z-index", "5",
+        "--lock", "true",
+        "--hide", "false",
+        "--emit-workflow", workflow_path,
+        without_workspace=True,
+    )
+    slot_data = styled_slot["slot"]
+    assert slot_data["shape"]["kind"] == "squircle" and abs(slot_data["shape"]["cornerFraction"] - 0.14) < 1e-6, slot_data
+    assert slot_data["backdropStyle"] == "frostedGlass" and slot_data["isLocked"] is True, slot_data
+    assert slot_data["isMirrored"] is True and slot_data["zOrder"] == 5, slot_data
+    assert workflow_path.is_file()
+
+    # 4. composite layout order (front, forward, backward, back)
+    reordered = cli.call("composite", "layout", "order", proj_path, "camera", "front", without_workspace=True)
+    assert reordered["unifiedLayerOrder"][-1] == "camera", reordered["unifiedLayerOrder"]
+    reordered_back = cli.call("composite", "layout", "order", proj_path, "camera", "backward", without_workspace=True)
+    assert reordered_back["unifiedLayerOrder"][-1] == "focus", reordered_back["unifiedLayerOrder"]
+    cli.call("composite", "layout", "order", proj_path, "camera", "front", without_workspace=True)
+
+    # 5. composite layout part add (text with tokens + image) & part remove
+    added_text = cli.call(
+        "composite", "layout", "part", "add", proj_path,
+        "--kind", "text",
+        "--id", "badge-text",
+        "--name", "Live Badge",
+        "--text", "Live {date}",
+        "--font", "HelveticaNeue-Bold",
+        "--rect", "0.04,0.80,0.40,0.14",
+        "--shape", "pill",
+        "--backdrop", "dark-card",
+        "--z-index", "30",
+        without_workspace=True,
+    )
+    assert added_text["partID"] == "badge-text", added_text
+    assert "badge-text" in added_text["unifiedLayerOrder"], added_text
+
+    added_img = cli.call(
+        "composite", "layout", "part", "add", proj_path,
+        "--kind", "image",
+        "--id", "corner-logo",
+        "--path", badge_png,
+        "--rect", "0.74,0.04,0.20,0.20",
+        "--shape", "rounded",
+        "--corner-fraction", "0.10",
+        "--z-index", "31",
+        without_workspace=True,
+    )
+    assert added_img["partID"] == "corner-logo", added_img
+
+    removed_img = cli.call("composite", "layout", "part", "remove", proj_path, "corner-logo", without_workspace=True)
+    assert removed_img["removedPartID"] == "corner-logo", removed_img
+    assert "corner-logo" not in removed_img["unifiedLayerOrder"], removed_img
+
+    # 6. composite layout style list & apply (built-in + custom user styles + workflow emission)
+    user_styles_path = root / "user-styles.json"
+    user_styles_path.write_text(json.dumps([
+        {
+            "id": "amber-pill",
+            "name": "Amber Pill",
+            "isBuiltIn": False,
+            "shape": {"kind": "pill"},
+            "opacity": 0.96,
+            "border": {"widthFraction": 0.005, "colorHex": "#F59E0B"},
+            "backdropStyle": "darkCard",
+        }
+    ], indent=2))
+    style_list = cli.call("composite", "layout", "style", "list", "--styles-file", user_styles_path, without_workspace=True)
+    built_in_ids = {s["id"] for s in style_list["builtIn"]}
+    assert {
+        "minimal-dark-hairline", "soft-studio-elevation", "broadcast-accent-ring",
+        "gradient-glow-ring", "rounded-frosted-card", "pill-callout",
+    } <= built_in_ids, style_list
+    assert any(s["id"] == "amber-pill" for s in style_list["user"]), style_list
+    assert len(style_list["builtInBorders"]) == 4, style_list
+
+    applied_builtin = cli.call(
+        "composite", "layout", "style", "apply", proj_path, "camera", "broadcast-accent-ring",
+        "--emit-workflow", workflow_path,
+        without_workspace=True,
+    )
+    assert applied_builtin["style"]["id"] == "broadcast-accent-ring", applied_builtin
+
+    # R16.1: Manual style override via `slot set` must clear stale styleID
+    overridden = cli.call(
+        "composite", "layout", "slot", "set", proj_path, "camera",
+        "--shape", "squircle",
+        without_workspace=True,
+    )
+    assert overridden["slot"].get("styleID") is None, overridden["slot"]
+
+    # R16.3: Invalid hex colors fail cleanly with E_USAGE
+    cli.call(
+        "composite", "layout", "slot", "set", proj_path, "camera",
+        "--border-color", "not-a-hex",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "layout", "part", "add", proj_path,
+        "--kind", "text",
+        "--id", "bad-color-part",
+        "--text", "Hi",
+        "--text-color", "#ZZZZZZ",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    applied_user = cli.call(
+        "composite", "layout", "style", "apply", proj_path, "badge-text", "amber-pill",
+        "--styles-file", user_styles_path,
+        "--emit-workflow", workflow_path,
+        without_workspace=True,
+    )
+    assert applied_user["style"]["id"] == "amber-pill", applied_user
+
+    # Validate & replay emitted v12 workflow (.layoutStudio + .partStyle with sceneID) via automation validate & composite plan
+    wf_desc = cli.call("automation", "validate", workflow_path, without_workspace=True)
+    assert wf_desc["version"] == 12 and len(wf_desc["compositeSteps"]) == 3, wf_desc
+    wf_raw = json.loads(workflow_path.read_text())
+    assert all(step["change"].get("sceneID") for step in wf_raw["composite"]), wf_raw["composite"]
+    wf_plan = cli.call("composite", "plan", proj_path, "--workflow", workflow_path, without_workspace=True)
+    assert wf_plan["workflow"]["version"] == 12, wf_plan
+
+    # 7. Render frame with alpha-cutout PNG AND SVG visual borders & verify transparent centre doesn't occlude green camera
+    alpha_proj = root / "alpha-ring.composite.json"
+    cli.call(
+        "composite", "new", alpha_proj,
+        "--camera", cam_png,
+        "--background", bg_png,
+        "--layout", "camera",
+        "--width", "128",
+        "--height", "128",
+        "--fps", "24",
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "layout", "slot", "set", alpha_proj, "camera",
+        "--rect", "0,0,1,1",
+        "--shape", "circle",
+        "--border-image", ring_png,
+        "--border-inset", "0",
+        "--border-scale", "1",
+        "--border-opacity", "1",
+        without_workspace=True,
+    )
+    frame_png = root / "alpha-ring-frame.png"
+    frame_res = cli.call("composite", "frame", frame_png, alpha_proj, "--time", "0", without_workspace=True)
+    assert frame_png.is_file() and frame_png.stat().st_size > 0, frame_res
+    w, h, bpp, pixels = decode_png_rgba(frame_png)
+    assert (w, h) == (128, 128), (w, h)
+
+    def px(x, y):
+        off = (y * w + x) * bpp
+        return pixels[off], pixels[off + 1], pixels[off + 2]
+
+    center_rgb = px(64, 64)
+    ring_rgb = px(64, 8)
+    assert center_rgb[1] > 180 and center_rgb[0] < 60 and center_rgb[2] < 60, f"Center occluded: {center_rgb}"
+    assert ring_rgb[0] > 180 and ring_rgb[1] < 60, f"Red ring missing at top rim: {ring_rgb}"
+
+    # R5: SVG border image direct render via CLI
+    ring_svg = root / "red-ring.svg"
+    ring_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+        '<circle cx="64" cy="64" r="56" fill="none" stroke="#FF0000" stroke-width="14"/></svg>'
+    )
+    cli.call(
+        "composite", "layout", "slot", "set", alpha_proj, "camera",
+        "--border-image", ring_svg,
+        without_workspace=True,
+    )
+    svg_frame_png = root / "svg-ring-frame.png"
+    cli.call("composite", "frame", svg_frame_png, alpha_proj, "--time", "0", without_workspace=True)
+    w, h, bpp, pixels = decode_png_rgba(svg_frame_png)
+    assert px(64, 64)[1] > 180 and px(64, 64)[0] < 60, f"SVG center occluded: {px(64, 64)}"
+    assert px(64, 8)[0] > 180 and px(64, 8)[1] < 80, f"SVG red ring missing at top rim: {px(64, 8)}"
+
+    # 8. UI actions for Record Layout Studio (Z-order, pause-preview, apply-style, R16.4 unknown layout error)
+    cli.call("workspace", "init")
+    cli.call(
+        "ui", "action", "record.select-part",
+        "--value", json.dumps({"partID": "camera", "project": str(proj_path), "layout": "nonexistent-layout-id"}),
+        expected=("E_USAGE", 2),
+    )
+    front_ui = cli.call("ui", "action", "record.bring-to-front")
+    assert front_ui["state"]["recordStudio"]["layerOrder"] == ["background", "camera", "focus"], front_ui["state"]["recordStudio"]
+
+    seq_ui = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "record.select-part", "value": {"partID": "camera", "layout": "presenter"}},
+            {"action": "record.send-backward", "value": {}},
+            {"action": "record.send-to-back", "value": {}},
+            {"action": "record.bring-forward", "value": {}},
+            {"action": "record.pause-preview", "value": "on"},
+            {"action": "record.apply-style", "value": {"partID": "camera", "styleID": "broadcast-accent-ring"}},
+        ])
+    )
+    studio_state = seq_ui["state"]["recordStudio"]
+    assert studio_state["layerOrder"] == ["background", "camera", "focus"], studio_state
+    assert studio_state["previewPaused"] is True, studio_state
+    assert studio_state["suspensionReason"] == "pausedByUser", studio_state
+    cam_slot = next(s for s in studio_state["layout"]["slots"] if s["id"] == "camera")
+    assert cam_slot["styleID"] == "broadcast-accent-ring", cam_slot
+
+    # 9. record screen-preview contract, validation & safe non-hanging headless diagnostics
+    help_run = subprocess.run([str(cli.binary), "record", "screen-preview", "--help"], capture_output=True, text=True, timeout=10)
+    assert help_run.returncode == 0 and "screen-preview" in help_run.stdout, help_run
+
+    cli.call("record", "screen-preview", "--window", "1", "--display", "2", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("record", "screen-preview", "--duration", "0", expected=("E_USAGE", 2), without_workspace=True)
+    cli.call("record", "screen-preview", "--out", root / "bad.jpg", expected=("E_USAGE", 2), without_workspace=True)
+
+    check_res = cli.call("record", "screen-preview", "--check", "--display", "1", without_workspace=True)
+    assert check_res["mode"] == "check", check_res
+    assert {"camera", "microphone", "screen"} <= set(check_res["permissions"].keys()), check_res
+    assert check_res["previewPolicy"]["appActiveDoesNotSuspend"] is True, check_res
+    assert "tccutil reset ScreenCapture" in check_res["tccGuidance"]["resetCommand"], check_res
+
+    if not check_res["screenAuthorized"]:
+        # Must fail fast with E_PERMISSION and actionable TCC guidance rather than hanging
+        cli.call("record", "screen-preview", "--display", "1", "--duration", "0.2", expected=("E_PERMISSION", 1), without_workspace=True)
+
+
+def composite_cli(cli, root):
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate tiny composite_cli fixtures."
+
+    cam_clip = root / "camera.mp4"
+    screen_clip = root / "screen.mp4"
+    slides_clip = root / "slides.mp4"
+    bg_png = root / "background.png"
+    voice_wav = root / "voice.wav"
+    make_video(cam_clip, "0xCC3333", duration=0.8, with_audio=True)
+    make_video(screen_clip, "0x3366CC", duration=0.8, with_audio=False)
+    make_video(slides_clip, "0x33AA66", duration=0.8, with_audio=False)
+    write_solid_png(bg_png, 64, 36, (24, 28, 36))
+    write_tone_wav(voice_wav, duration=0.8, freq=440.0)
+
+    # 1. composite layouts returns all 9 built-in layouts
+    layouts_res = cli.call("composite", "layouts", without_workspace=True)
+    assert len(layouts_res["layouts"]) == 9, layouts_res
+
+    # 2. composite new (manual camera + screen + background + voice)
+    proj_path = root / "demo.composite.json"
+    created = cli.call(
+        "composite", "new", proj_path,
+        "--camera", cam_clip,
+        "--screen", screen_clip,
+        "--background", bg_png,
+        "--voice", voice_wav,
+        "--layout", "presenter",
+        "--width", "64",
+        "--height", "36",
+        "--fps", "24",
+        "--name", "Tiny Composite",
+        without_workspace=True,
+    )
+    assert Path(created["path"]).is_file(), created
+    assert created["project"]["name"] == "Tiny Composite", created
+    assert [s["id"] for s in created["project"]["sources"]] == ["camera", "screen", "background", "voice"], created
+    assert created["project"]["output"]["width"] == 64 and created["project"]["output"]["height"] == 36, created
+
+    # Existing project refused without --force
+    cli.call("composite", "new", proj_path, "--camera", cam_clip, expected=("E_EXISTS", 1), without_workspace=True)
+
+    # 3. composite source add / update / remove & offset nudge
+    added = cli.call(
+        "composite", "source", proj_path,
+        "--action", "add",
+        "--id", "slides",
+        "--path", slides_clip,
+        "--role", "content",
+        "--label", "Slides Deck",
+        "--offset", "0.1",
+        without_workspace=True,
+    )
+    assert any(s["id"] == "slides" and abs(s["offsetSeconds"] - 0.1) < 1e-6 for s in added["project"]["sources"]), added
+
+    updated_src = cli.call(
+        "composite", "source", proj_path,
+        "--action", "update",
+        "--id", "slides",
+        "--offset", "0.25",
+        "--gain", "0.8",
+        without_workspace=True,
+    )
+    slides_entry = next(s for s in updated_src["project"]["sources"] if s["id"] == "slides")
+    assert abs(slides_entry["offsetSeconds"] - 0.25) < 1e-6 and abs(slides_entry["audioGain"] - 0.8) < 1e-6, slides_entry
+
+    # 4. composite scene: layout switch (cut), focus cycle, title card insert
+    cut_res = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "cut",
+        "--time", "0.4",
+        "--layout", "side-by-side",
+        "--transition", "crossfade",
+        "--transition-seconds", "0.1",
+        without_workspace=True,
+    )
+    assert len(cut_res["project"]["scenes"]) == 2, cut_res["project"]["scenes"]
+    assert cut_res["project"]["scenes"][1]["layoutID"] == "side-by-side", cut_res["project"]["scenes"]
+
+    focus_res = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "focus",
+        "--time", "0.4",
+        without_workspace=True,
+    )
+    assert focus_res["project"]["scenes"][1]["focusSourceID"] == "slides", focus_res["project"]["scenes"]
+
+    # composite scene --focus-region (set/update/clear/validate) and --content alias for --secondary (Plan 64)
+    second_scene_id = focus_res["project"]["scenes"][1]["id"]
+    region_res = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "set",
+        "--id", second_scene_id,
+        "--focus-region", "0.1,0.1,0.5,0.5",
+        "--content", "screen",
+        without_workspace=True,
+    )
+    updated_scene = next(s for s in region_res["project"]["scenes"] if s["id"] == second_scene_id)
+    assert updated_scene["secondarySourceID"] == "screen", updated_scene
+    assert abs(updated_scene["focusRegion"]["x"] - 0.1) < 1e-6 and abs(updated_scene["focusRegion"]["width"] - 0.5) < 1e-6, updated_scene
+    cli.call(
+        "composite", "scene", proj_path,
+        "--action", "update",
+        "--id", second_scene_id,
+        "--focus-region", "0.8,0.0,0.5,0.5",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cleared_region = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "update",
+        "--id", second_scene_id,
+        "--focus-region", "clear",
+        without_workspace=True,
+    )
+    cleared_scene = next(s for s in cleared_region["project"]["scenes"] if s["id"] == second_scene_id)
+    assert "focusRegion" not in cleared_scene, cleared_scene
+
+    card_res = cli.call(
+        "composite", "scene", proj_path,
+        "--action", "title-card",
+        "--time", "0.0",
+        "--duration", "0.2",
+        "--title", "Intro Card",
+        "--subtitle", "CLI Test",
+        "--background-hex", "#18202C",
+        without_workspace=True,
+    )
+    assert card_res["project"]["scenes"][0]["layoutID"] == "title-card", card_res["project"]["scenes"]
+    assert card_res["project"]["scenes"][0]["titleCard"]["title"] == "Intro Card", card_res["project"]["scenes"]
+
+    # Remove extra source cleanly after testing focus
+    removed_src = cli.call(
+        "composite", "source", proj_path,
+        "--action", "remove",
+        "--id", "slides",
+        without_workspace=True,
+    )
+    assert all(s["id"] != "slides" for s in removed_src["project"]["sources"]), removed_src
+
+    # 5. composite audio & composite output
+    audio_res = cli.call(
+        "composite", "audio", proj_path,
+        "--primary-voice", "voice",
+        "--music-duck-db", "-14",
+        "--fade-in", "0.05",
+        "--fade-out", "0.05",
+        "--ceiling-db", "-1.5",
+        without_workspace=True,
+    )
+    assert audio_res["audio"]["primaryVoiceSourceID"] == "voice", audio_res
+    assert abs(audio_res["audio"]["musicDuckDB"] - (-14.0)) < 1e-6, audio_res
+    assert abs(audio_res["audio"]["ceilingDB"] - (-1.5)) < 1e-6, audio_res
+
+    output_res = cli.call(
+        "composite", "output", proj_path,
+        "--width", "64",
+        "--height", "36",
+        "--fps", "24",
+        "--container", "mp4",
+        "--codec", "h264",
+        "--dynamic-range", "sdr",
+        "--audio-codec", "aac",
+        "--end-policy", "hold",
+        "--half-scale-preview", "false",
+        without_workspace=True,
+    )
+    assert output_res["output"]["width"] == 64 and output_res["output"]["height"] == 36, output_res
+
+    # 6. composite plan: standalone determinism + --workspace saved edits parity
+    plan_a = cli.call("composite", "plan", proj_path, without_workspace=True)
+    plan_b = cli.call("composite", "plan", proj_path, without_workspace=True)
+    assert plan_a == plan_b, "composite plan must be deterministic"
+    assert plan_a["durationSeconds"] > 0 and plan_a["frameCount"] > 0, plan_a
+    assert plan_a["canvasSize"] == {"width": 64, "height": 36}, plan_a
+    assert plan_a["workspaceApplied"] is False and plan_a["appliedSourceEdits"] == [], plan_a
+    assert len(plan_a["scenes"]) >= 2, plan_a["scenes"]
+    for scene in plan_a["scenes"]:
+        for slot in scene["slots"]:
+            assert {"role", "sourceID", "frameTopLeft", "frameBottomLeft", "sourceTimeRange"} <= set(slot.keys()), slot
+    assert any(v["sourceID"] == "voice" and v["isPrimaryVoice"] is True for v in plan_a["audioVoices"]), plan_a["audioVoices"]
+
+    # Create a workspace with saved edits for screen_clip and verify --workspace picks them up
+    cli.call("workspace", "init")
+    cli.call("media", "add", screen_clip)
+    cli.call("media", "select", screen_clip)
+    cli.call("picture", "set", json.dumps({"exposure": 0.45}))
+    ws_plan = cli.call("composite", "plan", proj_path)
+    assert ws_plan["workspaceApplied"] is True, ws_plan
+    assert "screen" in ws_plan["appliedSourceEdits"], ws_plan
+
+    # Also test Automation v12 Composite workflow replay via composite plan --workflow
+    wf_path = root / "composite-wf.json"
+    wf_payload = {
+        "id": str(uuid4()),
+        "version": 12,
+        "name": "Composite Switch",
+        "steps": [],
+        "composite": [
+            {
+                "id": str(uuid4()),
+                "title": "Switch Output to 96x54",
+                "change": {
+                    "kind": "output",
+                    "output": {
+                        "width": 96,
+                        "height": 54,
+                        "frameRate": {"numerator": 24, "denominator": 1},
+                        "container": "mp4",
+                        "codec": "h264",
+                        "dynamicRange": "sdr",
+                        "videoBitrate": 2000000,
+                        "audioCodec": "aac",
+                        "audioBitrate": 128000,
+                        "endPolicy": "holdLastFrame",
+                        "halfScalePreview": False,
+                    },
+                },
+            }
+        ],
+    }
+    wf_path.write_text(json.dumps(wf_payload))
+    validated_wf = cli.call("automation", "validate", wf_path, without_workspace=True)
+    assert validated_wf["version"] == 12 and len(validated_wf["compositeSteps"]) == 1, validated_wf
+    wf_plan = cli.call("composite", "plan", proj_path, "--workflow", wf_path, without_workspace=True)
+    assert wf_plan["canvasSize"] == {"width": 96, "height": 54}, wf_plan
+
+    # 7. composite frame: renders valid PNG and guards against overwriting without --force
+    frame_png = root / "frame.png"
+    frame_res = cli.call("composite", "frame", frame_png, proj_path, "--time", "0.3", without_workspace=True)
+    assert frame_png.is_file() and frame_png.stat().st_size > 0, frame_res
+    assert frame_res["width"] == 64 and frame_res["height"] == 36, frame_res
+    assert frame_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "output must be a valid PNG"
+    cli.call("composite", "frame", frame_png, proj_path, "--time", "0.3", expected=("E_EXISTS", 1), without_workspace=True)
+    cli.call("composite", "frame", frame_png, proj_path, "--time", "0.3", "--force", without_workspace=True)
+
+    # 8. composite run: exports playable MP4 with video + audio
+    export_mp4 = root / "composite-out.mp4"
+    run_res = cli.call("composite", "run", export_mp4, proj_path, without_workspace=True)
+    assert export_mp4.is_file() and export_mp4.stat().st_size > 0, run_res
+    assert run_res["videoFramesWritten"] > 0, run_res
+    assert run_res["audioFramesWritten"] > 0, run_res
+    assert run_res["fileSizeBytes"] > 0 and run_res["receipt"], run_res
+    probed = probe(export_mp4)
+    assert probed["width"] == 64 and probed["height"] == 36, probed
+    cli.call("composite", "run", export_mp4, proj_path, expected=("E_EXISTS", 1), without_workspace=True)
+
+    # 9. composite new --session FOLDER (Plan 82 handover with offsets, duplicate audio, attachments, cues, pointer log)
+    take_dir = root / "Handover 2026-12-05" / "Take 1"
+    take_dir.mkdir(parents=True)
+    shutil.copy(cam_clip, take_dir / "camera.mov")
+    shutil.copy(screen_clip, take_dir / "screen.mov")
+    shutil.copy(voice_wav, take_dir / "voice.wav")
+    att_dir = take_dir / "attachments"
+    att_dir.mkdir()
+    shutil.copy(bg_png, att_dir / "bg.png")
+    shutil.copy(slides_clip, att_dir / "slides.mp4")
+    (take_dir / "pointer.ndjson").write_text('{"clockNanoseconds":100000000,"x":0.5,"y":0.5,"displayID":1}\n')
+
+    session_manifest = {
+        "version": 2,
+        "id": str(uuid4()),
+        "name": "Handover Demo",
+        "takeNumber": 1,
+        "createdAt": "2026-12-05T10:00:00Z",
+        "status": "completed",
+        "layoutID": "presenter",
+        "pointerLogFileName": "pointer.ndjson",
+        "attachments": [
+            {"role": "background", "index": 0, "originalPath": str(bg_png), "copiedFileName": "attachments/bg.png"},
+            {"role": "content", "index": 0, "originalPath": str(slides_clip), "copiedFileName": "attachments/slides.mp4"},
+        ],
+        "cues": [
+            {"kind": {"kind": "layout", "number": 3}, "clockNanoseconds": 1300000000},
+            {"kind": {"kind": "content-start", "index": 0}, "clockNanoseconds": 1400000000},
+            {"kind": {"kind": "mark"}, "clockNanoseconds": 1500000000},
+        ],
+        "clock": {
+            "kind": "host-monotonic",
+            "originNanoseconds": 1000000000,
+            "endNanoseconds": 1800000000,
+        },
+        "streams": {
+            "camera": {
+                "kind": "camera",
+                "status": "completed",
+                "writerOutcome": "finalized",
+                "fileName": "camera.mov",
+                "container": "mov",
+                "isFragmented": True,
+                "timing": {
+                    "firstSampleNanoseconds": 1050000000,
+                    "lastSampleNanoseconds": 1800000000,
+                    "startOffsetNanoseconds": 50000000,
+                    "durationNanoseconds": 750000000,
+                    "isVariableFrameRate": False,
+                },
+                "video": {"codec": "h264", "width": 64, "height": 36, "nominalFrameRate": 24},
+                "audio": {"content": "microphone", "codec": "aac", "sampleRate": 48000, "channels": 1, "duplicateOf": "microphone"},
+            },
+            "screen": {
+                "kind": "screen",
+                "status": "completed",
+                "writerOutcome": "finalized",
+                "fileName": "screen.mov",
+                "container": "mov",
+                "isFragmented": True,
+                "timing": {
+                    "firstSampleNanoseconds": 1000000000,
+                    "lastSampleNanoseconds": 1800000000,
+                    "startOffsetNanoseconds": 0,
+                    "durationNanoseconds": 800000000,
+                    "isVariableFrameRate": True,
+                },
+                "video": {"codec": "h264", "width": 64, "height": 36, "nominalFrameRate": 24},
+            },
+            "microphone": {
+                "kind": "microphone",
+                "status": "completed",
+                "writerOutcome": "finalized",
+                "fileName": "voice.wav",
+                "container": "wav",
+                "isFragmented": False,
+                "timing": {
+                    "firstSampleNanoseconds": 1020000000,
+                    "lastSampleNanoseconds": 1800000000,
+                    "startOffsetNanoseconds": 20000000,
+                    "durationNanoseconds": 780000000,
+                    "isVariableFrameRate": False,
+                },
+                "audio": {"content": "microphone", "codec": "pcm", "sampleRate": 48000, "channels": 1},
+            },
+        },
+    }
+    (take_dir / "session.json").write_text(json.dumps(session_manifest))
+
+    handover_proj = root / "handover.composite.json"
+    handover_res = cli.call(
+        "composite", "new", handover_proj,
+        "--session", take_dir,
+        "--width", "64",
+        "--height", "36",
+        without_workspace=True,
+    )
+    h_sources = {s["id"]: s for s in handover_res["project"]["sources"]}
+    assert abs(h_sources["camera"]["offsetSeconds"] - 0.05) < 1e-6, h_sources["camera"]
+    assert abs(h_sources["voice"]["offsetSeconds"] - 0.02) < 1e-6, h_sources["voice"]
+    assert h_sources["camera"]["audioDuplicateOfSourceID"] == "voice" and h_sources["camera"]["audioMuted"] is True, h_sources["camera"]
+    assert h_sources["screen"]["pointerLogPath"].endswith("pointer.ndjson"), h_sources["screen"]
+    assert abs(h_sources["content-1"]["offsetSeconds"] - 0.4) < 1e-6, h_sources["content-1"]
+    assert len(handover_res["project"]["marks"]) == 1, handover_res["project"]["marks"]
+    assert len(handover_res["project"]["scenes"]) == 2 and handover_res["project"]["scenes"][1]["layoutID"] == "side-by-side", handover_res["project"]["scenes"]
+
+    handover_plan = cli.call("composite", "plan", handover_proj, without_workspace=True)
+    # Duplicate camera audio must not appear alongside voice in planned audio voices
+    voice_ids = [v["sourceID"] for v in handover_plan["audioVoices"]]
+    assert voice_ids == ["voice"], handover_plan["audioVoices"]
+
+    # 10. view page record --section composite|capture|stream
+    view_comp = cli.call("view", "page", "record", "--section", "composite")
+    assert view_comp["page"] == "record" and view_comp["recordSection"] == "composite", view_comp
+    view_cap = cli.call("view", "page", "record", "--section", "capture")
+    assert view_cap["page"] == "record" and view_cap["recordSection"] == "capture", view_cap
+    view_stream = cli.call("view", "page", "record", "--section", "stream")
+    assert view_stream["page"] == "record" and view_stream["recordSection"] == "stream", view_stream
+    # --section rejected on non-record pages
+    cli.call("view", "page", "media", "--section", "composite", expected=("E_USAGE", 2))
+
+
+def composite_regions_cli(cli, root):
+    import zlib
+
+    assert shutil.which("ffmpeg"), "ffmpeg is required to generate the composite_regions_cli fixture."
+
+    def read_png_pixels(path):
+        data = path.read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Not a PNG: {path}"
+        pos = 8
+        width = height = bit_depth = color_type = None
+        idat = bytearray()
+        while pos < len(data):
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            kind = data[pos + 4:pos + 8]
+            chunk_data = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if kind == b"IHDR":
+                width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk_data[:10])
+            elif kind == b"IDAT":
+                idat.extend(chunk_data)
+            elif kind == b"IEND":
+                break
+        assert bit_depth == 8 and color_type in (2, 6), (width, height, bit_depth, color_type)
+        bpp = 4 if color_type == 6 else 3
+        stride = width * bpp
+        raw = zlib.decompress(bytes(idat))
+        out = bytearray(height * stride)
+        in_pos = 0
+        for y in range(height):
+            flt = raw[in_pos]
+            in_pos += 1
+            row = bytearray(raw[in_pos:in_pos + stride])
+            in_pos += stride
+            prev_offset = (y - 1) * stride
+            out_offset = y * stride
+            for i in range(stride):
+                a = out[out_offset + i - bpp] if i >= bpp else 0
+                b = out[prev_offset + i] if y > 0 else 0
+                c = out[prev_offset + i - bpp] if (y > 0 and i >= bpp) else 0
+                val = row[i]
+                if flt == 1:
+                    val = (val + a) & 0xFF
+                elif flt == 2:
+                    val = (val + b) & 0xFF
+                elif flt == 3:
+                    val = (val + ((a + b) >> 1)) & 0xFF
+                elif flt == 4:
+                    p = a + b - c
+                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                    pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    val = (val + pr) & 0xFF
+                out[out_offset + i] = val
+        return width, height, bpp, bytes(out)
+
+    def sample_rgb(img, x, y):
+        width, height, bpp, pixels = img
+        px = min(width - 1, max(0, int(round(x))))
+        py = min(height - 1, max(0, int(round(y))))
+        off = (py * width + px) * bpp
+        return pixels[off], pixels[off + 1], pixels[off + 2]
+
+    # 1. Generate a 2-second 320x180 synthetic multi-panel recording with audio:
+    #    - Bright red screen panel (left): x=10..200, y=10..170
+    #    - Bright green camera panel (top-right): x=212..310, y=10..85
+    #    - Bright blue ignored panel (bottom-right): x=212..310, y=95..170
+    clip = root / "meeting-recording.mp4"
+    filter_expr = (
+        "color=c=0x101014:s=320x180:r=24:d=2.0,"
+        "drawbox=x=10:y=10:w=190:h=160:color=0xEE2222:t=fill,"
+        "drawbox=x=212:y=10:w=98:h=75:color=0x22EE22:t=fill,"
+        "drawbox=x=212:y=95:w=98:h=75:color=0x2244EE:t=fill"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", filter_expr,
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k",
+            "-shortest", str(clip),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    # 2. composite regions detect --samples 3 --out regions.json
+    detected_out = root / "regions.json"
+    detect_res = cli.call(
+        "composite", "regions", "detect", clip,
+        "--samples", "3",
+        "--out", detected_out,
+        without_workspace=True,
+    )
+    assert detected_out.is_file(), detect_res
+    assert json.loads(detected_out.read_text()) == detect_res, "detect --out JSON must match stdout result"
+    assert detect_res["naturalSize"] == {"width": 320, "height": 180}, detect_res
+    assert detect_res["sampleCount"] == 3 and detect_res["durationSeconds"] > 0, detect_res
+    assert len(detect_res["stretches"]) >= 1, detect_res
+    for stretch in detect_res["stretches"]:
+        assert {"id", "startSeconds", "endSeconds", "regions"} <= set(stretch.keys()), stretch
+        for region in stretch["regions"]:
+            assert {"id", "role", "rect", "pixelSize", "confidence", "isPresenter"} <= set(region.keys()), region
+
+    # Refuses existing --out without --force; succeeds with --force; validates --samples range
+    cli.call("composite", "regions", "detect", clip, "--samples", "2", "--out", detected_out,
+             expected=("E_EXISTS", 1), without_workspace=True)
+    cli.call("composite", "regions", "detect", clip, "--samples", "2", "--out", detected_out, "--force",
+             without_workspace=True)
+    cli.call("composite", "regions", "detect", clip, "--samples", "0", expected=("E_USAGE", 2), without_workspace=True)
+
+    # 3. Deterministic explicit 2-region + 1-ignore regions-manual.json + composite new --recording
+    manual_regions_path = root / "regions-manual.json"
+    manual_regions = {
+        "recordingPath": str(clip),
+        "frameWidth": 320,
+        "frameHeight": 180,
+        "durationSeconds": 2.0,
+        "sampleCount": 3,
+        "stretches": [
+            {
+                "id": "stretch-1",
+                "startSeconds": 0.0,
+                "endSeconds": 2.0,
+                "activeSpeakerRegionID": "cam-main",
+                "regions": [
+                    {
+                        "id": "scr-main",
+                        "role": "screen",
+                        "rect": {"x": 0.05, "y": 0.10, "width": 0.55, "height": 0.80},
+                        "pixelSize": {"width": 176, "height": 144},
+                        "confidence": 0.95,
+                        "label": "Shared Screen",
+                    },
+                    {
+                        "id": "cam-main",
+                        "role": "camera",
+                        "rect": {"x": 0.68, "y": 0.08, "width": 0.28, "height": 0.38},
+                        "pixelSize": {"width": 90, "height": 68},
+                        "confidence": 0.92,
+                        "label": "Camera · Priya",
+                        "isPresenter": True,
+                    },
+                    {
+                        "id": "ign-participant",
+                        "role": "ignore",
+                        "rect": {"x": 0.68, "y": 0.55, "width": 0.28, "height": 0.38},
+                        "pixelSize": {"width": 90, "height": 68},
+                        "confidence": 0.90,
+                        "label": "Other Participant",
+                    },
+                ],
+            }
+        ],
+    }
+    manual_regions_path.write_text(json.dumps(manual_regions, indent=2))
+
+    # Reject combining --recording with --session
+    proj_path = root / "single-rec.composite.json"
+    cli.call(
+        "composite", "new", proj_path,
+        "--recording", clip,
+        "--session", root,
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    created = cli.call(
+        "composite", "new", proj_path,
+        "--recording", clip,
+        "--regions-file", manual_regions_path,
+        "--preset", "presenter",
+        "--hide-others", "cover",
+        "--width", "320",
+        "--height", "180",
+        "--fps", "24",
+        "--name", "Single Rec Demo",
+        without_workspace=True,
+    )
+    assert Path(created["path"]).is_file(), created
+    assert created["project"]["name"] == "Single Rec Demo", created
+    assert created["project"]["hideIgnoredRegions"] is True, created
+    assert created["privacySuggestionActive"] is False, created
+    assert isinstance(created["resolutionWarnings"], list), created
+    assert len(created["regions"]) == 3, created["regions"]
+
+    # 4. composite regions list
+    listed = cli.call("composite", "regions", "list", proj_path, without_workspace=True)
+    by_id = {item["id"]: item for item in listed["regions"]}
+    assert set(by_id.keys()) == {"screen-1", "camera-1", "ignore-1"}, by_id
+    assert by_id["screen-1"]["role"] == "screen" and by_id["screen-1"]["pixelSize"] == {"width": 176, "height": 144}, by_id
+    assert by_id["camera-1"]["role"] == "camera" and by_id["camera-1"]["isPresenter"] is True, by_id
+    assert by_id["ignore-1"]["role"] == "ignore" and by_id["ignore-1"]["style"] == "cover", by_id
+    assert listed["hideIgnoredRegions"] is True and listed["privacySuggestionActive"] is False, listed
+    assert isinstance(listed["resolutionWarnings"], list), listed
+
+    # 5. composite plan: single non-duplicate audio voice & resolutionWarnings
+    plan_res = cli.call("composite", "plan", proj_path, without_workspace=True)
+    assert len(plan_res["audioVoices"]) == 1, plan_res["audioVoices"]
+    assert "resolutionWarnings" in plan_res and isinstance(plan_res["resolutionWarnings"], list), plan_res
+    assert "privacySuggestionActive" in plan_res and plan_res["privacySuggestionActive"] is False, plan_res
+    assert len(plan_res["scenes"]) >= 2 and plan_res["scenes"][0]["layoutID"] == "title-card", plan_res["scenes"]
+    presenter_scene = plan_res["scenes"][1]
+    assert presenter_scene["layoutID"] == "presenter", presenter_scene
+
+    # 6. composite frame at --time 3.5 (after opening 3s title card): verify green camera & red screen slot centers
+    presenter_png = root / "presenter-frame.png"
+    cli.call("composite", "frame", presenter_png, proj_path, "--time", "3.5", without_workspace=True)
+    pres_img = read_png_pixels(presenter_png)
+    slots_by_role = {slot["role"]: slot["frameTopLeft"] for slot in presenter_scene["slots"]}
+    cam_rect = slots_by_role["camera"]
+    focus_rect = slots_by_role["focus"]
+    cam_rgb = sample_rgb(pres_img, cam_rect["x"] + cam_rect["width"] * 0.5, cam_rect["y"] + cam_rect["height"] * 0.5)
+    focus_rgb = sample_rgb(pres_img, focus_rect["x"] + focus_rect["width"] * 0.7, focus_rect["y"] + focus_rect["height"] * 0.55)
+    assert cam_rgb[1] > cam_rgb[0] + 70 and cam_rgb[1] > cam_rgb[2] + 70, f"expected green camera slot, got {cam_rgb}"
+    assert focus_rgb[0] > focus_rgb[1] + 70 and focus_rgb[0] > focus_rgb[2] + 70, f"expected red screen slot, got {focus_rgb}"
+
+    # 7. composite regions set: invalid rect E_USAGE, geometry update, role conversion to/from ignore, --hide-others blur, --emit-workflow
+    cli.call(
+        "composite", "regions", "set", proj_path, "screen-1",
+        "--x", "0.8", "--width", "0.5",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    cli.call(
+        "composite", "regions", "set", proj_path, "screen-1",
+        "--presenter", "true",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+
+    wf_path = root / "regions-workflow.json"
+    edited = cli.call(
+        "composite", "regions", "set", proj_path, "camera-1",
+        "--x", "0.69", "--y", "0.09", "--width", "0.26", "--height", "0.36",
+        "--label", "Presenter Cam",
+        "--hide-others", "blur",
+        "--emit-workflow", wf_path,
+        without_workspace=True,
+    )
+    assert edited["workflowPath"] == str(wf_path) and wf_path.is_file(), edited
+    assert edited["ignoreStyle"] == "blur" and edited["hideIgnoredRegions"] is True, edited
+    wf_valid = cli.call("automation", "validate", wf_path, without_workspace=True)
+    assert wf_valid["version"] == 12 and len(wf_valid["compositeSteps"]) == 1, wf_valid
+
+    # Role conversion: ignore -> camera (with presenter promotion) -> back to ignore
+    promoted = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--role", "camera", "--presenter", "true",
+        without_workspace=True,
+    )
+    prom_by_id = {item["id"]: item for item in promoted["regions"]}
+    assert prom_by_id["ignore-1"]["role"] == "camera" and prom_by_id["ignore-1"]["isPresenter"] is True, prom_by_id
+    assert prom_by_id["camera-1"]["isPresenter"] is False, prom_by_id
+
+    reignored = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--role", "ignore",
+        without_workspace=True,
+    )
+    reig_by_id = {item["id"]: item for item in reignored["regions"]}
+    assert reig_by_id["ignore-1"]["role"] == "ignore", reig_by_id
+    plan_after_conv = cli.call("composite", "plan", proj_path, without_workspace=True)
+    assert len(plan_after_conv["audioVoices"]) == 1, plan_after_conv["audioVoices"]
+
+    # 8. Full-frame screen covering the blue ignored panel: verify --hide-others cover hides blue, while off exposes it
+    cli.call(
+        "composite", "regions", "set", proj_path, "screen-1",
+        "--x", "0", "--y", "0", "--width", "1", "--height", "1",
+        "--preset", "screen-only",
+        "--hide-others", "cover",
+        without_workspace=True,
+    )
+    covered_png = root / "covered-frame.png"
+    cli.call("composite", "frame", covered_png, proj_path, "--time", "3.5", without_workspace=True)
+    cov_img = read_png_pixels(covered_png)
+    # Center of blue ignored panel (x=212..310 -> 261, y=95..170 -> 132)
+    cov_rgb = sample_rgb(cov_img, 261, 132)
+    assert cov_rgb[2] < 90, f"expected blue ignored panel to be covered, got {cov_rgb}"
+
+    off_res = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--hide-others", "off",
+        without_workspace=True,
+    )
+    assert off_res["hideIgnoredRegions"] is False and off_res["privacySuggestionActive"] is True, off_res
+    uncovered_png = root / "uncovered-frame.png"
+    cli.call("composite", "frame", uncovered_png, proj_path, "--time", "3.5", without_workspace=True)
+    uncov_img = read_png_pixels(uncovered_png)
+    uncov_rgb = sample_rgb(uncov_img, 261, 132)
+    assert uncov_rgb[2] > uncov_rgb[0] + 70 and uncov_rgb[2] > uncov_rgb[1] + 50, (
+        f"expected exposed blue ignored panel when hide-others off, got {uncov_rgb}"
+    )
+
+    # 9. R16: Reject combining --regions-file with --samples (E_USAGE) and reject directory target with --force
+    cli.call(
+        "composite", "new", root / "conflict.composite.json",
+        "--recording", clip,
+        "--regions-file", manual_regions_path,
+        "--samples", "4",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    dir_target = root / "dir-as-project"
+    dir_target.mkdir()
+    cli.call(
+        "composite", "new", dir_target,
+        "--recording", clip,
+        "--regions-file", manual_regions_path,
+        "--force",
+        expected=("E_IO", 1),
+        without_workspace=True,
+    )
+
+    # 10. R12 & R13: --preset tidy --hide-others off --emit-workflow preserves hide-others off, and --remove deletes ignore region
+    tidy_wf_path = root / "tidy-off-workflow.json"
+    tidy_off = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--preset", "tidy",
+        "--hide-others", "off",
+        "--emit-workflow", tidy_wf_path,
+        without_workspace=True,
+    )
+    assert tidy_off["hideIgnoredRegions"] is False, tidy_off
+    wf_json = json.loads(tidy_wf_path.read_text())
+    cleanup_steps = [s for s in wf_json["composite"] if s["change"]["kind"] == "cleanupPreset"]
+    assert len(cleanup_steps) == 1 and cleanup_steps[0]["change"].get("hideIgnoredRegionsOverride") is False, cleanup_steps
+
+    # Incompatible --remove + --label returns E_USAGE
+    cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--remove", "--label", "Nope",
+        expected=("E_USAGE", 2),
+        without_workspace=True,
+    )
+    removed_res = cli.call(
+        "composite", "regions", "set", proj_path, "ignore-1",
+        "--remove",
+        without_workspace=True,
+    )
+    assert removed_res["removed"] is True, removed_res
+    assert all(item["id"] != "ignore-1" for item in removed_res["regions"]), removed_res["regions"]
+
+    # 11. R7: Smoke-test Scripts/composite_regions.py escaping & Pillow right-edge clamp with apostrophe caption
+    import importlib.util
+    helper_spec = importlib.util.spec_from_file_location(
+        "composite_regions_script",
+        ROOT / "Scripts" / "composite_regions.py",
+    )
+    assert helper_spec and helper_spec.loader
+    helper_mod = importlib.util.module_from_spec(helper_spec)
+    helper_spec.loader.exec_module(helper_mod)
+    apostrophe_stretch = {
+        "id": "stretch-1",
+        "startSeconds": 0.0,
+        "endSeconds": 2.0,
+        "regions": [
+            {
+                "id": "cam-1",
+                "role": "camera",
+                "rect": {"x": 0.96, "y": 0.05, "width": 0.04, "height": 0.30},
+                "pixelSize": {"width": 13, "height": 54},
+                "confidence": 0.92,
+                "label": "Camera · O'Brien\nHost",
+                "isPresenter": True,
+            },
+        ],
+    }
+    smoke_png_dt = root / "regions-drawtext-smoke.png"
+    helper_mod.render_annotated_stretch(
+        ffmpeg_bin=shutil.which("ffmpeg"),
+        recording=clip,
+        midpoint_seconds=0.5,
+        frame_width=320,
+        frame_height=180,
+        stretch=apostrophe_stretch,
+        out_png=smoke_png_dt,
+        use_drawtext=helper_mod.ffmpeg_has_drawtext(shutil.which("ffmpeg")),
+    )
+    assert smoke_png_dt.is_file() and smoke_png_dt.stat().st_size > 0
+    smoke_png_pil = root / "regions-pillow-smoke.png"
+    helper_mod.render_annotated_stretch(
+        ffmpeg_bin=shutil.which("ffmpeg"),
+        recording=clip,
+        midpoint_seconds=0.5,
+        frame_width=320,
+        frame_height=180,
+        stretch=apostrophe_stretch,
+        out_png=smoke_png_pil,
+        use_drawtext=False,
+    )
+    assert smoke_png_pil.is_file() and smoke_png_pil.stat().st_size > 0
+    assert "\n" not in helper_mod.region_caption(apostrophe_stretch["regions"][0])
+    assert r"\[" not in helper_mod.escape_drawtext("Camera · O'Brien [Presenter]")
+
+    # 12. Verify Palette destination `.compositeRegions` jumps cleanly to Compose > Composite with inspector open
+    pal_hits = cli.call("palette", "search", "composite regions", "--limit", "1", without_workspace=True)
+    assert pal_hits and pal_hits[0]["id"] == "control:compositeRegions" and pal_hits[0]["enabled"], pal_hits
+    pal_state = cli.call(
+        "ui", "action", "palette",
+        "--value", '{"query":"composite regions","run":0}',
+        without_workspace=True,
+    )["state"]
+    assert pal_state["page"] == "unify" and pal_state["recordSection"] == "composite", pal_state
+    assert pal_state["paletteDestination"] == "control:compositeRegions" and pal_state["inspector"], pal_state
+
+
+def stream_cli(cli, root):
+    # 1. stream sizes (works without workspace)
+    sizes = cli.call("stream", "sizes", without_workspace=True)
+    assert sizes["defaultPreset"] == "full-hd", sizes
+    assert sizes["defaultSize"] == "1920×1080", sizes
+    preset_ids = [p["id"] for p in sizes["presets"]]
+    assert preset_ids == ["full-hd", "hd", "qhd", "4k", "vertical", "square", "custom"], preset_ids
+    assert sizes["frameRates"] == [30, 60], sizes
+    assert sizes["defaultFrameRate"] == 30, sizes
+    assert sizes["customBounds"]["evenOnly"] is True, sizes
+    for preset in sizes["presets"]:
+        assert {"id", "title", "aspect", "isDefault", "summary"} <= set(preset.keys()), preset
+        if preset["id"] == "custom":
+            assert "width" not in preset and "height" not in preset, preset
+        else:
+            assert preset["width"] % 2 == 0 and preset["height"] % 2 == 0, preset
+
+    # 2. stream status (works without workspace and with initialized workspace)
+    status = cli.call("stream", "status", without_workspace=True)
+    assert isinstance(status["virtualDisplayRuntimeAvailable"], bool), status
+    assert isinstance(status["displays"], list), status
+    assert isinstance(status["activeVirtualDisplayIDs"], list), status
+    assert status["fallbackOrder"] == ["virtual-display", "real-display", "output-window"], status
+    assert status["onAir"] is False, status
+    assert status["configuration"]["preset"] == "full-hd", status
+    assert status["configuration"]["width"] == 1920 and status["configuration"]["height"] == 1080, status
+    for disp in status["displays"]:
+        assert {
+            "displayID", "name", "widthPixels", "heightPixels",
+            "pointPixelScale", "refreshRateHz", "isMain", "isVirtual",
+        } <= set(disp.keys()), disp
+
+    # 3. stream help for all supported apps + invalid app error
+    for app in ("zoom", "teams", "meet", "slack", "other"):
+        guide = cli.call("stream", "help", app, without_workspace=True)
+        assert guide["app"] == app, guide
+        assert guide["shareTargetName"] == "Lutty Stream", guide
+        assert isinstance(guide["steps"], list) and len(guide["steps"]) >= 2, guide
+        assert any("Lutty Stream" in step for step in guide["steps"]), guide
+        assert isinstance(guide["audioNote"], str) and guide["audioNote"].strip(), guide
+        assert isinstance(guide["cameraTip"], str) and guide["cameraTip"].strip(), guide
+        assert isinstance(guide["notes"], list) and guide["notes"], guide
+        if app == "zoom":
+            assert any("Optimize for video clip" in step for step in guide["steps"]), guide
+        if app == "teams":
+            assert any("Include sound" in step for step in guide["steps"]), guide
+
+    cli.call("stream", "help", "bogus", expected=("E_USAGE", 2), without_workspace=True)
+
+    # 4. ui action Stream controls (with initialized workspace)
+    cli.call("workspace", "init")
+    ws_status = cli.call("stream", "status")
+    assert ws_status["onAir"] is False and ws_status["configuration"]["preset"] == "full-hd", ws_status
+
+    size_hd = cli.call("ui", "action", "stream.set-size", "--value", "1280x720")["state"]
+    assert size_hd["page"] == "record" and size_hd["recordSection"] == "stream", size_hd
+    assert size_hd["stream"]["width"] == 1280 and size_hd["stream"]["height"] == 720, size_hd["stream"]
+    assert size_hd["stream"]["preset"] == "hd" and size_hd["stream"]["formatted"] == "1280×720", size_hd["stream"]
+
+    size_4k = cli.call("ui", "action", "stream.set-size", "--value", "4k")["state"]
+    assert size_4k["stream"]["width"] == 3840 and size_4k["stream"]["height"] == 2160, size_4k["stream"]
+    assert size_4k["stream"]["preset"] == "4k" and size_4k["stream"]["formatted"] == "3840×2160", size_4k["stream"]
+
+    size_obj = cli.call("ui", "action", "stream.set-size", "--value", json.dumps({"width": 1600, "height": 900}))["state"]
+    assert size_obj["stream"]["width"] == 1600 and size_obj["stream"]["height"] == 900, size_obj["stream"]
+    assert size_obj["stream"]["preset"] == "custom" and size_obj["stream"]["formatted"] == "1600×900", size_obj["stream"]
+
+    # Odd dimension, unsupported fps, invalid output mode, and unknown connect app must fail cleanly with E_USAGE
+    cli.call("ui", "action", "stream.set-size", "--value", "1921x1080", expected=("E_USAGE", 2))
+    cli.call("ui", "action", "stream.set-fps", "--value", "24", expected=("E_USAGE", 2))
+    cli.call("ui", "action", "stream.set-output-mode", "--value", "invalid-mode", expected=("E_USAGE", 2))
+    cli.call("ui", "action", "stream.set-connect-app", "--value", "discord", expected=("E_USAGE", 2))
+
+    fps60 = cli.call("ui", "action", "stream.set-fps", "--value", "60")["state"]
+    assert fps60["stream"]["fps"] == 60, fps60["stream"]
+
+    for mode in ("automatic", "virtual-display", "real-display", "output-window"):
+        mode_state = cli.call("ui", "action", "stream.set-output-mode", "--value", mode)["state"]
+        assert mode_state["stream"]["outputMode"] == mode, mode_state["stream"]
+
+    on_air = cli.call("ui", "action", "stream.on-air")["state"]
+    assert on_air["stream"]["onAir"] is True, on_air["stream"]
+    assert on_air["recordStudio"].get("suspensionReason") is None, on_air["recordStudio"]
+
+    off_air = cli.call("ui", "action", "stream.off-air")["state"]
+    assert off_air["stream"]["onAir"] is False, off_air["stream"]
+
+    toggled_on = cli.call("ui", "action", "stream.toggle-on-air")["state"]
+    assert toggled_on["stream"]["onAir"] is True, toggled_on["stream"]
+    toggled_cycle = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "stream.toggle-on-air", "value": None},
+            {"action": "stream.toggle-on-air", "value": None},
+        ])
+    )["state"]
+    assert toggled_cycle["stream"]["onAir"] is False, toggled_cycle["stream"]
+
+    safe_on = cli.call("ui", "action", "stream.toggle-safe-area")["state"]
+    assert safe_on["stream"]["showSafeArea"] is True, safe_on["stream"]
+    safe_off = cli.call("ui", "action", "stream.toggle-safe-area", "--value", "off")["state"]
+    assert safe_off["stream"]["showSafeArea"] is False, safe_off["stream"]
+
+    guard_off = cli.call("ui", "action", "stream.toggle-pointer-guard")["state"]
+    assert guard_off["stream"]["pointerGuard"] is False, guard_off["stream"]
+    guard_on = cli.call("ui", "action", "stream.toggle-pointer-guard", "--value", "on")["state"]
+    assert guard_on["stream"]["pointerGuard"] is True, guard_on["stream"]
+
+    rec_on = cli.call("ui", "action", "stream.toggle-record-too")["state"]
+    assert rec_on["stream"]["recordToo"] is True, rec_on["stream"]
+    rec_off = cli.call("ui", "action", "stream.toggle-record-too", "--value", "off")["state"]
+    assert rec_off["stream"]["recordToo"] is False, rec_off["stream"]
+
+    teams_app = cli.call("ui", "action", "stream.set-connect-app", "--value", "teams")["state"]
+    assert teams_app["stream"]["connectApp"] == "teams", teams_app["stream"]
+
+    seq_stream = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "record.pause-preview", "value": "on"},
+            {"action": "stream.set-size", "value": "1280x720"},
+            {"action": "stream.set-fps", "value": 60},
+            {"action": "stream.set-output-mode", "value": "output-window"},
+            {"action": "stream.on-air", "value": None},
+            {"action": "stream.toggle-safe-area", "value": "on"},
+            {"action": "stream.toggle-pointer-guard", "value": "off"},
+            {"action": "stream.toggle-record-too", "value": "on"},
+            {"action": "stream.set-connect-app", "value": "teams"},
+        ])
+    )["state"]
+    assert seq_stream["stream"]["onAir"] is True, seq_stream["stream"]
+    assert seq_stream["stream"]["preset"] == "hd" and seq_stream["stream"]["fps"] == 60, seq_stream["stream"]
+    assert seq_stream["stream"]["outputMode"] == "output-window", seq_stream["stream"]
+    assert seq_stream["stream"]["showSafeArea"] is True, seq_stream["stream"]
+    assert seq_stream["stream"]["pointerGuard"] is False, seq_stream["stream"]
+    assert seq_stream["stream"]["recordToo"] is True, seq_stream["stream"]
+    assert seq_stream["stream"]["connectApp"] == "teams", seq_stream["stream"]
+    # Going On Air overrides preview pause in RecordMonitorPolicy
+    assert seq_stream["recordStudio"].get("suspensionReason") is None, seq_stream["recordStudio"]
+
+    paused_off_air = cli.call(
+        "ui", "action", "sequence", "--value", json.dumps([
+            {"action": "record.pause-preview", "value": "on"},
+            {"action": "stream.off-air", "value": None},
+        ])
+    )["state"]
+    assert paused_off_air["stream"]["onAir"] is False, paused_off_air["stream"]
+    assert paused_off_air["recordStudio"].get("suspensionReason") == "pausedByUser", paused_off_air["recordStudio"]
+
+    # Verify `stream status --workspace FILE` reflects persisted workspace StreamState cleanly
+    ws_data = json.loads(cli.workspace.read_text(encoding="utf-8"))
+    ws_data["state"]["stream"] = {
+        "onAir": True,
+        "width": 2560,
+        "height": 1440,
+        "preset": "qhd",
+        "fps": 60,
+        "showSafeArea": True,
+        "pointerGuard": False,
+        "recordToo": True,
+        "connectApp": "meet",
+        "outputMode": "real-display",
+    }
+    cli.workspace.write_text(json.dumps(ws_data), encoding="utf-8")
+    roundtrip_status = cli.call("stream", "status")
+    assert roundtrip_status["onAir"] is True, roundtrip_status
+    cfg = roundtrip_status["configuration"]
+    assert cfg["width"] == 2560 and cfg["height"] == 1440 and cfg["preset"] == "qhd", cfg
+    assert cfg["fps"] == 60 and cfg["outputMode"] == "real-display" and cfg["connectApp"] == "meet", cfg
+    assert cfg["showSafeArea"] is True and cfg["pointerGuard"] is False and cfg["recordToo"] is True, cfg
+
+    # 5. Command Palette integration for Stream
+    palette_hits = cli.call("palette", "search", "virtual display", without_workspace=True)
+    hit_ids = [hit["id"] for hit in palette_hits]
+    assert "control:recordStream" in hit_ids, palette_hits
+    stream_idx = hit_ids.index("control:recordStream")
+    jumped = cli.call(
+        "ui", "action", "palette",
+        "--value", json.dumps({"query": "virtual display", "run": stream_idx}),
+    )["state"]
+    assert jumped["page"] == "record" and jumped["recordSection"] == "stream", jumped
+    assert jumped["paletteDestination"] == "control:recordStream", jumped
+    assert jumped["stream"] is not None, jumped

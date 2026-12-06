@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct RecipeControls: View {
     @ObservedObject var workspace: Workspace
     let batch: Bool
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var state = FormState()
 
     private final class FormState: ObservableObject {
@@ -20,44 +21,120 @@ struct RecipeControls: View {
     var body: some View {
         let library = workspace.workflow.recipes
         let current = batch ? workspace.workflow.batchRecipe : library.first { $0.id == state.selectedID }
+        let counts = workspace.fileScopeCounts
+        let saveAvailability = ActionAvailability.when(
+            workspace.selection != nil,
+            item: "Save Recipe…",
+            requirement: "open or select a file first"
+        )
+        let currentAvailability = FileScopeLabel.availability(for: .current, counts: counts)
+        let selectedAvailability = FileScopeLabel.availability(for: .selected, counts: counts)
+
         VStack(alignment: .leading, spacing: 8) {
-            // Batch's Apply section names the choice above its controls.
-            if !batch { Text("Edit Recipes").font(LuttyTheme.bodyFont.weight(.semibold)) }
-            if !library.isEmpty {
-                LuttyPicker("Recipe", selection: selection,
-                            choices: [.init(nil, "None")] + library.map { .init($0.id, $0.name) })
-                if let current {
-                    groupChoices(current.groups, selected: groups)
-                }
-            }
-            HStack(spacing: 8) {
-                if let current, !batch {
-                    LuttyIconMenu(title: "Apply Recipe", systemImage: "checkmark.circle") {
-                        Button("Current Media") { apply(current, to: workspace.selection.map { [$0] } ?? []) }
-                            .disabled(workspace.selection == nil)
-                        // The selection when the current file is in it, otherwise the current file.
-                        Button("Selected Media") { apply(current, to: workspace.selectedTargets) }
-                            .disabled(workspace.selectedTargets.isEmpty)
+            if library.isEmpty && !batch {
+                LuttyEmptyState(
+                    "Recipes save styles, adjustments, framing, audio and text together, to reuse or share.",
+                    systemImage: "doc.text"
+                ) {
+                    HStack(spacing: 8) {
+                        LuttyIconButton(
+                            title: "Save Recipe…",
+                            systemImage: "plus.rectangle",
+                            detail: saveAvailability.tooltip(whenEnabled: "Saves this file's edits as a reusable recipe."),
+                            prominent: true,
+                            showsTitle: true
+                        ) {
+                            beginSaveForm()
+                        }
+                        .disabled(saveAvailability.isDisabled)
+                        .popover(isPresented: $state.saving, arrowEdge: popoverEdge) { saveForm }
+
+                        LuttyIconButton(
+                            title: "Import Recipe…",
+                            systemImage: "square.and.arrow.down",
+                            detail: "Imports a saved .lutty-recipe.json file into your Recipes list.",
+                            showsTitle: true,
+                            action: importRecipe
+                        )
                     }
-                    .disabled(state.included.isEmpty)
                 }
-                LuttyIconButton(title: "Save as Recipe", systemImage: "plus.rectangle") {
-                    state.name = ""
-                    state.autoFrame = false
-                    state.savedGroups = [.styles, .picture]
-                    state.saving = true
+            } else {
+                if !library.isEmpty {
+                    LuttyPicker("Recipe", selection: selection,
+                                choices: [.init(nil, "None")] + library.map { .init($0.id, $0.name) })
                 }
-                .disabled(workspace.selection == nil)
-                .popover(isPresented: $state.saving) { saveForm }
-                LuttyIconMenu(title: "Manage Recipes", systemImage: "ellipsis.circle") {
-                    Button("Import Recipe…", action: importRecipe)
-                    if let current {
-                        Button("Export Recipe…") { exportRecipe(current) }
-                        Button("Remove Recipe", role: .destructive) { workspace.workflow.removeRecipe(current.id) }
+                HStack(spacing: 8) {
+                    if let current, !batch {
+                        let applyAvailability = ActionAvailability.when(
+                            !state.included.isEmpty,
+                            item: "Apply",
+                            requirement: "tick at least one group first"
+                        )
+                        LuttyTitleMenu(
+                            "Apply",
+                            systemImage: "checkmark.circle",
+                            detail: applyAvailability.tooltip(whenEnabled: "Applies the selected recipe groups. ⌘Z restores them."),
+                            accessibilityLabel: "Apply Recipe"
+                        ) {
+                            Button(currentAvailability.inlineLabel(FileScopeLabel.currentFile)) {
+                                apply(current, to: workspace.selection.map { [$0] } ?? [])
+                            }
+                            .disabled(currentAvailability.isDisabled)
+                            .help(currentAvailability.menuHelpTag ?? "Apply this recipe to the current file.")
+
+                            Button(selectedAvailability.inlineLabel(FileScopeLabel.selectedFiles(counts.selected))) {
+                                apply(current, to: workspace.selectedTargets)
+                            }
+                            .disabled(selectedAvailability.isDisabled)
+                            .help(selectedAvailability.menuHelpTag ?? "Apply this recipe to the selected files.")
+                        }
+                        .fixedSize()
+                        .disabled(applyAvailability.isDisabled)
+                    }
+                    LuttyIconButton(
+                        title: "Save Recipe…",
+                        systemImage: "plus.rectangle",
+                        detail: saveAvailability.tooltip(whenEnabled: "Saves this file's edits as a reusable recipe."),
+                        showsTitle: true
+                    ) {
+                        beginSaveForm()
+                    }
+                    .disabled(saveAvailability.isDisabled)
+                    .popover(isPresented: $state.saving, arrowEdge: popoverEdge) { saveForm }
+
+                    LuttyTitleMenu(
+                        "Recipes",
+                        systemImage: "ellipsis.circle",
+                        detail: "Import, export or remove saved edit recipes.",
+                        accessibilityLabel: "Manage Recipes"
+                    ) {
+                        Button("Import Recipe…", action: importRecipe)
+                        if let current {
+                            Button("Export Recipe…") { exportRecipe(current) }
+                            Divider()
+                            Button("Remove Recipe", role: .destructive) { workspace.workflow.removeRecipe(current.id) }
+                        }
+                    }
+                    .fixedSize()
+                }
+                if let current {
+                    let supported = current.groups
+                    let selectedCount = groups.wrappedValue.intersection(supported).count
+                    LuttyDisclosure("Groups to Apply", id: "styles.recipes.groups",
+                                    detail: "\(selectedCount) of \(supported.count)",
+                                    level: .group) {
+                        groupChoices(supported, selected: groups)
                     }
                 }
             }
         }
+    }
+
+    private func beginSaveForm() {
+        state.name = ""
+        state.autoFrame = false
+        state.savedGroups = [.styles, .picture]
+        state.saving = true
     }
 
     private func groupChoices(_ supported: Set<RecipeGroup>, selected: Binding<Set<RecipeGroup>>) -> some View {

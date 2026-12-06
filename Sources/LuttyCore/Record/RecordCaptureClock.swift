@@ -335,6 +335,12 @@ public struct RecordAudioMeterReading: Equatable, Sendable {
     public let peakDBFS: Float
     public let rmsDBFS: Float
     public let hostNanoseconds: Int64
+    /// Optional per-channel L/R levels for stereo meters (UX-290 / UX-291).
+    public let leftPeakDBFS: Float?
+    public let leftRMSDBFS: Float?
+    public let rightPeakDBFS: Float?
+    public let rightRMSDBFS: Float?
+    public let channelCount: Int
 
     public var isClipping: Bool { peakLinear >= 1.0 }
 
@@ -343,13 +349,163 @@ public struct RecordAudioMeterReading: Equatable, Sendable {
         rmsLinear: Float,
         peakDBFS: Float,
         rmsDBFS: Float,
-        hostNanoseconds: Int64
+        hostNanoseconds: Int64,
+        leftPeakDBFS: Float? = nil,
+        leftRMSDBFS: Float? = nil,
+        rightPeakDBFS: Float? = nil,
+        rightRMSDBFS: Float? = nil,
+        channelCount: Int = 1
     ) {
         self.peakLinear = peakLinear
         self.rmsLinear = rmsLinear
         self.peakDBFS = peakDBFS
         self.rmsDBFS = rmsDBFS
         self.hostNanoseconds = hostNanoseconds
+        self.leftPeakDBFS = leftPeakDBFS
+        self.leftRMSDBFS = leftRMSDBFS
+        self.rightPeakDBFS = rightPeakDBFS
+        self.rightRMSDBFS = rightRMSDBFS
+        self.channelCount = max(1, channelCount)
+    }
+}
+
+/// Pure ballistics, peak-hold, and clip-latch processor for honest audio meters (UX-291):
+/// - Fast attack (instant rise) with ~300 ms release decay
+/// - Peak-hold tick held for 1.5 s before smooth release
+/// - Clickable red clip latch recording the timestamp of first clip until cleared
+public struct RecordAudioMeterBallistics: Equatable, Sendable {
+    public static let displayFloorDBFS: Float = -60.0
+    public static let releaseTimeConstantSeconds: Double = 0.30
+    public static let peakHoldDurationSeconds: Double = 1.50
+
+    public struct ChannelState: Equatable, Sendable {
+        public var displayRMSFraction: Double = 0
+        public var peakHoldFraction: Double = 0
+        public var peakHoldAgeSeconds: Double = 0
+        public var isClipped: Bool = false
+
+        public init(
+            displayRMSFraction: Double = 0,
+            peakHoldFraction: Double = 0,
+            peakHoldAgeSeconds: Double = 0,
+            isClipped: Bool = false
+        ) {
+            self.displayRMSFraction = displayRMSFraction
+            self.peakHoldFraction = peakHoldFraction
+            self.peakHoldAgeSeconds = peakHoldAgeSeconds
+            self.isClipped = isClipped
+        }
+    }
+
+    public var primary = ChannelState()
+    public var left = ChannelState()
+    public var right = ChannelState()
+    public var isClipped: Bool = false
+    public var clippedAtElapsedSeconds: TimeInterval? = nil
+    private var lastUpdateHostNS: Int64?
+
+    public init() {}
+
+    public static func fraction(forDBFS dbfs: Float?, floorDBFS: Float = displayFloorDBFS) -> Double {
+        guard let dbfs, dbfs.isFinite else { return 0 }
+        return Double(min(1, max(0, (dbfs - floorDBFS) / -floorDBFS)))
+    }
+
+    public mutating func ingest(
+        _ reading: RecordAudioMeterReading?,
+        elapsedSeconds: TimeInterval? = nil
+    ) {
+        guard let reading else {
+            primary.displayRMSFraction = 0
+            left.displayRMSFraction = 0
+            right.displayRMSFraction = 0
+            lastUpdateHostNS = nil
+            return
+        }
+
+        let dt: Double
+        if let prev = lastUpdateHostNS, reading.hostNanoseconds >= prev {
+            dt = min(0.5, Double(reading.hostNanoseconds - prev) / Double(RecordClock.nanosecondsPerSecond))
+        } else {
+            dt = 0.05
+        }
+        lastUpdateHostNS = reading.hostNanoseconds
+
+        let primaryRMS = Self.fraction(forDBFS: reading.rmsDBFS)
+        let primaryPeak = Self.fraction(forDBFS: reading.peakDBFS)
+        Self.updateChannel(&primary, rms: primaryRMS, peak: primaryPeak, clipping: reading.isClipping, dt: dt)
+
+        let leftRMS = Self.fraction(forDBFS: reading.leftRMSDBFS ?? reading.rmsDBFS)
+        let leftPeak = Self.fraction(forDBFS: reading.leftPeakDBFS ?? reading.peakDBFS)
+        let leftClipping = (reading.leftPeakDBFS ?? reading.peakDBFS) >= -0.01 || reading.isClipping
+        Self.updateChannel(&left, rms: leftRMS, peak: leftPeak, clipping: leftClipping, dt: dt)
+
+        let rightRMS = Self.fraction(forDBFS: reading.rightRMSDBFS ?? reading.rmsDBFS)
+        let rightPeak = Self.fraction(forDBFS: reading.rightPeakDBFS ?? reading.peakDBFS)
+        let rightClipping = (reading.rightPeakDBFS ?? reading.peakDBFS) >= -0.01 || reading.isClipping
+        Self.updateChannel(&right, rms: rightRMS, peak: rightPeak, clipping: rightClipping, dt: dt)
+
+        if reading.isClipping {
+            if !isClipped {
+                isClipped = true
+                clippedAtElapsedSeconds = elapsedSeconds
+            }
+        }
+    }
+
+    public mutating func clearClip() {
+        isClipped = false
+        clippedAtElapsedSeconds = nil
+        primary.isClipped = false
+        left.isClipped = false
+        right.isClipped = false
+    }
+
+    public mutating func reset() {
+        self = RecordAudioMeterBallistics()
+    }
+
+    /// Tooltip for the clickable red clip latch (UX-291).
+    public var clipTooltipText: String {
+        guard isClipped else { return "No clipping detected." }
+        if let elapsed = clippedAtElapsedSeconds, elapsed.isFinite, elapsed >= 0 {
+            let total = Int(elapsed)
+            let minutes = total / 60
+            let secs = total % 60
+            return String(format: "Clipped at %d:%02d — lower the input level.", minutes, secs)
+        }
+        return "Clipped — lower the input level."
+    }
+
+    private static func updateChannel(
+        _ channel: inout ChannelState,
+        rms: Double,
+        peak: Double,
+        clipping: Bool,
+        dt: Double
+    ) {
+        let decay = dt > 0 ? exp(-dt / releaseTimeConstantSeconds) : 1.0
+        if rms >= channel.displayRMSFraction {
+            channel.displayRMSFraction = rms
+        } else {
+            channel.displayRMSFraction = max(rms, channel.displayRMSFraction * decay)
+            if channel.displayRMSFraction < 0.002 { channel.displayRMSFraction = 0 }
+        }
+
+        if peak >= channel.peakHoldFraction {
+            channel.peakHoldFraction = peak
+            channel.peakHoldAgeSeconds = 0
+        } else {
+            channel.peakHoldAgeSeconds += dt
+            if channel.peakHoldAgeSeconds > peakHoldDurationSeconds {
+                channel.peakHoldFraction = max(peak, channel.peakHoldFraction * decay)
+                if channel.peakHoldFraction < 0.002 { channel.peakHoldFraction = 0 }
+            }
+        }
+
+        if clipping {
+            channel.isClipped = true
+        }
     }
 }
 
@@ -385,6 +541,30 @@ public enum RecordAudioLevelMeter {
         var peak: Double = 0
         var sumSquares: Double = 0
         var sampleCount = 0
+        var leftPeak: Double = 0
+        var leftSumSquares: Double = 0
+        var leftCount = 0
+        var rightPeak: Double = 0
+        var rightSumSquares: Double = 0
+        var rightCount = 0
+
+        @inline(__always)
+        func accumulate(_ normalized: Double, channel: Int) {
+            let magnitude = abs(normalized)
+            let sq = normalized * normalized
+            if magnitude > peak { peak = magnitude }
+            sumSquares += sq
+            sampleCount += 1
+            if channel == 0 {
+                if magnitude > leftPeak { leftPeak = magnitude }
+                leftSumSquares += sq
+                leftCount += 1
+            } else if channel == 1 {
+                if magnitude > rightPeak { rightPeak = magnitude }
+                rightSumSquares += sq
+                rightCount += 1
+            }
+        }
 
         if !buffer.format.isInterleaved {
             switch buffer.format.commonFormat {
@@ -395,10 +575,7 @@ public enum RecordAudioLevelMeter {
                         for frame in 0..<frameLength {
                             let sample = samples[frame]
                             guard sample.isFinite else { continue }
-                            let magnitude = abs(Double(sample))
-                            if magnitude > peak { peak = magnitude }
-                            sumSquares += magnitude * magnitude
-                            sampleCount += 1
+                            accumulate(Double(sample), channel: channel)
                         }
                     }
                 }
@@ -407,11 +584,7 @@ public enum RecordAudioLevelMeter {
                     for channel in 0..<channelCount {
                         let samples = channelData[channel]
                         for frame in 0..<frameLength {
-                            let normalized = Double(samples[frame]) / 32768.0
-                            let magnitude = abs(normalized)
-                            if magnitude > peak { peak = magnitude }
-                            sumSquares += normalized * normalized
-                            sampleCount += 1
+                            accumulate(Double(samples[frame]) / 32768.0, channel: channel)
                         }
                     }
                 }
@@ -420,11 +593,7 @@ public enum RecordAudioLevelMeter {
                     for channel in 0..<channelCount {
                         let samples = channelData[channel]
                         for frame in 0..<frameLength {
-                            let normalized = Double(samples[frame]) / 2_147_483_648.0
-                            let magnitude = abs(normalized)
-                            if magnitude > peak { peak = magnitude }
-                            sumSquares += normalized * normalized
-                            sampleCount += 1
+                            accumulate(Double(samples[frame]) / 2_147_483_648.0, channel: channel)
                         }
                     }
                 }
@@ -444,10 +613,7 @@ public enum RecordAudioLevelMeter {
                     for index in 0..<count {
                         let sample = raw.loadUnaligned(fromByteOffset: index * stride, as: Float.self)
                         guard sample.isFinite else { continue }
-                        let magnitude = abs(Double(sample))
-                        if magnitude > peak { peak = magnitude }
-                        sumSquares += magnitude * magnitude
-                        sampleCount += 1
+                        accumulate(Double(sample), channel: index % channelCount)
                     }
                 }
             case .pcmFormatInt16:
@@ -458,11 +624,7 @@ public enum RecordAudioLevelMeter {
                     let count = min(expectedTotalSamples, raw.count / stride)
                     for index in 0..<count {
                         let sample = raw.loadUnaligned(fromByteOffset: index * stride, as: Int16.self)
-                        let normalized = Double(sample) / 32768.0
-                        let magnitude = abs(normalized)
-                        if magnitude > peak { peak = magnitude }
-                        sumSquares += normalized * normalized
-                        sampleCount += 1
+                        accumulate(Double(sample) / 32768.0, channel: index % channelCount)
                     }
                 }
             case .pcmFormatInt32:
@@ -473,11 +635,7 @@ public enum RecordAudioLevelMeter {
                     let count = min(expectedTotalSamples, raw.count / stride)
                     for index in 0..<count {
                         let sample = raw.loadUnaligned(fromByteOffset: index * stride, as: Int32.self)
-                        let normalized = Double(sample) / 2_147_483_648.0
-                        let magnitude = abs(normalized)
-                        if magnitude > peak { peak = magnitude }
-                        sumSquares += normalized * normalized
-                        sampleCount += 1
+                        accumulate(Double(sample) / 2_147_483_648.0, channel: index % channelCount)
                     }
                 }
             default:
@@ -491,18 +649,28 @@ public enum RecordAudioLevelMeter {
                 rmsLinear: 0,
                 peakDBFS: silenceFloorDBFS,
                 rmsDBFS: silenceFloorDBFS,
-                hostNanoseconds: hostNanoseconds
+                hostNanoseconds: hostNanoseconds,
+                channelCount: channelCount
             )
         }
 
         let peakLinear = Float(peak)
         let rmsLinear = Float(sqrt(sumSquares / Double(sampleCount)))
+        let leftPeakDB: Float? = (channelCount >= 2 && leftCount > 0) ? linearToDBFS(Float(leftPeak)) : nil
+        let leftRMSDB: Float? = (channelCount >= 2 && leftCount > 0) ? linearToDBFS(Float(sqrt(leftSumSquares / Double(leftCount)))) : nil
+        let rightPeakDB: Float? = (channelCount >= 2 && rightCount > 0) ? linearToDBFS(Float(rightPeak)) : nil
+        let rightRMSDB: Float? = (channelCount >= 2 && rightCount > 0) ? linearToDBFS(Float(sqrt(rightSumSquares / Double(rightCount)))) : nil
         return RecordAudioMeterReading(
             peakLinear: peakLinear,
             rmsLinear: rmsLinear,
             peakDBFS: linearToDBFS(peakLinear),
             rmsDBFS: linearToDBFS(rmsLinear),
-            hostNanoseconds: hostNanoseconds
+            hostNanoseconds: hostNanoseconds,
+            leftPeakDBFS: leftPeakDB,
+            leftRMSDBFS: leftRMSDB,
+            rightPeakDBFS: rightPeakDB,
+            rightRMSDBFS: rightRMSDB,
+            channelCount: channelCount
         )
     }
 

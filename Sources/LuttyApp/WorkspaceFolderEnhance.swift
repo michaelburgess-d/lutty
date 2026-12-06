@@ -28,6 +28,8 @@ private struct FolderEnhanceItem {
 
 @MainActor
 extension Workspace {
+    private static let folderEnhanceJobSlot = "workspace.folderEnhance"
+
     // MARK: Setting
 
     /// Whether the open folder has Enhance on Open switched on. Off when the library cannot be saved.
@@ -74,15 +76,27 @@ extension Workspace {
         folderEnhanceRecheck = false
         let candidates = media.filter { folderEnhanceCandidate($0, in: folder) }
         guard !candidates.isEmpty else { return }
-        Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self, self.folderEnhanceRequest == request, self.folderEnhanceTask != nil,
-                  self.folderEnhanceJob == nil else { return }
-            self.folderEnhanceJob = self.jobs.start("Enhance on Open", kind: .media, detail: folder.lastPathComponent,
-                                                    cancellation: { [weak self] in
+        _ = jobs.startDelayed(
+            after: .milliseconds(500),
+            "Enhance on Open",
+            kind: .media,
+            detail: folder.lastPathComponent,
+            slot: Self.folderEnhanceJobSlot,
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return self.folderEnhanceRequest == request && self.folderEnhanceTask != nil
+                    && self.folderEnhanceJob == nil
+            },
+            onRegistered: { [weak self] id in
+                self?.folderEnhanceJob = id
+            },
+            onCleared: { [weak self] in
+                self?.folderEnhanceJob = nil
+            },
+            cancellation: { [weak self] in
                 self?.cancelFolderEnhance(detail: "Stopped. Nothing was changed.")
-            })
-        }
+            }
+        )
         folderEnhanceTask = Task(priority: .utility) { [weak self] in
             await self?.runFolderEnhance(candidates, folder: folder, request: request, scan: scan)
         }
@@ -95,6 +109,7 @@ extension Workspace {
         folderEnhanceTask = nil
         folderEnhanceRecheck = false
         releaseFolderEnhanceWaiter()
+        jobs.finishDelayed(slot: Self.folderEnhanceJobSlot, state: .cancelled, detail: detail)
         if let job = folderEnhanceJob {
             jobs.finish(job, state: .cancelled, detail: detail)
             folderEnhanceJob = nil
@@ -128,10 +143,7 @@ extension Workspace {
         if batchEnhance.running { return "Batch Enhance" }
         if enhancingAsset != nil { return "Enhance" }
         if playing { return "playback" }
-        if exportPreparation != nil ||
-            exportJobs.contains(where: { $0.status == .waiting || $0.status == .rendering }) {
-            return "the export"
-        }
+        if isExportBusy { return "the export" }
         return nil
     }
 
@@ -139,16 +151,17 @@ extension Workspace {
     private func awaitFolderEnhanceTurn(request: Int, scan: Int, folder: URL) async -> Bool {
         while folderEnhanceCurrent(request, scan: scan, folder: folder) {
             guard let reason = folderEnhanceBusyReason else { return true }
-            if let job = folderEnhanceJob { jobs.update(job, detail: "Waiting for \(reason) to finish") }
+            if let delayed = jobs.delayedJob(forSlot: Self.folderEnhanceJobSlot) {
+                delayed.update(detail: "Waiting for \(reason) to finish")
+            } else if let job = folderEnhanceJob {
+                jobs.update(job, detail: "Waiting for \(reason) to finish")
+            }
             // `cancelFolderEnhance` is the only way the run is cancelled, and it releases this wait itself.
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 releaseFolderEnhanceWaiter()
                 folderEnhanceWaiter = continuation
                 // Published values emit before they change, so each check runs on the next main-queue turn.
-                let triggers: [AnyPublisher<Void, Never>] = [
-                    $playing.map { _ in () }.eraseToAnyPublisher(),
-                    $exportJobs.map { _ in () }.eraseToAnyPublisher(),
-                    $exportPreparation.map { _ in () }.eraseToAnyPublisher(),
+                let triggers: [AnyPublisher<Void, Never>] = backgroundAnalysisPauseTriggers + [
                     enhanceStore.activity.eraseToAnyPublisher(),
                     automation.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
                 ]
@@ -199,7 +212,13 @@ extension Workspace {
         var failed: [String] = []
         for (index, url) in targets.enumerated() {
             guard await awaitFolderEnhanceTurn(request: request, scan: scan, folder: folder) else { return }
-            if let job = folderEnhanceJob {
+            if let delayed = jobs.delayedJob(forSlot: Self.folderEnhanceJobSlot) {
+                delayed.update(
+                    detail: "\(folder.lastPathComponent) · \(url.lastPathComponent)",
+                    completed: index,
+                    total: targets.count
+                )
+            } else if let job = folderEnhanceJob {
                 jobs.update(job, detail: "\(folder.lastPathComponent) · \(url.lastPathComponent)",
                             completed: index, total: targets.count)
             }
@@ -345,6 +364,7 @@ extension Workspace {
     private func finishFolderEnhanceRun(_ summary: String) {
         releaseFolderEnhanceWaiter()
         folderEnhanceTask = nil
+        jobs.finishDelayed(slot: Self.folderEnhanceJobSlot, detail: summary)
         if let job = folderEnhanceJob {
             jobs.finish(job, detail: summary)
             folderEnhanceJob = nil

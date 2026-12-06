@@ -195,7 +195,7 @@ struct WorkspaceStageTests {
                              clipTransport: TrayTransport, stillTransport: TrayTransport,
                              hasStyleShelf: Bool, showsPreviewControls: Bool)] = [
             ("media", .stage, .choose, .clip, .none, true, true),
-            ("looks", .stage, .choose, .clip, .none, false, true),
+            ("looks", .stage, .choose, .clip, .none, true, true),
             ("picture", .stage, .choose, .clip, .none, false, true),
             ("audio", .stage, .choose, .clip, .none, false, true),
             ("text", .stage, .choose, .clip, .none, false, true),
@@ -237,7 +237,8 @@ struct WorkspaceStageTests {
                         #expect(regions.controlsRowHeight == (expectedPlacement == .standaloneRow ? 34 : 0), "\(label)")
                         #expect(regions.showsStyleCarousel == (mode == .editor && row.hasStyleShelf
                                                                && media == .still), "\(label)")
-                        #expect(regions.showsLanes == (expectedTransport == .clip), "\(label)")
+                        let expectedLanes = expectedTransport == .clip && !WorkspaceSurface.lanesStartHidden(page: row.page)
+                        #expect(regions.showsLanes == expectedLanes, "\(label)")
                     }
                 }
             }
@@ -318,11 +319,13 @@ struct WorkspaceStageTests {
                                     page: page, preferences: preferences, mode: mode, media: media,
                                     hasLibraryMedia: true, hasStoredMoments: hasMoments, durationReady: true
                                 ))
+                                let effectiveLanes = WorkspaceSurface.effectiveLanes(for: page, storedLanes: lanes)
+                                let legacyPreferences = LayoutPreferences(selector: selector, lanes: effectiveLanes)
                                 let legacy = PreviewLayout(
-                                    in: size, preferences: preferences,
+                                    in: size, preferences: legacyPreferences,
                                     transport: surface.transport(video: media == .video, page: page),
                                     mode: mode, hasFilmstrip: true,
-                                    hasPhotoStyles: page == "media" && media == .still,
+                                    hasPhotoStyles: WorkspaceSurface.hasPhotoStyleShelf(page: page) && media == .still,
                                     hasMoments: media == .video && hasMoments,
                                     previewControls: surface.showsStage && page != "record"
                                 )
@@ -331,6 +334,8 @@ struct WorkspaceStageTests {
                                 // page-independent `momentsReady` while the page-less legacy init reports `.page`,
                                 // `.choose`, and `!momentsReady`. On Unify with video+moments, `resolved.momentsReady`
                                 // reflects clip readiness while `legacy` only receives `transport: .storyboard`.
+                                // On Settings/Help/Updates with stored `lanes == true` (`UX-020`), `resolved.preferences.lanes`
+                                // stays untouched (`true`) while `resolved.effectiveLanes` is `false`.
                                 // Every measured and visible field still matches across all pages.
                                 if page == "record" {
                                     #expect(resolved.surface == .stage && legacy.surface == .page, "\(label)")
@@ -341,6 +346,14 @@ struct WorkspaceStageTests {
                                     #expect(resolved.surface == legacy.surface && resolved.selectorRole == legacy.selectorRole, "\(label)")
                                     #expect(resolved.momentsReady && !legacy.momentsReady, "\(label)")
                                     expectMeasuredFieldsMatch(resolved, legacy, label)
+                                } else if WorkspaceSurface.lanesStartHidden(page: page) && lanes {
+                                    #expect(resolved.preferences == preferences && !resolved.effectiveLanes, "\(label)")
+                                    #expect(resolved.surface == legacy.surface && resolved.selectorRole == legacy.selectorRole, "\(label)")
+                                    #expect(resolved.canvasHeight == legacy.canvasHeight
+                                            && resolved.trayHeight == legacy.trayHeight
+                                            && resolved.lanesHeight == legacy.lanesHeight
+                                            && resolved.showsLanes == legacy.showsLanes
+                                            && resolved.pictureAnchor == legacy.pictureAnchor, "\(label)")
                                 } else {
                                     #expect(resolved == legacy, "\(label)")
                                 }

@@ -161,6 +161,46 @@
     },
     {
       "kind": "shortcutAction",
+      "id": "openModels",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "models list",
+        "ui action openModels"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "helpTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
+      "id": "updatesTab",
+      "where": "Sources/LuttyCore/Shortcuts.swift:116",
+      "cli": [
+        "view page"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "shortcutAction",
       "id": "previousMedia",
       "where": "Sources/LuttyCore/Shortcuts.swift:105",
       "cli": [
@@ -5493,7 +5533,11 @@
         "export retry",
         "generate jobs",
         "generate status",
-        "generate wait"
+        "generate wait",
+        "analysis status",
+        "analysis resume",
+        "analysis run-now",
+        "ui action"
       ],
       "status": "partial",
       "history": "n/a",
@@ -6264,6 +6308,385 @@
       "missing": "",
       "decision": "none",
       "reason": ""
+    },
+    {
+      "kind": "uiAction",
+      "id": "revert-edits",
+      "where": "Sources/LuttyCLI/UIActions.swift",
+      "cli": [
+        "edit reset",
+        "ui action"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.layout.side",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:411",
+      "cli": [
+        "settings get",
+        "settings set",
+        "view layout"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "appearance.notifications.longJobs",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:517",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "LayoutPreferences.setInspectorWidth",
+      "where": "Sources/LuttyCore/LayoutPreferences.swift:508",
+      "cli": [
+        "view layout"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "AnalysisScheduler.runAllPausedNow",
+      "where": "Sources/LuttyCore/ML/AnalysisScheduler.swift:818",
+      "cli": [
+        "analysis resume",
+        "analysis run-now"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "AnalysisScheduler.runNow",
+      "where": "Sources/LuttyCore/ML/AnalysisScheduler.swift:808",
+      "cli": [
+        "analysis resume",
+        "analysis run-now"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "SingleClipTimelineOperations.trimEdge",
+      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:237",
+      "cli": [
+        "timeline trim"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "SingleClipTimelineOperations.removeCut",
+      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:468",
+      "cli": [
+        "timeline remove-cut"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "SingleClipTimelineOperations.closeGap",
+      "where": "Sources/LuttyCore/Timeline/SingleClipTimelineOperations.swift:505",
+      "cli": [
+        "timeline close-gap"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.heal.size",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:173",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.heal.hardness",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:183",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.heal.opacity",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:193",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.tone.size",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:203",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.tone.hardness",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:213",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.tone.opacity",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:223",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.detail.size",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:233",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.detail.hardness",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:243",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.retouch.detail.opacity",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:253",
+      "cli": [
+        "settings get",
+        "settings set"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.shotMatch.defaultMode",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:263",
+      "cli": [
+        "settings get",
+        "settings set",
+        "grade match apply"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "setting",
+      "id": "editing.shotMatch.skinAwareWhenFacesFound",
+      "where": "Sources/LuttyCore/Settings/SettingsRegistry.swift:276",
+      "cli": [
+        "settings get",
+        "settings set",
+        "grade match apply"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "MediaGrouping.sortScoreAndBurst",
+      "where": "Sources/LuttyCore/MediaGrouping.swift:5",
+      "cli": [
+        "media list"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CullActions.dryRunPreviewCounts",
+      "where": "Sources/LuttyCore/ML/Cull/CullGrouper.swift:1443",
+      "cli": [
+        "media cull auto-pick",
+        "media cull reject-flagged"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "ModelPreflight.cliExportAndAutomation",
+      "where": "Sources/LuttyCore/ML/ModelPreflight.swift:12",
+      "cli": [
+        "export batch",
+        "automation run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "BatchApply.skippedCounts",
+      "where": "Sources/LuttyApp/WorkspaceBatchEnhance.swift:310",
+      "cli": [
+        "automation apply",
+        "edit copy-from"
+      ],
+      "status": "covered",
+      "history": "recorded",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "WorkflowGraph.nodeSentenceSummaries",
+      "where": "Sources/LuttyCore/WorkflowGraph.swift:1211",
+      "cli": [
+        "automation graph inspect"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "RecordPlanSettings.micChannelsAndHDR",
+      "where": "Sources/LuttyCore/Record/RecordPlan.swift:185",
+      "cli": [
+        "record devices",
+        "record plan",
+        "record run"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
+    },
+    {
+      "kind": "workspaceMethod",
+      "id": "CompositeScene.focusRegionAndContentSlotAlias",
+      "where": "Sources/LuttyCore/Composite/CompositeProject.swift:601",
+      "cli": [
+        "composite scene",
+        "composite layout slot set",
+        "composite layout order",
+        "composite layout style apply",
+        "record attach"
+      ],
+      "status": "covered",
+      "history": "n/a",
+      "missing": "",
+      "decision": "none",
+      "reason": ""
     }
   ],
   "commands": [
@@ -6848,6 +7271,16 @@
       "inCLIdoc": true
     },
     {
+      "id": "analysis resume",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "analysis run-now",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
       "id": "shots detect",
       "inCapabilities": true,
       "inCLIdoc": true
@@ -6939,6 +7372,21 @@
     },
     {
       "id": "timeline freeze",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline trim",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline remove-cut",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "timeline close-gap",
       "inCapabilities": true,
       "inCLIdoc": true
     },
@@ -7239,6 +7687,16 @@
     },
     {
       "id": "tutorial verify",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "tutorial check",
+      "inCapabilities": true,
+      "inCLIdoc": true
+    },
+    {
+      "id": "docs generate",
       "inCapabilities": true,
       "inCLIdoc": true
     },

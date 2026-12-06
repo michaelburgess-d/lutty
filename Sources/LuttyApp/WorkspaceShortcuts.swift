@@ -21,7 +21,8 @@ extension Workspace {
             Task { @MainActor in
                 self?.shortcuts.cancelHeld()
                 self?.compareMode = nil
-                self?.cancelStylePreview()
+                if let self { StyleTileHoverController.shared.cancel(in: self) }
+                TextPresetHoverPreviewHost.shared.cancel()
                 self?.retouchSession.optionKeyHeld = false
                 self?.retouchSession.spacePanHeld = false
                 if self?.retouchSession.temporaryCompareActive == true {
@@ -35,7 +36,7 @@ extension Workspace {
     /// Pure workspace facts used by `ShortcutContext` for scope resolution and shortcut availability.
     var shortcutContext: ShortcutContext {
         let cullOn = cull.isCullMode
-        let activeRecordSection: RecordSection? = page == .record ? (loadedRecord?.section ?? .capture) : nil
+        let activeRecordSection: RecordSection? = isCompositeActive ? .composite : (page == .record ? (loadedRecord?.section ?? .capture) : nil)
         let activeRecordPhase: RecordPhaseKind? = page == .record ? (loadedRecord?.phase.kind ?? .idle) : nil
         return ShortcutContext(
             page: page.automationName,
@@ -45,7 +46,7 @@ extension Workspace {
             isNativeVideo: selection.map { isVideo && !MediaFormats.isMatroska($0) } ?? false,
             cropEditing: cropEditing,
             retouchEditing: retouchEditing,
-            selectedTimelineSegment: selectedTimelineSegment != nil,
+            selectedTimelineSegment: selectedTimelineSegment != nil || nleTimelineState.selectedTransitionID != nil,
             selectedTextOverlay: selectedTextOverlay != nil,
             hasSelectedMoment: hasSelectedMoment,
             hasSelectedSuggestedMoment: hasSelectedSuggestedMoment,
@@ -73,7 +74,7 @@ extension Workspace {
             compositeHasDuration: (loadedRecord?.composite.duration ?? 0) > 0,
             recordReviewHasMedia: loadedRecord?.reviewPlayback.isLoaded ?? false,
             hasBatchSelection: !batchSelection.isEmpty,
-            hasCompositeReturnTarget: compositeReturn.isActive
+            hasCompositeReturnTarget: compositeReturn.isActive || loadedRecord?.composite.activeEditorReturnContext != nil
         )
     }
 
@@ -119,8 +120,23 @@ extension Workspace {
             let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
                 || textual?.hasMarkedText() == true
             if !editingText {
+                if isWorkflowGraphCanvasActive, exitWorkflowGraphMode() {
+                    return true
+                }
+                if isCompositeActive, let rec = loadedRecord, rec.composite.isEditingFocusRegion {
+                    rec.composite.cancelFocusRegionEditing()
+                    return true
+                }
+                if page == .record, let rec = loadedRecord, rec.isLayoutStudioOpen {
+                    rec.exitLayoutStudio()
+                    return true
+                }
                 if isComparingMatchReference, viewerReferenceCompareAllowed {
                     endMatchReferenceComparison()
+                    return true
+                }
+                if cinematicFocusOverlayActive {
+                    endChoosingCinematicFocus()
                     return true
                 }
                 if page == .picture, isPickingDepthFocus {
@@ -132,13 +148,24 @@ extension Workspace {
                     return true
                 }
                 if page == .looks, styleBrush.enabled {
-                    styleBrush.enabled = false
-                    viewerRedraw.send()
+                    endBrushing()
                     return true
                 }
                 if clickMaskOverlayActive, smartMaskSession.hoverPreviewMatte != nil {
                     clearClickHoverPreview()
                     return true
+                }
+                if styleHoverPreview != nil || hasPendingStylePreview {
+                    StyleTileHoverController.shared.cancel(in: self)
+                    return true
+                }
+                if TextPresetHoverPreviewHost.shared.hasActivePreview
+                    || TextPresetHoverPreviewHost.shared.scheduler.pending != nil {
+                    TextPresetHoverPreviewHost.shared.cancel()
+                    return true
+                }
+                if page == .looks || hasPhotoStyles {
+                    StyleTileHoverController.shared.cancel(in: self)
                 }
             }
         }
@@ -191,7 +218,7 @@ extension Workspace {
                 }
             }
         }
-        // Workflow graph canvas shortcuts: Bypass (B), Duplicate (⌘D), and Delete / Forward Delete
+        // Workflow graph canvas shortcuts: Skip (S), Duplicate (⌘D), and Delete / Forward Delete
         // (disconnects selected wire, or deletes selected non-input node with connection healing).
         if event.type == .keyDown, !event.isARepeat, isWorkflowGraphCanvasEditable,
            !LuttySettings.shared.isRecordingShortcut,
@@ -217,15 +244,49 @@ extension Workspace {
                 if let selectedNodeID = automation.selectedNodeID,
                    let node = automation.draft.effectiveGraph.node(id: selectedNodeID),
                    !node.isInput {
-                    if logical.key == "b", logical.modifiers.isEmpty {
-                        automation.toggleGraphNodeEnabled(selectedNodeID)
-                        return true
+                    if logical.key == "s", logical.modifiers.isEmpty {
+                        if skipSelectedWorkflowNode() {
+                            return true
+                        }
                     }
                     if logical.key == "d", logical.modifiers == .command {
                         automation.duplicateGraphNode(selectedNodeID)
                         return true
                     }
                 }
+            }
+        }
+        // Unify storyboard: Delete / Backspace removes the inspected shot from the reel (undoable with ⌘Z).
+        if event.type == .keyDown, !event.isARepeat,
+           page == .unify, !isCompositeActive,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            let editingText = textual?.isEditable == true || textual?.isFieldEditor == true
+                || textual?.hasMarkedText() == true
+            if !editingText, !(window.firstResponder is NSTextField),
+               let logical = ShortcutRouter.chord(event, physical: false),
+               (logical.key == "delete" || logical.key == "forward-delete"),
+               logical.modifiers.isEmpty,
+               let shotURL = unify.inspectedShotURL {
+                unify.remove(shotURL)
+                return true
+            }
+        }
+        // UX-247: ⌘[ returns to Compose › Composite whenever editing a Composite source in another tab.
+        if event.type == .keyDown, !event.isARepeat,
+           !isCompositeActive,
+           loadedRecord?.composite.activeEditorReturnContext != nil,
+           !LuttySettings.shared.isRecordingShortcut,
+           let window = event.window, window === NSApp.mainWindow, window.isKeyWindow,
+           !(window is NSPanel), !window.isSheet, window.attachedSheet == nil, NSApp.modalWindow == nil {
+            let textual = window.firstResponder as? NSTextView
+            if textual?.hasMarkedText() != true,
+               let logical = ShortcutRouter.chord(event, physical: false),
+               logical.key == "[", logical.modifiers == .command {
+                completeReturnToCompositeFromEditor()
+                return true
             }
         }
         if let match = shortcuts.match(event, scopes: shortcutScopes, accepting: canPerformShortcut) {
@@ -290,6 +351,14 @@ extension Workspace {
     }
 
     func canPerformShortcut(_ action: ShortcutAction) -> Bool {
+        if activeCanvasModeLockReason != nil {
+            switch action {
+            case .enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized:
+                return false
+            default:
+                break
+            }
+        }
         if action == .toggleTimelineLanes {
             return columnRegions.transport.supportsLanes
         }
@@ -306,9 +375,9 @@ extension Workspace {
         if let allowed = context.canPerformAppShortcut(action) { return allowed }
         return switch action {
         case .playPause: page == .unify ? unify.canTogglePlayback : true
-        // Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
-        case .focusSearch: page == .media || page == .looks || showsTraySelector
-        case .deleteSection: canDeleteTimelineSegment
+        // Settings focuses its search bar; Styles and Media focus their inspector's search; every other tab with media focuses the media selector's.
+        case .focusSearch: page == .settings || page == .media || page == .looks || showsTraySelector
+        case .deleteSection: nleTimelineState.selectedTransitionID != nil || canDeleteTimelineSegment
         case .freezeFrame: canInsertFreezeFrame
         case .openSegmentSpeed: speedTarget != nil || selectedFreezeFrame != nil
         case .resetSegmentSpeed: speedTarget != nil
@@ -363,11 +432,16 @@ extension Workspace {
         }
     }
 
+    /// Runs a shortcut action through the workspace's unified shortcut handler (`UX-284`).
+    func perform(_ action: ShortcutAction) {
+        performShortcut(action)
+    }
+
     private func performShortcut(_ action: ShortcutAction) {
         switch action {
         case .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab,
-             .settingsTab, .recordTab:
+             .settingsTab, .helpTab, .updatesTab, .recordTab:
             if let targetPage = ShortcutContext.shortcutPages[action],
                let destination = Page.allCases.first(where: { $0.automationName == targetPage }) {
                 page = destination
@@ -378,7 +452,7 @@ extension Workspace {
         case .openInPicture: page = .picture
         case .startRecording: record.toggleRecording()
         case .recordCaptureTab: record.section = .capture
-        case .recordCompositeTab: record.section = .composite
+        case .recordCompositeTab: openCompositeTab()
         case .recordStreamTab: record.section = .stream
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
@@ -394,6 +468,11 @@ extension Workspace {
         case .extendPreviousMedia: navigateMedia(by: -1, extending: true)
         case .extendNextMedia: navigateMedia(by: 1, extending: true)
         case .focusSearch:
+            if page == .settings {
+                showLayoutRegion(.inspector)
+                LuttySettingsFocusBus.shared.focusSearch()
+                return
+            }
             let target: SearchFocusRequest.Target = switch page {
             case .media: .mediaInspector
             case .looks: .stylesInspector
@@ -414,13 +493,27 @@ extension Workspace {
         case .markPick: markCurrent(.pick)
         case .markReject: markCurrent(.reject)
         case .clearMark: markCurrent(.unmarked)
-        case .playPause, .stop, .previousFrame, .nextFrame, .slower, .faster,
+        case .previousFrame:
+            if columnRegions.transport == .clip, columnRegions.showsLanes,
+               nleTimelineState.selectedTransitionID != nil || selectedTimelineSegment != nil {
+                nudgeSelectedTimelineEdge(frames: -1)
+            } else {
+                performTransportShortcut(action)
+            }
+        case .nextFrame:
+            if columnRegions.transport == .clip, columnRegions.showsLanes,
+               nleTimelineState.selectedTransitionID != nil || selectedTimelineSegment != nil {
+                nudgeSelectedTimelineEdge(frames: 1)
+            } else {
+                performTransportShortcut(action)
+            }
+        case .playPause, .stop, .slower, .faster,
              .shuttleReverse, .shuttleForward, .fastReverse, .fastForward:
             performTransportShortcut(action)
         case .addSelectionToComposite:
             composeSelectedInComposite()
         case .returnToComposite:
-            returnToCompositeFromEditor()
+            completeReturnToCompositeFromEditor()
         case .switchTrayToTakes:
             toggleTrayTakesScope()
         case .zoomFit: fit()
@@ -440,11 +533,16 @@ extension Workspace {
         case .keepMoment: if let id = selectedMomentID { keepMoment(id) }
         case .dismissMoment: if let id = selectedMomentID { dismissMoment(id) }
         case .keepOnlyMoments: keepOnlyMoments()
-        case .deleteSection: deleteTimelineSegment()
+        case .deleteSection:
+            if let joinID = nleTimelineState.selectedTransitionID {
+                removeTimelineCut(joinID: joinID)
+            } else if let selectedID = selectedTimelineSegment {
+                deleteTimelineShotWithConfirmation(selectedID)
+            }
         case .rippleDelete: rippleDelete.toggle()
         case .resetCuts: resetTimeline()
         case .crop: if cropEditing { finishCrop() } else { beginCrop() }
-        case .retouch: if retouchEditing { endRetouch(resumeCrop: true) } else { beginRetouch() }
+        case .retouch: if retouchEditing { endRetouch(resumeCrop: false) } else { beginRetouch() }
         case .nextRetouchSource: cycleOrResetRetouchSource()
         case .smallerRetouchBrush:
             if brushEditing { stepStyleBrushSize(by: -1) } else { stepRetouchSize(by: -1) }
@@ -479,7 +577,7 @@ extension Workspace {
             } else {
                 grade.picture = PictureAdjustments()
             }
-        case .disableStyle: changeSelectedLayer { $0.enabled = false }; styleBrush.enabled = false
+        case .disableStyle: changeSelectedLayer { $0.enabled = false }; endBrushing()
         case .toggleBrush:
             if let layer = grade.styleLayers.first(where: { $0.id == selectedStyleLayer }),
                layer.enabled && layer.hasActiveContent {
@@ -490,7 +588,11 @@ extension Workspace {
                 if layer.mask == .smart {
                     clearClickHoverPreview()
                 }
-                styleBrush.enabled.toggle()
+                if styleBrush.enabled {
+                    endBrushing()
+                } else {
+                    beginBrushing(fresh: false)
+                }
             }
         case .undoStroke:
             if let id = selectedStyleLayer,
@@ -525,7 +627,7 @@ extension Workspace {
         case .pasteEditsSpecial: pasteEditsSpecial()
         case .sameAsPrevious: applyPreviousEdits()
         case .commandPalette: openCommandPalette()
-        case .enhance: enhanceCurrent()
+        case .enhance: triggerEnhanceShortcut()
         case .cycleMediaSelector: cycleSelectorSize()
         case .toggleMediaSelector: toggleLayoutRegion(.selector)
         case .toggleInspector: toggleLayoutRegion(.inspector)
@@ -555,6 +657,10 @@ extension Workspace {
             togglePickingDepthFocus()
         case .toggleDepthOverlay:
             toggleDepthOverlay()
+        case .openModels:
+            requestedSettingsSection = .models
+            if page != .settings { page = .settings }
+            showLayoutRegion(.inspector)
         }
     }
 
@@ -597,7 +703,7 @@ extension Workspace {
         }
         let scopes = shortcutScopes
         guard action.scope == .global || scopes.contains(action.scope) else {
-            if page == .unify, action.scope == .video { return "Needs a planned reel" }
+            if page == .unify, !isCompositeActive, action.scope == .video { return "Needs a planned reel" }
             return switch action.scope {
             case .video: "Needs a video"
             case .asset: "Needs selected media on an editing tab"
@@ -616,12 +722,16 @@ extension Workspace {
             case .momentSelection: "Needs a selected moment"
             case .generation: "Only on AI Generation"
             case .record: "Only on the Record tab"
-            case .composite: "Only in Record › Composite"
+            case .composite: "Only on Compose › Composite"
             case .global: nil
             }
         }
         guard !canPerformShortcut(action) else { return nil }
-        if page == .unify, action.scope == .video { return "On Unify only Play or Pause works" }
+        if let lockReason = activeCanvasModeLockReason,
+           [.enhance, .grabFrame, .copyFrame, .compareCreative, .compareNormalized].contains(action) {
+            return lockReason
+        }
+        if page == .unify, !isCompositeActive, action.scope == .video { return "On Unify only Play or Pause works" }
         return switch action {
         case .focusSearch: "Needs media in the library"
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture:
@@ -658,12 +768,12 @@ extension Workspace {
         case .startRecording: record.recordUnavailableReason ?? "Not available now"
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9:
-            "Only in Record › Composite"
-        case .compositeNextFocus: "Add a source in Composite first"
-        case .compositeCutScene: "Needs a Composite timeline with duration"
+            "Only on Compose › Composite"
+        case .compositeNextFocus: isCompositeActive ? "Add a source in Composite first" : "Only on Compose › Composite"
+        case .compositeCutScene: isCompositeActive ? "Needs a Composite timeline with duration" : "Only on Compose › Composite"
         case .addSelectionToComposite: "Select media first"
         case .returnToComposite: "Open a Composite source in the editor first"
-        case .switchTrayToTakes: "Only on the Record tab"
+        case .switchTrayToTakes: "Only on Compose › Composite"
         case .toggleGroupStacks:
             cullActive ? nil
                 : (!versions.stacks.isEmpty
@@ -698,6 +808,12 @@ extension Workspace {
     }
 
     func navigateMedia(by direction: Int, extending: Bool) {
+        if cropDraftNeedsConfirmation {
+            leaveCropOrConfirm { [weak self] in
+                self?.navigateMedia(by: direction, extending: extending)
+            }
+            return
+        }
         // Cull mode moves through what its grid shows: the filter's files, one tile per collapsed stack.
         if navigateCull(by: direction, extending: extending) { return }
         if versionStacksActive, let current = selection {
@@ -750,10 +866,16 @@ extension Workspace {
     }
 
     private func zoomToActual() {
-        guard !cropEditing, viewportSize.width > 0, viewportSize.height > 0, sourceSize.width > 0 else { return }
-        let crop = grade.normalizedCrop(for: sourceSize)
-        zoom = min(8, max(0.15, max(crop.width * sourceSize.width / viewportSize.width,
-                                     crop.height * sourceSize.height / viewportSize.height)))
+        guard viewportSize.width > 0, viewportSize.height > 0, sourceSize.width > 0 else { return }
+        let extent: CGSize
+        if cropEditing {
+            extent = activeFraming.canvas.size
+        } else {
+            let crop = grade.normalizedCrop(for: sourceSize)
+            extent = CGSize(width: crop.width * sourceSize.width, height: crop.height * sourceSize.height)
+        }
+        guard extent.width > 0, extent.height > 0 else { return }
+        zoom = min(8, max(0.15, max(extent.width / viewportSize.width, extent.height / viewportSize.height)))
         pan = .zero
         requestViewerRedraw()
     }

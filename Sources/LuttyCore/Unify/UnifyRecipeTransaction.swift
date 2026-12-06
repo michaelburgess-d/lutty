@@ -43,16 +43,20 @@ enum UnifyRecipeTransaction {
         let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard directory >= 0 else { throw ExportPublication.error(errno, at: folder) }
         defer { close(directory) }
-        while flock(directory, lock | LOCK_NB) != 0 {
-            let code = errno
-            try Task.checkCancellation()
-            if code == EINTR { continue }
-            guard code == EWOULDBLOCK else { throw ExportPublication.error(code, at: folder) }
-            guard waitingForLock else { throw Busy(folder: folder) }
-            // Check cancellation while another process holds the lease.
-            usleep(10_000)
+        do {
+            try POSIXFileLock.acquireFlock(
+                descriptor: directory,
+                operation: lock,
+                timeout: nil,
+                wait: waitingForLock,
+                checkCancellation: true
+            )
+        } catch let error as POSIXError {
+            if error.code == .EWOULDBLOCK && !waitingForLock {
+                throw Busy(folder: folder)
+            }
+            throw ExportPublication.error(error.code.rawValue, at: folder)
         }
-        try Task.checkCancellation()
         if try entry(pending, in: directory, at: folder) != nil {
             throw Recovery(location: folder.appending(path: pending))
         }

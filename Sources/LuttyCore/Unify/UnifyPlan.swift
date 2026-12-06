@@ -104,6 +104,17 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
         public var overlapIn: Double { index > 0 && transition.overlaps ? transitionSeconds : 0 }
     }
 
+    /// An isolated read error for one input file, reported alongside global warnings (UX-292).
+    public struct ItemIssue: Codable, Equatable, Sendable {
+        public let file: String
+        public let readError: String
+
+        public init(file: String, readError: String) {
+            self.file = file
+            self.readError = readError
+        }
+    }
+
     public var style: UnifyStyle
     public var width: Int
     public var height: Int
@@ -123,13 +134,17 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
     public var tempo: Double?
     /// Cuts were snapped to soundtrack beats.
     public var beatSynced: Bool
+    /// Isolated per-file read errors reported alongside global warnings (UX-292).
+    public var itemIssues: [ItemIssue]
 
     private enum CodingKeys: String, CodingKey {
         case style, width, height, fps, duration, frameCount, segments, warnings, hasAudio, letterbox, tempo, beatSynced
+        case itemIssues
     }
 
     init(style: UnifyStyle, width: Int, height: Int, fps: Int, duration: Double, frameCount: Int,
-         segments: [Segment], warnings: [String], hasAudio: Bool, letterbox: Bool, tempo: Double?, beatSynced: Bool) {
+         segments: [Segment], warnings: [String], hasAudio: Bool, letterbox: Bool, tempo: Double?, beatSynced: Bool,
+         itemIssues: [ItemIssue] = []) {
         self.style = style
         self.width = width
         self.height = height
@@ -142,6 +157,7 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
         self.letterbox = letterbox
         self.tempo = tempo
         self.beatSynced = beatSynced
+        self.itemIssues = itemIssues
         hasOrderedBoundaries = Self.ordered(segments)
     }
 
@@ -158,7 +174,45 @@ public struct UnifyPlan: Codable, Equatable, Sendable {
                       hasAudio: values.decode(Bool.self, forKey: .hasAudio),
                       letterbox: values.decode(Bool.self, forKey: .letterbox),
                       tempo: values.decodeIfPresent(Double.self, forKey: .tempo),
-                      beatSynced: values.decode(Bool.self, forKey: .beatSynced))
+                      beatSynced: values.decode(Bool.self, forKey: .beatSynced),
+                      itemIssues: values.decodeIfPresent([ItemIssue].self, forKey: .itemIssues) ?? [])
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(style, forKey: .style)
+        try container.encode(width, forKey: .width)
+        try container.encode(height, forKey: .height)
+        try container.encode(fps, forKey: .fps)
+        try container.encode(duration, forKey: .duration)
+        try container.encode(frameCount, forKey: .frameCount)
+        try container.encode(segments, forKey: .segments)
+        try container.encode(warnings, forKey: .warnings)
+        try container.encode(hasAudio, forKey: .hasAudio)
+        try container.encode(letterbox, forKey: .letterbox)
+        try container.encodeIfPresent(tempo, forKey: .tempo)
+        try container.encode(beatSynced, forKey: .beatSynced)
+        if !itemIssues.isEmpty {
+            try container.encode(itemIssues, forKey: .itemIssues)
+        }
+    }
+
+    /// Reports when a strict majority of at least two items clashes with the active canvas orientation (UX-045).
+    public static func orientationMismatch(items: [UnifyItem], canvas: UnifyCanvas)
+        -> (mismatchedCount: Int, totalCount: Int, suggestedCanvas: UnifyCanvas)? {
+        let total = items.count
+        guard total >= 2 else { return nil }
+        if canvas.isLandscape {
+            let portraitCount = items.filter { $0.height > $0.width && $0.width > 0 }.count
+            guard portraitCount >= 2, portraitCount * 2 > total else { return nil }
+            return (mismatchedCount: portraitCount, totalCount: total, suggestedCanvas: .portrait1080)
+        }
+        if canvas.isPortrait {
+            let landscapeCount = items.filter { $0.width > $0.height && $0.height > 0 }.count
+            guard landscapeCount >= 2, landscapeCount * 2 > total else { return nil }
+            return (mismatchedCount: landscapeCount, totalCount: total, suggestedCanvas: .landscape1080)
+        }
+        return nil
     }
 
     private static func ordered(_ segments: [Segment]) -> Bool {

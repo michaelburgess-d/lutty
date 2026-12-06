@@ -1,13 +1,24 @@
 import LuttyCore
 import SwiftUI
 
-// Plan 00 stage 5: the building blocks every on-device ML feature uses. `OnDeviceBadge` marks local features,
-// `InlineModelDownloadPrompt` downloads a missing model in place under the control that needs it, and
-// `ModelActionButton` runs its action at once when the model is ready, or opens the prompt and runs the action
-// automatically once the model installs.
+// Plan 00 stage 5: the building blocks every ML feature uses. `OnDeviceBadge` is the "where it runs" marker
+// (Plan 65 UX-201: On-Device, never bare "local", "AI" or "ML", and engine detail lives in the badge tooltip
+// rather than in ad-hoc captions). `InlineModelDownloadPrompt` downloads a missing model in place under the
+// control that needs it, and `ModelActionButton` runs its action at once when the model is ready, or opens
+// the prompt and runs the action automatically once the model installs.
 
-/// The capsule that marks a feature as running on this Mac.
+/// The capsule that marks a feature as running on this Mac. Pass `detail` to name the engine or model in the
+/// tooltip, such as "Camera motion is analysed with Vision registration."
 struct OnDeviceBadge: View {
+    var detail: String?
+
+    private var tooltipDetail: String {
+        let base = "Your photos, videos, and audio never leave this Mac. "
+            + "Network access is used only to download verified model files."
+        guard let detail, !detail.isEmpty else { return base }
+        return "\(base) \(detail)"
+    }
+
     var body: some View {
         Label("On-Device", systemImage: "lock.shield")
             .labelStyle(OnDeviceBadgeLabelStyle())
@@ -19,9 +30,32 @@ struct OnDeviceBadge: View {
             .overlay(Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 1))
             .fixedSize()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("On-Device. Runs locally on this Mac.")
-            .optionTooltip("Runs on This Mac", detail: "Your photos, videos, and audio never leave this Mac. "
-                           + "Network access is used only to download verified model files.")
+            .accessibilityLabel(detail.map { "On-Device. Runs on this Mac. \($0)" }
+                                ?? "On-Device. Runs on this Mac.")
+            .optionTooltip("Runs on This Mac", detail: tooltipDetail)
+    }
+}
+
+/// Subtle Plan 94 badge marking data that came directly from a photo's embedded camera auxiliary data.
+/// Shared by Depth Effects (depth maps) and Smart Masks (mattes); `detail` names which.
+struct FromCameraBadge: View {
+    var detail: String = "This data was captured by the camera and embedded in the photo."
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "camera")
+            Text("From camera")
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(LuttyTheme.secondary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(LuttyTheme.raised, in: Capsule())
+        .overlay(Capsule().strokeBorder(LuttyTheme.divider, lineWidth: 1))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("From camera. \(detail)")
+        .optionTooltip("From Camera", detail: detail)
     }
 }
 
@@ -188,10 +222,12 @@ struct InlineModelDownloadPrompt: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 OnDeviceBadge()
-                Text("\(model.license?.spdx ?? "") · Runs locally on your Mac.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let spdx = model.license?.spdx, !spdx.isEmpty {
+                    Text(spdx)
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if partial > 0 {
                 Text("\(ModelFormat.bytes(partial)) already downloaded; Download resumes.")

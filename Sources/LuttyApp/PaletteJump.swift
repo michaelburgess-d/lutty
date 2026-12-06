@@ -17,6 +17,7 @@ extension PaletteDestination {
         case .appearanceSettings: .interface
         case .modelsSettings: .models
         case .generationSettings: .ai
+        case .privacySettings: .privacy
         default: nil
         }
     }
@@ -28,6 +29,7 @@ extension PaletteDestination {
         case .interface: .appearanceSettings
         case .models: .modelsSettings
         case .ai: .generationSettings
+        case .privacy: .privacySettings
         }
     }
 
@@ -44,11 +46,11 @@ extension PaletteDestination {
         case .styleLayers: "styles.layers"
         case .tonalRGB, .shotMatch: "styles.controls"
         case .sourceAuto, .personalAuto: "styles.source"
-        case .cropPresets, .autoFrame: "picture.crop"
+        case .cropPresets, .autoFrame, .cropScale, .straighten, .safeZoneGuide: "picture.crop"
+        case .perspective, .lensCorrection: "picture.perspective"
         case .stabilisation: "picture.stabilisation"
         case .retouch: "picture.retouch"
-        case .cropScale, .straighten, .perspective, .lensCorrection: "picture.geometry"
-        case .viewerZoom, .safeZoneGuide: "picture.viewer"
+        case .viewerZoom: nil
         case .audioEqualizer: "audio.equalizer"
         case .audioGain, .normalizeLoudness: "audio.level"
         case .audioDenoise, .voiceIsolation: "audio.cleanup"
@@ -83,7 +85,12 @@ extension PaletteDestination {
         case .saturation, .vibrance, .warmth, .tint: "styles.controls.color"
         case .tonalRGB: "styles.controls.rgb"
         case .definition, .noiseReduction, .sharpness, .vignette: "styles.controls.detail"
-        case .perspective, .lensCorrection: "picture.perspective"
+        case .folderEnhance, .folderAnalyze: "media.library.settings"
+        case .mediaFilter: "media.search.moreFilters"
+        case .cropPresets: "picture.crop.allRatios"
+        case .cropScale, .safeZoneGuide: "picture.crop.guides"
+        case .lensCorrection: "picture.perspective.lens"
+        case .audioEqualizer: "audio.equalizer.bands"
         default: nil
         }
     }
@@ -112,9 +119,124 @@ enum PaletteContainer: Hashable {
 enum PaletteScrollID: Hashable {
     case control(PaletteDestination)
     case container(PaletteContainer)
+    case settingRow(String)
+}
+
+/// Shared focus and per-setting jump bus bridging `⌘F` in Settings, Settings search, and Command Palette (`UX-119`, `UX-126`).
+@MainActor
+final class LuttySettingsFocusBus: ObservableObject {
+    static let shared = LuttySettingsFocusBus()
+
+    @Published var focusSearchSerial: Int = 0
+    @Published private(set) var pendingSearchFocus: Bool = false
+    @Published var pendingSettingKey: String? = nil
+    @Published private(set) var pendingSettingJumpSerial: Int = 0
+    @Published var requestedHelpTopicID: String? = nil
+    @Published var requestedHelpQuery: String? = nil
+    @Published private(set) var requestedHelpQuerySerial: Int = 0
+
+    // Shared Settings pinned-header & search filter state between `WorkspacePane` and `LuttySettingsPanel`.
+    @Published var settingsSearch: String = ""
+    @Published var changedOnly: Bool = false
+    @Published var settingsBanner: String? = nil
+    @Published var includeSettingsExporter: Bool = false
+    @Published var includeSettingsImporter: Bool = false
+    @Published var confirmingResetAllSettings: Bool = false
+
+    private init() {}
+
+    func focusSearch() {
+        pendingSearchFocus = true
+        focusSearchSerial &+= 1
+    }
+
+    func consumeSearchFocus() -> Bool {
+        guard pendingSearchFocus else { return false }
+        pendingSearchFocus = false
+        return true
+    }
+
+    func clearSearchFilter() {
+        if !settingsSearch.isEmpty { settingsSearch = "" }
+        if changedOnly { changedOnly = false }
+    }
+
+    func jumpToSetting(_ key: String) {
+        pendingSettingKey = key
+        pendingSettingJumpSerial &+= 1
+    }
+
+    func requestSettingJump(_ key: String) {
+        jumpToSetting(key)
+    }
+
+    func clearPendingSettingJump(matching key: String? = nil) {
+        if let key {
+            if pendingSettingKey == key { pendingSettingKey = nil }
+        } else {
+            pendingSettingKey = nil
+        }
+    }
+
+    func openHelpTopic(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        requestedHelpQuery = trimmed
+        requestedHelpQuerySerial &+= 1
+        LuttySectionRegistry.open("help.search")
+    }
+}
+
+private struct PaletteSettingTargetModifier: ViewModifier {
+    let key: String
+    @Environment(\.paletteJump) private var paletteJump
+
+    func body(content: Content) -> some View {
+        if let paletteJump {
+            PaletteSettingTargetObserved(key: key, jump: paletteJump, content: content)
+        } else {
+            content.id(PaletteScrollID.settingRow(key))
+        }
+    }
+}
+
+private struct PaletteSettingTargetObserved<TargetContent: View>: View {
+    let key: String
+    @ObservedObject var jump: PaletteJumpModel
+    let content: TargetContent
+
+    var body: some View {
+        let highlighted = jump.highlightedSettingKey == key
+        content
+            .id(PaletteScrollID.settingRow(key))
+            .overlay {
+                if highlighted {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(LuttyTheme.accent.opacity(0.14))
+                        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(LuttyTheme.accent, lineWidth: 2) }
+                        .padding(-3)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .id(jump.settingRequest?.id)
+                        .transition(.opacity)
+                        .onAppear { jump.markSettingReached(key) }
+                }
+            }
+            .onChange(of: jump.settingRequest?.id, initial: true) { _, _ in
+                if jump.highlightedSettingKey == key {
+                    jump.markSettingReached(key)
+                }
+            }
+            .animation(.easeOut(duration: 0.25), value: highlighted)
+    }
 }
 
 extension View {
+    /// Marks a Settings row for per-setting palette and search jumps (`UX-126`): attaches a stable
+    /// `PaletteScrollID.settingRow(key)` scroll identifier and draws the standard highlight pulse ring
+    /// while `paletteJump.highlightedSettingKey == key`.
+    func paletteSettingTarget(_ key: String) -> some View {
+        modifier(PaletteSettingTargetModifier(key: key))
+    }
     /// Marks the view the palette scrolls to and highlights for `destination`. Nil leaves the view unmarked. The
     /// anchor is added to the tutorial marker preference without replacing tutorial targets inside the view.
     @ViewBuilder
@@ -170,23 +292,47 @@ final class PaletteJumpModel: ObservableObject {
         let selection: URL?
     }
 
+    struct SettingRequest: Equatable {
+        let id: Int
+        let key: String
+        let title: String
+    }
+
     static let findTimeout: Duration = .milliseconds(2500)
     static let highlightDuration: Duration = .milliseconds(1600)
 
     @Published private(set) var request: Request?
     /// True once the control is on screen and highlighted. Scrolling stops then.
     @Published private(set) var reached = false
+    /// Active per-setting row jump request (`UX-126`).
+    @Published private(set) var settingRequest: SettingRequest?
+    /// The setting key currently displaying its highlight pulse ring (`View.paletteSettingTarget`).
+    @Published var highlightedSettingKey: String?
+    private(set) var settingReached = false
     private var serial = 0
     private var expiry: Task<Void, Never>?
 
     func begin(_ destination: PaletteDestination, page: Page, selection: URL?) {
         serial += 1
         reached = false
+        settingRequest = nil
+        highlightedSettingKey = nil
+        settingReached = false
         request = Request(id: serial, destination: destination, page: page,
                           selection: destination.followsSelection ? selection : nil)
         if let section = destination.sectionID { LuttySectionRegistry.open(section) }
         if let group = destination.groupID { LuttySectionRegistry.open(group) }
         expire(serial, after: Self.findTimeout, found: false)
+    }
+
+    func beginSetting(key: String, title: String) {
+        serial += 1
+        request = nil
+        reached = false
+        settingReached = false
+        settingRequest = SettingRequest(id: serial, key: key, title: title)
+        highlightedSettingKey = key
+        expireSetting(serial, after: Self.findTimeout, found: false)
     }
 
     func markReached(_ id: Int) {
@@ -196,10 +342,22 @@ final class PaletteJumpModel: ObservableObject {
         expire(id, after: Self.highlightDuration, found: true)
     }
 
+    func markSettingReached(_ key: String) {
+        guard let settingRequest, settingRequest.key == key, !settingReached else { return }
+        settingReached = true
+        AccessibilityNotification.Announcement(settingRequest.title).post()
+        expireSetting(settingRequest.id, after: Self.highlightDuration, found: true)
+    }
+
     /// Ends the jump when the user moves elsewhere before it finishes.
     func cancelIfStale(page: Page, selection: URL?) {
-        guard let request else { return }
-        if request.page != page || (request.destination.followsSelection && request.selection != selection) {
+        if let request {
+            if request.page != page || (request.destination.followsSelection && request.selection != selection) {
+                cancel()
+            }
+            return
+        }
+        if settingRequest != nil && page != .settings {
             cancel()
         }
     }
@@ -209,6 +367,12 @@ final class PaletteJumpModel: ObservableObject {
         expiry = nil
         request = nil
         reached = false
+        if let key = settingRequest?.key {
+            LuttySettingsFocusBus.shared.clearPendingSettingJump(matching: key)
+        }
+        settingRequest = nil
+        highlightedSettingKey = nil
+        settingReached = false
     }
 
     private func expire(_ id: Int, after delay: Duration, found: Bool) {
@@ -225,6 +389,23 @@ final class PaletteJumpModel: ObservableObject {
             self.reached = false
         }
     }
+
+    private func expireSetting(_ id: Int, after delay: Duration, found: Bool) {
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, let settingRequest = self.settingRequest, settingRequest.id == id else { return }
+            if !found && !self.settingReached {
+                let message = "Settings is open. \(settingRequest.title) could not be shown."
+                AccessibilityNotification.Announcement(message).post()
+            }
+            self.expiry = nil
+            self.settingRequest = nil
+            self.highlightedSettingKey = nil
+            self.settingReached = false
+            LuttySettingsFocusBus.shared.clearPendingSettingJump(matching: settingRequest.key)
+        }
+    }
 }
 
 /// Scrolls an inspector to the palette's control. Lazily mounted sliders may not exist on the first attempt, so it
@@ -237,9 +418,13 @@ struct PaletteAutoScroll: ViewModifier {
     private static let attempts: [Int] = [16, 60, 120, 240, 400, 650, 950]
 
     func body(content: Content) -> some View {
-        content.task(id: jump.request?.id) {
-            await follow()
-        }
+        content
+            .task(id: jump.request?.id) {
+                await follow()
+            }
+            .task(id: jump.settingRequest?.id) {
+                await followSetting()
+            }
     }
 
     @MainActor
@@ -255,6 +440,18 @@ struct PaletteAutoScroll: ViewModifier {
             } else {
                 proxy.scrollTo(PaletteScrollID.control(destination), anchor: .center)
             }
+        }
+    }
+
+    @MainActor
+    private func followSetting() async {
+        guard let settingRequest = jump.settingRequest else { return }
+        let id = settingRequest.id
+        let key = settingRequest.key
+        for delay in Self.attempts {
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard !Task.isCancelled, jump.settingRequest?.id == id, !jump.settingReached else { return }
+            proxy.scrollTo(PaletteScrollID.settingRow(key), anchor: .center)
         }
     }
 }
@@ -316,18 +513,61 @@ struct PaletteHighlight: View {
 extension Workspace {
     /// Opens the tab and inspector disclosure for a registered `LuttySectionRegistry` section ID
     /// (such as `"picture.depth"` or `"picture.retouch"`), leaving full screen and revealing the inspector if needed.
+    /// `"timeline"` (`EditSummarySection.timeline`) is not an inspector disclosure: it reveals the shared
+    /// tray's timeline lanes instead, on an editing (stage) tab.
     func openInspectorSection(_ sectionID: String) {
         OptionTooltips.dismissAll()
+        if sectionID == "timeline" {
+            if !WorkspaceSurface.stagePages.contains(page.automationName) {
+                // Switching tabs leaves full screen through `page`'s didSet, as switching does for a palette jump.
+                page = .media
+            } else if previewFullscreen {
+                leavePreviewFullscreen()
+            }
+            showLayoutRegion(.lanes)
+            AccessibilityNotification.Announcement("Timeline").post()
+            return
+        }
+        if sectionID == "export.deliver" {
+            // UX-097: retired bottom Deliver section aliases to Export's pinned primary action header.
+            let plan = WorkspaceNavigationReducer.paletteJumpPlan(
+                currentPage: page.automationName,
+                targetPage: Page.export.automationName,
+                isFullscreen: previewFullscreen,
+                inspectorShown: layout.isShown(.inspector),
+                inspectorAutoRevealed: inspectorAutoRevealed
+            )
+            if plan.shouldSwitchPage { page = .export }
+            if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
+            if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
+            AccessibilityNotification.Announcement("Export").post()
+            return
+        }
         guard let target = LuttySectionRegistry.page(for: sectionID) else { return }
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
             targetPage: target.automationName,
             isFullscreen: previewFullscreen,
-            inspectorShown: layout.isShown(.inspector)
+            inspectorShown: layout.isShown(.inspector),
+            inspectorAutoRevealed: inspectorAutoRevealed
         )
-        if plan.shouldSwitchPage { page = target }
+        if sectionID.hasPrefix("record.composite.") {
+            openCompositeTab()
+        } else if sectionID.hasPrefix("unify.") {
+            openUnifyTab()
+        } else {
+            if sectionID.hasPrefix("settings.") {
+                if case .settings(let section) = LuttySectionRegistry.entry(sectionID)?.scope {
+                    requestedSettingsSection = section
+                } else if sectionID.hasPrefix("settings.privacy.") {
+                    requestedSettingsSection = .privacy
+                }
+            }
+            if plan.shouldSwitchPage { page = target }
+        }
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
-        if plan.shouldRevealInspector { showLayoutRegion(.inspector) }
+        // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
+        if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
         if sectionID == "picture.retouch" {
             beginRetouch()
         } else {
@@ -335,6 +575,134 @@ extension Workspace {
             if sectionID == "picture.depth" {
                 AccessibilityNotification.Announcement("Depth Effects").post()
             }
+        }
+    }
+
+    /// Opens Settings at a specific `SettingsRegistry` key, expands its owning disclosure, scrolls to the row,
+    /// and flashes the highlight ring (`UX-126`). Never commits edits and never cancels a running tutorial.
+    func beginSettingJump(_ key: String) {
+        OptionTooltips.dismissAll()
+        let descriptor = SettingsRegistry.descriptor(for: key)
+        let target = Self.settingsDestination(for: key, descriptor: descriptor)
+        let plan = WorkspaceNavigationReducer.paletteJumpPlan(
+            currentPage: page.automationName,
+            targetPage: Page.settings.automationName,
+            isFullscreen: previewFullscreen,
+            inspectorShown: layout.isShown(.inspector),
+            inspectorAutoRevealed: inspectorAutoRevealed
+        )
+        requestedSettingsSection = target.section
+        if plan.shouldSwitchPage { page = .settings }
+        if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
+        if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
+        if let disclosureID = target.disclosureID {
+            LuttySectionRegistry.open(disclosureID)
+        }
+        paletteJump.beginSetting(key: key, title: descriptor?.title ?? key)
+        LuttySettingsFocusBus.shared.requestSettingJump(key)
+    }
+
+    /// Maps a `SettingsRegistry` key and descriptor to its owning `SettingsSection` and `LuttySectionRegistry`
+    /// disclosure ID so per-setting jumps always open the exact disclosure that hosts the row.
+    static func settingsDestination(
+        for key: String,
+        descriptor: SettingDescriptor? = nil
+    ) -> (section: SettingsSection, disclosureID: String?) {
+        let descriptor = descriptor ?? SettingsRegistry.descriptor(for: key)
+        if key.hasPrefix("general.") {
+            return (.interface, "settings.interface.general")
+        }
+        if key.hasPrefix("appearance.tooltips.") {
+            return (.interface, "settings.ui.tooltips")
+        }
+        if key.hasPrefix("appearance.layout.") {
+            return (.interface, "settings.ui.layout")
+        }
+        if key.hasPrefix("appearance.viewer.") {
+            return (.interface, "settings.interface.advanced")
+        }
+        if key == "appearance.tips.enabled" {
+            return (.interface, "settings.interface.general")
+        }
+        if key.hasPrefix("appearance.") {
+            return (.interface, "settings.ui.appearance")
+        }
+        if key == "tools.developerMode" {
+            return (.editing, "settings.editing.advanced")
+        }
+        if key.hasPrefix("editing.enhance.") {
+            return (.editing, "settings.editing.enhance")
+        }
+        if key == "editing.stylePreviewDelay" || key.hasPrefix("editing.styleAuto.") {
+            return (.editing, "settings.editing.styles")
+        }
+        if key.hasPrefix("editing.brush.") || key.hasPrefix("editing.retouch.") {
+            return (.editing, "settings.editing.brushes")
+        }
+        if key.hasPrefix("editing.shotMatch.") {
+            return (.editing, "settings.editing.shotMatch")
+        }
+        if key.hasPrefix("media.placeNames.") {
+            return (.editing, "settings.editing.places")
+        }
+        if key.hasPrefix("export.") {
+            return (.editing, "settings.editing.export")
+        }
+        if key == "tools.ffmpegPath" || key == "tools.ffprobePath" {
+            return (.editing, "settings.editing.mediaTools")
+        }
+        if key == "cache.preview.maxMB" || key == "cache.mkv.maxMB" {
+            return (.interface, "settings.interface.advanced")
+        }
+        if key.hasPrefix("editing.crop.") || key.hasPrefix("editing.timeline.") || key.hasPrefix("timeline.")
+            || key.hasPrefix("text.") || key.hasPrefix("editing.history.") {
+            return (.editing, "settings.editing.advanced")
+        }
+        if key == "cache.analysis.maxMB" {
+            return (.models, "settings.models.storage")
+        }
+        if key.hasPrefix("models.") {
+            return (.models, "settings.models.performance")
+        }
+        if key.hasPrefix("ai.") {
+            return (.ai, "settings.ai.search")
+        }
+        if key.hasPrefix("privacy.") {
+            return (.privacy, "settings.privacy.network")
+        }
+        if key.hasPrefix("keyboard.") || key.hasPrefix("shortcuts.") {
+            return (.shortcuts, "settings.keys.search")
+        }
+
+        guard let descriptor else {
+            return (.interface, nil)
+        }
+        let isAdvanced = descriptor.flags.contains(.advanced)
+        switch descriptor.section {
+        case .general:
+            return (.interface, "settings.interface.general")
+        case .appearance:
+            return (.interface, isAdvanced ? "settings.interface.advanced" : "settings.ui.appearance")
+        case .media:
+            return (.editing, "settings.editing.places")
+        case .editing, .audio, .record, .unify:
+            return (.editing, isAdvanced ? "settings.editing.advanced" : "settings.editing.enhance")
+        case .export:
+            return (.editing, "settings.editing.export")
+        case .tools:
+            return (.editing, isAdvanced ? "settings.editing.advanced" : "settings.editing.mediaTools")
+        case .models:
+            return (.models, "settings.models.performance")
+        case .ai:
+            return (.ai, "settings.ai.search")
+        case .privacy:
+            return (.privacy, "settings.privacy.network")
+        case .keyboard:
+            return (.shortcuts, "settings.keys.search")
+        case .advanced:
+            return key.hasPrefix("appearance.")
+                ? (.interface, "settings.interface.advanced")
+                : (.editing, "settings.editing.advanced")
         }
     }
 }

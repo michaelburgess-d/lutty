@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+@preconcurrency import CoreImage
 import CoreMedia
 import CoreVideo
 import IOSurface
@@ -85,6 +86,19 @@ final class RecordScreenPreview: ObservableObject {
                 entry.layer?.contents = surface
             }
             CATransaction.commit()
+        }
+
+        private static let snapshotContext = CIContext(options: [.useSoftwareRenderer: false])
+
+        func snapshotImage() -> NSImage? {
+            guard let surface = latestSurface else { return nil }
+            let ciImage = CIImage(ioSurface: surface)
+            let extent = ciImage.extent
+            guard extent.width > 1, extent.height > 1,
+                  let cgImage = Self.snapshotContext.createCGImage(ciImage, from: extent) else {
+                return nil
+            }
+            return NSImage(cgImage: cgImage, size: extent.size)
         }
 
         func clear() {

@@ -35,12 +35,12 @@ struct Command {
     private static let unifyWorkflow = "[--workflow WORKFLOW [--saved] [--library PATH]]"
     private static let recordPlanValues = [
         "camera", "microphone", "display", "window", "app", "background", "content",
-        "layout", "screen-fps", "camera-codec", "screen-codec", "folder", "name",
+        "layout", "screen-fps", "camera-codec", "screen-codec", "mic-channels", "hdr", "folder", "name",
     ]
     private static let recordPlanFlags = [
         "system-audio", "voice-wav", "copy-attachments", "full-retina", "pointer-log", "hide-cursor",
     ]
-    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
+    private static let recordPlanOptions = "[--camera ID] [--microphone ID] [--mic-channels mono|1|2|stereo] [--hdr on|off] [--display ID | --window ID | --app BUNDLEID [--display ID]] [--system-audio] [--voice-wav] [--background PATH] [--content PATH,...] [--copy-attachments] [--layout ID] [--screen-fps 30|60] [--full-retina] [--pointer-log] [--hide-cursor] [--camera-codec hevc|h264|prores] [--screen-codec hevc|h264|prores] --folder PATH [--name NAME]"
 
     static let all: [Command] = [
         .init("workspace init"),
@@ -52,7 +52,7 @@ struct Command {
         .init("media open FOLDER [--recursive]", 1...1, flags: ["recursive"]),
         .init("media add PATH...", 1...5_000),
         .init("media drop PATH...", 1...5_000),
-        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified|captured|duration|size|interest|moments] [--group day|event|place|camera|orientation] [--mark all|pick|reject|unmarked] [--orientation landscape|portrait|square] [--min-seconds N] [--max-seconds N] [--has-audio] [--hdr] [--has-location] [--flag too-short|duplicate|accidental] [--moments has-moments|no-moments|not-analyzed]",
+        .init("media list [--kind all|still|video] [--search TEXT] [--sort name|modified|captured|duration|size|score|burst|interest|moments] [--group day|event|place|camera|orientation] [--mark all|pick|reject|unmarked] [--orientation landscape|portrait|square] [--min-seconds N] [--max-seconds N] [--has-audio] [--hdr] [--has-location] [--flag too-short|duplicate|accidental] [--moments has-moments|no-moments|not-analyzed]",
               values: ["kind", "search", "sort", "group", "mark", "orientation", "min-seconds", "max-seconds", "flag", "moments"],
               flags: ["has-audio", "hdr", "has-location"]),
         .init("media filter [--kind all|still|video] [--search TEXT] [--sort name|modified] [--mark all|pick|reject|unmarked]",
@@ -212,6 +212,10 @@ struct Command {
         .init("models verify [ID...]", 0...10_000),
         .init("analysis status [--feature FEATURE]", values: ["feature"]),
         .init("analysis clear [--feature FEATURE]", values: ["feature"]),
+        .init("analysis resume [JOB_ID] [--all] [--reason low-power-mode|thermal|playing|user]",
+              0...1, values: ["reason"], flags: ["all"]),
+        .init("analysis run-now [JOB_ID] [--all] [--reason low-power-mode|thermal|playing|user]",
+              0...1, values: ["reason"], flags: ["all"]),
         .init("shots detect PATH [--engine auto|heuristic] [--sensitivity low|balanced|high] [--min-shot-seconds N] [--no-cache]",
               1...1, values: ["engine", "sensitivity", "min-shot-seconds"], flags: ["no-cache"]),
         .init("shots split PATH [--at SECONDS,... | --from-detect] [--engine auto|heuristic] [--sensitivity low|balanced|high] [--min-shot-seconds N] [--no-cache]",
@@ -239,6 +243,10 @@ struct Command {
               values: ["fps"], flags: ["retime-overlays"]),
         .init("timeline freeze SECONDS [--duration SECONDS] [--retime-overlays]", 1...1,
               values: ["duration"], flags: ["retime-overlays"]),
+        .init("timeline trim ID|INDEX --edge leading|trailing --delta SECONDS [--keep-gap] [--retime-overlays]", 1...1,
+              values: ["edge", "delta"], flags: ["keep-gap", "retime-overlays"]),
+        .init("timeline remove-cut JOIN_ID|LEFT_ID [RIGHT_ID]", 1...2),
+        .init("timeline close-gap ID|INDEX [--retime-overlays]", 1...1, flags: ["retime-overlays"]),
         .init("timeline delete ID [--keep-gap]", 1...1, flags: ["keep-gap"]),
         .init("timeline reset"),
         .init("audio show [--file PATH]", values: ["file"]),
@@ -300,8 +308,8 @@ struct Command {
         .init("view safe-zone off|follow-export-preset|instagram-reel|instagram-story|instagram-grid-crop [--grid-crop on|off]",
               1...1, values: ["grid-crop"]),
         .init("view layout-reset"),
-        .init("view layout [--width POINTS] [--height POINTS] [--preset ID] [--page PAGE] [--record-section capture|composite|stream] [--record-phase idle|countdown|recording|finalising|review]",
-              values: ["width", "height", "preset", "page", "record-section", "record-phase"]),
+        .init("view layout [--width POINTS] [--height POINTS] [--preset ID] [--page PAGE] [--record-section capture|composite|stream] [--record-phase idle|countdown|recording|finalising|review] [--inspector-width POINTS|auto]",
+              values: ["width", "height", "preset", "page", "record-section", "record-phase", "inspector-width"]),
         .init("view zoom fit|actual|toggle|FACTOR", 1...1),
         .init("view pan X Y", 2...2),
         .init("view status"),
@@ -313,9 +321,11 @@ struct Command {
         .init("transport speed RATE", 1...1),
         .init("transport play [--seconds SECONDS]", values: ["seconds"]),
         .init("transport pause"),
-        .init("tutorial list"),
+        .init("tutorial list [--group NAME]", values: ["group"]),
         .init("tutorial show GUIDE", 1...1),
+        .init("tutorial check [GUIDE]", 0...1),
         .init("tutorial verify GUIDE EVENTS.json", 2...2),
+        .init("docs generate shortcuts|settings|commands [OUTPUT]", 1...2),
         .init("updates list"),
         .init("updates show VERSION", 1...1),
         .init("unify styles"),
@@ -459,9 +469,9 @@ struct Command {
               values: ["project"],
               flags: ["fit-layout"],
               nameWords: 3),
-        .init("composite scene PROJECT.json --action add|update|remove|cut|focus|title-card|cut-redo [--id ID] [--time SECONDS] [--duration SECONDS] [--layout ID] [--focus ID] [--secondary ID] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX] [--redo-id ID]",
+        .init("composite scene PROJECT.json --action add|update|set|remove|cut|focus|title-card|cut-redo [--id ID] [--time SECONDS] [--duration SECONDS] [--layout ID] [--focus ID] [--secondary ID | --content ID] [--focus-region X,Y,W,H|clear] [--name NAME] [--transition cut|crossfade] [--transition-seconds SECONDS] [--title TEXT] [--subtitle TEXT] [--speaker TEXT] [--date TEXT] [--background-hex HEX] [--redo-id ID]",
               1...1,
-              values: ["action", "id", "time", "duration", "layout", "focus", "secondary", "name", "transition", "transition-seconds", "title", "subtitle", "speaker", "date", "background-hex", "redo-id"]),
+              values: ["action", "id", "time", "duration", "layout", "focus", "secondary", "content", "focus-region", "name", "transition", "transition-seconds", "title", "subtitle", "speaker", "date", "background-hex", "redo-id"]),
         .init("composite audio PROJECT.json [--primary-voice ID] [--music-duck-db DB] [--fade-in SECONDS] [--fade-out SECONDS] [--ceiling-db DB]",
               1...1,
               values: ["primary-voice", "music-duck-db", "fade-in", "fade-out", "ceiling-db"]),
@@ -564,6 +574,7 @@ enum CLIError: Error {
     case pending(String)
     case failed(String, String)
     case partialFailure(String, String, Data)
+    case structuredFailure(String, String, Data)
 
     var details: (String, String, Int32) {
         switch self {
@@ -571,6 +582,7 @@ enum CLIError: Error {
         case .pending(let feature): ("E_NOT_IMPLEMENTED", feature, 3)
         case .failed(let code, let message): (code, message, 1)
         case .partialFailure(let code, let message, _): (code, message, 1)
+        case .structuredFailure(let code, let message, _): (code, message, 1)
         }
     }
 }

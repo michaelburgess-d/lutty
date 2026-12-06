@@ -92,7 +92,7 @@ public struct NLETimelineCapabilities: Codable, Equatable, Hashable, Sendable {
         canScrub: true,
         canSnap: true,
         canSplit: true,
-        canTrim: false,
+        canTrim: true,
         canReorder: false,
         canEditTransitions: false,
         canToggleEffectBypass: true,
@@ -158,6 +158,11 @@ public struct NLEEffectBadge: Identifiable, Codable, Equatable, Hashable, Sendab
         case transition
     }
 
+    public enum Scope: String, CaseIterable, Codable, Hashable, Sendable {
+        case file
+        case shot
+    }
+
     public let id: String
     public let category: Category
     public let label: String
@@ -169,6 +174,7 @@ public struct NLEEffectBadge: Identifiable, Codable, Equatable, Hashable, Sendab
     public let isBypassed: Bool
     public let canToggleBypass: Bool
     public let sourceEntityID: UUID?
+    public let scope: Scope?
 
     public init(
         id: String,
@@ -181,7 +187,8 @@ public struct NLEEffectBadge: Identifiable, Codable, Equatable, Hashable, Sendab
         isActive: Bool = true,
         isBypassed: Bool = false,
         canToggleBypass: Bool = false,
-        sourceEntityID: UUID? = nil
+        sourceEntityID: UUID? = nil,
+        scope: Scope? = nil
     ) {
         self.id = id
         self.category = category
@@ -194,6 +201,31 @@ public struct NLEEffectBadge: Identifiable, Codable, Equatable, Hashable, Sendab
         self.isBypassed = isBypassed
         self.canToggleBypass = canToggleBypass
         self.sourceEntityID = sourceEntityID
+        self.scope = scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            category: try container.decode(Category.self, forKey: .category),
+            label: try container.decode(String.self, forKey: .label),
+            shortCode: try container.decode(String.self, forKey: .shortCode),
+            detail: try container.decode(String.self, forKey: .detail),
+            targetInspectorSection: try container.decode(String.self, forKey: .targetInspectorSection),
+            targetPaletteDestination: try container.decodeIfPresent(String.self, forKey: .targetPaletteDestination),
+            isActive: try container.decodeIfPresent(Bool.self, forKey: .isActive) ?? true,
+            isBypassed: try container.decodeIfPresent(Bool.self, forKey: .isBypassed) ?? false,
+            canToggleBypass: try container.decodeIfPresent(Bool.self, forKey: .canToggleBypass) ?? false,
+            sourceEntityID: try container.decodeIfPresent(UUID.self, forKey: .sourceEntityID),
+            scope: try container.decodeIfPresent(Scope.self, forKey: .scope)
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, category, label, shortCode, detail
+        case targetInspectorSection, targetPaletteDestination
+        case isActive, isBypassed, canToggleBypass, sourceEntityID, scope
     }
 }
 
@@ -341,6 +373,30 @@ public struct NLEVideoItem: Identifiable, Codable, Equatable, Hashable, Sendable
         self.hasWarning = hasWarning
         self.hasPerShotOverride = hasPerShotOverride
         self.shotIndex = shotIndex
+    }
+
+    /// Effects scoped strictly to this shot (`UX-084`), ranked with time/retime badges first.
+    public var shotOnlyEffects: [NLEEffectBadge] {
+        let filtered = effects.filter { $0.scope == .shot }
+        return filtered.sorted { lhs, rhs in
+            Self.shotBadgeRank(lhs) < Self.shotBadgeRank(rhs)
+        }
+    }
+
+    /// Effects scoped to the whole file (`UX-084`).
+    public var fileScopedEffects: [NLEEffectBadge] {
+        effects.filter { $0.scope == .file }
+    }
+
+    private static func shotBadgeRank(_ badge: NLEEffectBadge) -> Int {
+        switch badge.category {
+        case .retime: 0
+        case .style: 1
+        case .colour: 2
+        case .audio: 3
+        case .retouch: 4
+        default: 5
+        }
     }
 }
 
@@ -703,6 +759,12 @@ public struct NLETimelineSnapshot: Codable, Equatable, Hashable, Sendable {
     public func lane(for kind: NLELane.Kind) -> NLELane? {
         lanes.first { $0.kind == kind }
     }
+
+    /// Deduplicated file-wide effects for the single-clip Video lane head (`UX-084`), preserving
+    /// top-first Style Layers order.
+    public var fileWideEffects: [NLEEffectBadge] {
+        activeEffectSummary.filter { $0.scope == .file }
+    }
 }
 
 // MARK: - Typed Interaction Layer
@@ -730,6 +792,10 @@ public enum NLETimelineAction: Equatable, Hashable, Sendable {
     case splitAtPlayhead
     case splitAtTime(Double)
     case selectSuggestedCut(time: Double)
+    case removeCut(joinID: String)
+    case closeGap(id: String)
+    case moveOverlay(id: String, deltaSeconds: Double)
+    case trimOverlay(id: String, edge: NLETrimEdge, deltaSeconds: Double)
 }
 
 /// Typed interaction callbacks routed by `NLETimelineView` to the owning workspace.
@@ -745,6 +811,10 @@ public protocol NLETimelineInteraction: Sendable {
     func splitAtPlayhead()
     func split(at time: Double)
     func selectSuggestedCut(at time: Double)
+    func removeCut(joinID: String)
+    func closeGap(id: String)
+    func moveOverlay(id: String, delta: Double)
+    func trimOverlay(id: String, edge: NLETrimEdge, delta: Double)
 }
 
 public extension NLETimelineInteraction {
@@ -759,6 +829,10 @@ public extension NLETimelineInteraction {
     func splitAtPlayhead() {}
     func split(at time: Double) {}
     func selectSuggestedCut(at time: Double) {}
+    func removeCut(joinID: String) {}
+    func closeGap(id: String) {}
+    func moveOverlay(id: String, delta: Double) {}
+    func trimOverlay(id: String, edge: NLETrimEdge, delta: Double) {}
 }
 
 /// Closure-backed `NLETimelineInteraction` adapter supporting both protocol calls and action dispatch.
@@ -774,6 +848,10 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
     public var onSplitAtPlayhead: (@Sendable () -> Void)?
     public var onSplitAtTime: (@Sendable (Double) -> Void)?
     public var onSelectSuggestedCut: (@Sendable (Double) -> Void)?
+    public var onRemoveCut: (@Sendable (String) -> Void)?
+    public var onCloseGap: (@Sendable (String) -> Void)?
+    public var onMoveOverlay: (@Sendable (String, Double) -> Void)?
+    public var onTrimOverlay: (@Sendable (String, NLETrimEdge, Double) -> Void)?
 
     public init(
         onSelectItem: (@Sendable (String?) -> Void)? = nil,
@@ -786,7 +864,11 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         onReorderItem: (@Sendable (Int, Int) -> Void)? = nil,
         onSplitAtPlayhead: (@Sendable () -> Void)? = nil,
         onSplitAtTime: (@Sendable (Double) -> Void)? = nil,
-        onSelectSuggestedCut: (@Sendable (Double) -> Void)? = nil
+        onSelectSuggestedCut: (@Sendable (Double) -> Void)? = nil,
+        onRemoveCut: (@Sendable (String) -> Void)? = nil,
+        onCloseGap: (@Sendable (String) -> Void)? = nil,
+        onMoveOverlay: (@Sendable (String, Double) -> Void)? = nil,
+        onTrimOverlay: (@Sendable (String, NLETrimEdge, Double) -> Void)? = nil
     ) {
         self.onSelectItem = onSelectItem
         self.onDeleteItem = onDeleteItem
@@ -799,6 +881,10 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
         self.onSplitAtPlayhead = onSplitAtPlayhead
         self.onSplitAtTime = onSplitAtTime
         self.onSelectSuggestedCut = onSelectSuggestedCut
+        self.onRemoveCut = onRemoveCut
+        self.onCloseGap = onCloseGap
+        self.onMoveOverlay = onMoveOverlay
+        self.onTrimOverlay = onTrimOverlay
     }
 
     public func selectItem(id: String?) { onSelectItem?(id) }
@@ -814,6 +900,10 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
     public func splitAtPlayhead() { onSplitAtPlayhead?() }
     public func split(at time: Double) { onSplitAtTime?(time) }
     public func selectSuggestedCut(at time: Double) { onSelectSuggestedCut?(time) }
+    public func removeCut(joinID: String) { onRemoveCut?(joinID) }
+    public func closeGap(id: String) { onCloseGap?(id) }
+    public func moveOverlay(id: String, delta: Double) { onMoveOverlay?(id, delta) }
+    public func trimOverlay(id: String, edge: NLETrimEdge, delta: Double) { onTrimOverlay?(id, edge, delta) }
 
     public func dispatch(_ action: NLETimelineAction) {
         switch action {
@@ -839,6 +929,14 @@ public struct NLETimelineActionHandler: NLETimelineInteraction, Sendable {
             split(at: time)
         case .selectSuggestedCut(let time):
             selectSuggestedCut(at: time)
+        case .removeCut(let joinID):
+            removeCut(joinID: joinID)
+        case .closeGap(let id):
+            closeGap(id: id)
+        case .moveOverlay(let id, let deltaSeconds):
+            moveOverlay(id: id, delta: deltaSeconds)
+        case .trimOverlay(let id, let edge, let deltaSeconds):
+            trimOverlay(id: id, edge: edge, delta: deltaSeconds)
         }
     }
 }

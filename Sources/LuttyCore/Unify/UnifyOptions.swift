@@ -32,6 +32,9 @@ public struct UnifyCard: Codable, Equatable, Sendable {
     }
 }
 
+/// Alias for `UnifyOptions.Canvas` so callers can refer to `UnifyCanvas` directly.
+public typealias UnifyCanvas = UnifyOptions.Canvas
+
 /// Everything that shapes a Unify reel. Every field has a default, so partial JSON decodes.
 public struct UnifyOptions: Codable, Equatable, Sendable {
     public enum Canvas: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -61,6 +64,7 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
             }
         }
         public var isLandscape: Bool { size.width > size.height }
+        public var isPortrait: Bool { size.height > size.width }
     }
 
     public enum Framing: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -290,6 +294,95 @@ public struct UnifyOptions: Codable, Equatable, Sendable {
         try container.encodeIfPresent(targetSeconds, forKey: "targetSeconds")
         try container.encode(codec, forKey: "codec")
         try container.encode(draft, forKey: "draft")
+    }
+
+    /// Whether any template-owned setting explicitly differs from `style.recipe` defaults (UX-042, O-21).
+    public var hasTemplateOverrides: Bool { !templateOverrideSummaries.isEmpty }
+
+    /// Crisp plain-English descriptions of every template-owned override that differs from `style.recipe` defaults.
+    public var templateOverrideSummaries: [String] {
+        let base = style.recipe
+        var items: [String] = []
+        if let photoSeconds, abs(photoSeconds - base.photoSeconds) > 1e-6 {
+            items.append("Photo duration \(Self.formatSeconds(photoSeconds)) (template: \(Self.formatSeconds(base.photoSeconds)))")
+        }
+        if let maxClipSeconds, abs(maxClipSeconds - base.maxClipSeconds) > 1e-6 {
+            items.append("Longest file \(Self.formatSeconds(maxClipSeconds)) (template: \(Self.formatSeconds(base.maxClipSeconds)))")
+        }
+        if let targetSeconds {
+            if let baseTarget = base.targetSeconds {
+                if abs(targetSeconds - baseTarget) > 1e-6 {
+                    items.append("Target length \(Self.formatSeconds(targetSeconds)) (template: \(Self.formatSeconds(baseTarget)))")
+                }
+            } else {
+                items.append("Target length \(Self.formatSeconds(targetSeconds)) (template: None)")
+            }
+        }
+        if let transition, transition != base.transition {
+            items.append("Transition: \(transition.title) (template: \(base.transition.title))")
+        }
+        if let transitionSeconds, recipe.transition != .cut, abs(transitionSeconds - base.transitionSeconds) > 1e-6 {
+            items.append("Transition length \(Self.formatSeconds(transitionSeconds)) (template: \(Self.formatSeconds(base.transitionSeconds)))")
+        }
+        if let motion, motion != base.motion {
+            items.append("Motion: \(motion.title) (template: \(base.motion.title))")
+        }
+        if styling != .vibe {
+            items.append("Grading: Keep each file's edits (template: Template grading)")
+        }
+        if abs(vibeStrength - 1.0) > 1e-6 {
+            let current = Int((vibeStrength * 100).rounded())
+            items.append("Grading strength \(current)% (template: 100%)")
+        }
+        if let beforeAfter, beforeAfter != base.beforeAfter {
+            items.append("Before / After: \(beforeAfter ? "On" : "Off") (template: \(base.beforeAfter ? "On" : "Off"))")
+        }
+        if let beatSync, beatSync != base.beatSync {
+            items.append("Beat Sync: \(beatSync ? "On" : "Off") (template: \(base.beatSync ? "On" : "Off"))")
+        }
+        if audio.clipAudio != .style {
+            let keepsClipAudio = audio.clipAudio == .keep
+            if keepsClipAudio != base.keepsClipAudio {
+                items.append("File audio: \(keepsClipAudio ? "Keep" : "Mute") (template: \(base.keepsClipAudio ? "Keep" : "Mute"))")
+            }
+        }
+        if let noiseReduction = audio.noiseReduction, abs(noiseReduction - base.noiseReduction) > 1e-6 {
+            let current = Int((noiseReduction * 100).rounded())
+            let basePercent = Int((base.noiseReduction * 100).rounded())
+            items.append("Noise reduction \(current)% (template: \(basePercent)%)")
+        }
+        return items
+    }
+
+    /// Clears all 12 template-owned override fields back to template defaults while preserving
+    /// `title`, `endCard`, `audio.soundtrack`, `audio.soundtrackVolume`, `audio.normalize`,
+    /// `audio.duck`, `audio.fadeOutSeconds`, `canvas`, `order`, `seed`, `fps`, `framing`,
+    /// `captions`, `codec`, `draft`, `fullClips`, and `trim` (UX-042, O-21).
+    public mutating func resetTemplateOverrides() {
+        photoSeconds = nil
+        maxClipSeconds = nil
+        targetSeconds = nil
+        transition = nil
+        transitionSeconds = nil
+        motion = nil
+        styling = .vibe
+        vibeStrength = 1.0
+        beforeAfter = nil
+        beatSync = nil
+        audio.clipAudio = .style
+        audio.noiseReduction = nil
+    }
+
+    private static func formatSeconds(_ value: Double) -> String {
+        let rounded = value.rounded()
+        if abs(value - rounded) < 1e-6 {
+            return "\(Int(rounded)) s"
+        }
+        let tenths = (value * 10).rounded()
+        if abs(value * 10 - tenths) < 1e-6 {
+            return String(format: "%.1f s", value)
+        }
+        return String(format: "%.2f s", value)
     }
 
     /// The style's recipe with every option override applied.

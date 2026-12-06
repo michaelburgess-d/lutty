@@ -1,8 +1,8 @@
 import LuttyCore
 import SwiftUI
 
-/// Audio › Match › Match to…: matches the current clip's level and tone to a reference clip, which stays exactly as
-/// it is. The change is one undoable step on the current clip.
+/// Audio › Match to Another Clip › Match to…: matches the current clip's level and tone to a reference clip,
+/// which stays exactly as it is. The change is one undoable step on the current clip.
 struct AudioMatchToSheet: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var controller: AudioMatchToController
@@ -11,7 +11,7 @@ struct AudioMatchToSheet: View {
         VStack(spacing: 0) {
             header
                 .padding(16)
-            AudioMatchDivider()
+            LuttyDivider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     controls
@@ -34,7 +34,7 @@ struct AudioMatchToSheet: View {
                 }
                 .padding(16)
             }
-            AudioMatchDivider()
+            LuttyDivider()
             footer
                 .padding(16)
         }
@@ -75,8 +75,8 @@ struct AudioMatchToSheet: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
             LuttyPicker("Reference", selection: reference,
-                        choices: (controller.referenceClip == nil ? [LuttyChoice<URL?>(nil, "Choose a Clip…")] : [])
-                            + controller.availableReferences.map { LuttyChoice(Optional($0), workspace.mediaTitle($0)) })
+                        choices: controller.availableReferences.map { LuttyChoice($0, workspace.mediaTitle($0)) },
+                        placeholder: "Choose a Clip…")
                 .disabled(controller.profiling)
                 .accessibilityIdentifier("lutty.audioMatchTo.reference")
             LuttyPicker("Match", selection: $controller.mode,

@@ -112,6 +112,10 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
 
 public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case openFolder, importMedia, importStyles, mediaTab, stylesTab, pictureTab, audioTab, textTab, exportTab, unifyTab, batchTab, settingsTab
+    /// Plan 96 UX-216 / UX-284: open Settings › On-Device Models (unbound by default).
+    case openModels
+    /// Plan 57 UX-024: Go to Help (`⌘?`) and Go to Updates (`⌥⌘?`).
+    case helpTab, updatesTab
     case previousMedia, nextMedia, extendPreviousMedia, extendNextMedia, openInPicture, focusSearch, selectVisible, clearSelection
     case markPick, markReject, clearMark
     /// Cull mode (plan 51). The single keys and ⌥ chords act only in Cull mode on Media, outside text entry.
@@ -131,7 +135,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
 
     public var worksWhileTyping: Bool {
         switch self {
-        case .openFolder, .importMedia, .importStyles, .settingsTab, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
+        case .openFolder, .importMedia, .importStyles, .settingsTab, .openModels, .helpTab, .updatesTab,
+             .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab,
              .unifyTab, .batchTab, .generationTab, .automationTab, .workflowsTab, .focusGenerationPrompt, .reviewGeneration, .focusSearch,
              .recordTab, .startRecording:
             true
@@ -188,7 +193,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     public var group: Group {
         switch self {
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .commandPalette, .toggleInspector,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .commandPalette, .toggleInspector,
              .resetUI, .recordTab:
             .navigation
         case .previousMedia, .nextMedia, .extendPreviousMedia, .extendNextMedia, .openInPicture, .focusSearch, .selectVisible,
@@ -250,11 +255,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         // Workflows and Repeat became one page. Both actions open it so saved shortcut profiles still resolve.
         case .workflowsTab: "Go to Workflows (Alternate)"
         case .settingsTab: "Go to Settings"
+        case .openModels: "Open On-Device Models"
+        case .helpTab: "Go to Help"
+        case .updatesTab: "Go to Updates"
         case .previousMedia: "Previous Media"
         case .nextMedia: "Next Media"
         case .extendPreviousMedia: "Extend Selection to Previous Media"
         case .extendNextMedia: "Extend Selection to Next Media"
-        case .openInPicture: "Open Selected Media in Picture"
+        case .openInPicture: "Open Current File in Picture"
         case .focusSearch: "Focus Search"
         case .selectVisible: "Select Shown"
         case .clearSelection: "Clear Selection"
@@ -285,8 +293,8 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareNormalized: "Compare Input"
         case .split: "Split at Playhead"
         case .freezeFrame: "Freeze Frame"
-        case .openSegmentSpeed: "Segment Speed"
-        case .resetSegmentSpeed: "Reset Segment Speed"
+        case .openSegmentSpeed: "Shot Speed"
+        case .resetSegmentSpeed: "Reset Shot Speed"
         case .detectShots: "Detect Shots"
         case .deleteSection: "Delete Section"
         case .rippleDelete: "Toggle Ripple Delete"
@@ -335,13 +343,13 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .undo: "Undo"
         case .redo: "Redo"
         case .showHistory: "Show History"
-        case .resetEdits: "Reset Edits"
+        case .resetEdits: "Revert Edits"
         case .copyEdits: "Copy Edits"
         case .pasteEdits: "Paste Edits"
         case .pasteEditsSpecial: "Paste Edits Special"
         case .sameAsPrevious: "Same as Previous"
         case .focusGenerationPrompt: "Focus Generation Prompt"
-        case .addGenerationReference: "Add Selected Media as Reference"
+        case .addGenerationReference: "Add Current File as Reference"
         case .reviewGeneration: "Review Generation Cost"
         case .commandPalette: "Command Palette"
         case .enhance: "Enhance"
@@ -386,7 +394,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .shareLastExport: "Share Last Export"
         case .pickFocusPoint: "Pick Focus Point"
         case .toggleDepthOverlay: "Toggle Depth Overlay"
-        case .addSelectionToComposite: "Add Selected Media to Composite"
+        case .addSelectionToComposite: "Add Selection to Composite"
         case .returnToComposite: "Back to Composite"
         case .switchTrayToTakes: "Show Session Takes in Media Selector"
         }
@@ -423,15 +431,15 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .deleteOverlay: .overlaySelection
         case .exportBatch: .batch
         case .focusGenerationPrompt, .addGenerationReference, .reviewGeneration: .generation
-        case .startRecording, .recordCaptureTab, .recordCompositeTab, .recordStreamTab: .record
+        case .startRecording, .recordCaptureTab, .recordStreamTab: .record
         case .compositeLayout1, .compositeLayout2, .compositeLayout3, .compositeLayout4, .compositeLayout5,
              .compositeLayout6, .compositeLayout7, .compositeLayout8, .compositeLayout9,
              .compositeNextFocus, .compositeCutScene:
             .composite
         case .openFolder, .importMedia, .importStyles, .mediaTab, .stylesTab, .pictureTab, .audioTab, .textTab, .exportTab, .unifyTab,
-             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .focusSearch, .revealOutput,
+             .batchTab, .generationTab, .automationTab, .workflowsTab, .settingsTab, .openModels, .helpTab, .updatesTab, .focusSearch, .revealOutput,
              .undo, .redo, .showHistory, .resetEdits, .commandPalette, .cycleMediaSelector, .toggleMediaSelector,
-             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .toggleSafeZoneGuide,
+             .toggleInspector, .toggleTimelineLanes, .resetUI, .recordTab, .recordCompositeTab, .toggleSafeZoneGuide,
              .toggleProfileGrid, .shareLastExport,
              .addSelectionToComposite, .returnToComposite, .switchTrayToTakes:
             .global
@@ -452,23 +460,59 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
     }
 
     public var defaults: [ShortcutChord] {
-        switch self {
+        defaults(forScheme: ShortcutProfile.currentSchemeVersion)
+    }
+
+    /// Factory default chords for a given shortcut scheme version.
+    /// - Scheme 1: legacy pre-UX-024 defaults preserved for existing customised profiles.
+    /// - Scheme 2 (Plan 57 UX-024): rail-aligned `⌘1`–`⌘9` (Media through Export), `⌘,` Settings,
+    ///   `⌘?` Help, header sub-pages (`⌥⌘1` AI Generation, `⌥⌘8` Workflows, `⌥⌘?` Updates), and
+    ///   newly assigned high-value defaults.
+    public func defaults(forScheme schemeVersion: Int) -> [ShortcutChord] {
+        if schemeVersion <= 1 {
+            switch self {
+            case .audioTab: return [.init("0", .command)]
+            case .textTab: return [.init("4", .command)]
+            case .exportTab: return [.init("5", .command)]
+            case .unifyTab: return [.init("u", [.command, .shift])]
+            case .batchTab: return [.init("6", .command)]
+            case .generationTab: return [.init("7", .command)]
+            case .automationTab: return [.init("8", .command)]
+            case .workflowsTab: return [.init("9", .command)]
+            case .recordTab: return [.init("r", [.command, .shift])]
+            case .helpTab, .updatesTab,
+                 .resetEdits, .grabFrame, .copyFrame, .showHistory,
+                 .selectVisible, .clearSelection, .openSegmentSpeed, .addText:
+                return []
+            default:
+                break
+            }
+        }
+        return switch self {
         case .openFolder: [.init("o", .command)]
         case .importMedia: [.init("i", [.command, .shift])]
         case .importStyles: [.init("l", .command)]
+        // Plan 57 UX-024: rail-order ⌘1–⌘9 (Media through Export), ⌘, Settings, ⌘? Help.
         case .mediaTab: [.init("1", .command)]
         case .stylesTab: [.init("2", .command)]
         case .pictureTab: [.init("3", .command)]
-        case .audioTab: [.init("0", .command)]
-        case .textTab: [.init("4", .command)]
-        case .exportTab: [.init("5", .command)]
-        case .unifyTab: [.init("u", [.command, .shift])]
-        case .batchTab: [.init("6", .command)]
-        case .generationTab: [.init("7", .command)]
-        case .automationTab: [.init("8", .command)]
-        case .workflowsTab: [.init("9", .command)]
+        case .audioTab: [.init("4", .command)]
+        case .textTab: [.init("5", .command)]
+        case .recordTab: [.init("6", .command)]
+        case .unifyTab: [.init("7", .command)]
+        case .batchTab: [.init("8", .command)]
+        case .exportTab: [.init("9", .command)]
         case .settingsTab: [.init(",", .command)]
+        case .helpTab: [.init("?", .command)]
+        // Header sub-pages add ⌥ to their parent rail tab.
+        case .generationTab: [.init("1", [.command, .option])]
+        case .automationTab: [.init("8", [.command, .option])]
+        case .updatesTab: [.init("?", [.command, .option])]
+        // Legacy decode alias kept so saved profiles resolve cleanly; no factory default in scheme 2.
+        case .workflowsTab: []
         case .focusSearch: [.init("f", .command)]
+        case .selectVisible: [.init("a", [.command, .option])]
+        case .clearSelection: [.init("a", [.command, .shift])]
         case .openInPicture: [.init("return")]
         case .previousMedia: [.init("left"), .init("up")]
         case .nextMedia: [.init("right"), .init("down")]
@@ -501,6 +545,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .compareNormalized: [.init("`", .shift)]
         case .split: [.init("b")]
         case .freezeFrame: [.init("f", .shift)]
+        case .openSegmentSpeed: [.init("s")]
         case .detectShots: [.init("b", .shift)]
         case .deleteSection, .deleteOverlay, .dismissMoment: [.init("delete"), .init("forward-delete")]
         case .crop: [.init("c")]
@@ -523,9 +568,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .nudgeRight: [.init("right", .shift)]
         case .nudgeUp: [.init("up", .shift)]
         case .nudgeDown: [.init("down", .shift)]
+        case .addText: [.init("t")]
         case .quickExport: [.init("e", .command)]
+        case .grabFrame: [.init("s", [.command, .shift])]
+        case .copyFrame: [.init("c", [.command, .option, .shift])]
         case .undo: [.init("z", .command)]
         case .redo: [.init("z", [.command, .shift])]
+        case .showHistory: [.init("h", [.command, .shift])]
+        case .resetEdits: [.init("r", [.command, .option, .shift])]
         case .copyEdits: [.init("c", [.command, .shift])]
         case .pasteEdits: [.init("v", [.command, .shift])]
         case .pasteEditsSpecial: [.init("v", [.command, .option, .shift])]
@@ -540,8 +590,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .toggleMediaSelector: [.init("m", [.command, .control])]
         case .toggleInspector: [.init("i", [.command, .option])]
         case .toggleTimelineLanes: [.init("l", [.command, .option])]
-        // ⌘R rotates, so Record takes ⇧⌘R. ⌘Return and ⌃1–⌃3 act only while the Record tab is in front.
-        case .recordTab: [.init("r", [.command, .shift])]
+        // ⌘Return and ⌃1–⌃3 act only while the Record tab is in front.
         case .startRecording: [.init("return", .command)]
         case .recordCaptureTab: [.init("1", .control)]
         case .recordCompositeTab: [.init("2", .control)]
@@ -564,6 +613,18 @@ public enum ShortcutAction: String, CaseIterable, Codable, Hashable, Identifiabl
         case .invertMask: [.init("i", .shift)]
         case .pickFocusPoint: [.init("f")]
         case .toggleDepthOverlay: [.init("d")]
+        default: []
+        }
+    }
+
+    /// Hidden one-release compatibility chords (Plan 57 UX-024): matched only as a fallback on
+    /// scheme 2+ when no primary binding claims the chord and the target action has no user
+    /// override. Never shown in menus, tooltips, or Settings › Shortcuts, and never blocks user remapping.
+    public var compatibilityAliases: [ShortcutChord] {
+        switch self {
+        case .audioTab: [.init("0", .command)]
+        case .recordTab: [.init("r", [.command, .shift])]
+        case .unifyTab: [.init("u", [.command, .shift])]
         default: []
         }
     }
@@ -591,20 +652,39 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
         public init(chord: ShortcutChord?) { self.chord = chord }
     }
 
+    /// Latest factory shortcut scheme version.
+    /// - 1: legacy pre-UX-024 defaults.
+    /// - 2: rail-aligned tab shortcuts (`⌘1`–`⌘9`, `⌘,`, `⌘?`, `⌥⌘1`, `⌥⌘8`, `⌥⌘?`) and
+    ///   newly assigned high-value defaults (Plan 57 UX-024).
+    public static let currentSchemeVersion = 2
+
     public let version: Int
+    public let schemeVersion: Int
     public var overrides: [String: Override]
 
-    public init(overrides: [String: Override] = [:]) {
+    public var usesCurrentScheme: Bool { schemeVersion == Self.currentSchemeVersion }
+
+    public init(overrides: [String: Override] = [:], schemeVersion: Int = ShortcutProfile.currentSchemeVersion) {
         self.version = 1
+        self.schemeVersion = schemeVersion
         self.overrides = overrides
     }
 
-    private enum CodingKeys: String, CodingKey { case version, overrides }
+    private enum CodingKeys: String, CodingKey { case version, schemeVersion, overrides }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(Int.self, forKey: .version)
         overrides = try container.decode([String: Override].self, forKey: .overrides)
+        let decodedScheme = try container.decodeIfPresent(Int.self, forKey: .schemeVersion)
+        // Legacy profiles saved before `schemeVersion` existed keep scheme 1 whenever the user
+        // has any custom override so remapped shortcuts stay completely untouched. Unmodified
+        // factory profiles (`overrides.isEmpty` with no saved scheme) receive the latest scheme.
+        if let decodedScheme {
+            schemeVersion = decodedScheme
+        } else {
+            schemeVersion = overrides.isEmpty ? Self.currentSchemeVersion : 1
+        }
         // These actions were added after editable profiles shipped. Older mappings
         // win when they already use one of the newly introduced defaults.
         for action in [ShortcutAction.importMedia, .workflowsTab, .rotateLeft, .rotateRight, .autoFrame, .unifyTab,
@@ -623,9 +703,12 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
                        .previousInGroup, .nextInGroup,
                        .matchToReference, .toggleMatchReference, .quickLookOriginal,
                        .toggleMaskOverlay, .invertMask,
-                       .pickFocusPoint, .toggleDepthOverlay]
+                       .pickFocusPoint, .toggleDepthOverlay,
+                       .generationTab, .automationTab, .helpTab, .updatesTab,
+                       .resetEdits, .grabFrame, .copyFrame, .showHistory,
+                       .selectVisible, .clearSelection, .openSegmentSpeed, .addText]
             where overrides[action.rawValue] == nil {
-            if action.defaults.contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
+            if action.defaults(forScheme: schemeVersion).contains(where: { !conflicts(for: $0, assigning: action).isEmpty }) {
                 set(nil, for: action)
             }
         }
@@ -640,7 +723,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
     }
 
     public func bindings(for action: ShortcutAction) -> [ShortcutChord] {
-        guard let override = overrides[action.rawValue] else { return action.defaults }
+        guard let override = overrides[action.rawValue] else { return action.defaults(forScheme: schemeVersion) }
         return override.chord.map { [$0] } ?? []
     }
 
@@ -664,7 +747,7 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
             overrides[action.rawValue] = nil
         }
         for action in groupActions {
-            for defaultChord in action.defaults {
+            for defaultChord in action.defaults(forScheme: schemeVersion) {
                 for conflict in conflicts(for: defaultChord, assigning: action) where conflict.group != group {
                     set(nil, for: conflict)
                 }
@@ -674,8 +757,19 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
 
     public func matching(_ chord: ShortcutChord, in scopes: Set<ShortcutScope>,
                          accepting: (ShortcutAction) -> Bool = { _ in true }) -> ShortcutAction? {
-        ShortcutAction.allCases.first { action in
-            (action.scope == .global || scopes.contains(action.scope)) && bindings(for: action).contains(chord) && accepting(action)
+        if let primary = ShortcutAction.allCases.first(where: { action in
+            (action.scope == .global || scopes.contains(action.scope))
+                && bindings(for: action).contains(chord)
+                && accepting(action)
+        }) {
+            return primary
+        }
+        guard schemeVersion >= Self.currentSchemeVersion else { return nil }
+        return ShortcutAction.allCases.first { action in
+            overrides[action.rawValue] == nil
+                && (action.scope == .global || scopes.contains(action.scope))
+                && action.compatibilityAliases.contains(chord)
+                && accepting(action)
         }
     }
 
@@ -687,6 +781,9 @@ public struct ShortcutProfile: Codable, Equatable, Sendable {
 
     public func validationProblems() -> [String] {
         if version != 1 { return ["Unsupported shortcut profile version \(version)."] }
+        if !(1...Self.currentSchemeVersion).contains(schemeVersion) {
+            return ["Unsupported shortcut scheme version \(schemeVersion)."]
+        }
         return overrides.keys.sorted().flatMap { id -> [String] in
             guard let action = ShortcutAction(rawValue: id) else { return ["Unknown shortcut action \(id)."] }
             guard let chord = overrides[id]?.chord else { return [] }

@@ -347,23 +347,7 @@ public struct PreviewCache: Sendable {
     }
 
     private func locked<T>(_ operation: () throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let lock = directory.appending(path: ".lock")
-        let descriptor = lock.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { errno = EINVAL; return -1 }
-            return open(path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
-        }
-        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        defer { close(descriptor) }
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            throw POSIXError(.EPERM)
-        }
-        while flock(descriptor, LOCK_EX) != 0 {
-            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        }
-        return try operation()
+        try POSIXFileLock.withExclusiveLock(at: directory.appending(path: ".lock"), operation)
     }
 }
 

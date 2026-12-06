@@ -247,10 +247,37 @@ struct WorkspaceInteractionSnapshot: Encodable {
     }
 
     struct JobsTraySnapshot: Encodable {
+        struct JobRow: Encodable {
+            let id: String
+            let name: String
+            let scope: String
+            let state: String
+            let pauseReason: String?
+            let progress: Double?
+            let source: String
+
+            private enum CodingKeys: String, CodingKey {
+                case id, name, scope, state, pauseReason, progress, source
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(id, forKey: .id)
+                try container.encode(name, forKey: .name)
+                try container.encode(scope, forKey: .scope)
+                try container.encode(state, forKey: .state)
+                try container.encode(pauseReason, forKey: .pauseReason)
+                try container.encode(progress, forKey: .progress)
+                try container.encode(source, forKey: .source)
+            }
+        }
+
         let open: Bool
         let activeCount: Int
+        let pausedCount: Int
         let failedCount: Int
         let totalCount: Int
+        let jobs: [JobRow]
     }
 
     struct RecordStudioSnapshot: Encodable {
@@ -279,6 +306,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let folder: String?
     let page: String
     let recordSection: String?
+    let settingsSection: String?
     let mediaCount: Int
     let current: String?
     let mark: MediaMark?
@@ -314,6 +342,7 @@ struct WorkspaceInteractionSnapshot: Encodable {
     let selector: SelectorSize
     let lanes: Bool
     let inspector: Bool
+    let side: LayoutSide
     let safeZoneGuide: String
     let previewArrangement: PreviewArrangement
     let multiStyle: MultiPreviewStyle
@@ -351,6 +380,7 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var committedStyle = false
     private var shortcutAction: ShortcutAction?
     private var paletteDestination: PaletteDestination?
+    private var settingsSection: String?
     private var selectedMoment: (file: String, id: UUID)?
     private var cleanupSource: String?
     private var cleanupSourceTime: Double?
@@ -382,10 +412,22 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
     private var cullGroups: [CullGroup] = []
     private var cullMembership: [URL: CullGroup] = [:]
     private var cullLoadedFiles: [String]?
+    /// Live `AnalysisScheduler` snapshot captured after each async interaction (`UX-208`, `UX-285`).
+    private var schedulerJobs: [AnalysisJobSnapshot] = []
+    /// Tracks whether `.resetUI` ran in this headless session so `SettingsStore.shared`'s stored
+    /// `appearance.layout.side` does not overwrite the reset back to `"left"` without mutating disk settings.
+    private var sideResetInSession = false
 
     init(state: WorkspaceState, shortcuts: ShortcutProfile) {
         self.state = state
         self.shortcuts = shortcuts
+        self.nav.page = state.view.page
+        self.nav.previewMode = state.view.previewMode
+        self.nav.layout = state.view.layoutPreferences
+        self.nav.previewGallery = state.view.previewGallery
+        self.nav.multiPage = state.view.multiPage
+        self.nav.inspectorAutoRevealed = state.view.inspectorAutoRevealed == true
+        self.nav.surfaceLanesOverride = state.view.surfaceLanesOverride
     }
 
     private var selectedMomentID: UUID? {
@@ -433,14 +475,94 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }()
         }
         let activeStatuses: Set<String> = ["queued", "running", "cancelling", "waiting", "rendering", "publishing"]
+        var jobRows: [WorkspaceInteractionSnapshot.JobsTraySnapshot.JobRow] = state.jobs.map { job in
+            let normalizedStatus = job.status.lowercased()
+            let isPaused = normalizedStatus == "paused"
+            let pauseReason: String? = isPaused
+                ? (job.metadata?["pauseReason"] ?? job.error ?? "user")
+                : nil
+            let progress: Double? = job.metadata?["progress"].flatMap(Double.init)
+                ?? (normalizedStatus == "done" ? 1.0 : nil)
+            let name = job.groupName ?? job.recipe.map { "Export (\($0.preset))" } ?? "Export"
+            let scope = URL(fileURLWithPath: job.file).lastPathComponent
+            return .init(
+                id: job.id,
+                name: name,
+                scope: scope,
+                state: normalizedStatus,
+                pauseReason: pauseReason,
+                progress: progress,
+                source: "export.queue"
+            )
+        }
+        var activeJobCount = state.jobs.count { activeStatuses.contains($0.status.lowercased()) }
+        var pausedJobCount = state.jobs.count { $0.status.lowercased() == "paused" }
+        let failedJobCount = state.jobs.count { $0.status.lowercased() == "failed" }
+        for job in schedulerJobs {
+            let rowState: String
+            switch job.state {
+            case .queued:
+                rowState = "queued"
+                activeJobCount += 1
+            case .running:
+                rowState = "running"
+                activeJobCount += 1
+            case .paused:
+                rowState = "paused"
+                pausedJobCount += 1
+            }
+            let sourceName: String = switch job.featureID {
+            case "media.cull": "media.cull"
+            case "media.moments": "media.moments"
+            default:
+                if job.featureID.hasPrefix("mask") || job.featureID.hasPrefix("picture")
+                    || job.featureID.hasPrefix("depth") || job.featureID.hasPrefix("stabilis") {
+                    "picture"
+                } else {
+                    "media"
+                }
+            }
+            jobRows.append(.init(
+                id: job.id.uuidString,
+                name: job.title,
+                scope: job.sourceURL.lastPathComponent,
+                state: rowState,
+                pauseReason: job.pauseReason?.cliSlug,
+                progress: job.progress?.fraction,
+                source: sourceName
+            ))
+        }
         let jobsTray = WorkspaceInteractionSnapshot.JobsTraySnapshot(
             open: nav.jobsTrayOpen,
-            activeCount: state.jobs.count { activeStatuses.contains($0.status.lowercased()) },
-            failedCount: state.jobs.count { $0.status.lowercased() == "failed" },
-            totalCount: state.jobs.count
+            activeCount: activeJobCount,
+            pausedCount: pausedJobCount,
+            failedCount: failedJobCount,
+            totalCount: jobRows.count,
+            jobs: jobRows
         )
+        var resolvedPreferences = preferences
+        if !sideResetInSession,
+           SettingsStore.shared.isOverridden("appearance.layout.side"),
+           let side = SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:)) {
+            resolvedPreferences.setSide(side)
+        }
+        let hasMoments = moments.contains { $0.state != .dismissed }
+        let layoutRegions = PreviewLayout.resolve(PreviewLayout.Inputs(
+            page: state.view.page,
+            preferences: resolvedPreferences,
+            mode: state.view.previewMode ?? .editor,
+            media: PreviewMediaKind(url: source),
+            hasLibraryMedia: !state.files.isEmpty,
+            hasStoredMoments: hasMoments,
+            durationReady: true,
+            recordSection: activeRecordSection,
+            recordPhase: activeRecordPhase,
+            lanesOverride: nav.surfaceLanesOverride
+        ))
         return WorkspaceInteractionSnapshot(
-            folder: state.folder, page: state.view.page, recordSection: state.view.recordSection, mediaCount: state.files.count,
+            folder: state.folder, page: state.view.page, recordSection: state.view.recordSection,
+            settingsSection: state.view.page == "settings" ? settingsSection : nil,
+            mediaCount: state.files.count,
             current: state.current, mark: source.map { edits.mark(for: $0, in: state) },
             marks: edits.marks(in: state), selected: state.selected,
             previewLook: nav.previewLook, committedLook: committedLook,
@@ -457,7 +579,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             moments: moments.isEmpty ? nil : moments, selectedMomentID: selectedMomentID,
             shotSuggestions: source.flatMap { edits.shotSuggestions(for: $0, in: state) }, history: edits.entries,
             previewMode: state.view.previewMode ?? .editor, previewGallery: state.view.gallery,
-            selector: preferences.selector, lanes: preferences.lanes, inspector: preferences.inspector,
+            selector: layoutRegions.selector, lanes: layoutRegions.effectiveLanes, inspector: layoutRegions.preferences.inspector,
+            side: layoutRegions.side,
             safeZoneGuide: preferences.safeZoneGuide.rawValue,
             previewArrangement: preferences.arrangement,
             multiStyle: preferences.multiStyle,
@@ -592,6 +715,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         nav.currentFile = state.current
         nav.selectedFiles = state.selected
         nav.playing = state.transport.playing
+        nav.inspectorAutoRevealed = state.view.inspectorAutoRevealed == true
+        nav.surfaceLanesOverride = state.view.surfaceLanesOverride
 
         let effects: [WorkspaceNavigationEffect]
         do {
@@ -602,9 +727,14 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
 
         state.view.page = nav.page
         state.view.previewMode = nav.previewMode
+        state.view.inspectorAutoRevealed = nav.inspectorAutoRevealed ? true : nil
+        state.view.surfaceLanesOverride = nav.surfaceLanesOverride
         if nav.layout != previousLayout || nav.previewGallery != state.view.previewGallery || action == .resetUI {
             state.view.layout = nav.layout
             state.view.previewGallery = nav.previewGallery
+        }
+        if action == .resetUI {
+            sideResetInSession = true
         }
         state.view.multiPage = nav.multiPage
         state.selected = nav.selectedFiles
@@ -780,6 +910,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             try performStream(action)
         case .sequence(let steps):
             for step in steps { try await perform(step) }
+        }
+        if case .sequence = interaction {} else {
+            schedulerJobs = await AnalysisScheduler.shared.activeJobs()
         }
     }
 
@@ -1182,41 +1315,16 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if state.view.page == "record" { state.view.recordSection = "stream" }
         case .addSelectionToComposite:
             guard !state.selected.isEmpty else { return }
-            var project = state.compositeProject ?? CompositeProject(
+            let project = state.compositeProject ?? CompositeProject(
                 name: "Untitled Composite",
                 sources: [],
                 customLayouts: [],
                 scenes: [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: "presenter")]
             )
-            let wasEmpty = project.sources.isEmpty
-            var existingPaths = Set(project.sources.map { $0.resolvedURL().standardizedFileURL.path })
-            var existingIDs = Set(project.sources.map(\.id))
-            for rawPath in state.selected {
-                let url = URL(fileURLWithPath: WorkspaceState.path(rawPath)).standardizedFileURL
-                guard !existingPaths.contains(url.path) else { continue }
-                let role = CompositeProject.inferSourceRole(for: url, existingSources: project.sources)
-                let sourceID = CompositeProject.uniqueSourceID(for: role, existing: existingIDs)
-                existingIDs.insert(sourceID)
-                existingPaths.insert(url.path)
-                let isStill = MediaFormats.isStill(url)
-                project.sources.append(CompositeSource(
-                    id: sourceID,
-                    path: url.path,
-                    role: role,
-                    label: url.deletingPathExtension().lastPathComponent,
-                    isStillImage: isStill,
-                    hasAudio: !isStill
-                ))
+            let selectedURLs = state.selected.map {
+                URL(fileURLWithPath: WorkspaceState.path($0)).standardizedFileURL
             }
-            if wasEmpty && !project.sources.isEmpty {
-                let layoutID = CompositeProject.recommendedStarterLayoutID(for: project.sources)
-                if project.scenes.isEmpty {
-                    project.scenes = [CompositeScene(id: "scene-1", startSeconds: 0, layoutID: layoutID)]
-                } else {
-                    project.scenes[0].layoutID = layoutID
-                }
-            }
-            state.compositeProject = project
+            state.compositeProject = project.addingSmartSources(selectedURLs).project
             try await applyNavigation(.navigate(page: "record"))
             state.view.recordSection = "composite"
             try await applyNavigation(.stopPlayback)
@@ -1232,6 +1340,9 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             }
         case .toggleStabilisation:
             try edits.toggleStabilisation(in: state)
+        case .openModels:
+            settingsSection = "models"
+            try await applyNavigation(.jumpToPaletteDestination(pageName: "settings"))
         default: break
         }
     }
@@ -1261,9 +1372,8 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 disabledReason: "Use export run with a destination"
             )
         }
-        return PaletteCatalog.searchCLI(
-            query,
-            inputs: .init(
+        let baseEntries = PaletteCatalog.buildCLIEntries(
+            .init(
                 context: context,
                 shortcuts: shortcuts,
                 importedStyles: imported,
@@ -1271,9 +1381,14 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
                 recentFolders: state.recentFolders ?? [],
                 exportPresets: presets,
                 hasFolder: state.folder != nil
-            ),
-            limit: limit
+            )
         )
+        let settingEntries = PaletteIndex.settingEntries()
+        let tutorialEntries = PaletteIndex.tutorialEntries()
+        let helpTopicEntries = PaletteIndex.helpTopicEntries()
+        let whatsNewEntries = PaletteIndex.whatsNewEntries(releases: ReleaseChangelog.loadDefault().releases)
+        return PaletteIndex(entries: baseEntries + settingEntries + tutorialEntries + helpTopicEntries + whatsNewEntries)
+            .search(query, limit: limit)
     }
 
     /// Whether the current file has a clip-level or per-shot Match Layer, with this session's edits.
@@ -1423,10 +1538,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         case .tab:
             try await applyNavigation(.navigate(page: target))
         case .control, .setting:
+            if let settingKey = entry.settingKey, let descriptor = SettingsRegistry.descriptor(for: settingKey) {
+                settingsSection = SettingsRegistry.uiSectionID(forKey: settingKey, descriptor: descriptor)
+                try await applyNavigation(.jumpToPaletteDestination(pageName: "settings"))
+                return
+            }
             guard let destination = PaletteDestination(rawValue: target) else {
                 throw CLIError.failed("E_UI", "That palette destination is unavailable.")
             }
             paletteDestination = destination
+            if let section = Self.settingsSectionName(for: destination) {
+                settingsSection = section
+            }
             try await applyNavigation(.jumpToPaletteDestination(pageName: destination.pageName))
             if destination == .compositeRegions {
                 state.view.recordSection = "composite"
@@ -1434,6 +1557,10 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
             if destination == .recordStream {
                 state.view.recordSection = "stream"
             }
+        case .tutorial, .helpTopic:
+            try await applyNavigation(.jumpToPaletteDestination(pageName: "help"))
+        case .whatsNew:
+            try await applyNavigation(.jumpToPaletteDestination(pageName: "updates"))
         case .style:
             nav.previewLook = nil
             committedStyle = try edits.style(target, clicks: 1, in: state)
@@ -1459,6 +1586,18 @@ struct HeadlessWorkspaceInteraction: WorkspaceInteractionAdapter {
         decision.rectangle = grade.cropRectangle.map { [$0.minX, $0.minY, $0.width, $0.height] }
         decision.cropVariants = grade.cropVariants.isEmpty ? nil
             : grade.cropVariants.mapValues { [$0.minX, $0.minY, $0.width, $0.height] }
+    }
+
+    private static func settingsSectionName(for destination: PaletteDestination) -> String? {
+        switch destination {
+        case .keyboardSettings: "shortcuts"
+        case .toolSettings: "editing"
+        case .appearanceSettings: "interface"
+        case .modelsSettings: "models"
+        case .generationSettings: "ai"
+        case .privacySettings: "privacy"
+        default: nil
+        }
     }
 
     private mutating func hoverLook(_ name: String) throws {
@@ -1495,6 +1634,8 @@ extension AdditionalCommands {
                                        "action": entry.suggestedAction, "enabled": entry.isEnabled]
             if let reason = entry.disabledReason { item["disabledReason"] = reason }
             if let shortcut = entry.shortcutText { item["shortcut"] = shortcut }
+            if let settingKey = entry.settingKey { item["settingKey"] = settingKey }
+            if let subtitle = entry.subtitle { item["subtitle"] = subtitle }
             return item
         }
     }
@@ -1541,7 +1682,7 @@ extension AdditionalCommands {
         if action == "toggle-lanes", command["value"] == nil { return .toggleLanes }
         if action == "toggle-inspector", command["value"] == nil { return .toggleInspector }
         if action == "reset-ui", command["value"] == nil { return .resetUI }
-        if action == "reset-edits", command["value"] == nil { return .resetEdits }
+        if (action == "reset-edits" || action == "revert-edits"), command["value"] == nil { return .resetEdits }
         if action == "history", command["value"] == nil { return .showHistory("toggle") }
         if action == "jobs", command["value"] == nil { return .showJobs("toggle") }
         if action == "profile-grid", command["value"] == nil { return .profileGrid("toggle") }
@@ -1684,7 +1825,7 @@ extension AdditionalCommands {
                 throw CLIError.usage("Mask overlay needs {\"mode\":\"off|ruby|outline|alpha\"}.")
             }
             return .maskOverlay(mode)
-        case "reset-edits": return .resetEdits
+        case "reset-edits", "revert-edits": return .resetEdits
         case "delete-overlay":
             guard let index = try? decoder.decode(Int.self, from: data), index >= 0 else {
                 throw CLIError.usage("Provide a zero-based overlay index.")

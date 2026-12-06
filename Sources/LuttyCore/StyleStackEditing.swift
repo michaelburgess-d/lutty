@@ -186,8 +186,94 @@ extension StyleStackEditing {
 
     /// The position a layer's row announces. Rows list the top layer first, and the top layer applies last.
     public static func position(of id: UUID, in layers: [StyleLayerDecision]) -> String? {
-        guard let index = layers.firstIndex(where: { $0.id == id }) else { return nil }
-        let fromTop = layers.count - index
+        guard let fromTop = topFirstNumber(of: id, in: layers) else { return nil }
         return "Layer \(fromTop) of \(layers.count) from the top"
+    }
+
+    /// 1-based top-first layer index (`1` = topmost layer in `Style Layers` and timeline lane-head badges, `UX-058`).
+    public static func topFirstNumber(of id: UUID, in layers: [StyleLayerDecision]) -> Int? {
+        guard let index = layers.firstIndex(where: { $0.id == id }) else { return nil }
+        return layers.count - index
+    }
+
+    /// Content-based creation name for an adjustment brush (`UX-058`): names the layer after its largest
+    /// normalized adjustment (e.g. `"Exposure Brush"`, `"Contrast Brush"`, `"RGB Brush"`), falling back to
+    /// `"Adjustment Brush"` when neutral. Never rewrites names on existing or saved layers.
+    public static func contentBasedBrushName(
+        for adjustments: PictureAdjustments,
+        controls: Set<AdjustmentBrushTransfer.Control>? = nil
+    ) -> String {
+        let allowed: (AdjustmentBrushTransfer.Control) -> Bool = { control in
+            guard control != .vignette else { return false }
+            return controls?.contains(control) ?? true
+        }
+        let candidates: [(control: AdjustmentBrushTransfer.Control, magnitude: Double)] = [
+            (.exposure, abs(adjustments.exposure) / 4.0),
+            (.brilliance, abs(adjustments.brilliance)),
+            (.contrast, abs(adjustments.contrast)),
+            (.highlights, abs(adjustments.highlights)),
+            (.shadows, abs(adjustments.shadows)),
+            (.blackPoint, abs(adjustments.blackPoint)),
+            (.saturation, abs(adjustments.saturation)),
+            (.vibrance, abs(adjustments.vibrance)),
+            (.warmth, abs(adjustments.warmth)),
+            (.tint, abs(adjustments.tint)),
+            (.rgb, maxRGBMagnitude(adjustments.rgb)),
+            (.definition, abs(adjustments.definition)),
+            (.noiseReduction, abs(adjustments.noiseReduction)),
+            (.sharpness, abs(adjustments.sharpness)),
+        ]
+        var bestControl: AdjustmentBrushTransfer.Control?
+        var bestMagnitude = 0.0
+        for candidate in candidates where allowed(candidate.control) && candidate.magnitude > bestMagnitude {
+            bestControl = candidate.control
+            bestMagnitude = candidate.magnitude
+        }
+        guard let bestControl else { return "Adjustment Brush" }
+        return "\(bestControl.title) Brush"
+    }
+
+    /// Deduplicates a newly created layer name against existing layers (`"Exposure Brush"`, `"Exposure Brush 2"`, ...).
+    public static func uniqueLayerName(base: String, in layers: [StyleLayerDecision]) -> String {
+        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let root = trimmed.isEmpty ? "Adjustment Brush" : trimmed
+        let used = Set(layers.map(\.name))
+        if !used.contains(root) { return root }
+        var number = 2
+        while used.contains("\(root) \(number)") { number += 1 }
+        return "\(root) \(number)"
+    }
+
+    /// Unified in-use pill caption for a Style Library tile (`UX-058`): `"100% · Layer 2"`, `"Hidden · Layer 2"`,
+    /// or `"Brush · Layer 1"`. Returns `nil` when the style is not in `layers`.
+    public static func tilePill(
+        for key: String,
+        layers: [StyleLayerDecision],
+        whole: StyleLayerDecision? = nil
+    ) -> String? {
+        if let wholeLayer = whole ?? layers.first(where: { $0.styleKey == key && $0.mask == .whole }) {
+            let number = topFirstNumber(of: wholeLayer.id, in: layers)
+            let suffix = number.map { " · Layer \($0)" } ?? ""
+            if wholeLayer.enabled {
+                return "\(percent(wholeLayer.strength))\(suffix)"
+            }
+            return "Hidden\(suffix)"
+        }
+        if let topBrush = layers.last(where: { $0.styleKey == key && $0.mask.usesBrush }) {
+            let number = topFirstNumber(of: topBrush.id, in: layers)
+            let suffix = number.map { " · Layer \($0)" } ?? ""
+            return topBrush.enabled ? "Brush\(suffix)" : "Brush hidden\(suffix)"
+        }
+        return nil
+    }
+
+    private static func maxRGBMagnitude(_ rgb: TonalRGBAdjustments) -> Double {
+        var peak = 0.0
+        for range in TonalRGBRange.allCases {
+            for channel in TonalRGBChannel.allCases {
+                peak = max(peak, abs(rgb[range, channel]))
+            }
+        }
+        return peak
     }
 }

@@ -251,7 +251,8 @@ struct WorkspaceOperation {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(recipe).write(to: output, options: .withoutOverwriting)
             return (["output": output.path, "recipe": try json(recipe)], nil)
-        case "timeline list", "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze", "timeline delete", "timeline reset":
+        case "timeline list", "timeline split", "timeline speed", "timeline ramp", "timeline conform", "timeline freeze",
+             "timeline trim", "timeline remove-cut", "timeline close-gap", "timeline delete", "timeline reset":
             return try await editTimeline()
         case "audio show", "audio set", "audio preset", "audio waveform":
             return try await editAudio()
@@ -336,7 +337,7 @@ struct WorkspaceOperation {
              "view layout-reset":
             return try changeView()
         case "view layout":
-            return (try await previewLayout(), nil)
+            return try await previewLayout()
         case "transport status", "transport seek", "transport scrub", "transport step",
              "transport speed", "transport play", "transport pause":
             return try await transport()

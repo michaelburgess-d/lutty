@@ -8,10 +8,72 @@ import SwiftUI
 /// Maps SwiftUI viewport pointer coordinates through `FrameTransformStack.viewportToNormalizedSource(_:topLeftOrigin: true)`
 /// with Retina drawable scaling (matching `SmartMaskOverlay.swift`), samples `DepthMap`, renders a circular focus
 /// reticle + depth readout, and drives the live cyan `focusBand` `DepthOverlay` in the Metal viewer.
+/// Disambiguates single-click focus picking from double-click-to-config so click #1 of a double-click
+/// never commits an unwanted focus pick or undo step (`A-M2`).
+@MainActor
+private final class DepthFocusClickCoordinator: ObservableObject {
+    private static let doubleClickDistanceTolerance: CGFloat = 6
+
+    private var pendingTask: Task<Void, Never>?
+    private var pendingLocation: CGPoint?
+    private var pendingAction: (() -> Void)?
+
+    func handleClick(
+        at location: CGPoint,
+        clickCount: Int,
+        onSingleClick: (() -> Void)?,
+        onDoubleClick: () -> Void
+    ) {
+        let isNearPending = pendingLocation.map {
+            hypot(location.x - $0.x, location.y - $0.y) < Self.doubleClickDistanceTolerance
+        } ?? false
+
+        if clickCount >= 2 || (pendingTask != nil && isNearPending) {
+            cancel()
+            onDoubleClick()
+            return
+        }
+
+        // A fast second click elsewhere commits the first click immediately rather than dropping it.
+        flushPending()
+
+        let delaySeconds = min(0.22, NSEvent.doubleClickInterval * 0.5)
+        let delayNanoseconds = UInt64(max(0.05, delaySeconds) * 1_000_000_000)
+        pendingLocation = location
+        pendingAction = onSingleClick
+        pendingTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard !Task.isCancelled, let self else { return }
+            let action = self.pendingAction
+            self.pendingTask = nil
+            self.pendingLocation = nil
+            self.pendingAction = nil
+            action?()
+        }
+    }
+
+    func flushPending() {
+        pendingTask?.cancel()
+        pendingTask = nil
+        pendingLocation = nil
+        let action = pendingAction
+        pendingAction = nil
+        action?()
+    }
+
+    func cancel() {
+        pendingTask?.cancel()
+        pendingTask = nil
+        pendingLocation = nil
+        pendingAction = nil
+    }
+}
+
 struct DepthFocusOverlay: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: DepthSession
     @Environment(\.displayScale) private var displayScale
+    @StateObject private var clickCoordinator = DepthFocusClickCoordinator()
 
     private static let reticleRadius: CGFloat = 18
 
@@ -23,7 +85,8 @@ struct DepthFocusOverlay: View {
     var body: some View {
         let isPickingFocus = workspace.depthFocusOverlayActive
         let isPickingMask = workspace.depthMaskPickOverlayActive
-        if isPickingFocus || isPickingMask {
+        let isPickingCinematic = workspace.cinematicFocusOverlayActive
+        if isPickingFocus || isPickingMask || isPickingCinematic {
             GeometryReader { proxy in
                 let mapping = workspace.smartMaskTransformStack(in: proxy.size, displayScale: displayScale)
                 let blur = workspace.grade.picture.effectiveDepth.blur
@@ -63,66 +126,125 @@ struct DepthFocusOverlay: View {
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .local)
                             .onEnded { value in
-                                guard let mapping,
-                                      let normalized = Self.viewportToSourcePoint(value.location, mapping: mapping) else {
+                                let isClick = hypot(value.translation.width, value.translation.height) < 6
+                                let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                                let normalized = mapping.flatMap { Self.viewportToSourcePoint(value.location, mapping: $0) }
+                                if !isClick {
+                                    clickCoordinator.cancel()
+                                    guard let normalized else { return }
+                                    if isPickingCinematic {
+                                        workspace.pickCinematicFocusSubject(at: normalized)
+                                    } else if isPickingMask {
+                                        workspace.pickDepthMaskRange(at: normalized)
+                                    } else {
+                                        workspace.pickFocusPoint(at: normalized)
+                                    }
                                     return
                                 }
-                                if isPickingMask {
-                                    workspace.pickDepthMaskRange(at: normalized)
-                                } else {
-                                    workspace.pickFocusPoint(at: normalized)
-                                }
+                                clickCoordinator.handleClick(
+                                    at: value.location,
+                                    clickCount: clickCount,
+                                    onSingleClick: normalized.map { point in
+                                        {
+                                            if isPickingCinematic {
+                                                guard workspace.cinematicFocusOverlayActive else { return }
+                                                workspace.pickCinematicFocusSubject(at: point)
+                                            } else if isPickingMask {
+                                                guard workspace.depthMaskPickOverlayActive else { return }
+                                                workspace.pickDepthMaskRange(at: point)
+                                            } else {
+                                                guard workspace.depthFocusOverlayActive else { return }
+                                                workspace.pickFocusPoint(at: point)
+                                            }
+                                        }
+                                    },
+                                    onDoubleClick: {
+                                        workspace.openInspectorSection(isPickingMask ? "styles.mask" : "picture.depth")
+                                    }
+                                )
                             }
                     )
-                    .help(isPickingMask
-                          ? "Click anywhere on the image to center this depth mask range on that depth. Press Esc to finish."
-                          : "Click anywhere on the image to lock Lens Blur focus to that depth. Press Esc to finish.")
-                    .accessibilityLabel(isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay")
-                    .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask))
+                    .help(isPickingCinematic
+                          ? "Click a subject to focus from the playhead forward. Double-click to open Depth settings. Press Esc to finish."
+                          : isPickingMask
+                              ? "Click anywhere on the image to centre this depth mask range on that depth. Double-click to open Mask settings. Press Esc to finish."
+                              : "Click anywhere on the image to lock Lens Blur focus to that depth. Double-click to open Depth settings. Press Esc to finish.")
+                    .accessibilityLabel(isPickingCinematic
+                                        ? "Cinematic focus picker overlay"
+                                        : (isPickingMask ? "Depth mask picker overlay" : "Depth focus picker overlay"))
+                    .accessibilityValue(accessibilitySummary(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic))
 
-                    readoutBanner(isPickingMask: isPickingMask)
+                    modeBarPill(isPickingMask: isPickingMask, isPickingCinematic: isPickingCinematic)
                         .padding(.top, 10)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
                 }
             }
             .onDisappear {
+                clickCoordinator.cancel()
                 workspace.clearDepthFocusHover()
             }
         }
     }
 
-    private func readoutBanner(isPickingMask: Bool) -> some View {
-        let text: String = if let depth = session.hoverSampledDepth, let pt = session.hoverNormalizedPoint {
-            String(
-                format: isPickingMask ? "Depth %d%% · (%.2f, %.2f) · Click to center mask" : "Focus %d%% · (%.2f, %.2f) · Click to lock",
-                Int((depth * 100).rounded()),
-                pt.x,
-                pt.y
-            )
+    private func modeBarPill(isPickingMask: Bool, isPickingCinematic: Bool) -> some View {
+        let text: String = if isPickingCinematic {
+            "Cinematic Focus: click a subject to focus from the playhead"
+        } else if let depth = session.hoverSampledDepth {
+            isPickingMask
+                ? "Picking Depth Mask · \(Int((depth * 100).rounded()))% — click to centre mask"
+                : "Picking Focus · \(Int((depth * 100).rounded()))% — click the subject"
         } else if workspace.grade.depthMap == nil {
-            isPickingMask ? "Estimating depth… Click to pick depth range · Esc to finish"
-                : "Estimating depth… Click to pick focus · Esc to finish"
+            isPickingMask
+                ? "Picking Depth Mask — estimating depth…"
+                : "Picking Focus — estimating depth…"
         } else {
-            isPickingMask ? "Click to pick depth range · Esc to finish"
-                : "Click to pick focus · Esc to finish"
+            isPickingMask
+                ? "Picking Depth Mask — click to centre mask"
+                : "Picking Focus — click the subject"
         }
-        return HStack(spacing: 6) {
-            Image(systemName: "scope")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.cyan)
+        return HStack(spacing: 8) {
+            Image(systemName: isPickingCinematic ? "viewfinder.circle" : "scope")
+                .font(LuttyTheme.captionFont.weight(.semibold))
+                .foregroundStyle(LuttyTheme.accent)
+                .accessibilityHidden(true)
             Text(text)
-                .font(LuttyTheme.secondaryFont.weight(.medium).monospacedDigit())
+                .font(LuttyTheme.secondaryFont.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white)
                 .lineLimit(1)
+            Text("—")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(.white.opacity(0.6))
+                .accessibilityHidden(true)
+            Button("Done") {
+                if isPickingCinematic {
+                    workspace.endChoosingCinematicFocus()
+                } else if isPickingMask {
+                    workspace.endPickingDepthMask()
+                } else {
+                    workspace.endPickingDepthFocus()
+                }
+            }
+            .font(LuttyTheme.secondaryFont.weight(.semibold))
+            .foregroundStyle(LuttyTheme.accent)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(.white.opacity(0.14), in: Capsule())
+            .buttonStyle(.plain)
+            Text("(Esc)")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(.white.opacity(0.65))
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
         .padding(.vertical, 5)
         .background(.black.opacity(0.75), in: Capsule())
-        .overlay(Capsule().strokeBorder(.cyan.opacity(0.75), lineWidth: 1))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1))
     }
 
-    private func accessibilitySummary(isPickingMask: Bool) -> String {
+    private func accessibilitySummary(isPickingMask: Bool, isPickingCinematic: Bool) -> String {
+        if isPickingCinematic {
+            return "Click a subject to focus from the playhead"
+        }
         if let depth = session.hoverSampledDepth {
             return "Hovering depth \(Int((depth * 100).rounded())) percent"
         }

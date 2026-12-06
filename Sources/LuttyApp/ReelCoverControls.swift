@@ -45,6 +45,16 @@ struct ReelCoverControls: View {
         let offset: Double
     }
 
+    static func summaryDetail(for workspace: Workspace) -> String {
+        guard let cover = workspace.grade.reelCover else { return "Frame 0" }
+        let seconds = workspace.currentReelCoverResolved?.editedSeconds ?? 0
+        let offset = cover.gridOffset
+        let gridText = abs(offset) < 0.005
+            ? "Grid centred"
+            : "Grid \(offset.formatted(.percent.precision(.fractionLength(0))))"
+        return "\(timecode(seconds)) · \(gridText)"
+    }
+
     var body: some View {
         if workspace.isVideo, let source = workspace.selection {
             let cover = workspace.grade.reelCover
@@ -76,17 +86,7 @@ struct ReelCoverControls: View {
                 decodeKey: decodeKey,
                 offset: (gridOffset * 100).rounded() / 100
             )
-            VStack(alignment: .leading, spacing: 8) {
-                Divider()
-                HStack(spacing: 6) {
-                    Label("Reel Cover", systemImage: "photo.on.rectangle")
-                        .font(LuttyTheme.bodyFont.weight(.medium))
-                    Spacer(minLength: 4)
-                    Text(cover != nil ? Self.timecode(displayTime) : "Frame 0")
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                }
-
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 HStack(alignment: .top, spacing: 10) {
                     thumbnailBox(image: preview.fullImage, failed: preview.failed, title: "9:16 Reel", width: 54, height: 96)
                     thumbnailBox(image: preview.gridImage, failed: preview.failed, title: "3:4 Grid", width: 72, height: 96)
@@ -94,10 +94,7 @@ struct ReelCoverControls: View {
                 }
 
                 if let warning = resolved?.warning {
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    LuttyBanner(severity: .warning, message: warning)
                 }
 
                 HStack(spacing: 6) {
@@ -181,7 +178,7 @@ struct ReelCoverControls: View {
                         .scaledToFill()
                 } else if failed {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 13))
+                        .font(LuttyTheme.secondaryFont)
                         .foregroundStyle(LuttyTheme.secondary)
                         .help("Could not decode the Reel Cover preview frame.")
                 } else {
@@ -189,13 +186,13 @@ struct ReelCoverControls: View {
                 }
             }
             .frame(width: width, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
             .overlay {
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
                     .strokeBorder(LuttyTheme.divider, lineWidth: 1)
             }
             Text(title)
-                .font(.caption2)
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
         }
     }

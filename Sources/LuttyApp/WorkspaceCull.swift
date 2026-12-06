@@ -43,7 +43,8 @@ extension Workspace {
         }
         if applyMarkChanges(changes, label: "Auto-Pick Best in Groups") {
             let picks = changes.values.count { $0 == .pick }
-            reportWorkflowStatus("Auto-picked \(picks) best shot\(picks == 1 ? "" : "s"), rejected \(changes.count - picks).")
+            let rejects = changes.count - picks
+            reportWorkflowStatus("Auto-picked \(picks) best \(picks == 1 ? "shot" : "shots"), rejected \(rejects) — ⌘Z restores them")
             if picks > 0 { tutorials.perform(.mark(.pick)) }
         }
     }
@@ -57,7 +58,9 @@ extension Workspace {
             return
         }
         if applyMarkChanges(changes, label: label) {
-            reportWorkflowStatus("Rejected \(changes.count) flagged shot\(changes.count == 1 ? "" : "s").")
+            let noun = (issues == CullActions.defaultRejectIssues || issues == [.blurry]) ? "blurry" : "flagged"
+            let count = changes.count
+            reportWorkflowStatus("Rejected \(count) \(noun) \(count == 1 ? "shot" : "shots") — ⌘Z restores \(count == 1 ? "it" : "them")")
         }
     }
 
@@ -83,18 +86,26 @@ extension Workspace {
 
     var pickCount: Int { cull.summary.picks }
 
+    /// Idle Cull identity string for the info area (`UX-092` / `UX-132`), ready for Batch 2 wiring in `StatusTrayModel`.
+    var cullReviewProgressSummary: String {
+        let summary = cull.summary
+        let reviewed = summary.picks + summary.rejects
+        let total = reviewed + summary.unreviewed
+        return "Cull · \(reviewed) of \(total) reviewed"
+    }
+
     /// Whether any filter hides files in the current view, including Cull's filter while in Cull mode
-    /// and Record › Composite's "In Composite only" filter.
+    /// and Compose › Composite's "In Composite only" filter.
     var activeFiltersIncludeCull: Bool {
         libraryFiltersActive
             || (cullActive && cull.filter != .all)
             || (traySelectorRole == .compositeSources && recordTrayState.filterInCompositeOnly)
     }
 
-    /// Clears library filters and, in Cull mode, resets the Cull filter to All, plus Record › Composite's filter.
+    /// Clears library filters, resets the Cull filter to All, and clears Record › Composite's filter (`UX-036`).
     func clearAllMediaFilters() {
         clearLibraryFilters()
-        if cullActive && cull.filter != .all { cull.filter = .all }
+        if cull.filter != .all { cull.filter = .all }
         if recordTrayState.filterInCompositeOnly { recordTrayState.filterInCompositeOnly = false }
     }
 

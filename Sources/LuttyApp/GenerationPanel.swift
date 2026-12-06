@@ -16,6 +16,7 @@ struct GenerationPanel: View {
 
     @MainActor private final class Presentation: ObservableObject {
         @Published var sheet: SettingsSheet?
+        @Published var highlightAccount = false
     }
 
     private enum SettingsSheet: String, Identifiable {
@@ -23,9 +24,47 @@ struct GenerationPanel: View {
         var id: Self { self }
     }
 
+    private var isOverBudget: Bool {
+        guard model.hasCredential, let remaining = model.keyUsage?.remainingUSD else { return false }
+        return remaining <= 0
+    }
+
+    /// Account and budget summary in Task's header `detail:` (`UX-038`).
+    private var taskAccountDetail: String {
+        if !model.hasCredential { return "OpenRouter: not connected" }
+        if let remaining = model.keyUsage?.remainingUSD {
+            return remaining <= 0 ? "Budget exhausted" : "Budget \(generationMoney(remaining)) left"
+        }
+        if let period = model.budget.periodUSD { return "Budget cap \(generationMoney(period))" }
+        if let cap = model.budget.perJobUSD { return "Cap \(generationMoney(cap))/job" }
+        return "OpenRouter connected"
+    }
+
+    private var accountDetail: String {
+        if !model.hasCredential { return "Not connected" }
+        if let remaining = model.keyUsage?.remainingUSD {
+            return remaining <= 0 ? "Budget exhausted" : "\(generationMoney(remaining)) left"
+        }
+        if let cap = model.budget.perJobUSD { return "\(generationMoney(cap))/job" }
+        return "Connected"
+    }
+
+    /// Exact real output destination note for `Review` (`UX-038`), matching `GenerationWorkspace.review` and `GenerationOutputs`.
+    private var outputDestinationNote: String {
+        if let folder = workspace.currentFolder {
+            return "Saves to \(folder.lastPathComponent)/generated; click Show in Media to import."
+        }
+        return "Saves to this job’s folder on this Mac; click Show in Media to import."
+    }
+
+    private func openAndHighlightAccount() {
+        LuttySectionRegistry.open("generation.account")
+        presentation.highlightAccount = true
+    }
+
     var body: some View {
         Group {
-            LuttyDisclosure("Task", id: "generation.task") {
+            LuttyDisclosure("Task", id: "generation.task", detail: taskAccountDetail) {
                 taskPicker
                 statusBanner
             }
@@ -93,108 +132,51 @@ struct GenerationPanel: View {
         .accessibilityLabel("Generation mode")
     }
 
-    /// Three equal buttons fit the inspector at its narrowest (304 pt inside): icon over a short title.
+    /// Three equal tiles fit the inspector at its narrowest (304 pt inside): icon over a short title.
     private func taskButton(_ title: String, symbol: String, selected: Bool, identifier: String, hint: String,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-                Text(title).font(LuttyTheme.secondaryFont.weight(.semibold)).lineLimit(1)
-            }
-            .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background { LuttyTheme.optionSurface(selected: selected) }
-            .contentShape(Rectangle())
+        LargeIconButton(title: title, isSelected: selected, size: .compact, action: action) {
+            LargeIconButtonSystemIcon(
+                systemImage: symbol,
+                size: .compact,
+                tint: selected ? LuttyTheme.accent : LuttyTheme.primary
+            )
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
         .accessibilityHint(hint)
-        .accessibilityAddTraits(selected ? .isSelected : [])
         .optionTooltip(title, detail: hint)
         .accessibilityIdentifier(identifier)
     }
 
     // MARK: Status
 
-    /// Disconnected, the connect banner, which also carries any error or notice. Connected, a notice line.
+    /// Disconnected or over budget: single blocking banner with one action; connected: transient notice only (`Plan 100 A2-06`).
     @ViewBuilder private var statusBanner: some View {
         if !model.hasCredential {
-            connectBanner(message: model.message)
+            LuttyBanner(
+                severity: .info,
+                message: model.message ?? "OpenRouter is not connected. Models list without a key; connect one to review costs.",
+                systemImage: model.message == nil ? "key" : "info.circle",
+                actionTitle: "Connect OpenRouter",
+                action: { presentation.sheet = .key },
+                dismissAction: model.message != nil ? { model.message = nil } : nil
+            )
+            .accessibilityIdentifier(model.message == nil ? "lutty.generation.connectBanner" : "lutty.generation.notice")
+        } else if isOverBudget {
+            LuttyBanner(
+                severity: .warning,
+                message: "OpenRouter budget is exhausted. Adjust your limit in Account before sending a job.",
+                actionTitle: "Open Account",
+                action: { openAndHighlightAccount() }
+            )
+            .accessibilityIdentifier("lutty.generation.budgetBanner")
         } else if let message = model.message {
-            notice(message)
+            LuttyBanner(
+                severity: .info,
+                message: message,
+                dismissAction: { model.message = nil }
+            )
+            .accessibilityIdentifier("lutty.generation.notice")
         }
-    }
-
-    /// What a key is for. OpenRouter lists models without a key, so the banner does not claim a key is needed to
-    /// see them. In the inspector the buttons sit below the text.
-    private func connectBanner(message: String?) -> some View {
-        let detail = message == nil
-            ? "Models are listed without a key. Connect one to review costs; nothing is sent until you approve a cost."
-            : "OpenRouter is not connected. Connect a key to review costs; nothing is sent until you approve a cost."
-        let full = (message ?? "OpenRouter is not connected.") + " " + detail
-        let symbol = message == nil ? "key" : "info.circle"
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: symbol).accessibilityHidden(true)
-                connectText(message: message, detail: detail, full: full)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                connectActions(dismissible: message != nil)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lutty.generation.connectBanner")
-    }
-
-    private func connectText(message: String?, detail: String, full: String) -> some View {
-        // One interpolated Text, so the bold title is styled text rather than a separate string.
-        let title = Text(message ?? "OpenRouter is not connected.")
-            .fontWeight(.semibold).foregroundStyle(LuttyTheme.primary)
-        return Text("\(title) \(detail)")
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.secondary)
-            .lineLimit(message == nil ? 3 : 4)
-            .truncationMode(.tail)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .help(full)
-            .accessibilityLabel(full)
-            .accessibilityIdentifier(message == nil ? "lutty.generation.connectText" : "lutty.generation.notice")
-    }
-
-    /// The single Connect OpenRouter action, and Dismiss Notice when the banner carries a message.
-    @ViewBuilder private func connectActions(dismissible: Bool) -> some View {
-        LuttyIconButton(title: "Connect OpenRouter", systemImage: "key", prominent: true, showsTitle: true) {
-            presentation.sheet = .key
-        }
-        if dismissible {
-            LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
-        }
-    }
-
-    private func notice(_ message: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "info.circle").foregroundStyle(LuttyTheme.secondary).accessibilityHidden(true)
-            Text(message)
-                .font(LuttyTheme.secondaryFont)
-                .lineLimit(3)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .help(message)
-                .accessibilityLabel(message)
-                .accessibilityIdentifier("lutty.generation.notice")
-                .frame(maxWidth: .infinity, alignment: .leading)
-            LuttyIconButton(title: "Dismiss Notice", systemImage: "xmark") { model.message = nil }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
     }
 
     // MARK: Composer
@@ -203,10 +185,12 @@ struct GenerationPanel: View {
     /// its own section. The prompt text follows a switch between Video and Image; each output keeps its own model,
     /// options and references, so switching back restores them.
     private func composer(_ draft: GenerationDraft) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            LuttyDisclosure("Prompt", id: "generation.prompt") {
+        VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
+            // Mutually exclusive with `cleanupEditor`'s `generation.prompt` (only one branch mounts per mode).
+            LuttyDisclosure("Prompt", id: "generation.prompt",
+                            detail: draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : "Ready") {
                 GenerationPromptField(workspace: workspace, model: model, draft: draft,
-                                      title: "Describe what to make", height: GenerationComposer.promptHeight)
+                                      title: "Describe what to make", height: GenerationPromptField.promptHeight)
             }
             .resetAction(title: "Clear Prompt",
                          detail: "Clear the prompt text.",
@@ -218,7 +202,14 @@ struct GenerationPanel: View {
             GenerationModelOptions(draft: draft)
                 .id(ObjectIdentifier(draft))
             GenerationReferences(workspace: workspace, model: model, draft: draft)
-            LuttyDisclosure("Review", id: "generation.review") {
+            // Mutually exclusive with `cleanupEditor`'s `generation.review`.
+            LuttyDisclosure("Review", id: "generation.review",
+                            detail: workspace.currentFolder.map { "\($0.lastPathComponent)/generated" } ?? "Job folder") {
+                Text(outputDestinationNote)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.generation.destination")
                 GenerationReviewButton(workspace: workspace, model: model, draft: draft)
             }
         }
@@ -250,22 +241,31 @@ struct GenerationPanel: View {
         }
     }
 
-    /// Clean Up's models, options, presets and changes to make, and Review Cost, each its own section.
+    /// Clean Up follows the same sequence as Generate: Prompt → Model → Options → Review (`Plan 100 A2-18`).
+    /// `generation.prompt` and `generation.review` are shared IDs because Generate and Clean Up are mutually exclusive.
     private func cleanupEditor(_ draft: GenerationDraft) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
-                                     chooseModels: chooseModels(for: draft))
-            GenerationModelOptions(draft: draft)
-            LuttyDisclosure("Prompt", id: "generation.prompt") {
-                cleanupPresets
-                GenerationPromptField(workspace: workspace, model: model, draft: draft)
+        VStack(alignment: .leading, spacing: LuttyTheme.sectionSpacing) {
+            LuttyDisclosure("Changes to Make", id: "generation.prompt",
+                            detail: draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : "Ready") {
+                cleanupPresetsMenu
+                GenerationPromptField(workspace: workspace, model: model, draft: draft,
+                                      title: "Changes to Make", height: GenerationPromptField.promptHeight)
             }
             .resetAction(title: "Clear Prompt",
                          detail: "Clear the prompt text.",
                          disabled: draft.prompt.isEmpty) {
                 draft.prompt = ""
             }
-            LuttyDisclosure("Review", id: "generation.review") {
+            GenerationModelShelfGrid(workspace: workspace, model: model, draft: draft,
+                                     chooseModels: chooseModels(for: draft))
+            GenerationModelOptions(draft: draft)
+            LuttyDisclosure("Review", id: "generation.review",
+                            detail: workspace.currentFolder.map { "\($0.lastPathComponent)/generated" } ?? "Job folder") {
+                Text(outputDestinationNote)
+                    .font(LuttyTheme.secondaryFont)
+                    .foregroundStyle(LuttyTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lutty.generation.cleanupDestination")
                 GenerationReviewButton(workspace: workspace, model: model, draft: draft)
             }
         }
@@ -280,11 +280,11 @@ struct GenerationPanel: View {
             } else {
                 source.file.lastPathComponent
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
                 Label(sourceTitle, systemImage: source.isVideo ? "film" : "photo")
                     .font(LuttyTheme.bodyFont.weight(.semibold))
                     .lineLimit(1).truncationMode(.middle)
-                    .help(source.file.path)
+                    .optionTooltip(sourceTitle, detail: source.file.path)
                 if workspace.selection != source.file || workspace.columnRegions.selectorCollapsed {
                     HStack(spacing: 6) {
                         if workspace.selection != source.file { useSelection }
@@ -294,38 +294,50 @@ struct GenerationPanel: View {
                     }
                 }
                 if source.isVideo {
-                    HStack(spacing: 6) {
-                        cleanupTarget(.frame, symbol: "viewfinder", available: source.frame != nil)
-                        cleanupTarget(.clip, symbol: "film", available: source.isMP4)
-                    }
+                    LuttySegments(
+                        title: "Clean Up target",
+                        selection: Binding(
+                            get: { model.cleanupTarget },
+                            set: { target in
+                                let available = target == .frame ? source.frame != nil : source.isMP4
+                                if available { model.selectCleanupTarget(target) }
+                            }
+                        ),
+                        choices: [
+                            .init(.frame, GenerationWorkspace.CleanupTarget.frame.title),
+                            .init(.clip, GenerationWorkspace.CleanupTarget.clip.title),
+                        ],
+                        showsTitle: true,
+                        symbol: { $0 == .frame ? "viewfinder" : "film" },
+                        detail: { target in cleanupVideoNote(source, for: target) }
+                    )
                     if workspace.selection == source.file {
-                        LuttyIconButton(title: "Local Audio Tools", systemImage: "waveform",
-                                        detail: "Adjust noise, voice, equalizer and loudness on this Mac.", showsTitle: true) {
+                        Button {
                             workspace.openAudioTools()
+                        } label: {
+                            Label("Local Audio Tools", systemImage: "waveform")
                         }
+                        .buttonStyle(LuttyLinkButtonStyle())
+                        .optionTooltip("Local Audio Tools", detail: "Adjust noise, voice, equaliser and loudness on this Mac.")
                     }
-                    Text(cleanupVideoNote(source))
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } else if workspace.media.isEmpty {
             // Nothing is open, so the action that helps is opening media, not a disabled Use Selected Media.
-            Text("Open photos or videos in Media, then choose one to clean up with an OpenRouter model.")
-                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
-                workspace.page = .media
+            LuttyEmptyState("Open photos or videos in Media, then choose one to clean up with an OpenRouter model.",
+                            systemImage: Page.media.icon) {
+                LuttyIconButton(title: "Go to Media", systemImage: Page.media.icon, shortcut: .mediaTab, showsTitle: true) {
+                    workspace.page = .media
+                }
             }
         } else {
-            Text("Choose a photo or video in Media to clean up with an OpenRouter model.")
-                .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                useSelection
-                if workspace.columnRegions.selectorCollapsed {
-                    chooseMediaButton
+            LuttyEmptyState("Choose a photo or video in Media to clean up with an OpenRouter model.",
+                            systemImage: "photo.badge.plus") {
+                HStack(spacing: 6) {
+                    useSelection
+                    if workspace.columnRegions.selectorCollapsed {
+                        chooseMediaButton
+                    }
                 }
             }
         }
@@ -347,61 +359,50 @@ struct GenerationPanel: View {
         return "\(tenths / 600):" + String(format: "%02d.%d", tenths / 10 % 60, tenths % 10)
     }
 
-    private var cleanupPresets: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) { presetButtons }
-            VStack(alignment: .leading, spacing: 6) { presetButtons }
+    private var cleanupPresetsMenu: some View {
+        LuttyTitleMenu(
+            "Presets",
+            systemImage: "sparkles",
+            detail: "Fill the prompt with a Clean Up starting instruction."
+        ) {
+            cleanupPresetItem("Denoise", symbol: "sparkles", mode: .denoise)
+            cleanupPresetItem("Restore Colour", symbol: "circle.lefthalf.filled", mode: .color)
+            cleanupPresetItem("Custom", symbol: "square.and.pencil", mode: .custom)
         }
+        .fixedSize()
     }
 
-    @ViewBuilder private var presetButtons: some View {
-        cleanupPreset("Denoise", symbol: "sparkles", mode: .denoise)
-        cleanupPreset("Restore Color", symbol: "circle.lefthalf.filled", mode: .color)
-        cleanupPreset("Custom", symbol: "square.and.pencil", mode: .custom)
-    }
-
-    private func cleanupPreset(_ title: String, symbol: String, mode: GenerationCleanupMode) -> some View {
+    private func cleanupPresetItem(_ title: String, symbol: String, mode: GenerationCleanupMode) -> some View {
         let draft = model.cleanupDraft
         let prompt = mode.prompt(for: draft.kind)
-        return LuttyIconButton(title: title, systemImage: symbol, detail: prompt, showsTitle: true) {
+        return Button {
             draft.prompt = prompt
             model.activate(draft)
             model.focusPrompt()
+        } label: {
+            Label(title, systemImage: symbol)
         }
     }
 
     private var useSelection: some View {
-        LuttyIconButton(title: "Use Selected Media", systemImage: "photo.badge.plus", showsTitle: true) {
+        LuttyIconButton(title: "Use Current File", systemImage: "photo.badge.plus", showsTitle: true) {
             workspace.openCleanup()
         }
         .disabled(workspace.selection == nil)
     }
 
-    private func cleanupTarget(_ target: GenerationWorkspace.CleanupTarget, symbol: String, available: Bool) -> some View {
-        let selected = target == model.cleanupTarget
-        return Button { model.selectCleanupTarget(target) } label: {
-            Label(target.title, systemImage: symbol)
-                .font(LuttyTheme.bodyFont.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 34)
-                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.primary)
-                .background { LuttyTheme.optionSurface(selected: selected) }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(!available)
-    }
-
-    private func cleanupVideoNote(_ source: GenerationWorkspace.CleanupSource) -> String {
-        switch model.cleanupTarget {
+    private func cleanupVideoNote(_ source: GenerationWorkspace.CleanupSource,
+                                  for target: GenerationWorkspace.CleanupTarget) -> String {
+        switch target {
         case .image: return ""
         case .frame:
             return source.frame != nil
-                ? "Sends one frame with the source color profile applied. For a full clip, use an MP4 up to 15 seconds and 50 MiB."
+                ? "Sends one frame with the source colour profile applied. For a full clip, use an MP4 up to 15 seconds and 50 MiB."
                 : "Move the playhead onto a frame in Media, then open Clean Up again."
         case .clip:
-            return "FLUX Video Edit accepts MP4 up to 15 seconds and 50 MiB. The original file includes its audio and embedded metadata. Use Local Audio Tools to clean the audio track separately."
+            return source.isMP4
+                ? "FLUX Video Edit accepts MP4 up to 15 seconds and 50 MiB. The original file includes its audio and embedded metadata. Use Local Audio Tools to clean the audio track separately."
+                : "Full-clip editing requires an MP4 clip up to 15 seconds and 50 MiB."
         }
     }
 
@@ -409,32 +410,51 @@ struct GenerationPanel: View {
 
     /// Connection and spending controls.
     private var accountControls: some View {
-        LuttyDisclosure("Account", id: "generation.account") {
-            HStack(spacing: 8) {
-                // While disconnected, the banner at the top of the inspector is the one place to connect.
-                if model.hasCredential {
-                    LuttyIconButton(title: "OpenRouter Key", systemImage: "key",
-                                    detail: "Change or disconnect the OpenRouter key.", showsTitle: true) {
+        LuttyDisclosure("Account", id: "generation.account", detail: accountDetail) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    LuttyIconButton(
+                        title: model.hasCredential ? "OpenRouter Key" : "Connect OpenRouter",
+                        systemImage: "key",
+                        detail: model.hasCredential
+                            ? "Change or disconnect the OpenRouter key."
+                            : "Connect an OpenRouter API key to review costs and run generation jobs.",
+                        prominent: !model.hasCredential,
+                        showsTitle: true
+                    ) {
+                        presentation.highlightAccount = false
                         presentation.sheet = .key
                     }
+                    LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
+                        presentation.highlightAccount = false
+                        presentation.sheet = .budget
+                    }
+                    if model.working { ProgressView().controlSize(.small) }
                 }
-                LuttyIconButton(title: "Budget", systemImage: "gauge.medium", showsTitle: true) {
-                    presentation.sheet = .budget
+                if let remaining = model.keyUsage?.remainingUSD {
+                    Text("Remaining key budget: \(generationMoney(remaining))")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(remaining <= 0 ? LuttyTheme.warning : LuttyTheme.secondary)
                 }
-                if model.working { ProgressView().controlSize(.small) }
+                if let cap = model.budget.perJobUSD {
+                    Text("\(generationMoney(cap)) per job")
+                        .font(LuttyTheme.secondaryFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                }
             }
-            if let cap = model.budget.perJobUSD {
-                Text("\(generationMoney(cap)) per job")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
+            .padding(presentation.highlightAccount ? 6 : 0)
+            .background {
+                if presentation.highlightAccount {
+                    LuttyTheme.optionSurface(selected: true, cornerRadius: LuttyTheme.fieldCornerRadius)
+                }
             }
         }
     }
 
-    /// Merged saved jobs and active/attention jobs (plan 57 E): selected job details, file switcher, preview toggle
-    /// and actions above the full saved-jobs list with posters and inline quick actions.
+    /// Merged saved jobs and active/attention jobs (plan 57 E, UX-038): renamed `Generation Jobs` so it never
+    /// collides with the preview tray's `Jobs` popover while keeping `id: "generation.jobs"`.
     private var jobControls: some View {
-        LuttyDisclosure("Jobs", id: "generation.jobs", detail: jobsDetail) {
+        LuttyDisclosure("Generation Jobs", id: "generation.jobs", detail: jobsDetail) {
             VStack(alignment: .leading, spacing: 10) {
                 if model.jobs.isEmpty {
                     Text("Generated images, videos and resumable jobs appear here. Describe what to make above, choose a model and review its cost. Nothing is sent until you approve the cost.")
@@ -474,72 +494,65 @@ struct GenerationPanel: View {
         return active > 0 ? "\(active) active · \(model.jobs.count)" : "\(model.jobs.count)"
     }
 
+    @ViewBuilder
     private func selectedJobSummary(_ job: GenerationJob) -> some View {
         let index = job.resultFiles.indices.contains(model.selectedJobFileIndex) ? model.selectedJobFileIndex : 0
         let file = job.resultFiles.indices.contains(index) ? job.resultFiles[index] : job.resultFiles.first
-        let waiting = model.waiting.contains(job.id)
-        return VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Label(job.shortModel, systemImage: job.kind.symbol)
-                        .font(LuttyTheme.bodyFont.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if job.resultFiles.count > 1 {
-                        filePicker(count: job.resultFiles.count, index: index)
-                    }
-                }
-                Text([job.kind.title, job.state.title, job.createdAt.formatted(date: .abbreviated, time: .shortened),
-                      jobCost(job)].compactMap { $0 }.joined(separator: " · "))
-                    .font(LuttyTheme.secondaryFont.monospacedDigit())
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let file, job.state == .completed {
-                    Text(file.lastPathComponent)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .help(file.path)
-                }
-            }
-            if workspace.showingGenerationJobPreview && workspace.selection != nil {
-                HStack(spacing: 6) {
-                    LuttyIconButton(title: "Show Library Media", systemImage: "photo.on.rectangle",
-                                    detail: "Show the selected library file in the preview instead of this job.",
-                                    showsTitle: true) {
-                        model.clearJobPreview()
-                    }
-                }
-            } else if !workspace.showingGenerationJobPreview {
-                HStack(spacing: 6) {
-                    LuttyIconButton(title: "Preview Job", systemImage: "eye",
-                                    detail: "Show this generation job in the preview.",
-                                    showsTitle: true) {
-                        if workspace.playing { workspace.stopTransport() }
-                        if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
-                        model.selectJobForPreview(job.id)
-                    }
-                }
-            }
-            if hasSelectedJobActions(job: job, waiting: waiting) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) { selectedJobActions(job: job, file: file, waiting: waiting, showsTitles: true) }
-                    HStack(spacing: 6) { selectedJobActions(job: job, file: file, waiting: waiting, showsTitles: false) }
-                }
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 7) }
-        .accessibilityElement(children: .contain)
-    }
+        let hasFilePicker = job.resultFiles.count > 1
+        let hasFilename = file != nil && job.state == .completed
+        let hasCompletedActions = hasCompletedJobActions(job: job)
+        let showsPreviewToggle = (workspace.showingGenerationJobPreview && workspace.selection != nil)
+            || !workspace.showingGenerationJobPreview
 
-    private func jobCost(_ job: GenerationJob) -> String? {
-        if let actual = job.actualUSD { return "Actual \(generationMoney(actual))" }
-        return job.reservedUSD > 0 ? "Reserved \(generationMoney(job.reservedUSD))" : nil
+        if hasFilePicker || hasFilename || hasCompletedActions || showsPreviewToggle {
+            VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+                if hasFilePicker || hasFilename {
+                    HStack(spacing: 6) {
+                        if let file, job.state == .completed {
+                            Text(file.lastPathComponent)
+                                .font(LuttyTheme.secondaryFont.weight(.medium))
+                                .foregroundStyle(LuttyTheme.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                                .optionTooltip(file.lastPathComponent, detail: file.path)
+                        }
+                        Spacer(minLength: 4)
+                        if hasFilePicker {
+                            filePicker(count: job.resultFiles.count, index: index)
+                        }
+                    }
+                }
+                if workspace.showingGenerationJobPreview && workspace.selection != nil {
+                    HStack(spacing: 6) {
+                        LuttyIconButton(title: "Show Library Media", systemImage: "photo.on.rectangle",
+                                        detail: "Show the selected library file in the preview instead of this job.",
+                                        showsTitle: true) {
+                            model.clearJobPreview()
+                        }
+                    }
+                } else if !workspace.showingGenerationJobPreview {
+                    HStack(spacing: 6) {
+                        LuttyIconButton(title: "Preview Job", systemImage: "eye",
+                                        detail: "Show this generation job in the preview.",
+                                        showsTitle: true) {
+                            if workspace.playing { workspace.stopTransport() }
+                            if workspace.multiPreviewEffective { workspace.setPreviewArrangement(.single) }
+                            model.selectJobForPreview(job.id)
+                        }
+                    }
+                }
+                if hasCompletedActions {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { completedJobActions(job: job, file: file, showsTitles: true) }
+                        HStack(spacing: 6) { completedJobActions(job: job, file: file, showsTitles: false) }
+                    }
+                }
+                LuttyDivider()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+        }
     }
 
     private func filePicker(count: Int, index: Int) -> some View {
@@ -560,8 +573,7 @@ struct GenerationPanel: View {
         .fixedSize()
     }
 
-    private func hasSelectedJobActions(job: GenerationJob, waiting: Bool) -> Bool {
-        if waiting || [.pending, .running, .ready].contains(job.state) { return true }
+    private func hasCompletedJobActions(job: GenerationJob) -> Bool {
         guard job.state == .completed else { return false }
         if job.resultFiles.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) { return true }
         if let folder = job.resultFiles.first?.deletingLastPathComponent(),
@@ -572,44 +584,19 @@ struct GenerationPanel: View {
     }
 
     @ViewBuilder
-    private func selectedJobActions(job: GenerationJob, file: URL?, waiting: Bool, showsTitles: Bool) -> some View {
-        if waiting {
-            LuttyIconButton(title: "Stop Waiting", systemImage: "stop",
-                            detail: "Stop waiting on this Mac. Any remote job continues.", showsTitle: showsTitles) {
-                model.stopWaiting(job.id)
-            }
-        } else {
-            switch job.state {
-            case .pending, .running:
-                LuttyIconButton(title: "Resume Waiting", systemImage: "play",
-                                detail: model.hasCredential ? "Check OpenRouter for this job again."
-                                    : "Connect OpenRouter above to resume.", showsTitle: showsTitles) {
-                    model.startWaiting(job.id)
-                }
-                .disabled(!model.hasCredential)
-            case .ready:
-                LuttyIconButton(title: "Download", systemImage: "arrow.down.to.line", showsTitle: showsTitles) {
-                    model.download(job.id)
-                }
-            default:
-                EmptyView()
-            }
-        }
-        if job.state == .completed { completedJobActions(job: job, file: file, showsTitles: showsTitles) }
-    }
-
-    @ViewBuilder
     private func completedJobActions(job: GenerationJob, file: URL?, showsTitles: Bool) -> some View {
         let existing = job.resultFiles.filter { FileManager.default.fileExists(atPath: $0.path) }
         let media = existing.filter(MediaFiles.isMedia)
         if !media.isEmpty {
-            LuttyIconButton(title: "Edit Media", systemImage: "square.and.pencil",
-                            detail: "Add the generated files to Media.", showsTitle: showsTitles) {
+            LuttyIconButton(title: "Show in Media", systemImage: "photo.on.rectangle",
+                            detail: "Add the generated files to Media and select the output.", showsTitle: showsTitles) {
+                model.clearJobPreview()
                 workspace.add(media) {
                     if let first = media.first { workspace.select(first) }
                 }
                 workspace.page = .media
             }
+            .accessibilityIdentifier("lutty.generation.showInMedia")
         }
         if let file, existing.contains(file), GradeEngine.isStill(file) {
             LuttyIconButton(title: "Use as Reference", systemImage: "photo.badge.plus",
@@ -662,24 +649,25 @@ private struct GenerationJobRow: View {
             } label: {
                 HStack(spacing: 8) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 4).fill(LuttyTheme.canvas)
+                        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).fill(LuttyTheme.canvas)
                         if let posterFile, let poster = workspace.posters.images[posterFile] {
                             Image(decorative: poster, scale: 1).resizable().scaledToFill()
                         } else {
                             Image(systemName: job.statusSymbol(waiting: waiting))
                                 .font(.system(size: 13))
-                                .foregroundStyle(job.state.isProblem ? .orange : (selected ? LuttyTheme.accent : LuttyTheme.secondary))
+                                .foregroundStyle(job.state.isProblem ? LuttyTheme.warning : (selected ? LuttyTheme.accent : LuttyTheme.secondary))
                         }
                     }
                     .frame(width: 40, height: 28)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(job.shortModel)
                             .font(LuttyTheme.bodyFont.weight(.semibold))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text(job.state.title + " · " + job.createdAt.formatted(date: .abbreviated, time: .shortened))
-                            .font(LuttyTheme.secondaryFont)
+                        Text([job.state.title, job.createdAt.formatted(date: .abbreviated, time: .shortened), jobCost]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .font(LuttyTheme.secondaryFont.monospacedDigit())
                             .foregroundStyle(LuttyTheme.secondary)
                             .lineLimit(1)
                     }
@@ -710,11 +698,16 @@ private struct GenerationJobRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 7) }
+        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: LuttyTheme.fieldCornerRadius) }
         .task(id: PosterKey(file: posterFile, revision: workspace.posters.revision)) {
             guard let posterFile, FileManager.default.fileExists(atPath: posterFile.path) else { return }
             await workspace.loadMediaThumbnail(posterFile, allowsUnregistered: true)
         }
+    }
+
+    private var jobCost: String? {
+        if let actual = job.actualUSD { return generationMoney(actual) }
+        return job.reservedUSD > 0 ? "~\(generationMoney(job.reservedUSD))" : nil
     }
 
     private struct PosterKey: Hashable {

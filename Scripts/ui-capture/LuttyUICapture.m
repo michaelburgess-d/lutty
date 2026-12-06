@@ -56,13 +56,52 @@ static NSArray *ownWindows(void) {
   }
   return out;
 }
+static void updateMenuTree(NSMenu *m, int depth) {
+  if (!m || depth > 16) return;
+  if ([m.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [m.delegate menuNeedsUpdate:m];
+  [m update];
+  for (NSMenuItem *it in m.itemArray) {
+    if (it.submenu) updateMenuTree(it.submenu, depth + 1);
+  }
+}
+static NSString *formatKeyEquivalent(NSMenuItem *it) {
+  NSString *key = it.keyEquivalent;
+  if (!key.length) return @"";
+  NSEventModifierFlags mask = it.keyEquivalentModifierMask;
+  BOOL impliedShift = NO;
+  if (key.length == 1) {
+    unichar ch = [key characterAtIndex:0];
+    if ([[NSCharacterSet uppercaseLetterCharacterSet] characterIsMember:ch]) impliedShift = YES;
+  }
+  NSMutableString *mods = [NSMutableString string];
+  if (mask & NSEventModifierFlagControl) [mods appendString:@"⌃"];
+  if (mask & NSEventModifierFlagOption) [mods appendString:@"⌥"];
+  if ((mask & NSEventModifierFlagShift) || impliedShift) [mods appendString:@"⇧"];
+  if (mask & NSEventModifierFlagCommand) [mods appendString:@"⌘"];
+  NSString *displayKey = key;
+  if (key.length == 1) {
+    unichar ch = [key characterAtIndex:0];
+    if (ch == '\r' || ch == '\n') displayKey = @"↩";
+    else if (ch == 0x1b) displayKey = @"⎋";
+    else if (ch == '\t') displayKey = @"⇥";
+    else if (ch == ' ') displayKey = @"Space";
+    else if (ch == 0x7f || ch == NSBackspaceCharacter) displayKey = @"⌫";
+    else if (ch == NSDeleteFunctionKey) displayKey = @"⌦";
+    else if (ch == NSLeftArrowFunctionKey) displayKey = @"←";
+    else if (ch == NSRightArrowFunctionKey) displayKey = @"→";
+    else if (ch == NSUpArrowFunctionKey) displayKey = @"↑";
+    else if (ch == NSDownArrowFunctionKey) displayKey = @"↓";
+    else displayKey = [key uppercaseString];
+  }
+  return [NSString stringWithFormat:@" %@%@", mods, displayKey];
+}
 static NSString *dumpMenu(NSMenu *m, int depth) {
   NSMutableString *s = [NSMutableString string];
   for (NSMenuItem *it in m.itemArray) {
     for (int i=0;i<depth;i++) [s appendString:@"  "];
     if (it.isSeparatorItem) { [s appendString:@"----\n"]; continue; }
     [s appendFormat:@"%@%@%@%@%@\n", it.title.length?it.title:@"(untitled)", it.isEnabled?@"":@" [disabled]", it.state==NSControlStateValueOn?@" [✓]":@"",
-       it.keyEquivalent.length?[NSString stringWithFormat:@" ⌘%@", it.keyEquivalent]:@"", it.isHidden?@" [hidden]":@""];
+       formatKeyEquivalent(it), it.isHidden?@" [hidden]":@""];
     if (it.submenu) [s appendString:dumpMenu(it.submenu, depth+1)];
   }
   return s;
@@ -217,6 +256,7 @@ static void handle(NSString *line) {
     for (NSWindow *x in NSApp.windows) if (x.isVisible && [NSStringFromClass(x.class) containsString:@"Popover"]) [x close];
     logmsg(@"closepopovers");
   } else if ([cmd isEqualToString:@"mainmenu"]) {
+    updateMenuTree(NSApp.mainMenu, 0);
     [dumpMenu(NSApp.mainMenu,0) writeToFile:[gDir stringByAppendingPathComponent:@"mainmenu__menu.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     logmsg(@"mainmenu dumped");
   }
@@ -236,8 +276,7 @@ static void recordMenu(NSMenu *m) {
   NSString *nm = [NSString stringWithContentsOfFile:[gDir stringByAppendingPathComponent:@"menuname"] encoding:NSUTF8StringEncoding error:nil];
   nm = nm.length ? [nm stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : [NSString stringWithFormat:@"menu%d", c];
   [[NSFileManager defaultManager] removeItemAtPath:[gDir stringByAppendingPathComponent:@"menuname"] error:nil];
-  if ([m.delegate respondsToSelector:@selector(menuNeedsUpdate:)]) [m.delegate menuNeedsUpdate:m];
-  [m update];
+  updateMenuTree(m, 0);
   [dumpMenu(m,0) writeToFile:[gDir stringByAppendingPathComponent:[nm stringByAppendingString:@"__menu.txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nil];
   logmsg([NSString stringWithFormat:@"menu %@ items=%ld", nm, (long)m.numberOfItems]);
 }

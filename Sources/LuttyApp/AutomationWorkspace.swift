@@ -22,6 +22,30 @@ enum WorkflowViewMode: String, CaseIterable, Sendable {
     }
 }
 
+enum WorkflowRunScope: String, CaseIterable, Identifiable, Sendable {
+    case current
+    case selected
+    case shown
+    case unifyReel
+    case compositeProject
+
+    var id: Self { self }
+
+    var runsOnFiles: Bool {
+        switch self {
+        case .current, .selected, .shown: true
+        case .unifyReel, .compositeProject: false
+        }
+    }
+}
+
+struct WorkflowCanvasViewState: Equatable, Sendable {
+    var viewMode: WorkflowViewMode = .list
+    var panOffset: CGSize = .zero
+    var zoom: CGFloat = 1.0
+    var hasCustomViewport: Bool = false
+}
+
 struct WorkflowNodeMiniPreview: @unchecked Sendable {
     let workflowID: UUID
     let nodeID: UUID
@@ -67,9 +91,15 @@ final class AutomationWorkspace: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var saving = false
     @Published private(set) var report: [AutomationRunItem] = []
+    @Published private(set) var lastRunPurpose: AutomationRunPurpose?
+    @Published private(set) var recordingCapturedCount: Int = 0
     @Published private(set) var loaded = false
     @Published private(set) var canWriteLibrary = true
     @Published private(set) var libraryLoadError: String?
+    /// Shared run & Preview Flow scope picker (`UX-108`, `UX-242`, `UXP-5`).
+    @Published var runScope: WorkflowRunScope = .current
+    /// Whether saving this draft should also offer/select it in Batch › Apply (`UX-108`).
+    @Published var offerDraftInBatchOnSave: Bool = false
     @Published var batchWorkflowID: UUID? {
         didSet {
             if oldValue != batchWorkflowID {
@@ -77,17 +107,21 @@ final class AutomationWorkspace: ObservableObject {
                 message = nil
                 selectedBatchNodeID = nil
                 if dryRunWorkflowID != batchWorkflowID {
-                    dryRunReport = nil
-                    dryRunWorkflowID = nil
-                    dryRunTargetCount = 0
-                    dryRunRunning = false
+                    dryRunState.clear()
                 }
                 inspectedNodePreview = nil
+                syncBatchOfferFlag()
                 onInvalidateDryRun?()
             }
         }
     }
-    @Published var viewMode: WorkflowViewMode = .list
+    @Published var viewMode: WorkflowViewMode = .list {
+        didSet {
+            var state = canvasViewStates[draft.id] ?? WorkflowCanvasViewState()
+            state.viewMode = viewMode
+            canvasViewStates[draft.id] = state
+        }
+    }
     @Published var batchViewMode: WorkflowViewMode = .list
     @Published var selectedNodeID: UUID? {
         didSet {
@@ -105,21 +139,148 @@ final class AutomationWorkspace: ObservableObject {
     }
     @Published var selectedBatchNodeID: UUID?
     @Published var showMiniPreview: Bool = true
-    @Published private(set) var dryRunReport: WorkflowDryRunReport?
-    @Published private(set) var dryRunWorkflowID: UUID?
-    @Published private(set) var dryRunTargetCount: Int = 0
-    @Published private(set) var dryRunRunning: Bool = false
+    @Published private(set) var dryRunState = WorkflowDryRunState()
     @Published private(set) var graphError: String?
     @Published private(set) var graphUndo = WorkflowGraphUndoStack()
     @Published var inspectedNodePreview: WorkflowNodeMiniPreview?
 
-    /// Invoked whenever draft/batch graph state changes so `Workspace` cancels in-flight dry-run/preview tasks.
+    var dryRunReport: WorkflowDryRunReport? { dryRunState.report }
+    var dryRunWorkflowID: UUID? { dryRunState.workflowID }
+    var dryRunTargetCount: Int { dryRunState.targetCount }
+    var dryRunProcessedCount: Int { dryRunState.processedCount }
+    var dryRunRunning: Bool { dryRunState.isRunning }
+    var dryRunStale: Bool { dryRunState.isStale }
+    var dryRunPartialNotice: String? { dryRunState.partialScanNotice }
+
+    /// Remembered per-workflow `List | Graph` choice and canvas pan/zoom (UI state only, never an edit; `UX-240`).
+    private var canvasViewStates: [UUID: WorkflowCanvasViewState] = [:]
+    /// Stashed user workflow draft while a guided workflow tutorial runs (`UX-287`).
+    private var stashedTutorialDraft: (draft: AutomationWorkflow, unsaved: Bool)?
+    /// True while a guided tutorial owns the active `"Tutorial Workflow"` draft (`UX-287`).
+    private(set) var usingTutorialWorkflowDraft = false
+    /// Monotonic epoch incremented whenever `draft` is stashed, swapped, or restored so stale async captures cannot mutate the wrong draft (`UX-287`).
+    private var draftEpoch: UInt64 = 0
+
+    /// Invoked whenever in-flight dry-run/preview tasks should be cancelled by `Workspace`.
     var onInvalidateDryRun: (() -> Void)?
+    /// Invoked whenever a graph edit, undo, or redo occurs so `Workspace` can clear stale notices.
+    var onGraphDraftMutated: (() -> Void)?
 
     var canUndoGraph: Bool { canEdit && !running && graphUndo.canUndo }
     var canRedoGraph: Bool { canEdit && !running && graphUndo.canRedo }
     var undoGraphTitle: String? { graphUndo.undoLabel.map { "Undo \($0)" } }
     var redoGraphTitle: String? { graphUndo.redoLabel.map { "Redo \($0)" } }
+
+    var isRecording: Bool {
+        recordingAsset != nil || recordingUnify || recordingComposite
+    }
+
+    /// Stateful starting section for Workflows (`UX-108`, `O-1`, `UXP-1`) for `LuttySectionRegistry`:
+    /// - Empty draft: `"workflows.record"`
+    /// - Saved library workflow open without unsaved edits: `"workflows.run"`
+    /// - Draft with steps: `"workflows.workflow"`
+    var preferredStartingSectionID: String {
+        if draft.actionableCount == 0 {
+            return "workflows.record"
+        }
+        if !unsaved, saved.contains(where: { $0.id == draft.id }) {
+            return "workflows.run"
+        }
+        return "workflows.workflow"
+    }
+
+    /// Info-area Mode slot copy when Graph mode is active (`UX-240`, Batch 2 `StatusTrayModel` hook).
+    var workflowGraphModeSummary: String {
+        "Graph Mode · Esc to return"
+    }
+
+    /// Info-area Recording slot copy while recording steps (`UX-108`, `O-19`, Batch 2 `StatusTrayModel` hook).
+    var recordingInfoSummary: String? {
+        guard isRecording else { return nil }
+        let count = max(recordingCapturedCount, draft.actionableCount)
+        return "Recording Steps · \(count) captured"
+    }
+
+    /// Collapsed header summary for `Last Run` (`UX-108` item 8).
+    var lastRunHeaderDetail: String? {
+        if !report.isEmpty {
+            let verb = lastRunPurpose == .apply ? "Applied" : "Preview"
+            let skipped = report.count(where: { $0.filteredOut || $0.error != nil })
+            let filesText = "\(report.count) \(report.count == 1 ? "file" : "files")"
+            return skipped > 0 ? "\(verb) · \(filesText) · \(skipped) skipped" : "\(verb) · \(filesText)"
+        }
+        if message != nil {
+            switch lastRunPurpose {
+            case .apply: return "Applied"
+            case .preview: return "Preview"
+            case nil: return "Notice"
+            }
+        }
+        return nil
+    }
+
+    /// Whether the currently open draft corresponds to a workflow saved in the library.
+    var isDraftSavedInLibrary: Bool {
+        saved.contains(where: { $0.id == draft.id })
+    }
+
+    /// Unified disabled reason for `Manage…` actions on unsaved drafts (`UX-108`, `UXP-9`).
+    var manageUnsavedReason: String? {
+        guard !isDraftSavedInLibrary else { return nil }
+        return "Save the workflow to export or remove it."
+    }
+
+    var manageExportAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(canEdit, disabledReason: "Pause recording or wait for saving to finish."),
+            .when(isDraftSavedInLibrary, disabledReason: "Save the workflow to export or remove it."),
+            .when(draft.actionableCount > 0, disabledReason: "Save the workflow to export or remove it."),
+        ])
+    }
+
+    var manageRevertAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(canEdit, disabledReason: "Pause recording or wait for saving to finish."),
+            .when(unsaved, disabledReason: "No unsaved changes to revert."),
+        ])
+    }
+
+    var manageRemoveAvailability: ActionAvailability {
+        .firstBlocker([
+            .when(!running, disabledReason: "Wait for the running workflow to finish."),
+            .when(canEdit, disabledReason: "Pause recording or wait for saving to finish."),
+            .when(isDraftSavedInLibrary, disabledReason: "Save the workflow to export or remove it."),
+        ])
+    }
+
+    func savedCanvasViewport(for workflowID: UUID) -> (panOffset: CGSize, zoom: CGFloat)? {
+        guard let state = canvasViewStates[workflowID], state.hasCustomViewport else { return nil }
+        return (state.panOffset, state.zoom)
+    }
+
+    func saveCanvasViewport(for workflowID: UUID, panOffset: CGSize, zoom: CGFloat) {
+        guard panOffset.width.isFinite, panOffset.height.isFinite, zoom.isFinite, zoom > 0 else { return }
+        var state = canvasViewStates[workflowID] ?? WorkflowCanvasViewState()
+        state.panOffset = panOffset
+        state.zoom = zoom
+        state.hasCustomViewport = true
+        canvasViewStates[workflowID] = state
+    }
+
+    private func syncBatchOfferFlag() {
+        let isOffered = batchWorkflowID == draft.id && draft.runsOnFiles
+        if offerDraftInBatchOnSave != isOffered {
+            offerDraftInBatchOnSave = isOffered
+        }
+    }
+
+    private func normalizeRunScopeForDraft() {
+        if runScope == .compositeProject && !draft.hasCompositeSteps {
+            runScope = .current
+        } else if runScope == .unifyReel && !draft.hasUnifySteps {
+            runScope = .current
+        }
+    }
 
     private let library: URL
     private var loading = false
@@ -139,6 +300,7 @@ final class AutomationWorkspace: ObservableObject {
     private var unifyTimer: Task<Void, Never>?
     private var unifyInsertAt = 0
     private var compositeInsertAt = 0
+    private var pendingRunPurpose: AutomationRunPurpose?
 
     init(library: URL = URL.applicationSupportDirectory.appending(path: "Lutty/Automations/workflows.json")) {
         self.library = library
@@ -182,12 +344,86 @@ final class AutomationWorkspace: ObservableObject {
         if let id {
             guard let workflow = saved.first(where: { $0.id == id }) else { return }
             draft = workflow
-            LuttySectionRegistry.open("workflows.workflow")
+            viewMode = canvasViewStates[workflow.id]?.viewMode ?? .list
+            LuttySectionRegistry.open("workflows.run")
         } else {
             draft = AutomationWorkflow(name: "Untitled Workflow")
+            viewMode = .list
+            LuttySectionRegistry.open("workflows.record")
         }
         report = []
         message = nil
+        lastRunPurpose = nil
+        syncBatchOfferFlag()
+        normalizeRunScopeForDraft()
+        resetGraphSessionState(clearDryRun: true)
+    }
+
+    /// Stops any active recording and discards pending timers, queued captures, and async worker work
+    /// without flushing into the current draft (`UX-287`).
+    private func stopRecordingAndDiscardPending() {
+        recordingAsset = nil
+        recordingUnify = false
+        recordingComposite = false
+        recordingCapturedCount = 0
+        pendingTimer?.cancel()
+        pendingTimer = nil
+        unifyTimer?.cancel()
+        unifyTimer = nil
+        worker?.cancel()
+        worker = nil
+        processingSteps = false
+        pending = nil
+        queued.removeAll()
+        pendingUnify = nil
+        amendableEnhanceID = nil
+    }
+
+    /// Stashes the user's open workflow draft (if unsaved or non-empty) and prepares a clean `"Tutorial Workflow"`
+    /// draft for a guided tutorial (`UX-287`). Never touches undo or Automation history.
+    func beginTutorialWorkflowDraft() {
+        stopRecordingAndDiscardPending()
+        draftEpoch &+= 1
+        if stashedTutorialDraft == nil && (unsaved || !draft.steps.isEmpty || draft.actionableCount > 0) {
+            stashedTutorialDraft = (draft: draft, unsaved: unsaved)
+        }
+        if let existing = saved.first(where: { $0.name == "Tutorial Workflow" }) {
+            draft = AutomationWorkflow(id: existing.id, name: "Tutorial Workflow")
+        } else {
+            draft = AutomationWorkflow(name: "Tutorial Workflow")
+        }
+        unsaved = false
+        viewMode = .list
+        report = []
+        message = nil
+        lastRunPurpose = nil
+        usingTutorialWorkflowDraft = true
+        syncBatchOfferFlag()
+        normalizeRunScopeForDraft()
+        resetGraphSessionState(clearDryRun: true)
+    }
+
+    /// Stops any active tutorial recording directly without flushing pending captures, and restores the user's
+    /// stashed workflow draft verbatim, or resets to a clean `"Untitled Workflow"` if nothing was stashed (`UX-287`).
+    /// Never touches undo or Automation history.
+    func endTutorialWorkflowDraft() {
+        stopRecordingAndDiscardPending()
+        draftEpoch &+= 1
+        guard usingTutorialWorkflowDraft || stashedTutorialDraft != nil else { return }
+        usingTutorialWorkflowDraft = false
+        if let stashed = stashedTutorialDraft {
+            stashedTutorialDraft = nil
+            draft = stashed.draft
+            unsaved = stashed.unsaved
+        } else {
+            draft = AutomationWorkflow(name: "Untitled Workflow")
+            unsaved = false
+        }
+        report = []
+        message = nil
+        lastRunPurpose = nil
+        syncBatchOfferFlag()
+        normalizeRunScopeForDraft()
         resetGraphSessionState(clearDryRun: true)
     }
 
@@ -201,6 +437,7 @@ final class AutomationWorkspace: ObservableObject {
         guard canEdit, !running else { return }
         insertAt = min(draft.steps.count, max(0, index ?? draft.steps.count))
         amendableEnhanceID = nil
+        recordingCapturedCount = 0
         recordingAsset = asset
         report = []
         message = nil
@@ -223,13 +460,17 @@ final class AutomationWorkspace: ObservableObject {
             recordingAsset = nil
             flushPending()
         }
-        if wasRecording { LuttySectionRegistry.open("workflows.workflow") }
+        if wasRecording {
+            recordingCapturedCount = 0
+            LuttySectionRegistry.open("workflows.workflow")
+        }
     }
 
     /// Record committed Composite layout, audio, output, and title card changes as Composite steps.
     func beginComposite(at index: Int? = nil) {
         guard canEdit, !running else { return }
         compositeInsertAt = min(draft.composite.count, max(0, index ?? draft.composite.count))
+        recordingCapturedCount = 0
         recordingComposite = true
         report = []
         message = nil
@@ -253,10 +494,11 @@ final class AutomationWorkspace: ObservableObject {
         let at = recordingComposite ? min(compositeInsertAt, draft.composite.count) : draft.composite.count
         draft.composite.insert(step, at: at)
         if recordingComposite { compositeInsertAt = at + 1 }
+        recordingCapturedCount += 1
         if draft.hasBranchingGraph {
-            ensureSetNodeInBranchingGraph(.composite, before: before, label: "Record \(step.title)")
+            ensureSetNodeInBranchingGraph(.composite, before: before, label: "Record Step · \(step.title)")
         } else {
-            syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(step.title)")
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Record Step · \(step.title)")
         }
         unsaved = true
     }
@@ -266,6 +508,7 @@ final class AutomationWorkspace: ObservableObject {
     func beginUnify(at index: Int? = nil) {
         guard canEdit, !running else { return }
         unifyInsertAt = min(draft.unify.count, max(0, index ?? draft.unify.count))
+        recordingCapturedCount = 0
         recordingUnify = true
         report = []
         message = nil
@@ -311,10 +554,11 @@ final class AutomationWorkspace: ObservableObject {
         let at = min(unifyInsertAt, draft.unify.count)
         draft.unify.insert(contentsOf: steps, at: at)
         unifyInsertAt = at + steps.count
+        recordingCapturedCount += steps.count
         if draft.hasBranchingGraph {
-            ensureSetNodeInBranchingGraph(.unify, before: before, label: "Record \(capture.title)")
+            ensureSetNodeInBranchingGraph(.unify, before: before, label: "Record Step · \(capture.title)")
         } else {
-            syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(capture.title)")
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Record Step · \(capture.title)")
         }
         unsaved = true
         LuttySectionRegistry.open("workflows.workflow")
@@ -406,13 +650,17 @@ final class AutomationWorkspace: ObservableObject {
         queued.append(item)
         guard worker == nil else { return }
         processingSteps = true
+        let epoch = draftEpoch
         worker = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.processingSteps = false
-                self.worker = nil
+                if self.draftEpoch == epoch {
+                    self.processingSteps = false
+                    self.worker = nil
+                }
             }
             while !self.queued.isEmpty {
+                guard !Task.isCancelled, self.draftEpoch == epoch else { return }
                 let capture = self.queued.removeFirst()
                 do {
                     if case .toggle(let step, let enabled) = capture.enhance,
@@ -447,7 +695,9 @@ final class AutomationWorkspace: ObservableObject {
                                                           availableStyles: capture.after.layerStyles, resetCuts: capture.resetCuts,
                                                           moments: capture.moments)
                     }.value
+                    guard !Task.isCancelled, self.draftEpoch == epoch else { return }
                     if let step {
+                        self.recordingCapturedCount += 1
                         if self.draft.hasBranchingGraph {
                             self.appendRecordedStepToBranchingGraph(step)
                         } else {
@@ -456,12 +706,13 @@ final class AutomationWorkspace: ObservableObject {
                             self.draft.steps.insert(step, at: safeIndex)
                             self.amendableEnhanceID = step.enhance == nil ? nil : step.id
                             self.insertAt = safeIndex + 1
-                            self.syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(step.title)")
+                            self.syncLinearGraphIfPresent(before: before, recordingLabel: "Record Step · \(step.title)")
                             self.unsaved = true
                         }
                         LuttySectionRegistry.open("workflows.workflow")
                     }
                 } catch {
+                    guard !Task.isCancelled, self.draftEpoch == epoch else { return }
                     self.showStatus(error.localizedDescription)
                     self.recordingAsset = nil
                     self.pendingTimer?.cancel()
@@ -485,10 +736,11 @@ final class AutomationWorkspace: ObservableObject {
             let step = try AutomationAudioMatchStep.capture(from: transaction, title: title)
             let before = makeDraftSnapshot()
             draft.audioMatch.append(step)
+            recordingCapturedCount += 1
             if draft.hasBranchingGraph {
-                ensureSetNodeInBranchingGraph(.audioMatch, before: before, label: "Record \(title)")
+                ensureSetNodeInBranchingGraph(.audioMatch, before: before, label: "Record Step · \(title)")
             } else {
-                syncLinearGraphIfPresent(before: before, recordingLabel: "Record \(title)")
+                syncLinearGraphIfPresent(before: before, recordingLabel: "Record Step · \(title)")
             }
             unsaved = true
             LuttySectionRegistry.open("workflows.workflow")
@@ -509,22 +761,27 @@ final class AutomationWorkspace: ObservableObject {
     func move(_ id: UUID, by offset: Int) {
         guard canEdit else { return }
         let before = makeDraftSnapshot()
+        let movedTitle: String
         if let index = draft.steps.firstIndex(where: { $0.id == id }) {
             guard draft.steps.indices.contains(index + offset) else { return }
+            movedTitle = draft.steps[index].title
             draft.steps.swapAt(index, index + offset)
         } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
             guard draft.unify.indices.contains(index + offset) else { return }
+            movedTitle = draft.unify[index].title
             draft.unify.swapAt(index, index + offset)
         } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
             guard draft.audioMatch.indices.contains(index + offset) else { return }
+            movedTitle = draft.audioMatch[index].title
             draft.audioMatch.swapAt(index, index + offset)
         } else if let index = draft.composite.firstIndex(where: { $0.id == id }) {
             guard draft.composite.indices.contains(index + offset) else { return }
+            movedTitle = draft.composite[index].title
             draft.composite.swapAt(index, index + offset)
         } else {
             return
         }
-        syncLinearGraphIfPresent(before: before, recordingLabel: "Reorder Step")
+        syncLinearGraphIfPresent(before: before, recordingLabel: "Reorder Step · \(movedTitle)")
         unsaved = true
     }
 
@@ -540,15 +797,20 @@ final class AutomationWorkspace: ObservableObject {
         }
         let before = makeDraftSnapshot()
         var removedSetKind: WorkflowNode.Kind? = nil
+        let removedTitle: String
         if let index = draft.steps.firstIndex(where: { $0.id == id }) {
+            removedTitle = draft.steps[index].title
             draft.steps.remove(at: index)
         } else if let index = draft.unify.firstIndex(where: { $0.id == id }) {
+            removedTitle = draft.unify[index].title
             draft.unify.remove(at: index)
             if draft.unify.isEmpty { removedSetKind = .unify }
         } else if let index = draft.audioMatch.firstIndex(where: { $0.id == id }) {
+            removedTitle = draft.audioMatch[index].title
             draft.audioMatch.remove(at: index)
             if draft.audioMatch.isEmpty { removedSetKind = .audioMatch }
         } else if let index = draft.composite.firstIndex(where: { $0.id == id }) {
+            removedTitle = draft.composite[index].title
             draft.composite.remove(at: index)
             if draft.composite.isEmpty { removedSetKind = .composite }
         } else {
@@ -571,12 +833,14 @@ final class AutomationWorkspace: ObservableObject {
                     }
                 }
             }
-            graphUndo.record(before: before, label: "Delete Step")
+            graphUndo.record(before: before, label: "Delete Step · \(removedTitle)")
             invalidateDraftDryRunIfNeeded()
         } else {
-            syncLinearGraphIfPresent(before: before, recordingLabel: "Delete Step")
+            syncLinearGraphIfPresent(before: before, recordingLabel: "Delete Step · \(removedTitle)")
         }
         unsaved = true
+        normalizeRunScopeForDraft()
+        onGraphDraftMutated?()
     }
 
     func revert() {
@@ -585,6 +849,9 @@ final class AutomationWorkspace: ObservableObject {
         unsaved = false
         report = []
         message = nil
+        lastRunPurpose = nil
+        syncBatchOfferFlag()
+        normalizeRunScopeForDraft()
         resetGraphSessionState(clearDryRun: true)
     }
 
@@ -593,6 +860,7 @@ final class AutomationWorkspace: ObservableObject {
         guard canEdit else { return }
         var entry = draft
         entry.name = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldOfferInBatch = offerDraftInBatchOnSave
         var next = saved
         if let index = next.firstIndex(where: { $0.id == entry.id }) { next[index] = entry }
         else { next.append(entry) }
@@ -604,8 +872,37 @@ final class AutomationWorkspace: ObservableObject {
             if let selectedNodeID, entry.effectiveGraph.node(id: selectedNodeID) == nil {
                 self.selectedNodeID = nil
             }
+            // UX-108 / UX-286: bridge Save -> Batch › Apply and automatically clear stale Unify-only batchWorkflowID.
+            if !entry.runsOnFiles {
+                if batchWorkflowID == entry.id { batchWorkflowID = nil }
+                offerDraftInBatchOnSave = false
+            } else if shouldOfferInBatch {
+                batchWorkflowID = entry.id
+                offerDraftInBatchOnSave = true
+            } else if batchWorkflowID == entry.id {
+                batchWorkflowID = nil
+                offerDraftInBatchOnSave = false
+            }
             showStatus("Saved “\(entry.name)”.")
             onSaved?()
+        }
+    }
+
+    /// Toggles whether a saved, unmodified file-capable draft is immediately offered/selected in Batch › Apply (`UX-108`).
+    func setOfferDraftInBatch(_ offered: Bool) {
+        guard canEdit, !running else { return }
+        if !draft.runsOnFiles && draft.actionableCount > 0 {
+            offerDraftInBatchOnSave = false
+            if batchWorkflowID == draft.id { batchWorkflowID = nil }
+            return
+        }
+        offerDraftInBatchOnSave = offered
+        if isDraftSavedInLibrary && !unsaved {
+            if offered {
+                batchWorkflowID = draft.id
+            } else if batchWorkflowID == draft.id {
+                batchWorkflowID = nil
+            }
         }
     }
 
@@ -627,6 +924,7 @@ final class AutomationWorkspace: ObservableObject {
             draft = AutomationWorkflow(name: imported.name, steps: imported.steps, unify: imported.unify,
                                        audioMatch: imported.audioMatch, composite: imported.composite,
                                        graph: imported.graph)
+            normalizeRunScopeForDraft()
             resetGraphSessionState(clearDryRun: true)
             unsaved = true
             save()
@@ -689,6 +987,19 @@ final class AutomationWorkspace: ObservableObject {
         }
     }
 
+    func notePendingRunPurpose(_ purpose: AutomationRunPurpose) {
+        pendingRunPurpose = purpose
+    }
+
+    /// Records that a workflow run started from the Workflows tab (not Batch › Apply), so Batch › Apply › Workflow
+    /// shows the compact `"Last run from Workflows: <name>"` cross-reference (`UX-286`).
+    func noteExternalWorkflowRunStarted() {
+        let trimmed = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        BatchApplySessionStore.shared.recordExternalWorkflowRun(
+            workflowName: trimmed.isEmpty ? "Untitled Workflow" : trimmed
+        )
+    }
+
     func startRun() {
         running = true
         message = nil
@@ -699,12 +1010,24 @@ final class AutomationWorkspace: ObservableObject {
         running = false
         report = items
         self.message = message
+        if let pendingRunPurpose {
+            lastRunPurpose = pendingRunPurpose
+            self.pendingRunPurpose = nil
+        } else if message.hasPrefix("Applied ") || message.hasPrefix("Evaluated ") || message.hasPrefix("No files modified:") {
+            lastRunPurpose = .apply
+        } else if !items.isEmpty {
+            lastRunPurpose = .preview
+        }
         LuttySectionRegistry.open("workflows.lastRun")
     }
 
     /// Show the outcome of applying or previewing Unify steps, which run at once rather than as a background job.
     func note(_ message: String) {
         report = []
+        if let pendingRunPurpose {
+            lastRunPurpose = pendingRunPurpose
+            self.pendingRunPurpose = nil
+        }
         showStatus(message)
     }
 
@@ -774,23 +1097,18 @@ final class AutomationWorkspace: ObservableObject {
         selectedNodeID = nil
         selectedEdgeID = nil
         if clearDryRun {
-            dryRunReport = nil
-            dryRunWorkflowID = nil
-            dryRunTargetCount = 0
-            dryRunRunning = false
+            dryRunState.clear()
             onInvalidateDryRun?()
         }
     }
 
     private func invalidateDraftDryRunIfNeeded() {
-        if dryRunWorkflowID == draft.id {
-            dryRunReport = nil
-            dryRunWorkflowID = nil
-            dryRunTargetCount = 0
-            dryRunRunning = false
-        }
+        let wasRunning = dryRunState.isRunning && dryRunState.workflowID == draft.id
+        dryRunState.invalidateIfGraphChanged(workflowID: draft.id, updatedGraph: draft.effectiveGraph)
         inspectedNodePreview = nil
-        onInvalidateDryRun?()
+        if wasRunning {
+            onInvalidateDryRun?()
+        }
     }
 
     private func syncLinearGraphIfPresent(before: WorkflowDraftSnapshot, recordingLabel: String) {
@@ -833,12 +1151,13 @@ final class AutomationWorkspace: ObservableObject {
                 try next.connect(from: source.nodeID, port: source.port, to: node.id, replaceExistingFromPort: false)
             }
             try next.validate()
-            graphUndo.record(before: before, label: "Record \(step.title)")
+            graphUndo.record(before: before, label: "Record Step · \(step.title)")
             draft.setGraph(next)
             selectedNodeID = node.id
             unsaved = true
             graphError = nil
             invalidateDraftDryRunIfNeeded()
+            onGraphDraftMutated?()
         } catch {
             graphError = error.localizedDescription
         }
@@ -863,12 +1182,14 @@ final class AutomationWorkspace: ObservableObject {
         graphUndo.record(before: before, label: label, coalesceKey: coalesceKey)
         draft.setGraph(next)
         syncSetArraysWithGraph(next)
+        normalizeRunScopeForDraft()
         if let selectedEdgeID, !next.edges.contains(where: { $0.id == selectedEdgeID }) {
             self.selectedEdgeID = nil
         }
         unsaved = true
         graphError = nil
         invalidateDraftDryRunIfNeeded()
+        onGraphDraftMutated?()
         return true
     }
 
@@ -879,9 +1200,11 @@ final class AutomationWorkspace: ObservableObject {
         draft.audioMatch = restored.audioMatch
         draft.composite = restored.composite
         draft.setGraph(restored.graph)
+        normalizeRunScopeForDraft()
         unsaved = true
         graphError = nil
         invalidateDraftDryRunIfNeeded()
+        onGraphDraftMutated?()
         if let selectedNodeID, restored.graph.node(id: selectedNodeID) == nil {
             self.selectedNodeID = nil
         }
@@ -897,9 +1220,11 @@ final class AutomationWorkspace: ObservableObject {
         draft.audioMatch = restored.audioMatch
         draft.composite = restored.composite
         draft.setGraph(restored.graph)
+        normalizeRunScopeForDraft()
         unsaved = true
         graphError = nil
         invalidateDraftDryRunIfNeeded()
+        onGraphDraftMutated?()
         if let selectedNodeID, restored.graph.node(id: selectedNodeID) == nil {
             self.selectedNodeID = nil
         }
@@ -928,7 +1253,7 @@ final class AutomationWorkspace: ObservableObject {
         }
         let resolvedPosition = position ?? suggestedPosition(in: current, connectingFrom: autoSource)
         let node = WorkflowNode(kind: kind, title: title, enabled: true, position: resolvedPosition)
-        let ok = applyGraphMutation(label: "Add \(node.displayTitle)") { graph in
+        let ok = applyGraphMutation(label: "Add \(node.kindNoun) · \(node.displayTitle)") { graph in
             try graph.addNode(node)
             if let autoSource {
                 try graph.connect(
@@ -947,7 +1272,8 @@ final class AutomationWorkspace: ObservableObject {
     func commitMoveGraphNode(_ id: UUID, to position: WorkflowPoint) {
         guard canEdit, !running, position.isFinite else { return }
         let before = makeDraftSnapshot()
-        guard let original = before.graph.node(id: id)?.position else { return }
+        guard let existingNode = before.graph.node(id: id) else { return }
+        let original = existingNode.position
         if abs(original.x - position.x) < 0.5, abs(original.y - position.y) < 0.5 {
             return
         }
@@ -959,20 +1285,33 @@ final class AutomationWorkspace: ObservableObject {
             graphError = error.localizedDescription
             return
         }
-        graphUndo.record(before: before, label: "Move Node")
+        graphUndo.record(before: before, label: "Move \(existingNode.kindNoun) · \(existingNode.displayTitle)")
         draft.setGraph(next)
         unsaved = true
         graphError = nil
+        onGraphDraftMutated?()
     }
 
     func connectGraphPort(from: UUID, port: WorkflowPort, to: UUID) {
-        applyGraphMutation(label: "Connect Nodes") { graph in
+        let current = draft.effectiveGraph
+        let fromTitle = current.node(id: from)?.displayTitle ?? "Node"
+        let toTitle = current.node(id: to)?.displayTitle ?? "Node"
+        applyGraphMutation(label: "Connect · \(fromTitle) → \(toTitle)") { graph in
             try graph.connect(from: from, port: port, to: to, replaceExistingFromPort: true)
         }
     }
 
     func disconnectGraphEdge(_ edgeID: UUID) {
-        let ok = applyGraphMutation(label: "Disconnect Wire") { graph in
+        let current = draft.effectiveGraph
+        let label: String
+        if let edge = current.edges.first(where: { $0.id == edgeID }),
+           let src = current.node(id: edge.fromNode)?.displayTitle,
+           let dst = current.node(id: edge.toNode)?.displayTitle {
+            label = "Disconnect Wire · \(src) → \(dst)"
+        } else {
+            label = "Disconnect Wire"
+        }
+        let ok = applyGraphMutation(label: label) { graph in
             graph.disconnect(edgeID: edgeID)
         }
         if ok, selectedEdgeID == edgeID {
@@ -1006,7 +1345,7 @@ final class AutomationWorkspace: ObservableObject {
             midpoint = suggestedPosition(in: current, connectingFrom: nil)
         }
         let node = WorkflowNode(kind: kind, title: title, enabled: true, position: midpoint)
-        let ok = applyGraphMutation(label: "Insert \(node.displayTitle)") { graph in
+        let ok = applyGraphMutation(label: "Insert \(node.kindNoun) · \(node.displayTitle)") { graph in
             try graph.insertNode(node, ontoEdge: edgeID)
         }
         guard ok else { return nil }
@@ -1022,6 +1361,7 @@ final class AutomationWorkspace: ObservableObject {
         guard canEdit, !running else { return }
         let before = makeDraftSnapshot()
         let base = before.graph
+        let nodeDesc = base.node(id: nodeID).map { "\($0.kindNoun) · \($0.displayTitle)" } ?? "Node"
         var next = base
         do {
             try next.spliceExistingNode(nodeID, ontoEdge: edgeID)
@@ -1047,7 +1387,7 @@ final class AutomationWorkspace: ObservableObject {
             graphError = error.localizedDescription
             return
         }
-        graphUndo.record(before: before, label: "Insert Node on Wire")
+        graphUndo.record(before: before, label: "Insert \(nodeDesc)")
         draft.setGraph(next)
         if let selectedEdgeID, !next.edges.contains(where: { $0.id == selectedEdgeID }) {
             self.selectedEdgeID = nil
@@ -1055,19 +1395,36 @@ final class AutomationWorkspace: ObservableObject {
         unsaved = true
         graphError = nil
         invalidateDraftDryRunIfNeeded()
+        onGraphDraftMutated?()
     }
 
     func toggleGraphNodeEnabled(_ id: UUID) {
         guard let node = draft.effectiveGraph.node(id: id), !node.isInput else { return }
         let nextEnabled = !node.enabled
-        applyGraphMutation(label: nextEnabled ? "Enable Node" : "Bypass Node") { graph in
+        let verb = nextEnabled ? "Include" : "Skip"
+        applyGraphMutation(label: "\(verb) \(node.kindNoun) · \(node.displayTitle)") { graph in
             try graph.setEnabled(nextEnabled, forNode: id)
         }
     }
 
+    /// Toggles Skip on the currently selected non-input node (`UX-240`, canvas-scoped `S` shortcut hook for Batch 2).
+    @discardableResult
+    func skipSelectedWorkflowNode() -> Bool {
+        guard canEdit, !running, viewMode == .graph,
+              let id = selectedNodeID,
+              let node = draft.effectiveGraph.node(id: id),
+              !node.isInput else {
+            return false
+        }
+        toggleGraphNodeEnabled(id)
+        return true
+    }
+
     func duplicateGraphNode(_ id: UUID) {
+        let existing = draft.effectiveGraph.node(id: id)
+        let label = existing.map { "Duplicate \($0.kindNoun) · \($0.displayTitle)" } ?? "Duplicate Step"
         var duplicatedID: UUID?
-        let ok = applyGraphMutation(label: "Duplicate Node") { graph in
+        let ok = applyGraphMutation(label: label) { graph in
             let dup = try graph.duplicateNode(id)
             duplicatedID = dup.id
         }
@@ -1077,7 +1434,9 @@ final class AutomationWorkspace: ObservableObject {
     }
 
     func deleteGraphNode(_ id: UUID, healConnections: Bool = true) {
-        let ok = applyGraphMutation(label: "Delete Node") { graph in
+        let existing = draft.effectiveGraph.node(id: id)
+        let label = existing.map { "Delete \($0.kindNoun) · \($0.displayTitle)" } ?? "Delete Step"
+        let ok = applyGraphMutation(label: label) { graph in
             try graph.deleteNode(id, healConnections: healConnections)
         }
         if ok, selectedNodeID == id {
@@ -1089,7 +1448,8 @@ final class AutomationWorkspace: ObservableObject {
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (trimmed?.isEmpty == true) ? nil : title
         guard let existing = draft.effectiveGraph.node(id: id), existing.title != normalized else { return }
-        applyGraphMutation(label: "Rename Node", coalesceKey: "title:\(id.uuidString)") { graph in
+        let targetName = (trimmed?.isEmpty == false ? trimmed! : existing.displayTitle)
+        applyGraphMutation(label: "Rename \(existing.kindNoun) · \(targetName)", coalesceKey: "title:\(id.uuidString)") { graph in
             guard var node = graph.node(id: id) else {
                 throw LuttyError.message("The node to update does not exist.")
             }
@@ -1099,7 +1459,9 @@ final class AutomationWorkspace: ObservableObject {
     }
 
     func updateGraphNodeCondition(_ id: UUID, condition: WorkflowCondition) {
-        applyGraphMutation(label: "Edit Condition", coalesceKey: nil) { graph in
+        let existing = draft.effectiveGraph.node(id: id)
+        let label = existing.map { "Edit Condition · \($0.displayTitle)" } ?? "Edit Condition"
+        applyGraphMutation(label: label, coalesceKey: nil) { graph in
             guard var node = graph.node(id: id) else {
                 throw LuttyError.message("The node to update does not exist.")
             }
@@ -1118,10 +1480,11 @@ final class AutomationWorkspace: ObservableObject {
     func updateGraphNodeSwitchCases(
         _ id: UUID,
         cases: [WorkflowRouteCase],
-        label: String = "Edit Switch Cases",
+        label: String? = nil,
         coalesceKey: String? = nil
     ) {
-        applyGraphMutation(label: label, coalesceKey: coalesceKey) { graph in
+        let nodeTitle = draft.effectiveGraph.node(id: id)?.displayTitle ?? "Switch"
+        applyGraphMutation(label: label ?? "Edit Condition · \(nodeTitle)", coalesceKey: coalesceKey) { graph in
             try graph.updateSwitchCases(nodeID: id, cases: cases)
         }
     }
@@ -1130,11 +1493,12 @@ final class AutomationWorkspace: ObservableObject {
         guard let node = draft.effectiveGraph.node(id: nodeID),
               case .switchRoute(var cases) = node.kind,
               cases.count < WorkflowGraph.maxSwitchCases else { return }
+        let defaultCondition: WorkflowCondition = .predicate(.mediaKind(.equals, .photo))
         cases.append(WorkflowRouteCase(
-            label: "Case \(cases.count + 1)",
-            condition: .predicate(.mediaKind(.equals, .photo))
+            label: defaultCondition.sentence,
+            condition: defaultCondition
         ))
-        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Add Switch Case", coalesceKey: nil)
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Add Case · \(node.displayTitle)", coalesceKey: nil)
     }
 
     func deleteSwitchCase(_ nodeID: UUID, caseID: UUID) {
@@ -1143,7 +1507,7 @@ final class AutomationWorkspace: ObservableObject {
               cases.count > 1,
               let index = cases.firstIndex(where: { $0.id == caseID }) else { return }
         cases.remove(at: index)
-        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Delete Switch Case", coalesceKey: nil)
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Delete Case · \(node.displayTitle)", coalesceKey: nil)
     }
 
     func moveSwitchCase(_ nodeID: UUID, caseID: UUID, by offset: Int) {
@@ -1152,7 +1516,7 @@ final class AutomationWorkspace: ObservableObject {
               let index = cases.firstIndex(where: { $0.id == caseID }),
               cases.indices.contains(index + offset) else { return }
         cases.swapAt(index, index + offset)
-        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Reorder Switch Cases", coalesceKey: nil)
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Reorder Cases · \(node.displayTitle)", coalesceKey: nil)
     }
 
     func updateSwitchCaseLabel(_ nodeID: UUID, caseID: UUID, label: String) {
@@ -1164,7 +1528,7 @@ final class AutomationWorkspace: ObservableObject {
         updateGraphNodeSwitchCases(
             nodeID,
             cases: cases,
-            label: "Rename Switch Case",
+            label: "Rename Case · \(node.displayTitle)",
             coalesceKey: "caseLabel:\(caseID.uuidString)"
         )
     }
@@ -1174,12 +1538,18 @@ final class AutomationWorkspace: ObservableObject {
               case .switchRoute(var cases) = node.kind,
               let index = cases.firstIndex(where: { $0.id == caseID }),
               cases[index].condition != condition else { return }
+        let oldSentence = cases[index].condition.sentence
+        let trimmedLabel = cases[index].label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedLabel == oldSentence || cases[index].hasGenericLabel {
+            cases[index].label = condition.sentence
+        }
         cases[index].condition = condition
-        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Edit Switch Case", coalesceKey: nil)
+        updateGraphNodeSwitchCases(nodeID, cases: cases, label: "Edit Condition · \(node.displayTitle)", coalesceKey: nil)
     }
 
     func updateGraphNodeExportTarget(_ id: UUID, target: WorkflowExportTarget, coalesceKey: String? = nil) {
-        applyGraphMutation(label: "Edit Export Target", coalesceKey: coalesceKey) { graph in
+        let nodeTitle = draft.effectiveGraph.node(id: id)?.displayTitle ?? target.presetID
+        applyGraphMutation(label: "Edit Export · \(nodeTitle)", coalesceKey: coalesceKey) { graph in
             guard var node = graph.node(id: id), case .exportPreset = node.kind else {
                 throw LuttyError.message("The export node to update does not exist.")
             }
@@ -1189,7 +1559,7 @@ final class AutomationWorkspace: ObservableObject {
     }
 
     func updateGraphNodeStepTitle(_ id: UUID, title: String) {
-        applyGraphMutation(label: "Rename Step", coalesceKey: "stepTitle:\(id.uuidString)") { graph in
+        applyGraphMutation(label: "Rename Step · \(title)", coalesceKey: "stepTitle:\(id.uuidString)") { graph in
             guard var node = graph.node(id: id), case .step(var step) = node.kind else {
                 throw LuttyError.message("The step node to update does not exist.")
             }
@@ -1218,6 +1588,9 @@ final class AutomationWorkspace: ObservableObject {
         )
         report = []
         message = nil
+        lastRunPurpose = nil
+        offerDraftInBatchOnSave = false
+        normalizeRunScopeForDraft()
         resetGraphSessionState(clearDryRun: true)
         unsaved = true
         viewMode = .graph
@@ -1235,36 +1608,20 @@ final class AutomationWorkspace: ObservableObject {
         graphError = nil
     }
 
-    func beginDryRun(workflowID: UUID, targetCount: Int) {
-        dryRunWorkflowID = workflowID
-        dryRunTargetCount = targetCount
-        dryRunRunning = true
-        dryRunReport = nil
+    func beginDryRun(workflowID: UUID, graph: WorkflowGraph? = nil, targetCount: Int) {
+        dryRunState.begin(workflowID: workflowID, graph: graph, targetCount: targetCount)
     }
 
     func updateDryRunProgress(workflowID: UUID, report: WorkflowDryRunReport) {
-        guard dryRunWorkflowID == workflowID else { return }
-        dryRunReport = report
+        dryRunState.updateProgress(workflowID: workflowID, report: report)
     }
 
     func finishDryRun(workflowID: UUID, report: WorkflowDryRunReport?) {
-        if let report {
-            guard dryRunWorkflowID == workflowID else { return }
-            dryRunReport = report
-            dryRunRunning = false
-        } else {
-            dryRunReport = nil
-            dryRunWorkflowID = nil
-            dryRunTargetCount = 0
-            dryRunRunning = false
-        }
+        dryRunState.finish(workflowID: workflowID, report: report)
     }
 
     func setDryRunError(_ errorMessage: String) {
-        dryRunReport = nil
-        dryRunWorkflowID = nil
-        dryRunTargetCount = 0
-        dryRunRunning = false
+        dryRunState.clear()
         graphError = errorMessage
     }
 
@@ -1338,10 +1695,10 @@ enum WorkflowRecordingCommand: Equatable, Sendable {
 
     var menuTitle: String {
         switch self {
-        case .pause: "Pause Workflow Recording"
-        case .recordCurrentFile: "Record Workflow"
-        case .recordUnify: "Record Unify Changes"
-        case .recordComposite: "Record Composite Changes"
+        case .pause: "Pause Recording Steps"
+        case .recordCurrentFile: "Record Steps"
+        case .recordUnify: "Record Unify Steps"
+        case .recordComposite: "Record Composite Steps"
         }
     }
 
@@ -1387,7 +1744,7 @@ extension Workspace {
     }
 
     /// Starts recording edits to `asset`, inserting new steps at `index` (at the end by default). The Workflows page
-    /// and the Lutty Tools command both start here, so recording on the tutorial's sample is its Record step.
+    /// and File ▸ Record Steps both start here, so recording on the tutorial's sample is its Record step.
     func beginWorkflowRecording(on asset: URL, at index: Int? = nil) {
         // The tutorial's next edit is a style click, which changes nothing, and so records no step, when the sample
         // already has that style alone (after Edit a Video, or an earlier run). Clear the style before recording.
@@ -1399,7 +1756,7 @@ extension Workspace {
         if automation.recordingAsset == asset, asset == tutorials.run?.source { tutorials.perform(.record) }
     }
 
-    /// Pauses the recording in progress. The Workflows page and the Lutty Tools command pause here; the recording
+    /// Pauses the recording in progress. The Workflows page and File ▸ Pause Recording Steps pause here; the recording
     /// badge, which has only the automation workspace, reports its pause to the tutorial itself.
     func pauseWorkflowRecording() {
         let recording = automation.recordingAsset != nil || automation.recordingUnify || automation.recordingComposite

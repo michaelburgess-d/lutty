@@ -2295,3 +2295,153 @@ public extension GradeEngine {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
+
+// MARK: - Reference & Mismatch Diagnostics (UX-213, UX-280)
+
+/// Pure warning predicates for Shot Match reference frames and shared creative Styles (`UX-213`, `UX-280`).
+public enum ShotMatchReferenceWarning: Equatable, Sendable {
+    case nearBlack
+    case veryDark
+    case clipped
+    case flat
+
+    public var pickerMessage: String {
+        switch self {
+        case .nearBlack:
+            "This frame is nearly black — scrub to a representative frame or Import Still Reference…"
+        case .veryDark:
+            "This frame is very dark, so the match may be weak. Scrub to a representative frame or Import Still Reference…"
+        case .clipped:
+            "This frame is heavily clipped — scrub to a representative frame for a cleaner match."
+        case .flat:
+            "This frame has almost no tone range — scrub to a representative frame."
+        }
+    }
+}
+
+/// Shared App↔CLI diagnostics for Shot Match reference frame quality, shared creative Styles, and HDR/SDR mismatch.
+public enum ShotMatchReferenceDiagnostics: Sendable {
+    /// Evaluates sRGB luminance statistics of a candidate reference `CIImage` on a 32×18 sample grid to flag
+    /// unusable frames before commit (`UX-213`, `UX-280`).
+    public static func frameWarning(
+        for image: CIImage,
+        context: CIContext = SharedCIContexts.sRGBNoCache
+    ) -> ShotMatchReferenceWarning? {
+        let extent = image.extent
+        guard !extent.isEmpty, !extent.isInfinite,
+              extent.width.isFinite, extent.height.isFinite,
+              extent.width > 0, extent.height > 0 else {
+            return nil
+        }
+        let w = 32
+        let h = 18
+        let translated = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        let scaled = translated.transformed(
+            by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height)
+        )
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        context.render(
+            scaled,
+            toBitmap: &pixels,
+            rowBytes: w * 4,
+            bounds: CGRect(x: 0, y: 0, width: w, height: h),
+            format: .RGBA8,
+            colorSpace: GradeEngine.sRGB
+        )
+
+        let count = Double(w * h)
+        var sum = 0.0
+        var sumSq = 0.0
+        var clippedPixels = 0
+        for i in 0..<(w * h) {
+            let offset = i * 4
+            let r = Double(pixels[offset]) / 255.0
+            let g = Double(pixels[offset + 1]) / 255.0
+            let b = Double(pixels[offset + 2]) / 255.0
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            sum += luma
+            sumSq += luma * luma
+            if luma > 0.96 { clippedPixels += 1 }
+        }
+        let mean = sum / count
+        let variance = max(0, sumSq / count - mean * mean)
+        let stdDev = sqrt(variance)
+        if mean < 0.035 { return .nearBlack }
+        if mean < 0.08 { return .veryDark }
+        if mean > 0.94 || Double(clippedPixels) / count > 0.75 { return .clipped }
+        if stdDev < 0.015 { return .flat }
+        return nil
+    }
+
+    /// Evaluates a `CGImage` candidate reference through the canonical sRGB `CIImage` path so App and CLI
+    /// compute identical luminance and standard deviation statistics.
+    public static func frameWarning(
+        for image: CGImage,
+        context: CIContext = SharedCIContexts.sRGBNoCache
+    ) -> ShotMatchReferenceWarning? {
+        frameWarning(for: CIImage(cgImage: image), context: context)
+    }
+
+    /// Returns the display name of a creative style shared between target and reference grades when matching
+    /// in `.graded` mode (`UX-213`, `UX-280`), using deterministic sorted key order so App and CLI agree.
+    public static func sharedCreativeStyleName(
+        targetGrade: Grade,
+        referenceGrade: Grade,
+        referenceMode: ShotMatchReference.Mode
+    ) -> String? {
+        guard referenceMode == .graded else { return nil }
+        let targetStyles = activeCreativeStyleNames(in: targetGrade)
+        let refStyles = activeCreativeStyleNames(in: referenceGrade)
+        for key in targetStyles.keys.sorted() where refStyles[key] != nil {
+            return targetStyles[key]
+        }
+        return nil
+    }
+
+    /// Returns a dynamic-range mismatch warning when reference and target differ between HDR and SDR.
+    public static func hdrMismatchWarning(
+        referenceIsHDR: Bool,
+        targetIsHDR: Bool
+    ) -> String? {
+        guard referenceIsHDR != targetIsHDR else { return nil }
+        return "Reference and target have mismatched dynamic ranges (HDR vs SDR) — highlights and tone mapping may differ."
+    }
+
+    /// Resolves the effective reference grade used when rendering a reference frame for diagnostic inspection.
+    public static func diagnosticReferenceGrade(
+        from sourceGrade: Grade,
+        mode: ShotMatchReference.Mode
+    ) -> Grade {
+        switch mode {
+        case .graded:
+            return sourceGrade
+        case .source:
+            var neutral = Grade()
+            neutral.input = sourceGrade.input
+            neutral.rendering = sourceGrade.rendering
+            neutral.technicalLook = sourceGrade.technicalLook
+            neutral.crop = sourceGrade.crop
+            neutral.cropRectangle = sourceGrade.cropRectangle
+            neutral.customCropRatio = sourceGrade.customCropRatio
+            neutral.geometry = sourceGrade.geometry
+            neutral.retouch = sourceGrade.retouch
+            neutral.retouchOperations = sourceGrade.retouchOperations
+            neutral.timeline = sourceGrade.timeline
+            return neutral
+        }
+    }
+
+    private static func activeCreativeStyleNames(in grade: Grade) -> [String: String] {
+        var found: [String: String] = [:]
+        if let look = grade.look, grade.strength > 0 {
+            let key = look.stockLook?.rawValue ?? look.title.lowercased()
+            found[key] = look.title
+        }
+        for layer in grade.styleLayers where layer.enabled && layer.strength > 0 && !layer.isAdjustmentLayer {
+            if let key = layer.styleKey {
+                found[key] = layer.name
+            }
+        }
+        return found
+    }
+}

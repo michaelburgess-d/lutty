@@ -52,6 +52,58 @@ public extension Unify {
         return UnifyProject(items: items, soundtrack: soundtrack, plan: plan)
     }
 
+    /// Analyze every readable source, collecting per-file read errors into `plan.itemIssues`
+    /// instead of failing the entire reel (UX-292). Throws only if options or the soundtrack are
+    /// invalid, or if zero readable items remain.
+    static func prepareCollectingIssues(
+        _ sources: [UnifySource],
+        options: UnifyOptions,
+        engine: GradeEngine = GradeEngine(),
+        initialIssues: [UnifyPlan.ItemIssue] = [],
+        progress: (@Sendable (Double) async -> Void)? = nil
+    ) async throws -> UnifyProject {
+        try Task.checkCancellation()
+        try options.validate()
+        // The render mixes any soundtrack, Beat Sync or not, so reject one it cannot mix before planning.
+        if let url = options.audio.soundtrack { try await validateSoundtrack(url) }
+        let soundtrackURL = options.recipe.beatSync ? options.audio.soundtrack : nil
+        let share = soundtrackURL == nil ? 0.99 : 0.85
+
+        var items: [UnifyItem] = []
+        var itemIssues = initialIssues
+        for (index, source) in sources.enumerated() {
+            try Task.checkCancellation()
+            do {
+                items.append(try await analyze(source, engine: engine))
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                try Task.checkCancellation()
+                itemIssues.append(UnifyPlan.ItemIssue(
+                    file: source.url.lastPathComponent,
+                    readError: error.localizedDescription
+                ))
+            }
+            try Task.checkCancellation()
+            await progress?(Double(index + 1) / Double(max(1, sources.count)) * share)
+        }
+        try Task.checkCancellation()
+        guard !items.isEmpty else {
+            if let first = itemIssues.first {
+                throw LuttyError.message("Could not read \(first.file). \(first.readError)")
+            }
+            throw LuttyError.message("Add at least one photo or video to make a Unify video.")
+        }
+
+        var soundtrack: UnifySoundtrack?
+        if let soundtrackURL { soundtrack = try await analyzeSoundtrack(soundtrackURL) }
+        try Task.checkCancellation()
+        let plan = try plan(items: items, options: options, soundtrack: soundtrack, itemIssues: itemIssues)
+        await progress?(1)
+        try Task.checkCancellation()
+        return UnifyProject(items: items, soundtrack: soundtrack, plan: plan)
+    }
+
     private static func analyze(_ source: UnifySource, engine: GradeEngine) async throws -> UnifyItem {
         let url = source.url
         let hasEdits = source.grade.unifyHasEdits(for: url)

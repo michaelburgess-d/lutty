@@ -53,20 +53,12 @@ public actor DepthResolver {
     private static let schemaVersion = 1
     private static let payloadVersion = 1
 
-    private static let analysisContext = CIContext(options: GradeEngine.contextOptions)
-
-    private struct InFlightEntry {
-        let id: UUID
-        let task: Task<DepthMap, Error>
-        var waiters: Int
-    }
-
     private let engine: DepthEngine
     private let imageIOProvider: ImageIODepthProvider
     private let cache: AnalysisCache?
     private let scheduler: AnalysisScheduler
     private let memoryCache: NSCache<NSString, DepthMap>
-    private var inFlight: [String: InFlightEntry] = [:]
+    private let inFlight = SingleFlightGroup<String, DepthMap>()
 
     package init(
         engine: DepthEngine = .live,
@@ -214,13 +206,6 @@ public actor DepthResolver {
             }
         }
 
-        if !force, var existing = inFlight[digest] {
-            existing.waiters += 1
-            inFlight[digest] = existing
-            let map = try await awaitInFlight(digest: digest, entryID: existing.id, task: existing.task)
-            return (attachingTrack(map), false)
-        }
-
         let engine = self.engine
         let imageIOProvider = self.imageIOProvider
         let scheduler = self.scheduler
@@ -233,7 +218,7 @@ public actor DepthResolver {
         let useCameraAuxiliary = prepared.useCameraAuxiliary
         let fingerprint = prepared.fingerprint
 
-        let task = Task.detached(priority: .userInitiated) { () throws -> DepthMap in
+        let map = try await inFlight.run(key: digest, coalesce: !force, priority: .userInitiated) {
             try Task.checkCancellation()
             if useCameraAuxiliary {
                 if let aux = imageIOProvider.depth(source: source, targetSize: nil),
@@ -309,10 +294,6 @@ public actor DepthResolver {
             await self.recordComputedMap(map, key: effectiveKey, fingerprint: fingerprint, source: source, generation: nil)
             return map
         }
-
-        let entryID = UUID()
-        inFlight[digest] = InFlightEntry(id: entryID, task: task, waiters: 1)
-        let map = try await awaitInFlight(digest: digest, entryID: entryID, task: task)
         return (attachingTrack(map), false)
     }
 
@@ -515,47 +496,6 @@ public actor DepthResolver {
 
     // MARK: - In-Flight Deduplication & Caching
 
-    private func awaitInFlight(digest: String, entryID: UUID, task: Task<DepthMap, Error>) async throws -> DepthMap {
-        let released = OSAllocatedUnfairLock(initialState: false)
-        func claimRelease() -> Bool {
-            released.withLock { already in
-                if already { return false }
-                already = true
-                return true
-            }
-        }
-        do {
-            let map = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                if claimRelease() {
-                    Task { await self.releaseWaiter(digest: digest, entryID: entryID) }
-                }
-            }
-            if claimRelease() {
-                releaseWaiter(digest: digest, entryID: entryID)
-            }
-            try Task.checkCancellation()
-            return map
-        } catch {
-            if claimRelease() {
-                releaseWaiter(digest: digest, entryID: entryID)
-            }
-            throw error
-        }
-    }
-
-    private func releaseWaiter(digest: String, entryID: UUID) {
-        guard var entry = inFlight[digest], entry.id == entryID else { return }
-        entry.waiters -= 1
-        if entry.waiters <= 0 {
-            inFlight[digest] = nil
-            entry.task.cancel()
-        } else {
-            inFlight[digest] = entry
-        }
-    }
-
     private func storeInMemory(_ map: DepthMap) {
         let cost = map.width * map.height * MemoryLayout<UInt16>.stride
         memoryCache.setObject(map, forKey: map.key as NSString, cost: cost)
@@ -698,7 +638,7 @@ public actor DepthResolver {
         lensCorrection: Bool,
         frameTime: Double?
     ) async throws -> (image: CGImage, frameTime: Double?) {
-        let engine = GradeEngine(context: analysisContext)
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let rawImage: CIImage
         let actualTime: Double?
         if isVideo {
@@ -745,7 +685,7 @@ public actor DepthResolver {
             sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
         }
 
-        guard let cgImage = analysisContext.createCGImage(
+        guard let cgImage = SharedCIContexts.working.createCGImage(
             sized,
             from: CGRect(x: 0, y: 0, width: width, height: height),
             format: .RGBA8,

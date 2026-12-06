@@ -60,6 +60,15 @@ enum Screenshot {
             if time != nil, !GradeEngine.isVideo(url) { throw CLIError.usage("--time requires a video.") }
         }
         if let look = command["look"] { _ = try Cube(file: URL(fileURLWithPath: look)) }
+        let side: LayoutSide
+        if let rawSide = command["side"] {
+            let chosen = try command.choice(rawSide.lowercased(), from: LayoutSide.allCases.map(\.rawValue), label: "side")
+            side = LayoutSide(rawValue: chosen) ?? .right
+        } else if let storedSide = SettingsStore.shared.string(for: "appearance.layout.side").flatMap(LayoutSide.init(rawValue:)) {
+            side = storedSide
+        } else {
+            side = .right
+        }
         let mode = try command.choice(command["backend"] ?? "auto",
                                       from: ["auto", "content", "window"], label: "backend")
         let allowed = mode == "content" ? false : CGPreflightScreenCaptureAccess()
@@ -78,7 +87,7 @@ enum Screenshot {
         let capture = scratch.url.appending(path: "capture.png")
         let application = Process()
         application.executableURL = executable
-        application.arguments = ["--capture-receipt", receipt.path, "--capture-page", page]
+        application.arguments = ["--capture-receipt", receipt.path, "--capture-page", page, "--capture-side", side.rawValue]
         if let section { application.arguments?.append(contentsOf: ["--capture-section", section]) }
         for flag in ["file", "look"] {
             if let value = command[flag] { application.arguments?.append(contentsOf: ["--capture-" + flag, WorkspaceState.path(value)]) }
@@ -134,7 +143,8 @@ enum Screenshot {
         try scratch.recordWritten(capture)
         try Render.withNewOutput(output) { try scratch.publish(capture, to: output) }
         var result: [String: Any] = ["output": output.path, "page": page, "window": window, "backend": backend,
-                                    "previewMode": fullscreen ? "fullscreen" : "editor", "cleanup": cleanup]
+                                    "previewMode": fullscreen ? "fullscreen" : "editor", "cleanup": cleanup,
+                                    "side": side.rawValue]
         if let section { result["section"] = section }
         else if page == "record" { result["section"] = "capture" }
         if let tutorial { result["tutorial"] = tutorial }

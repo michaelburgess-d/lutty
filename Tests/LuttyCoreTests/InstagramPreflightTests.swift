@@ -459,4 +459,93 @@ struct InstagramPreflightTests {
             #expect(!logPlan.preflight.contains { $0.code == "hdr-to-sdr" })
         }
     }
+
+    @Test(.fastTest) func batchPreflightAggregationCountsWarningsSkipsAndBlockers() {
+        let story1 = URL(fileURLWithPath: "/tmp/s1.mov")
+        let story2 = URL(fileURLWithPath: "/tmp/s2.mov")
+        let bigPhoto = URL(fileURLWithPath: "/tmp/p1.jpg")
+        let skippedStill = URL(fileURLWithPath: "/tmp/p2.jpg")
+
+        let summary = InstagramPreflight.aggregateBatch([
+            .init(
+                url: story1, isVideo: true, presetID: "instagram-story", presetTitle: "Instagram Story",
+                compatible: true,
+                notices: [PreflightNotice(code: "story-duration", severity: .warning, message: "Over 60 s")]
+            ),
+            .init(
+                url: story2, isVideo: true, presetID: "instagram-story", presetTitle: "Instagram Story",
+                compatible: true,
+                notices: [PreflightNotice(code: "story-duration", severity: .warning, message: "Over 60 s")]
+            ),
+            .init(
+                url: bigPhoto, isVideo: false, presetID: "instagram-feed", presetTitle: "Instagram Feed (4:5)",
+                compatible: true,
+                notices: [PreflightNotice(code: "still-file-size", severity: .warning, message: "Over 8 MB")]
+            ),
+            .init(
+                url: skippedStill, isVideo: false, presetID: "instagram-reel", presetTitle: "Instagram Reel",
+                compatible: false,
+                notices: []
+            ),
+        ])
+
+        #expect(summary.blockingReason == nil)
+        #expect(summary.hasOversizedStills)
+        #expect(summary.skippedIncompatibleCount == 1)
+        #expect(summary.warningCount == 4)
+        #expect(summary.summaryLine?.contains("2 Stories over 60 s") == true)
+        #expect(summary.summaryLine?.contains("1 photo may exceed 8 MB") == true)
+        #expect(summary.summaryLine?.contains("1 skipped (stills, Instagram Reel)") == true)
+
+        // All incompatible triggers blocking reason
+        let blocked = InstagramPreflight.aggregateBatch([
+            .init(url: bigPhoto, isVideo: false, presetID: "instagram-reel", presetTitle: "Instagram Reel", compatible: false, notices: []),
+            .init(url: skippedStill, isVideo: false, presetID: "instagram-reel", presetTitle: "Instagram Reel", compatible: false, notices: []),
+        ])
+        #expect(blocked.blockingReason == "All 2 selected files are stills — Instagram Reel needs video")
+    }
+
+    @Test(.fastTest) func textInMatteDetectionAndReanchorMovesWatermarkInsideCrop() throws {
+        // 9:16 crop inside a 4:5 (1080 × 1350) output frame with Keep Crop -> pillarboxed on left & right.
+        let outputSize = CGSize(width: 1080, height: 1350)
+        let cropSize = CGSize(width: 1080, height: 1920)
+        let contentRect = InstagramPreflight.contentRect(
+            sourceCropSize: cropSize,
+            outputSize: outputSize,
+            aspect: "keep",
+            fill: .color
+        )
+        #expect(contentRect.minX > 100)
+        #expect(contentRect.maxX < outputSize.width - 100)
+
+        // Place a watermark near the right edge of the padded frame (inside the matte).
+        var watermark = TextOverlay(kind: .watermark)
+        watermark.content = "@lutty"
+        watermark.position = CGPoint(x: 0.94, y: 0.08)
+
+        var centered = TextOverlay(kind: .text)
+        centered.content = "Inside"
+        centered.position = CGPoint(x: 0.5, y: 0.5)
+
+        let intersecting = InstagramPreflight.textOverlaysIntersectingMatte(
+            overlays: [watermark, centered],
+            outputSize: outputSize,
+            contentRect: contentRect
+        )
+        #expect(intersecting.map(\.id) == [watermark.id])
+
+        // Re-anchoring moves the watermark cleanly inside contentRect and leaves centered untouched.
+        let reanchored = InstagramPreflight.reanchorTextOverlaysToCrop(
+            [watermark, centered],
+            outputSize: outputSize,
+            contentRect: contentRect
+        )
+        #expect(reanchored[1].position == centered.position)
+        let remaining = InstagramPreflight.textOverlaysIntersectingMatte(
+            overlays: reanchored,
+            outputSize: outputSize,
+            contentRect: contentRect
+        )
+        #expect(remaining.isEmpty)
+    }
 }

@@ -85,6 +85,9 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
     public let cameraDeviceID: String?
     public let microphone: RecordCaptureAudioConfig?
     public let microphoneDeviceID: String?
+    /// Optional 0-based hardware input channel index to isolate (`Input 1` = `0`, `Input 2` = `1`) when
+    /// microphone audio is embedded into `camera.mov` without a standalone `voice.wav` (UX-290).
+    public let microphoneSelectedInputChannel: Int?
     public let screen: RecordCaptureVideoConfig?
     public let screenOptions: RecordScreenCaptureOptions?
     public let permissionPolicy: RecordCapturePermissionPolicy
@@ -115,6 +118,7 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
         cameraDeviceID: String? = nil,
         microphone: RecordCaptureAudioConfig? = nil,
         microphoneDeviceID: String? = nil,
+        microphoneSelectedInputChannel: Int? = nil,
         screen: RecordCaptureVideoConfig? = nil,
         screenOptions: RecordScreenCaptureOptions? = nil,
         permissionPolicy: RecordCapturePermissionPolicy = .checkOnly,
@@ -139,6 +143,7 @@ public struct RecordLiveCaptureConfiguration: Equatable, Sendable {
         self.cameraDeviceID = cameraDeviceID
         self.microphone = microphone
         self.microphoneDeviceID = microphoneDeviceID
+        self.microphoneSelectedInputChannel = microphoneSelectedInputChannel
         self.screen = screen
         self.screenOptions = screenOptions
         self.permissionPolicy = permissionPolicy
@@ -2163,14 +2168,14 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         }
     }
 
-    private struct ValidatedLiveConfig {
+    struct ValidatedLiveConfig {
         let maxAudioGapNS: Int64
         let effectiveCameraConfig: RecordCaptureVideoConfig?
         let microphoneBackendConfig: RecordCaptureAudioConfig?
         let effectiveScreenConfig: RecordCaptureVideoConfig?
     }
 
-    private static func validateConfiguration(
+    static func validateConfiguration(
         _ configuration: RecordLiveCaptureConfiguration
     ) throws -> ValidatedLiveConfig {
         guard !configuration.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -2233,7 +2238,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
                         embeddedAudio: normalizedEmbedded,
                         averageBitRate: camera.averageBitRate,
                         maxKeyFrameIntervalSeconds: camera.maxKeyFrameIntervalSeconds,
-                        backpressurePolicy: camera.backpressurePolicy
+                        backpressurePolicy: camera.backpressurePolicy,
+                        preferHDR: camera.preferHDR
                     )
                 } else {
                     if let duplicateOf = embedded.duplicateOf {
@@ -2254,7 +2260,8 @@ public final class RecordLiveCaptureCoordinator: @unchecked Sendable {
         } else if let cameraEmbedded = effectiveCameraConfig?.embeddedAudio {
             microphoneBackendConfig = RecordCaptureAudioConfig(
                 sampleRate: cameraEmbedded.sampleRate,
-                channels: cameraEmbedded.channels
+                channels: cameraEmbedded.channels,
+                selectedInputChannel: configuration.microphoneSelectedInputChannel
             )
         } else {
             microphoneBackendConfig = nil

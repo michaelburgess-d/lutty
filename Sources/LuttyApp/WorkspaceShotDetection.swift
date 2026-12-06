@@ -30,6 +30,7 @@ struct VisibleShotSuggestion: Identifiable {
     var id: ShotSuggestions.CutID { cut.id }
 }
 
+@MainActor
 struct ShotSuggestionState {
     enum Phase: Equatable {
         case idle, detecting, accepting
@@ -38,8 +39,9 @@ struct ShotSuggestionState {
     var suggestions: ShotSuggestions?
     var selected: ShotSuggestions.CutID?
     var phase = Phase.idle
-    /// The Background Jobs row, shown only once detection has run for 500 ms.
-    var job: UUID?
+    /// The Background Jobs handle, shown only once detection has run for 500 ms.
+    var delayedJob: DelayedBackgroundJob?
+    var job: UUID? { delayedJob?.jobID }
 }
 
 /// Shot detection: opt-in, native video only, using the on-device heuristic detector with no model download.
@@ -110,13 +112,19 @@ extension Workspace {
         shots.phase = .detecting
         status = "Detecting shots in \(name)…"
         // The detector reports no progress, so the job row stays indeterminate.
-        Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard let self, self.shotRequest == request, self.shots.phase == .detecting, self.shots.job == nil else { return }
-            self.shots.job = self.jobs.start("Detect Shots", kind: .media, detail: name, cancellation: { [weak self] in
+        shots.delayedJob = jobs.startDelayed(
+            after: .milliseconds(500),
+            "Detect Shots",
+            kind: .media,
+            detail: name,
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return self.shotRequest == request && self.shots.phase == .detecting
+            },
+            cancellation: { [weak self] in
                 self?.cancelShotDetection()
-            })
-        }
+            }
+        )
         shotTask = Task { [weak self] in
             let outcome: Result<ShotDetection.Result, Error>
             do {
@@ -194,38 +202,37 @@ extension Workspace {
         shotTask?.cancel()
         shotTask = nil
         shots.phase = .idle
-        if let job = shots.job {
-            jobs.finish(job, state: .cancelled, detail: detail)
-            shots.job = nil
-        }
+        let job = shots.delayedJob
+        shots.delayedJob = nil
+        job?.finish(state: .cancelled, detail: detail)
     }
 
     private func finishShotDetection(_ outcome: Result<ShotDetection.Result, Error>, source: URL,
                                      fingerprint: SourceFingerprint) {
         shotTask = nil
         shots.phase = .idle
-        let job = shots.job
-        shots.job = nil
+        let job = shots.delayedJob
+        shots.delayedJob = nil
         let result: ShotDetection.Result
         switch outcome {
         case .failure(let error):
             if error is CancellationError {
-                if let job { jobs.finish(job, state: .cancelled) }
+                job?.finish(state: .cancelled)
                 return
             }
             let message = "Shot detection couldn’t finish: \(error.localizedDescription)"
-            if let job { jobs.finish(job, state: .failed, detail: error.localizedDescription) }
+            job?.finish(state: .failed, detail: error.localizedDescription)
             reportShots(message)
             return
         case .success(let value):
             result = value
         }
         guard selection == source else {
-            if let job { jobs.finish(job, state: .cancelled) }
+            job?.finish(state: .cancelled)
             return
         }
         guard SourceFingerprint(source) == fingerprint else {
-            if let job { jobs.finish(job, state: .failed, detail: "The video changed on disk.") }
+            job?.finish(state: .failed, detail: "The video changed on disk.")
             reportShots("The video changed on disk during shot detection. Detect shots again.")
             return
         }
@@ -243,7 +250,7 @@ extension Workspace {
         } else {
             "Found \(Self.cutCount(visible)). Review them from Timeline Sections."
         }
-        if let job { jobs.finish(job, detail: visible == 0 ? "No new cuts" : Self.cutCount(visible)) }
+        job?.finish(detail: visible == 0 ? "No new cuts" : Self.cutCount(visible))
         reportShots(message)
     }
 

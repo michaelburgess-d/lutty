@@ -998,13 +998,40 @@ enum AudioExportConfig {
         return min(max(1, sourceChannels), 2)
     }
 
-    private struct BitrateQueryKey: Hashable {
+    private struct BitrateQueryKey: Hashable, Sendable {
         let formatID: AudioFormatID
         let sampleRate: Double
         let channels: Int
     }
 
-    private static let bitrateCache = OSAllocatedUnfairLock(initialState: [BitrateQueryKey: [Int]]())
+    private struct BitrateCacheState: Sendable {
+        static let capacity = 512
+        var values: [BitrateQueryKey: [Int]] = [:]
+        var order: [BitrateQueryKey] = []
+        var head = 0
+
+        subscript(key: BitrateQueryKey) -> [Int]? {
+            values[key]
+        }
+
+        mutating func insert(_ value: [Int], for key: BitrateQueryKey) {
+            let isNew = values[key] == nil
+            values[key] = value
+            guard isNew else { return }
+            order.append(key)
+            while values.count > Self.capacity, head < order.count {
+                let oldest = order[head]
+                head += 1
+                values.removeValue(forKey: oldest)
+            }
+            if head >= 128 && head * 2 >= order.count {
+                order.removeFirst(head)
+                head = 0
+            }
+        }
+    }
+
+    private static let bitrateCache = OSAllocatedUnfairLock(initialState: BitrateCacheState())
 
     static func applicableBitrates(formatID: AudioFormatID, sampleRate: Double, channels: Int) -> [Int] {
         let key = BitrateQueryKey(formatID: formatID, sampleRate: sampleRate, channels: channels)
@@ -1026,7 +1053,7 @@ enum AudioExportConfig {
             resolved = []
         }
 
-        bitrateCache.withLock { $0[key] = resolved }
+        bitrateCache.withLock { $0.insert(resolved, for: key) }
         return resolved
     }
 

@@ -1057,7 +1057,9 @@ public final class RetouchBakeCache: @unchecked Sendable {
         public let operationsDigest: String
         public let isOpaque: Bool
 
-        public init(
+        private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+        public init?(
             sourceFingerprint: String,
             extent: CGRect,
             spots: [RetouchSpot],
@@ -1065,16 +1067,19 @@ public final class RetouchBakeCache: @unchecked Sendable {
             time: Double?,
             isOpaque: Bool
         ) {
+            guard let operationsDigest = Self.digest(spots: spots, operations: operations, time: time) else {
+                return nil
+            }
             self.sourceFingerprint = sourceFingerprint
             self.width = Int(extent.width.rounded())
             self.height = Int(extent.height.rounded())
             self.originX = Int(extent.minX.rounded())
             self.originY = Int(extent.minY.rounded())
             self.isOpaque = isOpaque
-            self.operationsDigest = Self.digest(spots: spots, operations: operations, time: time)
+            self.operationsDigest = operationsDigest
         }
 
-        private static func digest(spots: [RetouchSpot], operations: [RetouchOperation], time: Double?) -> String {
+        private static func digest(spots: [RetouchSpot], operations: [RetouchOperation], time: Double?) -> String? {
             struct Payload: Encodable {
                 let spots: [RetouchSpot]
                 let operations: [RetouchOperation]
@@ -1084,8 +1089,19 @@ public final class RetouchBakeCache: @unchecked Sendable {
             let timeMs: Int64? = time.flatMap { $0.isFinite ? Int64(($0 * 1000.0).rounded()) : nil }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            let data = (try? encoder.encode(Payload(spots: spots, operations: activeOps, timeMs: timeMs))) ?? Data()
-            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard let data = try? encoder.encode(Payload(spots: spots, operations: activeOps, timeMs: timeMs)) else {
+                return nil
+            }
+            return SHA256.hash(data: data).withUnsafeBytes { bytes in
+                let count = bytes.count * 2
+                return String(unsafeUninitializedCapacity: count) { utf8 in
+                    for (index, byte) in bytes.enumerated() {
+                        utf8[index * 2] = hexDigits[Int(byte >> 4)]
+                        utf8[index * 2 + 1] = hexDigits[Int(byte & 0x0f)]
+                    }
+                    return count
+                }
+            }
         }
     }
 
@@ -1141,14 +1157,17 @@ public final class RetouchBakeCache: @unchecked Sendable {
         guard RetouchRegion.supports(extent) else { return source }
         if spots.isEmpty && operations.isEmpty { return source }
 
-        let key = Key(
+        guard let key = Key(
             sourceFingerprint: sourceFingerprint,
             extent: extent,
             spots: spots,
             operations: operations,
             time: time,
             isOpaque: source.isOpaque
-        )
+        ) else {
+            lock.withLock { _missCount += 1 }
+            return engine.retouched(source, spots: spots, operations: operations, at: time)
+        }
 
         if let hit = lock.withLock({ () -> CIImage? in
             guard var entry = entries[key] else { return nil }
@@ -1437,6 +1456,61 @@ public enum RetouchDustDetector {
         }
 
         return results
+    }
+
+    /// Converts a single detected dust candidate into a validated `.spotHeal` `RetouchOperation`.
+    public static func makeSpotHealOperation(from candidate: RetouchDustCandidate) -> RetouchOperation? {
+        let clampedRadius = min(
+            RetouchStroke.radiusRange.upperBound,
+            max(RetouchStroke.radiusRange.lowerBound, candidate.radius)
+        )
+        var offset = candidate.sourceOffset
+        var origin: CGPoint?
+        if let off = offset,
+           off.x.isFinite, off.y.isFinite, off != .zero,
+           (-1...1).contains(off.x), (-1...1).contains(off.y) {
+            let donor = CGPoint(x: candidate.center.x + off.x, y: candidate.center.y + off.y)
+            if (0...1).contains(donor.x), (0...1).contains(donor.y) {
+                origin = donor
+            } else {
+                offset = nil
+            }
+        } else {
+            offset = nil
+        }
+        guard let stroke = try? RetouchStroke(
+            tool: .spotHeal,
+            points: [RetouchPoint(point: candidate.center)],
+            radius: clampedRadius,
+            hardness: 0.6,
+            spacing: 0.15,
+            opacity: 1.0,
+            flow: 1.0,
+            aligned: false,
+            blendMode: .normal,
+            sourceOrigin: origin,
+            sourceOffset: offset
+        ) else {
+            return nil
+        }
+        return .stroke(stroke)
+    }
+
+    /// Converts up to `limit` detected dust candidates into validated `.spotHeal` `RetouchOperation` values.
+    public static func makeSpotHealOperations(
+        from candidates: [RetouchDustCandidate],
+        limit: Int = RetouchOperation.maximumCount
+    ) -> [RetouchOperation] {
+        guard limit > 0 else { return [] }
+        var operations: [RetouchOperation] = []
+        operations.reserveCapacity(min(candidates.count, limit))
+        for candidate in candidates {
+            if operations.count >= limit { break }
+            if let op = makeSpotHealOperation(from: candidate) {
+                operations.append(op)
+            }
+        }
+        return operations
     }
 
     private static func boxBlur(_ input: [Float], width: Int, height: Int, radius: Int) -> [Float] {

@@ -16,6 +16,15 @@ final class NLETimelineViewState: ObservableObject {
     @Published var activeSnapGuide: NLESnapResult? = nil
     /// Currently selected transition join ID (for interactive transition editing).
     @Published var selectedTransitionID: String? = nil
+    /// Item ID temporarily highlighted while hovering a targeted action button (`UX-082`).
+    @Published var highlightedItemID: String? = nil
+    /// Live floating trim readout while dragging a clip/freeze edge or rolling a cut (`UX-080`).
+    @Published var activeTrimTooltip: String? = nil
+    /// Active shot-detection sensitivity for re-thresholding pending suggestions (`UX-283`).
+    @Published var shotSensitivity: NLEShotSensitivity = .balanced
+    /// Per-size-class user override for timeline lane height (`UX-243`: `nil` = automatic).
+    @Published var smallWindowHeightOverride: NLELane.HeightClass?
+    @Published var largeWindowHeightOverride: NLELane.HeightClass?
     /// Most recently measured horizontal viewport width of the scrollable track area.
     @Published var lastViewportWidth: CGFloat = 0
     /// Current horizontal scroll offset reported by `NLEHorizontalScrollBridge`.
@@ -25,8 +34,41 @@ final class NLETimelineViewState: ObservableObject {
     /// True while the user is actively scrolling the horizontal track area.
     @Published var isUserScrolling: Bool = false
 
+    private static let smallHeightDefaultsKey = "lutty.timeline.heightClass.small"
+    private static let largeHeightDefaultsKey = "lutty.timeline.heightClass.large"
+    static let compactWindowHeightThreshold: CGFloat = 800
+
+    init() {
+        let defaults = UserDefaults.standard
+        if let raw = defaults.string(forKey: Self.smallHeightDefaultsKey) {
+            smallWindowHeightOverride = NLELane.HeightClass(rawValue: raw)
+        }
+        if let raw = defaults.string(forKey: Self.largeHeightDefaultsKey) {
+            largeWindowHeightOverride = NLELane.HeightClass(rawValue: raw)
+        }
+    }
+
     var isFitted: Bool { pixelsPerSecond == nil }
     var canZoomOut: Bool { !isFitted }
+
+    /// Always resolves to `.standard` timeline height (Compact Timeline mode has been retired).
+    func effectiveHeightClass(windowHeight: CGFloat) -> NLELane.HeightClass {
+        .standard
+    }
+
+    /// Retained for source compatibility; Compact Timeline mode has been retired.
+    func toggleHeightClass(windowHeight: CGFloat) {
+        smallWindowHeightOverride = nil
+        largeWindowHeightOverride = nil
+    }
+
+    /// Clears any legacy persisted height overrides.
+    func resetHeightClassOverrides() {
+        smallWindowHeightOverride = nil
+        largeWindowHeightOverride = nil
+        UserDefaults.standard.removeObject(forKey: Self.smallHeightDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.largeHeightDefaultsKey)
+    }
 
     func effectivePixelsPerSecond(
         duration: Double,
@@ -239,6 +281,44 @@ final class NLETimelineViewState: ObservableObject {
         pendingScrollOffset = 0
     }
 
+    /// Zooms the timeline to comfortably frame `range` (for double-clicking a shot, `UX-081`).
+    func zoomToRange(
+        _ range: NLETimeRange,
+        duration: Double,
+        viewportWidth: CGFloat,
+        frameRate: Double = 30.0
+    ) {
+        let resolvedWidth = resolvedViewportWidth(viewportWidth)
+        guard duration.isFinite, duration > 0, range.duration > 0.05 else { return }
+        let fit = NLETimelineGeometry.fitPixelsPerSecond(duration: duration, viewportWidth: resolvedWidth)
+        let targetPPS = (resolvedWidth * 0.80) / range.duration
+        let clamped = NLETimelineGeometry.clampPixelsPerSecond(
+            targetPPS,
+            duration: duration,
+            viewportWidth: resolvedWidth,
+            frameRate: frameRate
+        )
+        if clamped <= fit + 0.05 {
+            fitToView()
+            return
+        }
+        let midpoint = range.start + range.duration * 0.5
+        let newContentWidth = NLETimelineGeometry.contentWidth(
+            duration: duration,
+            pixelsPerSecond: clamped,
+            viewportWidth: resolvedWidth
+        )
+        pixelsPerSecond = clamped
+        let targetScroll = NLETimelineGeometry.scrollOffsetPreservingAnchor(
+            anchorTime: midpoint,
+            viewportAnchorX: resolvedWidth * 0.5,
+            newPixelsPerSecond: clamped,
+            contentWidth: newContentWidth,
+            viewportWidth: resolvedWidth
+        )
+        pendingScrollOffset = CGFloat(targetScroll)
+    }
+
     func followPlayheadIfNeeded(
         playhead: Double,
         duration: Double,
@@ -276,12 +356,14 @@ final class NLETimelineViewState: ObservableObject {
         }
     }
 
-    func zoomLabel(
+    /// Static zoom magnification percentage shown beside the `Fit` button when zoomed (`UX-090`).
+    /// Returns `nil` when fitted so `Fit` always keeps its literal `"Fit"` label.
+    func zoomPercentageLabel(
         duration: Double,
         viewportWidth: CGFloat,
         frameRate: Double = 30.0
-    ) -> String {
-        if isFitted { return "Fit" }
+    ) -> String? {
+        guard !isFitted, duration.isFinite, duration > 0 else { return nil }
         let resolvedWidth = resolvedViewportWidth(viewportWidth)
         let fit = NLETimelineGeometry.fitPixelsPerSecond(duration: duration, viewportWidth: resolvedWidth)
         let current = effectivePixelsPerSecond(
@@ -289,14 +371,19 @@ final class NLETimelineViewState: ObservableObject {
             viewportWidth: CGFloat(resolvedWidth),
             frameRate: frameRate
         )
-        guard fit > 0 else { return "Fit" }
+        guard fit > 0 else { return nil }
         let ratio = current / fit
-        if ratio <= 1.02 { return "Fit" }
-        let posix = Locale(identifier: "en_US_POSIX")
-        if ratio >= 10 {
-            return String(format: "%.0f×", locale: posix, ratio.rounded())
-        }
-        return String(format: "%.1f×", locale: posix, ratio)
+        guard ratio > 1.02 else { return nil }
+        let percent = Int((ratio * 100.0).rounded())
+        return "\(percent)%"
+    }
+
+    func zoomLabel(
+        duration: Double,
+        viewportWidth: CGFloat,
+        frameRate: Double = 30.0
+    ) -> String {
+        zoomPercentageLabel(duration: duration, viewportWidth: viewportWidth, frameRate: frameRate) ?? "Fit"
     }
 
     private func applyZoom(

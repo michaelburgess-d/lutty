@@ -10,14 +10,37 @@ import UniformTypeIdentifiers
 @MainActor
 struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var settings = LuttySettings.shared
     @StateObject private var navigation = Navigation()
     @ObservedObject private var clipboard = EditClipboard.shared
 
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+    }
+
     @MainActor private final class Navigation: ObservableObject {
-        @Published var settingsSection = SettingsSection.shortcuts
+        @Published var settingsSection: SettingsSection
         @Published var windowNumber: Int?
+        /// True only when the hosting window uses `.fullSizeContentView` outside native full screen,
+        /// so left-bias traffic-light clearance is applied only when traffic lights actually overlap the content view.
+        @Published var usesFullSizeContentView = false
         /// The last palette jump whose Settings section was applied, so a resubscription does not reapply it.
         var appliedJump: Int?
+
+        init() {
+            self.settingsSection = Self.restoredSettingsSection()
+        }
+
+        static func restoredSettingsSection() -> SettingsSection {
+            guard let saved = LuttySettings.shared.lastSettingsSection else {
+                return .interface
+            }
+            return SettingsSection.allCases.first {
+                $0.identifierKey == saved || $0.rawValue == saved
+            } ?? .interface
+        }
     }
 
     private var pasteSpecialRequest: Binding<EditClipboard.SpecialRequest?> {
@@ -31,85 +54,55 @@ struct WorkspaceView: View {
         }
     }
 
+    /// Top clearance above the rail's first icon in windowed left-bias mode so macOS traffic-light buttons stay clear (`UX-134`).
+    private static let leftBiasTrafficLightInset: CGFloat = 28
+
     /// In native full screen the rail's and inspector's backgrounds and dividers run under the top safe area to the
     /// top of the screen (plan 57); their buttons and masthead do not move. See `workspaceChromeBleed`.
     private var chromeBleed: Edge.Set { workspace.nativeFullscreen ? .top : [] }
 
     var body: some View {
         let regions = workspace.columnRegions
-        VStack(spacing: 0) {
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
+        let isLeft = regions.side == .left
+        let railSide: NavigationRail.Side = isLeft ? .left : .right
+        let railTopInset: CGFloat = (isLeft && !workspace.nativeFullscreen && navigation.usesFullSizeContentView)
+            ? Self.leftBiasTrafficLightInset : 0
+        let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
+                        workspace.libraryWriteError].compactMap { $0 }
+        let statusTray = workspace.statusTrayModel(regions: regions, recovery: recovery)
+        GeometryReader { geometry in
+            let inspectorWidth = regions.effectiveInspectorWidth(in: geometry.size.width)
+            VStack(spacing: 0) {
+                WorkspaceOuterLayout(side: regions.side, railWidth: LuttyTheme.railWidth) {
                     workspaceContent(regions: regions,
-                                     inspectorWidth: LuttyTheme.inspectorWidth(windowWidth: geometry.size.width))
+                                     inspectorWidth: inspectorWidth,
+                                     windowWidth: geometry.size.width,
+                                     windowHeight: geometry.size.height)
                     if regions.showsRail {
-                        Rectangle().fill(LuttyTheme.divider).frame(width: 1)
+                        LuttyDivider(vertical: true)
                             .ignoresSafeArea(.container, edges: chromeBleed)
-                        NavigationRail(workspace: workspace)
+                        NavigationRail(workspace: workspace, side: railSide, topInset: railTopInset)
                             .devLabel("NavigationRail")
+                            .zIndex(1)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background {
                     if let profile = LuttyProfiler.active, let trace = workspace.profileTabRequest {
                         ProfileTabLayout(profiler: profile, page: workspace.page.automationName, trace: trace)
                             .allowsHitTesting(false)
                     }
                 }
-            }
-            if regions.showsRail {
-                AutomationRecordingBadge(automation: workspace.automation)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            let recovery = [workspace.libraryRecoveryMessage, workspace.workflow.recoveryMessage,
-                            workspace.libraryWriteError].compactMap { $0 }
-            // The status line always shows outside full screen in three zones: tray region toggles on the far left,
-            // centred status/recovery/export progress in the middle, and Reset Edits, Reset UI, Jobs, History, Undo
-            // and Redo on the far right, so controls never shift. Status text is left out when it only repeats the file name.
-            if regions.showsRail {
-                Divider()
-                StatusLine(status: workspace.status == workspace.selection?.lastPathComponent ? "" : workspace.status,
-                           recovery: recovery, exporting: workspace.exporting,
-                           compositeReturnLabel: (workspace.page != .record && workspace.compositeReturn.isActive)
-                               ? (workspace.compositeReturn.returnLabel ?? "Composite") : nil,
-                           onReturnToComposite: workspace.returnToCompositeFromEditor,
-                           onDismissCompositeReturn: workspace.dismissCompositeReturnBanner,
-                           toggles: workspace.statusToggles(for: regions),
-                           canResetEdits: workspace.selection != nil,
-                           resetEdits: workspace.resetCurrentEdits,
-                           resetUI: workspace.resetUI,
-                           history: workspace.editHistory,
-                           historyScope: workspace.currentEditScope,
-                           historyReel: workspace.historyDocument == .reel ? workspace.unify : nil,
-                           historyComposite: workspace.historyDocument == .composite ? workspace.record.composite : nil,
-                           historyRecordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
-                           historyWorkflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
-                           hasPendingAutoFrameUndo: workspace.cropEditing && workspace.autoFrameUndo != nil,
-                           showHistory: $workspace.showEditHistory,
-                           applyHistory: { direction, scope, target in
-                               // Quick Undo/Redo pass no scope or target: they follow the tab, as the Edit menu and
-                               // keyboard do. The history browser names a scope and target and always applies to edits.
-                               if scope == nil, target == nil {
-                                   workspace.performHistory(direction)
-                               } else {
-                                   workspace.applyHistory(direction, scope: scope, through: target)
-                               }
-                           },
-                           jobs: workspace.jobs,
-                           openJobTarget: { kind in
-                               switch kind {
-                               case .export: workspace.page = .export
-                               case .generation: workspace.page = .generation
-                               case .photos, .media: workspace.page = .media
-                               case .automation: workspace.page = .automation
-                               case .unify: workspace.page = .unify
-                               case .recording: workspace.page = .record
-                               case .composite:
-                                   workspace.page = .record
-                                   workspace.record.section = .composite
-                               }
-                           },
-                           openModelSettings: { workspace.openModelSettings() })
-                    .devLabel("StatusLine")
+                // Split bottom trays (`UX-131`, `UX-132`, `OA-1`, `OA-2`, `OA-4`): PreviewTray ends flush at the
+                // preview/inspector divider and InfoTray sits under Inspector + Rail, swapping columns with `side`.
+                if regions.showsRail {
+                    LuttyDivider()
+                    bottomTrays(regions: regions,
+                                statusTray: statusTray,
+                                recovery: recovery,
+                                inspectorWidth: inspectorWidth,
+                                windowWidth: geometry.size.width)
+                }
             }
         }
         .background(LuttyTheme.canvas)
@@ -130,24 +123,71 @@ struct WorkspaceView: View {
         .environment(\.guidedTutorials, workspace.tutorials)
         // Captures never show developer labels.
         .environment(\.luttyCaptureSession, workspace.isCaptureSession)
+        .environment(\.luttyStartingSectionState, workspace.startingSectionState)
         .environment(\.paletteJump, workspace.paletteJump)
         .environment(\.workspaceChromeBleed, chromeBleed)
+        .environment(\.inspectorPopoverEdge, isLeft ? .trailing : .leading)
+        .onChange(of: navigation.settingsSection, initial: true) { _, next in
+            workspace.activeSettingsSection = next
+        }
+        .onChange(of: navigation.settingsSection) { _, next in
+            guard !workspace.isCaptureSession else { return }
+            if LuttySettings.shared.lastSettingsSection == nil && next == .interface { return }
+            LuttySettings.shared.lastSettingsSection = next.identifierKey
+        }
+        .onReceive(LuttySettings.shared.$sectionCommand) { command in
+            guard command?.action == .reset else { return }
+            if navigation.settingsSection != .interface {
+                navigation.settingsSection = .interface
+            }
+        }
+        .onReceive(LuttySettingsFocusBus.shared.$pendingSettingJumpSerial) { _ in
+            guard let key = LuttySettingsFocusBus.shared.pendingSettingKey else { return }
+            if workspace.paletteJump.highlightedSettingKey != key {
+                workspace.beginSettingJump(key)
+            }
+        }
         .onReceive(workspace.paletteJump.$request) { request in
             // A palette jump to a Settings entry opens that section, as choosing it in Settings does.
             guard let request, request.id != navigation.appliedJump else { return }
             navigation.appliedJump = request.id
-            if let section = request.destination.settingsSection, navigation.settingsSection != section {
-                navigation.settingsSection = section
+            if let section = request.destination.settingsSection {
+                LuttySettingsFocusBus.shared.clearSearchFilter()
+                if navigation.settingsSection != section {
+                    navigation.settingsSection = section
+                }
             }
         }
         .onChange(of: workspace.requestedSettingsSection) { _, target in
             guard let target else { return }
+            LuttySettingsFocusBus.shared.clearSearchFilter()
             if navigation.settingsSection != target { navigation.settingsSection = target }
             workspace.requestedSettingsSection = nil
         }
+        // A transient tool hint belongs to the tab that posted it; none survives onto the next tab (UX-006, UX-115).
+        .onChange(of: workspace.page) { _, next in
+            workspace.clearTransientToolHintForTabSwitch()
+            workspace.recordLastUsedPage(next)
+            if next == .record, !workspace.isCaptureSession {
+                LuttySettings.shared.markRecordUsed()
+            }
+        }
         .ignoresSafeArea(.container, edges: workspace.nativeFullscreen ? .top : [])
+        .onAppear {
+            if !workspace.isCaptureSession,
+               AppVersion.current.isPackagedRelease,
+               settings.lastSeenWhatsNewVersion == nil {
+                settings.markWhatsNewSeen(AppVersion.current.rawVersion)
+            }
+        }
+        .background(TimelyTipObserver(workspace: workspace))
         .background(PreviewWindowProbe(workspace: workspace) { window in
             navigation.windowNumber = window.windowNumber
+            let fullSize = window.styleMask.contains(.fullSizeContentView)
+                && !window.styleMask.contains(.fullScreen)
+            if navigation.usesFullSizeContentView != fullSize {
+                navigation.usesFullSizeContentView = fullSize
+            }
         })
         .dropDestination(for: URL.self) { urls, _ in workspace.dropFiles(urls) }
         .sheet(item: pasteSpecialRequest) { request in
@@ -155,30 +195,255 @@ struct WorkspaceView: View {
         }
     }
 
-    /// Every tab has the same left-hand column: its own content on top and one shared tray at the bottom. The tray
+    @ViewBuilder
+    private func bottomTrays(
+        regions: LuttyCore.PreviewLayout.Regions,
+        statusTray: StatusTrayModel,
+        recovery: [String],
+        inspectorWidth: CGFloat,
+        windowWidth: CGFloat
+    ) -> some View {
+        if regions.showsInspector {
+            let safeInspector = inspectorWidth.isFinite ? max(0, inspectorWidth) : 0
+            let safeWindow = windowWidth.isFinite ? max(0, windowWidth) : (safeInspector + 1 + LuttyTheme.railWidth)
+            let infoColumnWidth = min(max(0, safeWindow - 1), safeInspector + 1 + LuttyTheme.railWidth)
+            HStack(spacing: 0) {
+                if regions.side == .left {
+                    InfoTrayHost(
+                        workspace: workspace,
+                        regions: regions,
+                        recovery: recovery,
+                        onTapMode: handleInfoModeTap,
+                        onTapRecording: handleRecordingTap,
+                        onRecoveryAction: handleRecoveryTap
+                    )
+                    .frame(width: infoColumnWidth)
+                    LuttyDivider(vertical: true)
+                    previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: nil)
+                        .frame(maxWidth: .infinity)
+                    LuttyDivider(vertical: true)
+                    InfoTrayHost(
+                        workspace: workspace,
+                        regions: regions,
+                        recovery: recovery,
+                        onTapMode: handleInfoModeTap,
+                        onTapRecording: handleRecordingTap,
+                        onRecoveryAction: handleRecoveryTap
+                    )
+                    .frame(width: infoColumnWidth)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            // OA-2: when Inspector is hidden, PreviewTray spans full width with folded Identity · Mode / Recovery.
+            previewTrayView(regions: regions, statusTray: statusTray, foldedInfo: statusTray.info.foldedSummary)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func previewTrayView(
+        regions: LuttyCore.PreviewLayout.Regions,
+        statusTray: StatusTrayModel,
+        foldedInfo: InfoAreaModel.FoldedSummary?
+    ) -> some View {
+        PreviewTray(
+            model: statusTray.preview,
+            foldedInfo: foldedInfo,
+            onToggleTimeline: { workspace.toggleLayoutRegion(.lanes) },
+            onToggleMedia: {
+                if regions.selectorEligible {
+                    workspace.toggleLayoutRegion(.selector)
+                }
+            },
+            onShowInspector: { workspace.toggleLayoutRegion(.inspector) },
+            onUndo: { workspace.performHistory(.undo) },
+            onRedo: { workspace.performHistory(.redo) },
+            onResetUI: workspace.resetUI,
+            onRevertEdits: workspace.resetCurrentEdits,
+            onReturnToComposite: workspace.completeReturnToCompositeFromEditor,
+            onDismissCompositeReturn: workspace.dismissCompositeEditorReturnContext,
+            onTapRecording: handleRecordingTap,
+            onRecoveryAction: handleRecoveryTap,
+            jobsItem: { tier in
+                JobsStatusItem(
+                    jobs: workspace.jobs,
+                    compact: tier.compactJobsNote,
+                    openModels: { workspace.perform(.openModels) },
+                    openSource: openJobSource
+                )
+                .devLabel("JobsStatusItem")
+            },
+            historyItem: {
+                HistoryStatusItem(
+                    history: workspace.editHistory,
+                    scope: workspace.currentEditScope,
+                    currentMedia: workspace.selection,
+                    reel: (workspace.historyDocument == .reel && !workspace.isCompositeActive) ? workspace.unify : nil,
+                    composite: (workspace.historyDocument == .composite || workspace.isCompositeActive) ? workspace.record.composite : nil,
+                    recordCapture: workspace.historyDocument == .recordCapture ? workspace.record : nil,
+                    workflowGraph: workspace.historyDocument == .workflowGraph ? workspace.automation : nil,
+                    showHistory: $workspace.showEditHistory,
+                    apply: { direction, scope, target in
+                        if scope == nil, target == nil {
+                            workspace.performHistory(direction)
+                        } else {
+                            workspace.applyHistory(direction, scope: scope, through: target)
+                        }
+                    }
+                )
+                .devLabel("HistoryStatusItem")
+            }
+        )
+        .devLabel("PreviewTray")
+    }
+
+    private func handleInfoModeTap() {
+        if workspace.retouchEditing {
+            workspace.endRetouch(resumeCrop: true)
+        } else if workspace.brushEditing {
+            workspace.endBrushing()
+        } else if workspace.cropEditing {
+            workspace.openInspectorSection("picture.crop")
+        } else if workspace.isWorkflowGraphCanvasActive {
+            workspace.exitWorkflowGraphMode()
+        }
+    }
+
+    private func handleRecordingTap() {
+        if workspace.loadedRecord?.statusTrayActiveRecordingStatus != nil {
+            workspace.page = .record
+            workspace.record.section = .capture
+        } else if workspace.automation.isRecording {
+            workspace.pauseWorkflowRecording()
+        }
+    }
+
+    private func handleRecoveryTap() {
+        if workspace.libraryRecoveryMessage != nil || workspace.libraryWriteError != nil {
+            workspace.openInspectorSection(workspace.missingFiles.isEmpty ? "media.library" : "media.missing")
+        } else if workspace.workflow.recoveryMessage != nil {
+            workspace.openInspectorSection("workflows.library")
+        }
+    }
+
+    /// Routes every `BackgroundJob.SourceDestination` to its exact owning tab, section, and optional file (`UX-285`).
+    private func openJobSource(_ destination: BackgroundJob.SourceDestination) {
+        switch destination {
+        case .models:
+            workspace.perform(.openModels)
+        case .workflowLastRun:
+            workspace.openInspectorSection("workflows.lastRun")
+        case .batchApply:
+            workspace.openInspectorSection("batch.apply")
+        case .mediaMoments:
+            workspace.openInspectorSection("media.moments")
+        case .mediaCull:
+            workspace.setCullMode(true)
+            workspace.openInspectorSection("media.cull")
+        case .media, .photos:
+            workspace.openInspectorSection("media.library")
+        case .exportQueue:
+            workspace.openInspectorSection("export.queue")
+        case .picture(let file, let section):
+            if let file, workspace.selection != file {
+                workspace.chooseMedia(file, modifiers: [])
+            }
+            if let section, !section.isEmpty {
+                if LuttySectionRegistry.entry(section) != nil {
+                    workspace.openInspectorSection(section)
+                } else {
+                    switch section.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                    case "mask", "smartmask", "smart mask", "masks":
+                        workspace.openInspectorSection("styles.mask")
+                    case "retouch":
+                        workspace.openInspectorSection("picture.retouch")
+                    case "depth":
+                        workspace.openInspectorSection("picture.depth")
+                    case "stabilisation", "stabilization":
+                        workspace.openInspectorSection("picture.stabilisation")
+                    case "crop":
+                        workspace.openInspectorSection("picture.crop")
+                    case "geometry", "perspective":
+                        workspace.openInspectorSection("picture.perspective")
+                    default:
+                        workspace.page = .picture
+                        workspace.showLayoutRegion(.inspector)
+                    }
+                }
+            } else {
+                workspace.page = .picture
+                workspace.showLayoutRegion(.inspector)
+            }
+        case .unify:
+            workspace.openInspectorSection("unify.reel")
+        case .recordCapture:
+            workspace.record.section = .capture
+            workspace.openInspectorSection("record.recording")
+        case .recordComposite:
+            workspace.openCompositeTab()
+            LuttySectionRegistry.open("record.composite.output")
+            workspace.showLayoutRegion(.inspector)
+        case .generation:
+            workspace.openInspectorSection("generation.jobs")
+        }
+    }
+
+    /// Every tab has the same preview column: its own content on top and one shared tray at the bottom. The tray
     /// is created here, once, outside the per-tab content, so it is the same view on every tab and keeps its
     /// place, scroll position and the playhead. Each tab's `LuttyWorkspaceSplit` leaves the tray's space empty
     /// under its content; the inspector keeps the full height. Hiding the inspector (`LayoutPreferences.inspector`,
     /// Expand Preview below the preview) gives its width to the column on every tab; the rail stays.
-    private func workspaceContent(regions: LuttyCore.PreviewLayout.Regions, inspectorWidth: CGFloat) -> some View {
+    private func workspaceContent(
+        regions: LuttyCore.PreviewLayout.Regions,
+        inspectorWidth: CGFloat,
+        windowWidth: CGFloat,
+        windowHeight: CGFloat
+    ) -> some View {
         GeometryReader { geometry in
             let columnWidth = regions.columnWidth(in: geometry.size.width, inspectorWidth: inspectorWidth)
-            let layout = regions.measured(in: CGSize(width: columnWidth, height: geometry.size.height))
-            ZStack(alignment: .bottomLeading) {
-                tabContent(layout: layout, inspectorWidth: inspectorWidth)
+            let timelineLanesHeight: CGFloat? = (regions.transport == .clip && regions.showsLanes)
+                ? WorkspaceTray.requiredTimelineLanesHeight(
+                    for: workspace,
+                    windowHeight: windowHeight,
+                    showsMoments: regions.showsMomentsLane
+                )
+                : nil
+            let extraTrayHeight = WorkspaceTray.requiredExtraTrayHeight(
+                for: workspace,
+                showsLanes: regions.showsLanes
+            )
+            let layout = regions.measured(
+                in: CGSize(width: columnWidth, height: geometry.size.height),
+                timelineLanesHeight: timelineLanesHeight,
+                extraTrayHeight: extraTrayHeight
+            )
+            ZStack(alignment: regions.side == .left ? .bottomTrailing : .bottomLeading) {
+                tabContent(layout: layout, inspectorWidth: inspectorWidth, windowWidth: windowWidth)
                     .environment(\.workspaceLayoutContext, WorkspaceLayoutContext(layout: layout))
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 if layout.showsTray {
-                    WorkspaceTray(workspace: workspace, layout: layout)
-                        .frame(width: columnWidth, height: layout.trayHeight)
-                        .devLabel("WorkspaceTray")
+                    WorkspaceTray(
+                        workspace: workspace,
+                        layout: layout,
+                        columnWidth: columnWidth,
+                        windowHeight: windowHeight
+                    )
+                    .frame(width: columnWidth, height: layout.trayHeight)
+                    .devLabel("WorkspaceTray")
                 }
             }
         }
     }
 
-    private func tabContent(layout: LuttyCore.PreviewLayout, inspectorWidth: CGFloat) -> some View {
-        LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page) {
+    private func tabContent(
+        layout: LuttyCore.PreviewLayout,
+        inspectorWidth: CGFloat,
+        windowWidth: CGFloat
+    ) -> some View {
+        LuttyWorkspaceSplit(width: inspectorWidth, page: workspace.page, windowWidth: windowWidth) {
             WorkspaceColumnHost(workspace: workspace, automation: workspace.automation, layout: layout)
         } inspector: {
             editorControls
@@ -188,6 +453,7 @@ struct WorkspaceView: View {
             // signal capture readiness (Record's own stage, empty selection, a generation job preview, or Graph view);
             // mount the probe only in those cases so `--backend window` never finishes before Viewer renders its first frame.
             let needsCaptureProbe = workspace.page == .record
+                || workspace.isCompositeActive
                 || workspace.isWorkflowGraphCanvasActive
                 || (!workspace.multiPreviewEffective
                     && [.settings, .help, .updates, .batch, .generation, .automation].contains(workspace.page)
@@ -215,12 +481,18 @@ struct WorkspaceView: View {
         case .export:
             ExportPanel(workspace: workspace).devLabel("ExportPanel", .above)
         case .unify:
-            UnifyPanel(workspace: workspace, unify: workspace.unify).devLabel("UnifyPanel", .above)
+            if workspace.composeSection == .composite {
+                CompositePanel(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
+                    .devLabel("CompositePanel", .above)
+            } else {
+                UnifyPanel(workspace: workspace, unify: workspace.unify).devLabel("UnifyPanel", .above)
+            }
         case .batch:
             BatchPanel(workspace: workspace).devLabel("BatchPanel", .above)
         case .generation:
             GenerationPanel(workspace: workspace, model: workspace.generation) {
                 // Choose Models opens Settings ▸ AI.
+                LuttySettingsFocusBus.shared.clearSearchFilter()
                 navigation.settingsSection = .ai
                 workspace.page = .settings
             }
@@ -239,10 +511,84 @@ struct WorkspaceView: View {
             // Help's left-hand column is the shared preview and tray; the tutorials and their feedback are here.
             TutorialPanel(workspace: workspace).devLabel("TutorialPanel", .above)
         case .updates:
-            UpdatesPanel().devLabel("UpdatesPanel", .above)
+            UpdatesPanel(workspace: workspace).devLabel("UpdatesPanel", .above)
         case .record:
             RecordPanel(workspace: workspace, record: workspace.record).devLabel("RecordPanel", .above)
         }
+    }
+}
+
+/// Compact host view for `InfoTray` that observes `DepthSession`, `AutomationWorkspace`, `GuidedTutorials`,
+/// and `LuttySettings` directly so entering depth/cinematic focus picking or workflow graph mode immediately
+/// updates the tray and suppresses active tips without forcing window-wide redraws (`UX-129`, `UX-132`).
+@MainActor
+private struct InfoTrayHost: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject private var depthSession: DepthSession
+    @ObservedObject private var automation: AutomationWorkspace
+    @ObservedObject private var tutorials: GuidedTutorials
+    @ObservedObject private var settings = LuttySettings.shared
+    let regions: LuttyCore.PreviewLayout.Regions
+    let recovery: [String]
+    let onTapMode: () -> Void
+    let onTapRecording: () -> Void
+    let onRecoveryAction: () -> Void
+
+    init(
+        workspace: Workspace,
+        regions: LuttyCore.PreviewLayout.Regions,
+        recovery: [String],
+        onTapMode: @escaping () -> Void,
+        onTapRecording: @escaping () -> Void,
+        onRecoveryAction: @escaping () -> Void
+    ) {
+        self.workspace = workspace
+        _depthSession = ObservedObject(wrappedValue: workspace.depthSession)
+        _automation = ObservedObject(wrappedValue: workspace.automation)
+        _tutorials = ObservedObject(wrappedValue: workspace.tutorials)
+        self.regions = regions
+        self.recovery = recovery
+        self.onTapMode = onTapMode
+        self.onTapRecording = onTapRecording
+        self.onRecoveryAction = onRecoveryAction
+    }
+
+    var body: some View {
+        let _ = (
+            depthSession.isPickingFocus,
+            depthSession.depthMaskPickLayerID,
+            depthSession.cinematicFocus.isPickingSubject,
+            automation.viewMode,
+            automation.batchViewMode,
+            automation.isRecording,
+            tutorials.run != nil,
+            settings.showTimelyTips
+        )
+        let info = workspace.statusTrayModel(regions: regions, recovery: recovery).info
+        return InfoTray(
+            model: info,
+            onTapIdentity: { workspace.openInspectorSection("media.info") },
+            onClearFilters: { workspace.clearLibraryFilters() },
+            onOpenSection: { sectionID in workspace.openInspectorSection(sectionID) },
+            onTapMode: onTapMode,
+            onTapRecording: onTapRecording,
+            onTapProgress: {
+                NotificationCenter.default.post(name: BackgroundJobs.showJobsRequestedNotification, object: nil)
+            },
+            onRecoveryAction: onRecoveryAction,
+            onTapVersion: {
+                workspace.openInspectorSection("updates.whatsNew")
+            },
+            onTapTip: { tip in
+                TimelyTipEngine.performAction(for: tip, in: workspace)
+            },
+            onDismissTip: {
+                if let tip = info.activeTip {
+                    TimelyTipEngine.dismiss(tip)
+                }
+            }
+        )
+        .devLabel("InfoTray")
     }
 }
 
@@ -255,9 +601,10 @@ struct WorkspaceColumnHost: View {
     @ObservedObject var automation: AutomationWorkspace
     let layout: LuttyCore.PreviewLayout
 
-    private enum PrimarySlot { case stage, storyboard, record, workflowGraph }
+    private enum PrimarySlot { case stage, storyboard, composite, record, workflowGraph }
 
     private var slot: PrimarySlot {
+        if workspace.isCompositeActive { return .composite }
         if layout.surface == .storyboard { return .storyboard }
         if workspace.page == .record { return .record }
         if workspace.isWorkflowGraphCanvasActive { return .workflowGraph }
@@ -269,8 +616,16 @@ struct WorkspaceColumnHost: View {
         case .storyboard:
             UnifyBrowser(workspace: workspace, unify: workspace.unify)
                 .devLabel("UnifyBrowser")
+        case .composite:
+            CompositeStage(workspace: workspace, record: workspace.record, composite: workspace.record.composite)
+                .devLabel("CompositeStage")
         case .record:
             RecordStage(workspace: workspace, record: workspace.record)
+                .onAppear {
+                    if !workspace.isCaptureSession {
+                        LuttySettings.shared.markRecordUsed()
+                    }
+                }
                 .devLabel("RecordStage")
         case .workflowGraph:
             WorkflowNodeCanvas(workspace: workspace, automation: automation)
@@ -280,8 +635,21 @@ struct WorkspaceColumnHost: View {
             // switching between them keeps WorkspaceStage and Viewer identity alive.
             GeometryReader { geometry in
                 VStack(spacing: 0) {
+                    if layout.showsRail && !workspace.previewFullscreen {
+                        StagePreviewTopStrip(workspace: workspace)
+                            .devLabel("StagePreviewTopStrip")
+                    }
                     WorkspaceStage(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            // UX-289: if the user explicitly hides the Inspector while on Settings, show a
+                            // centred clickable recovery line instead of leaving Settings unreachable.
+                            if layout.showsRail && !layout.showsInspector && workspace.page == .settings {
+                                SettingsInspectorRecoveryView(obscuresEmptyStage: workspace.selection == nil) {
+                                    workspace.showLayoutRegion(.inspector)
+                                }
+                            }
+                        }
                         .accessibilityIdentifier("lutty.stage.preview")
                         .devLabel("WorkspaceStage")
                     if layout.controlsPlacement == .standaloneRow, layout.controlsRowHeight > 0 {
@@ -292,9 +660,11 @@ struct WorkspaceColumnHost: View {
                             .devLabel("PreviewControlsRow")
                     }
                     if layout.showsStyleCarousel {
-                        // The Media tab's style shelf for stills. It is part of Media's content, directly above the tray.
+                        // Still style shelf shown on Media and Styles in Single preview (`UX-020`), directly above the tray.
                         PhotoStyleCarousel(workspace: workspace)
                             .frame(height: layout.styleCarouselHeight)
+                            .optionTooltip("Preview Styles",
+                                           detail: "Try styles on this photo. Shown on Media and Styles.")
                             .devLabel("PhotoStyleCarousel")
                             .accessibilityIdentifier("lutty.stage.styleShelf")
                     }
@@ -308,58 +678,191 @@ struct WorkspaceColumnHost: View {
     }
 }
 
-/// The column of tab buttons at the window's right edge. The rail never hides; it is how every tab is reached.
-/// It holds tab navigation only (plan 58): Reset Edits, Reset UI, Background Jobs, History, Undo and Redo live at
-/// the right end of `StatusLine`, and the inspector hides and shows from Expand Preview below the preview
-/// (`PreviewControls`), the View menu and the Hide or Show Inspector shortcut.
+/// Centred clickable recovery button shown in the stage area when the user hides the Inspector while on Settings
+/// (`UX-289`), so Settings never appears as an unreachable blank void.
 @MainActor
-struct NavigationRail: View {
-    @ObservedObject var workspace: Workspace
-    @Environment(\.workspaceChromeBleed) private var chromeBleed
-
-    /// Record leads the lower group (plan 82): Record, Unify, Batch.
-    private static let editingTabs: [Page] = [.media, .looks, .picture, .audio, .text, .record, .unify, .batch, .export]
+private struct SettingsInspectorRecoveryView: View {
+    let obscuresEmptyStage: Bool
+    let showInspector: () -> Void
+    @ObservedObject private var settings = LuttySettings.shared
+    @StateObject private var hover = LuttyHoverBox()
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(Self.editingTabs, id: \.self) { tab($0) }
-                        Divider().padding(.horizontal, 5)
-                        tab(.settings)
-                        tab(.help)
-                        Spacer(minLength: 6)
-                    }
-                    // Top-anchored (plan 57): the tabs start at the rail's top on every tab.
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
-                }
-                .scrollIndicators(.automatic)
-                .scrollBounceBehavior(.basedOnSize)
-                .tutorialViewport(.rail)
-                .modifier(TutorialAutoScroll(tutorials: workspace.tutorials, area: .rail, proxy: scroll))
+        let shortcut = settings.shortcuts.bindings(for: .toggleInspector).first?.display ?? "⌥⌘I"
+        let fullLabel = "Settings is shown in the Inspector — Show Inspector (\(shortcut))"
+        ZStack {
+            if obscuresEmptyStage {
+                LuttyTheme.canvas
             }
+            Button(action: showInspector) {
+                (Text("Settings is shown in the Inspector — ")
+                    .foregroundStyle(LuttyTheme.secondary)
+                    + Text("Show Inspector (\(shortcut))")
+                        .foregroundStyle(LuttyTheme.accent))
+                .font(LuttyTheme.bodyFont.weight(.medium))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: LuttyTheme.controlCornerRadius)
+                            .fill(LuttyTheme.raised)
+                        LuttyTheme.optionSurface(selected: hover.isHovered, cornerRadius: LuttyTheme.controlCornerRadius)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hover.isHovered = $0 }
+            .optionTooltip("Show Inspector",
+                           detail: "Show the Inspector so Settings controls are visible.",
+                           action: .toggleInspector)
+            .accessibilityLabel(fullLabel)
+            .accessibilityIdentifier("lutty.stage.settingsInspectorRecovery")
+            .padding(16)
         }
-        .padding(.vertical, 9)
+    }
+}
+
+/// The column of tab buttons at the window's outer edge (`UX-133`, `UX-134`, `IDEAS #2`). The rail never hides
+/// and never widens on hover; every one of its 11 tabs permanently draws its per-tab artwork-tinted icon with its
+/// short label directly underneath. Upper Edit and Make tabs sit in a top-anchored scroll area separated only by a
+/// plain spacing gap (no divider line); Settings and Help are pinned to the bottom outside the scroll area.
+@MainActor
+struct NavigationRail: View {
+    /// Which outer window edge hosts the rail (`UX-134`). Default is right-biased.
+    enum Side: Equatable, Sendable {
+        case right
+        case left
+    }
+
+    @ObservedObject var workspace: Workspace
+    /// Window edge hosting the rail; determines tooltip placement (`UX-134`).
+    var side: Side = .right
+    /// Extra top inset above the first icon (e.g. left-bias windowed traffic-light clearance for `UX-134`).
+    var topInset: CGFloat = 0
+
+    @Environment(\.workspaceChromeBleed) private var chromeBleed
+    @StateObject private var pointer = PointerState()
+
+    private static let editTabs: [Page] = [.media, .looks, .picture, .audio, .text]
+    /// Record leads the Make group (plan 82): Record, Unify, Batch, Export.
+    private static let makeTabs: [Page] = [.record, .unify, .batch, .export]
+    private static let appTabs: [Page] = [.settings, .help]
+    private static let tabSpacing: CGFloat = 5
+    private static let groupGap: CGFloat = 14
+    private static let topPadding: CGFloat = 10
+    private static let verticalPadding: CGFloat = 10
+
+    @MainActor
+    private final class PointerState: ObservableObject {
+        @Published var hoveredPage: Page?
+    }
+
+    private var tooltipPlacement: TooltipPlacement {
+        // Right-bias opens rail tooltips left; left-bias opens rail tooltips right toward the preview (`UX-134`).
+        side == .right ? .left : .right
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top-anchored ScrollView holding Edit and Make tabs with a plain spacing gap (no divider line).
+            GeometryReader { geometry in
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            VStack(spacing: Self.tabSpacing) {
+                                ForEach(Self.editTabs, id: \.self) { railTab($0) }
+                            }
+                            Color.clear.frame(height: Self.groupGap).accessibilityHidden(true)
+                            VStack(spacing: Self.tabSpacing) {
+                                ForEach(Self.makeTabs, id: \.self) { railTab($0) }
+                            }
+                            Spacer(minLength: Self.tabSpacing)
+                        }
+                        // Top-anchored (plan 57): the first tab icon's y stays invariant across tabs and heights.
+                        .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
+                    }
+                    .scrollIndicators(.automatic)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .modifier(RailTutorialAutoScroll(tutorials: workspace.tutorials,
+                                                     proxy: scroll,
+                                                     pinnedPages: Self.appTabs))
+                }
+            }
+            .padding(.top, Self.topPadding + topInset)
+
+            // Bottom-pinned App group outside the ScrollView (`UX-133`): always reachable at a fixed bottom edge.
+            VStack(spacing: Self.tabSpacing) {
+                ForEach(Self.appTabs, id: \.self) { railTab($0) }
+            }
+            .padding(.top, Self.tabSpacing)
+            .padding(.bottom, Self.verticalPadding)
+        }
+        // Encompasses both the scroll area and bottom-pinned Settings/Help so TutorialCoach spotlights all 11 tabs.
+        .tutorialViewport(.rail)
         .frame(width: LuttyTheme.railWidth)
         // Only the background runs under the top safe area in native full screen; the buttons stay below it.
         .background { LuttyTheme.rail.ignoresSafeArea(.container, edges: chromeBleed) }
+        .onDisappear { pointer.hoveredPage = nil }
     }
 
-    private func tab(_ page: Page) -> some View {
+    private func railTab(_ page: Page) -> some View {
         let active = workspace.page.railPage == page
         return Button {
             workspace.page = page
             workspace.tutorials.perform(.tab(page))
         } label: {
-            RailIcon(symbol: page.icon, selected: active)
+            RailIcon(symbol: page.icon,
+                     selected: active,
+                     hovered: pointer.hoveredPage == page,
+                     edited: workspace.railPageEdited(page),
+                     tint: page.railAccentColor,
+                     label: page.railLabel)
         }
         .buttonStyle(.plain)
-        .optionTooltip(page.rawValue, detail: page.railDetail, placement: .left, action: page.shortcut)
-        .accessibilityLabel(page.rawValue)
+        .onHover { inside in
+            if inside {
+                pointer.hoveredPage = page
+            } else if pointer.hoveredPage == page {
+                pointer.hoveredPage = nil
+            }
+        }
+        .optionTooltip(page.railTooltipTitle, detail: page.railDetail, placement: tooltipPlacement, action: page.shortcut)
+        .accessibilityLabel(page.railLabel)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("lutty.rail.\(page.automationName)")
         .tutorialRailTarget(page, current: workspace.page, tutorials: workspace.tutorials)
+    }
+}
+
+/// Rail-specific tutorial auto-scroll: skips bottom-pinned App tabs (`Settings`, `Help`) that live outside the
+/// upper `ScrollView` so `ScrollViewProxy.scrollTo` never attempts to scroll to an unmounted ID.
+private struct RailTutorialAutoScroll: ViewModifier {
+    @ObservedObject var tutorials: GuidedTutorials
+    let proxy: ScrollViewProxy
+    let pinnedPages: [Page]
+
+    private func shouldScroll(to target: TutorialTarget?) -> Bool {
+        guard let target, target.area == .rail else { return false }
+        if case .tab(let page) = target, pinnedPages.contains(page.railPage) {
+            return false
+        }
+        return true
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: tutorials.expected, initial: true) { _, target in
+                if shouldScroll(to: target), let target { proxy.scrollTo(target, anchor: .center) }
+            }
+            .onChange(of: tutorials.scrollRequest) { _, _ in
+                if shouldScroll(to: tutorials.expected), let target = tutorials.expected {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
     }
 }
 
@@ -409,12 +912,11 @@ extension Workspace {
 
     func statusToggles(for regions: LuttyCore.PreviewLayout.Regions) -> [StatusToggle] {
         guard regions.showsRail else { return [] }
-        let lanes = regions.preferences.lanes
+        let lanes = regions.effectiveLanes
         let supportsLanes = regions.transport.supportsLanes
         let timelineDetail: String = switch regions.transport {
         case .clip:
-            lanes ? "Hide the clip's moments, video and audio lanes, so the preview grows."
-                : "Show the clip's moments, video and audio lanes under the transport row."
+            "Timeline — cuts, speed and moments of the current file."
         case .composite:
             lanes ? "Hide the Composite scenes and source tracks timeline."
                 : "Show the Composite scenes and source tracks timeline."
@@ -426,58 +928,46 @@ extension Workspace {
                 loadedRecord?.section == .stream
                     ? "Not used while streaming."
                     : "Not used while setting up Capture."
+            } else if selection.map(GradeEngine.isStill) == true {
+                "No timeline for photos"
             } else {
-                "The moments, video and audio lanes show for a video clip."
+                "Timeline — cuts, speed and moments of the current file."
             }
         case .storyboard:
-            "The moments, video and audio lanes show for a video clip."
+            "Timeline — cuts, speed and moments of the current file."
         }
         var toggles = [
             StatusToggle(id: "timeline", title: "Timeline", shown: lanes && supportsLanes, enabled: supportsLanes,
                          detail: timelineDetail,
                          shortcut: .toggleTimelineLanes) { [weak self] in self?.toggleLayoutRegion(.lanes) },
         ]
-        let selectorShown = regions.selector != .hidden
-        let count = trayMedia.count
-        let files = count == 1 ? "1 file" : "\(count.formatted()) files"
-        let mediaNote: String
-        if !regions.selectorEligible {
-            mediaNote = "Add"
-        } else if regions.selectorCollapsed && regions.selectorRole == .compositeSources {
-            let sourceCount = loadedRecord?.composite.project.sources.count ?? 0
-            mediaNote = "\(sourceCount) in Composite · \(files)"
-        } else if regions.selectorCollapsed && regions.selectorRole == .recordAttachments {
-            let attachedCount = loadedRecord?.attachedURLCount ?? 0
-            mediaNote = attachedCount > 0 ? "\(attachedCount) attached · \(files)" : files
-        } else if regions.selectorCollapsed && page == .batch {
-            mediaNote = "\(batchSelection.count) selected · \(files)"
-        } else if regions.selectorCollapsed && page == .unify {
-            let reelCount = unifyLoaded ? unify.selection.count : 0
-            mediaNote = "\(reelCount) in reel · \(files)"
-        } else {
-            mediaNote = files + (libraryFiltersActive ? ", filtered" : "")
-        }
-        if !regions.selectorEligible {
+        if page == .record {
             toggles.append(StatusToggle(
                 id: "media", title: "Media",
-                note: mediaNote,
-                shown: false, enabled: true,
-                symbol: "folder.badge.plus",
-                value: nil,
-                usesToggleValue: false,
-                tooltipTitle: "Add Media",
-                detail: "Open a folder of photos or videos to show the media selector.",
-                shortcut: .openFolder) { [weak self] in
-                    self?.openFolder()
-                })
-        } else {
+                note: "",
+                shown: false, enabled: false,
+                detail: "Media strip is not used on Record.",
+                shortcut: .toggleMediaSelector) {})
+        } else if !regions.selectorEligible {
             toggles.append(StatusToggle(
                 id: "media", title: "Media",
-                note: mediaNote,
+                note: "",
+                shown: false, enabled: false,
+                detail: "Open a folder or add media to show the media selector.",
+                shortcut: .toggleMediaSelector) {})
+        } else {
+            let mediaDetail: String = if isCompositeActive {
+                "Media Selector — click to add sources to Composite."
+            } else if page == .unify {
+                "Click to add to the reel; click again to remove."
+            } else {
+                "Media Selector — choose the current file; filters apply on every tab."
+            }
+            toggles.append(StatusToggle(
+                id: "media", title: "Media",
+                note: "",
                 shown: regions.showsSelector, enabled: true,
-                detail: selectorShown ? "Hide the media selector on every tab, so the preview grows."
-                    : "Show the media selector again, as one row of thumbnails. Its icon column also offers two rows "
-                        + "or a grid.",
+                detail: mediaDetail,
                 shortcut: .toggleMediaSelector) { [weak self] in
                     // As Hide or Show Media Selector does: a hidden selector comes back as the strip.
                     self?.toggleLayoutRegion(.selector)
@@ -486,185 +976,70 @@ extension Workspace {
         if !regions.showsPreviewControls {
             let inspector = regions.preferences.inspector
             toggles.append(StatusToggle(id: "inspector", title: "Inspector", shown: inspector,
-                                        detail: inspector ? "Hide this tab's controls, so its content takes the width."
-                                            : "Show this tab's controls beside its content again.",
+                                        detail: inspector ? "Hide the Inspector so the preview takes the width."
+                                            : "Show the Inspector beside the preview again.",
                                         shortcut: .toggleInspector) { [weak self] in self?.toggleLayoutRegion(.inspector) })
         }
         return toggles
     }
 }
 
-/// The three-zone line under the window (plans 57 & 58):
-/// - **Far left:** Show/Hide toggles (`Timeline`, `Media`, and `Inspector` on tabs without preview controls), always
-///   in the same order.
-/// - **Middle:** Centred export progress, workspace status and any recovery messages.
-/// - **Far right:** `Reset Edits`, `Reset UI`, `Jobs`, `History`, `Undo` and `Redo`.
-struct StatusLine: View {
-    let status: String
-    let recovery: [String]
-    let exporting: Bool
-    var compositeReturnLabel: String? = nil
-    var onReturnToComposite: (() -> Void)? = nil
-    var onDismissCompositeReturn: (() -> Void)? = nil
-    var toggles: [StatusToggle] = []
-    /// Whether Reset Edits can act on a selected media item.
-    var canResetEdits = false
-    /// Reset Edits (`Workspace.resetCurrentEdits`), first item on the right. Nil leaves it out.
-    var resetEdits: (() -> Void)?
-    /// Reset UI (`Workspace.resetUI`), second item on the right. Nil leaves it out.
-    var resetUI: (() -> Void)?
-    var history: EditHistory?
-    var historyScope: EditScope?
-    var historyReel: UnifyWorkspace?
-    var historyComposite: CompositeWorkspace?
-    var historyRecordCapture: RecordWorkspace?
-    var historyWorkflowGraph: AutomationWorkspace? = nil
-    var hasPendingAutoFrameUndo = false
-    var showHistory: Binding<Bool> = .constant(false)
-    var applyHistory: ((EditDirection, EditScope?, UUID?) -> Void)?
-    var jobs: BackgroundJobs?
-    var openJobTarget: ((BackgroundJob.OpenTarget) -> Void)?
-    var openModelSettings: (() -> Void)?
+/// Arranges `workspaceContent` and the outer `NavigationRail` + 1 pt divider while preserving `workspaceContent`'s
+/// SwiftUI view identity when `side` switches between `.right` and `.left` (`UX-134`, `OA-4`).
+private struct WorkspaceOuterLayout: Layout {
+    let side: LayoutSide
+    let railWidth: CGFloat
 
-    @StateObject private var metrics = Metrics()
-
-    @MainActor private final class Metrics: ObservableObject {
-        @Published var width: CGFloat = 1200
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width: CGFloat = if let proposed = proposal.width, proposed.isFinite {
+            max(0, proposed)
+        } else {
+            max(0, railWidth)
+        }
+        let height: CGFloat = if let proposed = proposal.height, proposed.isFinite {
+            max(0, proposed)
+        } else {
+            0
+        }
+        return CGSize(width: width, height: height)
     }
 
-    private var isCompact: Bool { metrics.width < 1040 }
-    private var showsUndoRedoTitles: Bool { metrics.width >= 940 }
-
-    var body: some View {
-        let spacing: CGFloat = isCompact ? 8 : 11
-        HStack(alignment: .center, spacing: spacing) {
-            // Far left: Show/Hide toggles, always in the same order.
-            HStack(alignment: .firstTextBaseline, spacing: spacing) {
-                ForEach(toggles) { toggle in
-                    StatusItem(id: toggle.id, symbol: toggle.symbol ?? (toggle.shown ? "eye" : "eye.slash"), title: toggle.title,
-                               note: isCompact ? "" : toggle.note, active: toggle.shown, enabled: toggle.enabled,
-                               tooltip: toggle.tooltipTitle ?? ((toggle.shown ? "Hide " : "Show ") + toggle.title),
-                               detail: toggle.detail,
-                               shortcut: toggle.shortcut, value: toggle.value, action: toggle.toggle)
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            // Middle: centred export spinner, workspace status, recovery messages, and optional Back to Composite return pill.
-            HStack(alignment: .center, spacing: 8) {
-                if let returnLabel = compositeReturnLabel, let onReturnToComposite {
-                    HStack(spacing: 4) {
-                        Button {
-                            onReturnToComposite()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.left")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Back to Composite")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .foregroundStyle(LuttyTheme.accent)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .optionTooltip(
-                            "Back to Composite",
-                            detail: "Return to Record › Composite with updated edits for \(returnLabel).",
-                            action: .returnToComposite
-                        )
-                        .accessibilityIdentifier("lutty.status.backToComposite")
-
-                        if let onDismissCompositeReturn {
-                            Button {
-                                onDismissCompositeReturn()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(LuttyTheme.secondary)
-                                    .padding(2)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dismiss Back to Composite")
-                            .help("Dismiss Back to Composite banner")
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(LuttyTheme.accent.opacity(0.14), in: Capsule())
-                    .overlay { Capsule().strokeBorder(LuttyTheme.accent.opacity(0.45), lineWidth: 1) }
-                    .fixedSize()
-                }
-                if exporting { ProgressView().controlSize(.small) }
-                if !status.isEmpty || !recovery.isEmpty {
-                    VStack(alignment: .center, spacing: 3) {
-                        if !status.isEmpty {
-                            Text(status).lineLimit(2)
-                        }
-                        ForEach(recovery, id: \.self) { message in
-                            Text(message)
-                        }
-                    }
-                    .multilineTextAlignment(.center)
-                    .textSelection(.enabled)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
-            .layoutPriority(-1)
-
-            // Far right: Reset Edits, Reset UI, Jobs, History, Undo, Redo.
-            HStack(alignment: .firstTextBaseline, spacing: spacing) {
-                if let resetEdits {
-                    StatusItem(id: "reset-edits", symbol: "arrow.uturn.backward.circle", title: "Reset Edits",
-                               active: canResetEdits, enabled: canResetEdits,
-                               tooltip: "Reset Edits",
-                               detail: "Restore the original edit settings. Undo can restore your edits.",
-                               shortcut: .resetEdits, action: resetEdits)
-                }
-                if let resetUI {
-                    StatusItem(id: "reset-ui", symbol: "arrow.counterclockwise", title: "Reset UI",
-                               tooltip: "Reset UI", detail: Workspace.resetUIDetail, shortcut: .resetUI, action: resetUI)
-                }
-                if let jobs, let openJobTarget {
-                    JobsStatusItem(jobs: jobs, compact: isCompact, open: openJobTarget,
-                                   openModels: openModelSettings ?? {})
-                        .devLabel("JobsStatusItem")
-                }
-                if let history, let applyHistory {
-                    HistoryStatusItem(history: history, scope: historyScope, reel: historyReel,
-                                      composite: historyComposite, recordCapture: historyRecordCapture,
-                                      workflowGraph: historyWorkflowGraph,
-                                      showHistory: showHistory, apply: applyHistory)
-                        .devLabel("HistoryStatusItem")
-                    HistoryUndoRedoStatusItems(history: history, reel: historyReel,
-                                               composite: historyComposite, recordCapture: historyRecordCapture,
-                                               workflowGraph: historyWorkflowGraph,
-                                               hasPendingAutoFrameUndo: hasPendingAutoFrameUndo,
-                                               showsTitles: showsUndoRedoTitles) { direction in
-                        applyHistory(direction, nil, nil)
-                    }
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty,
+              bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width >= 0, bounds.height >= 0 else { return }
+        if subviews.count < 3 {
+            subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+            return
         }
-        .font(LuttyTheme.secondaryFont)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { metrics.width = proxy.size.width }
-                    .onChange(of: proxy.size.width) { _, width in metrics.width = width }
-            }
+        let dividerWidth: CGFloat = 1
+        let safeRail = railWidth.isFinite ? max(0, railWidth) : 0
+        let clampedRail = min(bounds.width, safeRail)
+        let contentWidth = max(0, bounds.width - clampedRail - dividerWidth)
+        let contentProposal = ProposedViewSize(width: contentWidth, height: bounds.height)
+        let dividerProposal = ProposedViewSize(width: dividerWidth, height: bounds.height)
+        let railProposal = ProposedViewSize(width: clampedRail, height: bounds.height)
+        if side == .left {
+            subviews[2].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                              anchor: .topLeading, proposal: railProposal)
+            subviews[1].place(at: CGPoint(x: bounds.minX + clampedRail, y: bounds.minY),
+                              anchor: .topLeading, proposal: dividerProposal)
+            subviews[0].place(at: CGPoint(x: bounds.minX + clampedRail + dividerWidth, y: bounds.minY),
+                              anchor: .topLeading, proposal: contentProposal)
+        } else {
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                              anchor: .topLeading, proposal: contentProposal)
+            subviews[1].place(at: CGPoint(x: bounds.minX + contentWidth, y: bounds.minY),
+                              anchor: .topLeading, proposal: dividerProposal)
+            subviews[2].place(at: CGPoint(x: bounds.minX + contentWidth + dividerWidth, y: bounds.minY),
+                              anchor: .topLeading, proposal: railProposal)
         }
     }
 }
 
-/// The status line's one item style (plans 57 & 58), shared by the region toggles, Reset Edits, Reset UI, Jobs,
-/// History, Undo and Redo: a 12 pt glyph in an 18 pt column, an optional medium-weight title and secondary note,
-/// as a plain button with an Option tooltip. An inactive item (a hidden region) is drawn in the secondary colour;
-/// a disabled one is dimmed but keeps its place.
+/// The bottom tray's shared item style (plans 57 & 58), used by Jobs, History, and status actions: a glyph in an
+/// 18 pt column, an optional medium-weight title and secondary note, as a plain button with an Option tooltip.
+/// An inactive item (a hidden region) is drawn in the secondary colour; a disabled one is dimmed but keeps its place.
 struct StatusItem: View {
     /// Stable id, independent of the title: `lutty.status.<id>` for accessibility and tests.
     let id: String
@@ -672,7 +1047,7 @@ struct StatusItem: View {
     let title: String
     /// When false, renders only the glyph while keeping the accessibility label, tooltip and identifier.
     var showsTitle = true
-    /// Extra detail after the title, such as the selector's file count or active job count.
+    /// Extra detail after the title, such as active or paused job count.
     var note = ""
     var active = true
     var enabled = true
@@ -694,24 +1069,30 @@ struct StatusItem: View {
         Button(action: action) {
             HStack(spacing: showsTitle ? 5 : 0) {
                 Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(LuttyTheme.secondaryFont.weight(.medium))
                     .foregroundStyle(symbolTint ?? baseColor)
                     .frame(width: 18)
+                    .accessibilityHidden(true)
                 if showsTitle {
-                    Text(title).fontWeight(.medium)
+                    Text(title)
+                        .font(LuttyTheme.secondaryFont.weight(.medium))
                     if !note.isEmpty {
-                        Text("· " + note).foregroundStyle(noteTint ?? LuttyTheme.secondary)
+                        LuttyMiddleDot(font: LuttyTheme.secondaryFont)
+                        Text(note)
+                            .font(LuttyTheme.secondaryFont)
+                            .foregroundStyle(noteTint ?? LuttyTheme.secondary)
                     }
                 }
             }
             .foregroundStyle(baseColor)
             .lineLimit(1)
+            .frame(minWidth: showsTitle ? nil : 24, minHeight: 24)
             .fixedSize()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
+        .opacity(enabled ? 1 : LuttyTheme.disabledOpacity)
         .optionTooltip(tooltip, detail: detail, action: shortcut)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value ?? "")

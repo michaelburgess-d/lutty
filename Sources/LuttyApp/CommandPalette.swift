@@ -32,6 +32,36 @@ enum NLETimelineCommand: String, CaseIterable, Sendable {
     var suggestedAction: String { "Run" }
 }
 
+/// View-only shell layout commands surfaced in the Command Palette (`⌘K`) (`UX-134`, `UX-022`).
+enum ShellLayoutCommand: String, CaseIterable, Sendable {
+    case inspectorLeft
+    case inspectorRight
+    case collapseAllSections
+    case expandAllSections
+
+    var entryID: String { "shell.layout.\(rawValue)" }
+
+    var title: String {
+        switch self {
+        case .inspectorLeft: "Move inspector to left"
+        case .inspectorRight: "Move inspector to right"
+        case .collapseAllSections: "Collapse All Sections"
+        case .expandAllSections: "Expand All Sections"
+        }
+    }
+
+    var keywords: [String] {
+        switch self {
+        case .inspectorLeft: ["inspector on left", "left-biased", "layout", "side", "rail", "sidebar"]
+        case .inspectorRight: ["inspector on right", "right-biased", "layout", "side", "rail", "sidebar"]
+        case .collapseAllSections: ["collapse", "sections", "fold", "close all", "inspector"]
+        case .expandAllSections: ["expand", "sections", "unfold", "open all", "inspector"]
+        }
+    }
+
+    var suggestedAction: String { "Run" }
+}
+
 /// What a palette row does when it runs. Each case calls an entry point the app already uses for the same
 /// command, so undo, Automation recording and enablement need no palette-specific handling.
 enum PaletteCommand: Sendable {
@@ -57,8 +87,28 @@ enum PaletteCommand: Sendable {
     case recentFolder(URL)
     /// Opens the control's tab or Settings section and highlights it (PaletteJump.swift). Changes no edits.
     case control(PaletteDestination)
+    /// Opens a registered inspector disclosure directly (e.g. `styles.recipes`). Changes no edits.
+    case inspectorSection(String)
+    /// Opens Settings at a specific `SettingsRegistry` key and highlights its row (`UX-126`). Changes no edits.
+    case setting(String)
+    /// Starts a guided tutorial, or opens Help if another tutorial is already running (`UX-126`).
+    case tutorial(TutorialGuide)
+    /// Resumes a paused or interrupted guided tutorial at its saved step (`UX-128`).
+    case resumeTutorial(TutorialGuide, stepIndex: Int)
+    /// Opens Help without cancelling a running tutorial (`UX-126`). Changes no edits.
+    case helpTopic(String)
+    /// Opens Updates (`What's New`), optionally expanding the matching release disclosure (`UX-126`). Changes no edits.
+    case whatsNew(releaseID: String?)
     /// Runs an NLE timeline view control (zoom, fit, magnetic snapping). Changes no edits.
     case nleTimeline(NLETimelineCommand)
+    /// Runs a shell layout preference command (Inspector side, Collapse/Expand All Sections). Changes no edits.
+    case shellLayout(ShellLayoutCommand)
+    /// Routes the clean external viewer to a secondary display (`nil` returns to Main Window Only, `UX-252`).
+    case externalViewerDisplay(CGDirectDisplayID?)
+    /// Starts or pauses Workflows step recording (`O-19`: Record Steps, with "Record Workflow" search synonym).
+    case recordSteps
+    /// Selects every file marked Pick across the library (`UX-104`).
+    case selectPicks
 }
 
 struct PaletteMediaSource: Equatable, Sendable {
@@ -107,11 +157,11 @@ final class CommandPaletteModel: ObservableObject {
     }
 
     func present(window: NSWindow?, entries: [(PaletteEntry, PaletteCommand)],
-                 media: PaletteMediaSource, selection: URL?) {
+                 media: PaletteMediaSource, selection: URL?, initialQuery: String? = nil) {
         restoreWindow = window
         restoreResponder = window?.firstResponder
         notice = nil
-        query = ""
+        query = initialQuery ?? ""
         replace(entries: entries, media: media, selection: selection)
         isPresented = true
         refreshResults(keepSelection: false)
@@ -228,8 +278,9 @@ final class CommandPaletteModel: ObservableObject {
 
     private func mediaAvailability(_ entry: PaletteEntry) -> PaletteEntry {
         let selected = currentMedia.map { mediaIndex?.files[entry.id] == $0 } ?? false
+        let availability = ActionAvailability.when(!selected, disabledReason: "Selected now")
         return PaletteEntry(id: entry.id, kind: entry.kind, title: entry.title, suggestedAction: entry.suggestedAction,
-                            disabledReason: selected ? "Selected now" : nil)
+                            disabledReason: availability.disabledReason)
     }
 
     /// Recent entries, then the most used, then everything else in title order.
@@ -305,17 +356,31 @@ struct PaletteUsageStore {
 
 @MainActor
 extension Workspace {
+    private static let bundledChangelogReleases: [ReleaseEntry] = ReleaseChangelog.loadDefault().releases
+
     func openCommandPalette() {
-        guard !commandPalette.isPresented else { return }
+        openCommandPalette(initialQuery: nil)
+    }
+
+    func openCommandPalette(initialQuery: String?) {
+        if commandPalette.isPresented {
+            if let initialQuery {
+                commandPalette.query = initialQuery
+                commandPalette.requestFocus()
+            }
+            return
+        }
         // A held compare key or a style audition would otherwise stay on while the palette has the keyboard.
         shortcuts.cancelHeld()
         compareMode = nil
-        cancelStylePreview()
+        StyleTileHoverController.shared.cancel(in: self)
+        TextPresetHoverPreviewHost.shared.cancel()
         retouchSession.optionKeyHeld = false
         retouchSession.spacePanHeld = false
         OptionTooltips.dismissAll()
         commandPalette.present(window: NSApp.keyWindow, entries: paletteEntries(),
-                               media: paletteMediaSource(), selection: selection)
+                               media: paletteMediaSource(), selection: selection,
+                               initialQuery: initialQuery)
     }
 
     func closeCommandPalette() { commandPalette.close() }
@@ -333,7 +398,7 @@ extension Workspace {
         let palette = commandPalette
         palette.selectedID = entry.id
         guard let command = palette.command(for: entry) else { return }
-        if let reason = paletteUnavailableReason(command) {
+        if let reason = paletteAvailability(command).disabledReason {
             palette.show("\(entry.title): \(reason)")
             NSSound.beep()
             return
@@ -353,7 +418,7 @@ extension Workspace {
         } else {
             palette.close { [weak self] in
                 guard let self else { return }
-                if let failure = self.paletteUnavailableReason(command) ?? self.performPaletteCommand(command) {
+                if let failure = self.paletteAvailability(command).disabledReason ?? self.performPaletteCommand(command) {
                     self.status = failure
                 } else {
                     self.commandPalette.noteUsed(entry)
@@ -367,11 +432,13 @@ extension Workspace {
         switch command {
         case .action(let action):
             return [.openFolder, .importMedia, .importStyles, .grabFrame, .pasteEditsSpecial, .showHistory, .focusSearch,
-                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch].contains(action)
-        case .recentFolder, .control:
-            // A jump needs the palette gone to show the control it highlights.
+                    .focusGenerationPrompt, .reviewGeneration, .commandPalette, .retouch, .openModels].contains(action)
+        case .recentFolder, .control, .inspectorSection, .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
+            // A jump needs the palette gone to show the control, setting or help view it opens.
             return true
-        case .tab, .style, .recipe, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media, .nleTimeline:
+        case .tab, .exportPreset, .userExportPreset, .textPreset, .unifyStyle, .media:
+            return cropDraftNeedsConfirmation
+        case .style, .recipe, .nleTimeline, .shellLayout, .externalViewerDisplay, .recordSteps, .selectPicks:
             return false
         }
     }
@@ -389,31 +456,93 @@ extension Workspace {
             activateStyleTile(look, mode: .only)
         case .recipe(let id):
             guard let recipe = workflow.recipes.first(where: { $0.id == id }), let selection else {
-                return "Select media and a saved recipe."
+                return "Select a file and a saved recipe."
             }
             Task { await applySavedRecipe(recipe, groups: recipe.groups, targets: [selection]) }
         case .exportPreset(let target):
+            if cropDraftNeedsConfirmation {
+                leaveCropOrConfirm { [weak self] in
+                    guard let self else { return }
+                    self.selectBuiltInExportTarget(target)
+                    if let selection = self.selection, selection == self.tutorials.run?.source {
+                        self.tutorials.perform(.preset(target))
+                    }
+                    self.page = .export
+                    _ = self.export(scope: .current)
+                }
+                return nil
+            }
+            if cropEditing { cancelCrop() }
             selectBuiltInExportTarget(target)
             if let selection, selection == tutorials.run?.source { tutorials.perform(.preset(target)) }
             page = .export
             return export(scope: .current) ? nil : status
         case .userExportPreset(let saved):
+            if cropDraftNeedsConfirmation {
+                leaveCropOrConfirm { [weak self] in
+                    guard let self else { return }
+                    self.selectUserExportPreset(saved)
+                    self.page = .export
+                    _ = self.export(scope: .current)
+                }
+                return nil
+            }
+            if cropEditing { cancelCrop() }
             selectUserExportPreset(saved)
             page = .export
             return export(scope: .current) ? nil : status
         case .textPreset(let preset):
-            page = .text
-            addTextOverlay(preset)
+            leaveCropOrConfirm { [weak self] in
+                guard let self else { return }
+                self.page = .text
+                self.addTextOverlay(preset)
+            }
         case .unifyStyle(let style):
-            page = .unify
-            unify.choose(style)
+            leaveCropOrConfirm { [weak self] in
+                guard let self else { return }
+                self.openUnifyTab()
+                self.unify.choose(style)
+            }
         case .media(let url):
-            if page.surface != .stage { page = .media }
-            chooseMedia(url, modifiers: [])
+            leaveCropOrConfirm { [weak self] in
+                guard let self else { return }
+                if self.page.surface != .stage { self.page = .media }
+                self.chooseMedia(url, modifiers: [])
+            }
         case .recentFolder(let url):
             openFolder(url)
         case .control(let destination):
             return jumpToPaletteDestination(destination)
+        case .inspectorSection(let sectionID):
+            openInspectorSection(sectionID)
+        case .setting(let key):
+            beginSettingJump(key)
+        case .tutorial(let guide):
+            if tutorials.run != nil {
+                openInspectorSection("help.tutorials")
+            } else {
+                page = .help
+                showLayoutRegion(.inspector)
+                beginTutorial(guide)
+            }
+        case .resumeTutorial(let guide, let stepIndex):
+            if tutorials.run != nil {
+                openInspectorSection("help.tutorials")
+            } else {
+                resumeTutorial(guide, at: stepIndex)
+            }
+        case .helpTopic(let topicID):
+            if previewFullscreen { leavePreviewFullscreen() }
+            let query = HelpTopic.allHelpTopics.first(where: { $0.id == topicID })?.title ?? topicID
+            openHelp(topicQuery: query)
+        case .whatsNew(let releaseID):
+            OptionTooltips.dismissAll()
+            page = .updates
+            showLayoutRegion(.inspector)
+            if let releaseID {
+                LuttySectionRegistry.open("updates.history")
+                LuttySectionRegistry.open("updates.release.\(releaseID)")
+            }
         case .nleTimeline(let command):
             switch command {
             case .zoomIn: zoomInTimeline()
@@ -421,6 +550,19 @@ extension Workspace {
             case .fit: fitTimeline()
             case .toggleSnapping: toggleTimelineSnapping()
             }
+        case .shellLayout(let command):
+            switch command {
+            case .inspectorLeft: setLayoutSide(.left)
+            case .inspectorRight: setLayoutSide(.right)
+            case .collapseAllSections: setAllSections(false, in: currentSectionScope)
+            case .expandAllSections: setAllSections(true, in: currentSectionScope)
+            }
+        case .externalViewerDisplay(let displayID):
+            setExternalViewerDisplay(displayID)
+        case .recordSteps:
+            performWorkflowRecordingCommand()
+        case .selectPicks:
+            selectPicks()
         }
         return nil
     }
@@ -428,15 +570,43 @@ extension Workspace {
     /// Opens the destination's tab, or Settings at its section, and starts the scroll and highlight. It does not
     /// advance a tutorial or change an edit; the panel that owns the control opens the section it sits in.
     private func jumpToPaletteDestination(_ destination: PaletteDestination) -> String? {
+        if destination == .viewerZoom {
+            // Viewer Zoom lives in the transport's Preview group (UX-030, UX-060), not picture.viewer.
+            focusTransportViewerZoom()
+            return nil
+        }
         guard let target = destination.page else { return "\(destination.title) cannot be found." }
         beginPaletteJump(destination, page: target)
         return nil
+    }
+
+    /// Reveals the transport Preview group's Viewer Zoom control without jumping to the retired `picture.viewer` section.
+    private func focusTransportViewerZoom() {
+        OptionTooltips.dismissAll()
+        if page.surface != .stage || showingGenerationJobPreview {
+            page = .picture
+        }
+        if previewFullscreen {
+            leavePreviewFullscreen()
+        }
+        if multiPreviewEffective {
+            setPreviewArrangement(.single)
+        }
+        let readout = viewerZoomReadout
+        let notice = "Viewer Zoom (\(readout)) — in the Preview controls below (1 Fit, 2 Actual Size)"
+        lastCommandNotice = notice
+        status = notice
+        AccessibilityNotification.Announcement("Viewer Zoom, \(readout), in the Preview controls below the viewer.").post()
     }
 
     /// Opens `target`, shows the inspector the destination lives in, and starts the jump. Every palette control and
     /// Settings destination sits in the inspector, so a hidden inspector is shown first with `showLayoutRegion`
     /// (a capture's own copy during a capture); otherwise the control never mounts. Tab-only jumps don't come here.
     func beginPaletteJump(_ destination: PaletteDestination, page target: Page) {
+        if destination == .viewerZoom {
+            focusTransportViewerZoom()
+            return
+        }
         OptionTooltips.dismissAll()
         if (destination == .vignette || destination == .shotMatch) && isEditingAdjustmentLayer {
             selectWholeImageTarget()
@@ -444,25 +614,29 @@ extension Workspace {
         if destination == .tonalRGB && isEditingShotPicture {
             pictureEditScope = .clip
         }
-        if destination == .compositeRegions {
-            record.section = .composite
-        }
-        if destination == .recordStream {
-            record.section = .stream
-        }
-        if destination == .workflowGraph {
-            automation.viewMode = .graph
-        }
+        let resolvedTarget: Page = destination == .compositeRegions ? .unify : target
         let plan = WorkspaceNavigationReducer.paletteJumpPlan(
             currentPage: page.automationName,
-            targetPage: target.automationName,
+            targetPage: resolvedTarget.automationName,
             isFullscreen: previewFullscreen,
-            inspectorShown: layout.isShown(.inspector)
+            inspectorShown: layout.isShown(.inspector),
+            inspectorAutoRevealed: inspectorAutoRevealed
         )
-        if plan.shouldSwitchPage { page = target }
+        if destination == .compositeRegions {
+            openCompositeTab()
+        } else {
+            if destination == .recordStream {
+                record.section = .stream
+            }
+            if destination == .workflowGraph {
+                automation.viewMode = .graph
+            }
+            if plan.shouldSwitchPage { page = resolvedTarget }
+        }
         if plan.shouldLeaveFullscreen { leavePreviewFullscreen() }
-        if plan.shouldRevealInspector { showLayoutRegion(.inspector) }
-        paletteJump.begin(destination, page: target, selection: selection)
+        // Check after switching pages so leaving auto-revealed Settings never closes the Inspector on the destination.
+        if !layout.isShown(.inspector) { showLayoutRegion(.inspector) }
+        paletteJump.begin(destination, page: resolvedTarget, selection: selection)
     }
 
     /// The shared availability rule, plus controls this window only draws for some media.
@@ -478,7 +652,7 @@ extension Workspace {
         case .folderEnhance, .folderAnalyze:
             if !saveEnabled { return "Library saving is unavailable" }
         case .audioEqualizer, .audioGain, .normalizeLoudness, .audioDenoise, .voiceIsolation, .audioMatch:
-            // Audio draws Equalizer, Level, Cleanup and Match only for a video with an audio track that has not been removed.
+            // Audio draws Equaliser, Gain, Cleanup and Match only for a video with an audio track that has not been removed.
             if audioChannelCount == 0 { return "Needs a video with audio" }
             if grade.audio.removed { return "The audio track is removed" }
         case .exportQueue:
@@ -489,6 +663,14 @@ extension Workspace {
         return nil
     }
 
+    /// The palette's availability as an `ActionAvailability` (`UX-010`, `UXP-9`), over the one
+    /// reason predicate below. Entry building (`paletteEntries`) stamps that predicate's string
+    /// onto each `PaletteEntry` for the disabled row's caption; both run paths re-check through
+    /// this value, so a row can never look enabled while running it would refuse, or the reverse.
+    private func paletteAvailability(_ command: PaletteCommand) -> ActionAvailability {
+        .from(disabledReason: paletteUnavailableReason(command))
+    }
+
     private func paletteUnavailableReason(_ command: PaletteCommand) -> String? {
         switch command {
         case .action(let action):
@@ -496,22 +678,22 @@ extension Workspace {
         case .tab(let target):
             return page == target ? "Open now" : nil
         case .style(let look):
-            if selection == nil { return "Needs selected media" }
+            if selection == nil { return "Needs a selected file" }
             return styleToken(look) == nil ? "The style file is unavailable" : nil
         case .recipe(let id):
             guard let recipe = workflow.recipes.first(where: { $0.id == id }) else { return "The recipe was removed" }
             if recipe.groups.isEmpty { return "The recipe has no edits to apply" }
-            return selection == nil ? "Needs selected media" : nil
+            return selection == nil ? "Needs a selected file" : nil
         case .exportPreset(let target):
             if let reason = exportUnavailableReason(preset: target, scope: .current, ignoreSelectedUserPreset: true) { return reason }
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
-            guard let selection else { return "Needs selected media" }
+            guard let selection else { return "Needs a selected file" }
             guard let extensions = try? ProductionExport.outputExtensions(source: selection, preset: target.rawValue),
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .userExportPreset(let saved):
             if tutorials.run?.pendingExport != nil { return "Wait for the tutorial export to finish" }
-            guard let selection else { return "Needs selected media" }
+            guard let selection else { return "Needs a selected file" }
             guard saved.mediaKind == (GradeEngine.isVideo(selection) ? .video : .photo) else {
                 return "This preset needs a different media type"
             }
@@ -519,7 +701,7 @@ extension Workspace {
                   !extensions.isEmpty else { return "This preset needs a different media type" }
             return nil
         case .textPreset:
-            return selection == nil ? "Needs selected media" : nil
+            return selection == nil ? "Needs a selected file" : nil
         case .unifyStyle:
             return nil
         case .media(let url):
@@ -530,6 +712,13 @@ extension Workspace {
             return FileManager.default.fileExists(atPath: url.path) ? nil : "The folder cannot be found"
         case .control(let destination):
             return paletteControlUnavailableReason(destination)
+        case .inspectorSection(let sectionID):
+            if sectionID == "audio.cleanup" {
+                return paletteControlUnavailableReason(.audioDenoise)
+            }
+            return nil
+        case .setting, .tutorial, .resumeTutorial, .helpTopic, .whatsNew:
+            return nil
         case .nleTimeline(let nleCommand):
             guard canUseNLETimelineControls else {
                 return "Needs a video or Composite timeline with visible lanes"
@@ -559,7 +748,133 @@ extension Workspace {
             case .toggleSnapping:
                 return nil
             }
+        case .shellLayout(let shellCommand):
+            switch shellCommand {
+            case .inspectorLeft:
+                return layout.side == .left ? "Inspector is already on the left" : nil
+            case .inspectorRight:
+                return layout.side == .right ? "Inspector is already on the right" : nil
+            case .collapseAllSections:
+                if !layout.inspector { return "Inspector is hidden" }
+                return hasAnyExpandedSectionInCurrentScope ? nil : "All sections are already collapsed"
+            case .expandAllSections:
+                if !layout.inspector { return "Inspector is hidden" }
+                return allSectionsExpandedInCurrentScope ? "All sections are already expanded" : nil
+            }
+        case .externalViewerDisplay(let displayID):
+            externalViewer.refreshDisplays()
+            let displays = externalViewer.availableSecondaryDisplays
+            if let displayID {
+                guard displays.contains(where: { $0.id == displayID }) else {
+                    return "Display is no longer connected"
+                }
+                return externalViewer.activeDisplayID == displayID ? "Showing on this display now" : nil
+            } else {
+                if displays.isEmpty && externalViewer.activeDisplayID == nil {
+                    return ExternalViewerController.noDisplayDisabledReason
+                }
+                return externalViewer.activeDisplayID == nil ? "Active now" : nil
+            }
+        case .recordSteps:
+            return workflowRecordingUnavailableReason
+        case .selectPicks:
+            return fileScopeCounts.picked == 0 ? "Mark files as Pick in Media › Cull first" : nil
         }
+    }
+
+    /// Glossary display names for palette entries whose canonical titles in `PaletteDestination` and
+    /// `ShortcutAction` (LuttyCore) still use retired terms (Plan 65 UX-001/UX-002). Entry IDs, commands and
+    /// availability are unchanged, and every retired term stays searchable as a keyword. Remove this bridge
+    /// once the LuttyCore titles themselves adopt the glossary.
+    private static func paletteGlossaryEntry(_ entry: PaletteEntry, destination: PaletteDestination) -> PaletteEntry {
+        let display: (String, [String])? = switch destination {
+        case .sourceAuto:
+            ("Normalise Source", ["source auto", "input style", "input profile", "auto color", "auto tone", "normalize source"])
+        case .personalAuto:
+            ("Remembered Tweaks", ["remember my tweaks", "make this my auto", "my auto", "my auto adjust", "auto adjust + my tweaks"])
+        case .viewerZoom:
+            ("Viewer Zoom", ["preview zoom", "transport", "preview group", "fit", "actual size", "picture.viewer"])
+        case .straighten:
+            (entry.title, ["level", "horizon"])
+        case .audioEqualizer:
+            ("Audio Equaliser", ["equalizer", "equaliser"])
+        case .audioGain:
+            (entry.title, ["level", "loudness", "trim", "audio.level"])
+        case .normalizeLoudness:
+            ("Normalise Loudness", ["normalize loudness", "level", "loudness", "audio.level"])
+        case .textPresets:
+            ("Add Text", ["text presets"])
+        case .mediaFilter:
+            (entry.title, ["filtered media", "shown files"])
+        case .batchApply, .exportSettings:
+            (entry.title, ["filtered media", "shown files"])
+        case .keyboardSettings:
+            (entry.title, ["shortcuts", "keyboard shortcuts", "keys"])
+        case .appearanceSettings:
+            ("Interface Settings", ["interface", "ui settings", "ui"])
+        case .modelsSettings:
+            ("On-Device Models Settings", ["on-device models", "models settings", "models"])
+        case .generationSettings:
+            ("AI Generation Settings", ["ai generation", "ai settings"])
+        case .privacySettings:
+            ("Privacy Settings", ["privacy", "permissions", "network", "camera", "microphone", "screen recording", "photos"])
+        case .exposure:
+            (entry.title, ["style controls", "picture controls", "look adjustments", "adjustments", "auto adjust"])
+        case .warmth, .tint:
+            (entry.title, ["temperature", "warmth & tint"])
+        case .toolSettings:
+            (entry.title, ["editing", "editing settings", "remembered tweaks"])
+        default:
+            nil
+        }
+        let reason = entry.disabledReason == "Needs selected media" ? "Needs a selected file" : entry.disabledReason
+        guard display != nil || reason != entry.disabledReason else { return entry }
+        return PaletteEntry(id: entry.id, kind: entry.kind, title: display?.0 ?? entry.title,
+                            keywords: entry.keywords + (display?.1 ?? []),
+                            shortcutText: entry.shortcutText, suggestedAction: entry.suggestedAction,
+                            disabledReason: reason, shortcutAction: entry.shortcutAction)
+    }
+
+    private static func paletteGlossaryEntry(_ entry: PaletteEntry, action: ShortcutAction) -> PaletteEntry {
+        let display: (String, [String])? = switch action {
+        case .grabFrame:
+            (entry.title, ["grab frame"])
+        case .openSegmentSpeed:
+            ("Shot Speed", ["segment speed", "shot speed", "section", "segment", "clip"])
+        case .resetSegmentSpeed:
+            ("Reset Shot Speed", ["reset segment speed", "segment speed", "section", "segment", "clip"])
+        case .deleteSection:
+            ("Delete Shot", ["delete section", "delete segment", "delete cut", "close gap", "section", "segment", "clip"])
+        case .rippleDelete:
+            (entry.title, ["ripple", "ripple delete", "close gap", "section", "segment", "clip"])
+        case .split:
+            (entry.title, ["split section", "split segment", "split shot", "split clip", "section", "segment", "clip"])
+        case .resetCuts:
+            (entry.title, ["section", "segment", "clip"])
+        case .resetEdits:
+            ("Revert Edits", ["reset edits"])
+        case .resetPicture:
+            ("Reset Adjustments", ["reset picture adjustments", "style controls", "picture controls"])
+        case .resetUI:
+            (entry.title, ["reset layout"])
+        case .toggleMediaSelector:
+            (entry.title, ["hide media selector", "show media selector"])
+        case .toggleInspector:
+            (entry.title, ["expand preview", "hide inspector", "show inspector"])
+        case .addSelectionToComposite:
+            (entry.title, ["add selected media to composite", "add selected files to composite", "compose selected"])
+        case .returnToComposite:
+            (entry.title, ["back to composite", "fix in editor", "composite"])
+        case .switchTrayToTakes:
+            (entry.title, ["show session takes", "takes", "record tray", "media tray"])
+        default:
+            nil
+        }
+        guard let display else { return entry }
+        return PaletteEntry(id: entry.id, kind: entry.kind, title: display.0,
+                            keywords: entry.keywords + display.1,
+                            shortcutText: entry.shortcutText, suggestedAction: entry.suggestedAction,
+                            disabledReason: entry.disabledReason, shortcutAction: entry.shortcutAction)
     }
 
     /// Every entry except media, in provider priority order. Availability is recorded now and checked again on run.
@@ -571,7 +886,9 @@ extension Workspace {
             profile: profile,
             disabledReason: { paletteUnavailableReason(.action($0)) }
         ) {
-            if let action = entry.shortcutAction { entries.append((entry, .action(action))) }
+            if let action = entry.shortcutAction {
+                entries.append((Self.paletteGlossaryEntry(entry, action: action), .action(action)))
+            }
         }
 
         for timelineCmd in NLETimelineCommand.allCases {
@@ -584,6 +901,64 @@ extension Workspace {
                 disabledReason: paletteUnavailableReason(.nleTimeline(timelineCmd))
             )
             entries.append((entry, .nleTimeline(timelineCmd)))
+        }
+
+        for shellCmd in ShellLayoutCommand.allCases {
+            let entry = PaletteEntry(
+                id: shellCmd.entryID,
+                kind: .action,
+                title: shellCmd.title,
+                keywords: shellCmd.keywords,
+                suggestedAction: shellCmd.suggestedAction,
+                disabledReason: paletteUnavailableReason(.shellLayout(shellCmd))
+            )
+            entries.append((entry, .shellLayout(shellCmd)))
+        }
+
+        let recordStepsEntry = PaletteEntry(
+            id: "action.recordSteps",
+            kind: .action,
+            title: workflowRecordingCommand.menuTitle,
+            keywords: [
+                "record workflow", "record steps", "pause recording", "pause recording steps",
+                "workflows", "automation", "macro", "capture steps",
+            ],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.recordSteps)
+        )
+        entries.append((recordStepsEntry, .recordSteps))
+
+        let selectPicksEntry = PaletteEntry(
+            id: "action.selectPicks",
+            kind: .action,
+            title: "Select Picks",
+            keywords: ["select picks", "picks", "picked", "cull", "batch", "selection", "flag"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.selectPicks)
+        )
+        entries.append((selectPicksEntry, .selectPicks))
+
+        externalViewer.refreshDisplays()
+        let secondaryDisplays = externalViewer.availableSecondaryDisplays
+        let mainWindowViewerEntry = PaletteEntry(
+            id: "viewer.external.mainWindowOnly",
+            kind: .action,
+            title: "Show Viewer On: Main Window Only",
+            keywords: ["show viewer on", "main window only", "external viewer", "second display", "airplay", "tv", "monitor", "screen", "stop external"],
+            suggestedAction: "Run",
+            disabledReason: paletteUnavailableReason(.externalViewerDisplay(nil))
+        )
+        entries.append((mainWindowViewerEntry, .externalViewerDisplay(nil)))
+        for display in secondaryDisplays {
+            let entry = PaletteEntry(
+                id: "viewer.external.display.\(display.id)",
+                kind: .action,
+                title: "Show Viewer On: \(display.name)",
+                keywords: ["show viewer on", display.name, "external viewer", "second display", "airplay", "tv", "monitor", "screen"],
+                suggestedAction: "Run",
+                disabledReason: paletteUnavailableReason(.externalViewerDisplay(display.id))
+            )
+            entries.append((entry, .externalViewerDisplay(display.id)))
         }
 
         let tabPages = Page.allCases
@@ -606,7 +981,83 @@ extension Workspace {
             hasFolder: currentFolder != nil,
             disabledReason: { self.paletteUnavailableReason(.control($0)) }
         )
-        entries.append(contentsOf: zip(controlEntries, destinations.map(PaletteCommand.control)))
+        let glossaryControlEntries = zip(controlEntries, destinations).map {
+            Self.paletteGlossaryEntry($0.0, destination: $0.1)
+        }
+        entries.append(contentsOf: zip(glossaryControlEntries, destinations.map(PaletteCommand.control)))
+        let recipesSectionEntry = PaletteEntry(
+            id: "control:styles.recipes",
+            kind: .control,
+            title: "Recipes",
+            keywords: ["styles", "styles.recipes", "recipe", "recipes", "save recipe", "apply recipe", "source"],
+            suggestedAction: "Open Control",
+            disabledReason: nil
+        )
+        entries.append((recipesSectionEntry, .inspectorSection("styles.recipes")))
+        let reduceRumbleEntry = PaletteEntry(
+            id: "control:audio.reduceRumble",
+            kind: .control,
+            title: "Reduce Rumble",
+            keywords: ["audio", "audio.cleanup", "cleanup", "rumble filter", "high-pass", "high pass", "low cut", "wind", "cutoff", "hz"],
+            suggestedAction: "Open Control",
+            disabledReason: paletteUnavailableReason(.inspectorSection("audio.cleanup"))
+        )
+        entries.append((reduceRumbleEntry, .inspectorSection("audio.cleanup")))
+        let exportDeliverEntry = PaletteEntry(
+            id: "control:export.deliver",
+            kind: .control,
+            title: "Export Header",
+            keywords: ["export.deliver", "deliver", "export", "quick export", "export primary action"],
+            suggestedAction: "Open Control",
+            disabledReason: nil
+        )
+        entries.append((exportDeliverEntry, .inspectorSection("export.deliver")))
+
+        for entry in PaletteIndex.settingEntries(descriptors: SettingsRegistry.all) {
+            let key: String
+            if let settingKey = entry.settingKey {
+                key = settingKey
+            } else if entry.id.hasPrefix("setting:") {
+                key = String(entry.id.dropFirst("setting:".count))
+            } else {
+                key = entry.id
+            }
+            entries.append((entry, .setting(key)))
+        }
+
+        if tutorials.run == nil,
+           let resumeID = LuttySettings.shared.resumeTutorialGuideID,
+           let resumeGuide = TutorialGuide(rawValue: resumeID) {
+            let stepIndex = LuttySettings.shared.resumeTutorialStepIndex
+            let resumeEntry = PaletteIndex.resumeTutorialEntry(guide: resumeGuide, stepIndex: stepIndex)
+            entries.append((resumeEntry, .resumeTutorial(resumeGuide, stepIndex: stepIndex)))
+        }
+
+        let tutorialGuides = TutorialGuide.allCases
+        let tutorialEntries = PaletteIndex.tutorialEntries(guides: tutorialGuides)
+        for (index, entry) in tutorialEntries.enumerated() {
+            let guide = tutorialGuides.first {
+                entry.id == "tutorial:\($0.rawValue)" || entry.id == $0.rawValue
+            } ?? (tutorialGuides.indices.contains(index) ? tutorialGuides[index] : nil)
+            if let guide {
+                entries.append((entry, .tutorial(guide)))
+            }
+        }
+
+        for entry in PaletteIndex.helpTopicEntries() {
+            let topicID = entry.id.hasPrefix("help:")
+                ? String(entry.id.dropFirst("help:".count))
+                : entry.id
+            entries.append((entry, .helpTopic(topicID)))
+        }
+
+        let releases = Self.bundledChangelogReleases
+        for entry in PaletteIndex.whatsNewEntries(releases: releases) {
+            let releaseID = releases.first { release in
+                entry.subtitle == release.version || entry.id.hasPrefix("whatsNew:\(release.version):")
+            }?.id
+            entries.append((entry, .whatsNew(releaseID: releaseID)))
+        }
 
         let validStyles: [(look: Cube, token: String)] = (stockStyles + looks).compactMap { look in
             styleToken(look).map { (look, $0) }
@@ -643,7 +1094,7 @@ extension Workspace {
                 id: target.rawValue,
                 title: target.title,
                 keywords: keywords,
-                suggestedAction: "Export Current Media",
+                suggestedAction: "Export Current File",
                 disabledReason: paletteUnavailableReason(.exportPreset(target))
             )
         })
@@ -656,7 +1107,7 @@ extension Workspace {
                 id: saved.id,
                 title: saved.name,
                 keywords: [saved.mediaKind.title, ExportSet.presetTitle(for: saved.basePreset), "saved", "export", "preset"],
-                suggestedAction: "Export Current Media",
+                suggestedAction: "Export Current File",
                 disabledReason: paletteUnavailableReason(.userExportPreset(saved))
             )
         })
@@ -674,7 +1125,7 @@ extension Workspace {
         })
         entries.append(contentsOf: zip(textEntries, textPresets.map(PaletteCommand.textPreset)))
 
-        let unifyStyles = UnifyStyle.allCases
+        let unifyStyles = UnifyStyle.gridTemplates
         let unifyEntries = PaletteCatalog.unifyStyleEntries(unifyStyles.map { style in
             PaletteCatalog.UnifyStyleDescriptor(
                 rawValue: style.rawValue,
@@ -783,21 +1234,22 @@ struct CommandPaletteOverlay: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(LuttyTheme.secondary)
                     .accessibilityHidden(true)
-                TextField("Search actions, tabs, styles, presets and media", text: $palette.query)
+                TextField("Search… (⌘K)", text: $palette.query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 17))
+                    .font(LuttyTheme.sectionFont)
                     .focused($searchFocused)
                     .accessibilityLabel("Search commands")
                     .accessibilityHint("Up and down arrows choose a result. Return runs it; Command-Return runs it "
                                        + "and keeps the palette open. Escape closes.")
+                    .optionTooltip("Command Palette", detail: "Search actions, settings, tutorials, tabs, styles, and files.")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
             if palette.results.isEmpty, palette.searchingMedia {
                 ProgressView()
                     .controlSize(.small)
-                    .accessibilityLabel("Searching media")
+                    .accessibilityLabel("Searching files")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
             } else if palette.results.isEmpty {
@@ -809,9 +1261,9 @@ struct CommandPaletteOverlay: View {
             } else {
                 results
             }
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
+            LuttyDivider()
             Text(palette.notice ?? "↩ Run  ·  ⌘↩ Run and keep open  ·  ⎋ Close")
-                .font(LuttyTheme.secondaryFont)
+                .font(LuttyTheme.captionFont)
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -820,8 +1272,8 @@ struct CommandPaletteOverlay: View {
                 .accessibilityAddTraits(.updatesFrequently)
         }
         .frame(maxWidth: 600)
-        .background(LuttyTheme.inspector, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(LuttyTheme.divider) }
+        .background(LuttyTheme.inspector, in: RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius))
+        .overlay { RoundedRectangle(cornerRadius: LuttyTheme.panelCornerRadius).strokeBorder(LuttyTheme.divider) }
         .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Command Palette")
@@ -853,42 +1305,42 @@ struct CommandPaletteOverlay: View {
             workspace.runPaletteEntry(entry, keepOpen: NSEvent.modifierFlags.contains(.command))
             if palette.isPresented { palette.requestFocus() }
         } label: {
+            let secondaryLine: String = if let reason = entry.disabledReason {
+                reason
+            } else if let subtitle = entry.subtitle, !subtitle.isEmpty {
+                "\(Self.kindTitle(entry)) · \(subtitle)"
+            } else {
+                Self.kindTitle(entry)
+            }
             HStack(spacing: 10) {
-                Text(Self.kindTitle(entry))
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .frame(width: 64, alignment: .leading)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(entry.title)
+                        .font(LuttyTheme.secondaryFont.weight(selected ? .semibold : .medium))
                         .foregroundStyle(entry.isEnabled ? LuttyTheme.primary : LuttyTheme.secondary)
                         .lineLimit(1)
-                    if let reason = entry.disabledReason {
-                        Text(reason)
-                            .font(LuttyTheme.secondaryFont)
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(secondaryLine)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if let shortcut = entry.shortcutText {
                     Text(shortcut)
-                        .font(LuttyTheme.secondaryFont.monospaced())
+                        .font(LuttyTheme.captionFont.monospaced())
                         .foregroundStyle(LuttyTheme.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
                 }
-                if entry.isEnabled {
+                if entry.isEnabled && selected {
                     Text(entry.suggestedAction)
-                        .font(LuttyTheme.secondaryFont)
-                        .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
+                        .font(LuttyTheme.captionFont.weight(.medium))
+                        .foregroundStyle(LuttyTheme.accent)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: 7).fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
+                RoundedRectangle(cornerRadius: LuttyTheme.fieldCornerRadius)
+                    .fill(selected ? LuttyTheme.accent.opacity(0.16) : .clear)
             }
             .contentShape(Rectangle())
         }
@@ -911,6 +1363,9 @@ struct CommandPaletteOverlay: View {
         case .unifyStyle: "Unify"
         case .control: "Control"
         case .setting: "Setting"
+        case .tutorial: "Tutorial"
+        case .helpTopic: "Help"
+        case .whatsNew: "What's New"
         case .media: "Media"
         case .recentFolder: "Folder"
         }

@@ -387,85 +387,15 @@ final class StyleMaskCache: Sendable {
 
     private static func draw(_ strokes: [StyleBrushStroke], width: Int, height: Int) -> CGImage? {
         var mask = [Float](repeating: 0, count: width * height)
-        let shortEdge = Double(min(width, height))
 
         for stroke in strokes {
-            guard stroke.radius.isFinite, stroke.radius > 0 else { continue }
-            let points: [SIMD2<Float>] = stroke.points.compactMap { point in
-                guard point.x.isFinite, point.y.isFinite else { return nil }
-                let x = PictureAdjustments.clamp(point.x, to: 0...1)
-                let y = PictureAdjustments.clamp(point.y, to: 0...1)
-                // The bitmap's first row is at the top. Stroke coordinates start at the bottom.
-                return SIMD2(Float(x * Double(width)), Float((1 - y) * Double(height)))
+            guard let field = BrushStrokeRasterizer.distanceField(for: stroke, width: width, height: height) else {
+                continue
             }
-            guard let first = points.first else { continue }
-
-            let radius = Float(min(0.5, stroke.radius) * shortEdge)
-            let hardness = Float(PictureAdjustments.clamp(stroke.hardness, to: 0...1))
-            let feather = Float(PictureAdjustments.clamp(stroke.feather ?? 0, to: 0...1))
-            let core = radius * hardness
-            let edge = max(0.5, radius * (1 + feather))
-            // A one-pixel transition also antialiases a hard brush.
-            let inner = min(core, max(0, edge - 0.5))
-            let outer = max(edge, inner + 1)
-            let innerSquared = inner * inner
-            let outerSquared = outer * outer
-
-            func columns(_ lower: Float, _ upper: Float) -> ClosedRange<Int> {
-                max(0, Int(floor(lower - outer)))...min(width - 1, Int(ceil(upper + outer)))
-            }
-            func rows(_ lower: Float, _ upper: Float) -> ClosedRange<Int> {
-                max(0, Int(floor(lower - outer)))...min(height - 1, Int(ceil(upper + outer)))
-            }
-
-            var lower = first
-            var upper = first
-            for point in points.dropFirst() {
-                lower = simd_min(lower, point)
-                upper = simd_max(upper, point)
-            }
-            let columnsInStroke = columns(lower.x, upper.x)
-            let rowsInStroke = rows(lower.y, upper.y)
-            let boxWidth = columnsInStroke.count
-            let firstColumn = columnsInStroke.lowerBound
-            let firstRow = rowsInStroke.lowerBound
-            var distances = [Float](repeating: outerSquared, count: boxWidth * rowsInStroke.count)
-
-            // Find the distance to the nearest point on the polyline. Applying
-            // coverage once per stroke keeps overlapping segments from building opacity.
-            var start = first
-            for end in points.count == 1 ? points[...] : points.dropFirst() {
-                let segment = end - start
-                let lengthSquared = simd_length_squared(segment)
-                let inverseLengthSquared = lengthSquared > 1e-8 ? 1 / lengthSquared : 0
-                let segmentColumns = columns(min(start.x, end.x), max(start.x, end.x))
-                let segmentRows = rows(min(start.y, end.y), max(start.y, end.y))
-                for row in segmentRows {
-                    let rowOffset = (row - firstRow) * boxWidth
-                    for column in segmentColumns {
-                        let index = rowOffset + column - firstColumn
-                        if distances[index] <= innerSquared { continue }
-                        let offset = SIMD2(Float(column) + 0.5, Float(row) + 0.5) - start
-                        let t = min(1, max(0, simd_dot(offset, segment) * inverseLengthSquared))
-                        let distanceSquared = simd_length_squared(offset - t * segment)
-                        distances[index] = min(distances[index], distanceSquared)
-                    }
-                }
-                start = end
-            }
-
-            let inverseSpan = 1 / (outer - inner)
             let target: Float = stroke.erases ? 0 : 1
-            for row in rowsInStroke {
-                let distanceRow = (row - firstRow) * boxWidth
-                for column in columnsInStroke {
-                    let distanceSquared = distances[distanceRow + column - firstColumn]
-                    if distanceSquared >= outerSquared { continue }
-                    let t = max(0, (distanceSquared.squareRoot() - inner) * inverseSpan)
-                    let coverage = 1 - t * t * (3 - 2 * t)
-                    let index = row * width + column
-                    mask[index] += coverage * (target - mask[index])
-                }
+            field.forEachCoveredPixel { row, column, coverage in
+                let index = row * width + column
+                mask[index] += coverage * (target - mask[index])
             }
         }
 
@@ -507,5 +437,115 @@ final class StyleMaskCache: Sendable {
             self.strokes = strokes
             self.bitmap = bitmap
         }
+    }
+}
+
+/// Shared SIMD polyline distance-field rasterizer for style brush strokes and smart-mask edge brush edits.
+internal enum BrushStrokeRasterizer {
+    struct DistanceField {
+        let columns: ClosedRange<Int>
+        let rows: ClosedRange<Int>
+        let inner: Float
+        let outer: Float
+        let outerSquared: Float
+        let distances: [Float]
+
+        @inline(__always)
+        func forEachCoveredPixel(_ body: (_ row: Int, _ column: Int, _ coverage: Float) -> Void) {
+            let boxWidth = columns.count
+            let firstColumn = columns.lowerBound
+            let firstRow = rows.lowerBound
+            let inverseSpan = 1 / (outer - inner)
+            for row in rows {
+                let distanceRow = (row - firstRow) * boxWidth
+                for column in columns {
+                    let distanceSquared = distances[distanceRow + column - firstColumn]
+                    if distanceSquared >= outerSquared { continue }
+                    let t = max(0, (distanceSquared.squareRoot() - inner) * inverseSpan)
+                    let coverage = 1 - t * t * (3 - 2 * t)
+                    body(row, column, coverage)
+                }
+            }
+        }
+    }
+
+    static func distanceField(
+        for stroke: StyleBrushStroke,
+        width: Int,
+        height: Int
+    ) -> DistanceField? {
+        guard stroke.radius.isFinite, stroke.radius > 0, width > 0, height > 0 else { return nil }
+        let points: [SIMD2<Float>] = stroke.points.compactMap { point in
+            guard point.x.isFinite, point.y.isFinite else { return nil }
+            let x = PictureAdjustments.clamp(point.x, to: 0...1)
+            let y = PictureAdjustments.clamp(point.y, to: 0...1)
+            // The bitmap's first row is at the top. Stroke coordinates start at the bottom.
+            return SIMD2(Float(x * Double(width)), Float((1.0 - y) * Double(height)))
+        }
+        guard let first = points.first else { return nil }
+
+        let shortEdge = Double(min(width, height))
+        let radius = Float(min(0.5, stroke.radius) * shortEdge)
+        let hardness = Float(PictureAdjustments.clamp(stroke.hardness, to: 0...1))
+        let feather = Float(PictureAdjustments.clamp(stroke.feather ?? 0, to: 0...1))
+        let core = radius * hardness
+        let edge = max(0.5, radius * (1 + feather))
+        // A one-pixel transition also antialiases a hard brush.
+        let inner = min(core, max(0, edge - 0.5))
+        let outer = max(edge, inner + 1)
+        let innerSquared = inner * inner
+        let outerSquared = outer * outer
+
+        func columns(_ lower: Float, _ upper: Float) -> ClosedRange<Int> {
+            max(0, Int(floor(lower - outer)))...min(width - 1, Int(ceil(upper + outer)))
+        }
+        func rows(_ lower: Float, _ upper: Float) -> ClosedRange<Int> {
+            max(0, Int(floor(lower - outer)))...min(height - 1, Int(ceil(upper + outer)))
+        }
+
+        var lower = first
+        var upper = first
+        for point in points.dropFirst() {
+            lower = simd_min(lower, point)
+            upper = simd_max(upper, point)
+        }
+        let columnsInStroke = columns(lower.x, upper.x)
+        let rowsInStroke = rows(lower.y, upper.y)
+        let boxWidth = columnsInStroke.count
+        let firstColumn = columnsInStroke.lowerBound
+        let firstRow = rowsInStroke.lowerBound
+        var distances = [Float](repeating: outerSquared, count: boxWidth * rowsInStroke.count)
+
+        // Find the distance to the nearest point on the polyline. Applying
+        // coverage once per stroke keeps overlapping segments from building opacity.
+        var start = first
+        for end in points.count == 1 ? points[...] : points.dropFirst() {
+            let segment = end - start
+            let lengthSquared = simd_length_squared(segment)
+            let inverseLengthSquared = lengthSquared > 1e-8 ? 1 / lengthSquared : 0
+            let segmentColumns = columns(min(start.x, end.x), max(start.x, end.x))
+            let segmentRows = rows(min(start.y, end.y), max(start.y, end.y))
+            for row in segmentRows {
+                let rowOffset = (row - firstRow) * boxWidth
+                for column in segmentColumns {
+                    let index = rowOffset + column - firstColumn
+                    if distances[index] <= innerSquared { continue }
+                    let offset = SIMD2(Float(column) + 0.5, Float(row) + 0.5) - start
+                    let t = min(1, max(0, simd_dot(offset, segment) * inverseLengthSquared))
+                    let distanceSquared = simd_length_squared(offset - t * segment)
+                    distances[index] = min(distances[index], distanceSquared)
+                }
+            }
+            start = end
+        }
+
+        return DistanceField(
+            columns: columnsInStroke,
+            rows: rowsInStroke,
+            inner: inner,
+            outer: outer,
+            outerSquared: outerSquared,
+            distances: distances
+        )
     }
 }

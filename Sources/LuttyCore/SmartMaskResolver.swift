@@ -17,22 +17,13 @@ public actor SmartMaskResolver {
     private static let schemaVersion = 1
     private static let payloadVersion = 1
 
-    /// Single fixed CIContext for canonical analysis input, minimizing cross-context matte drift.
-    private static let analysisContext = CIContext(options: GradeEngine.contextOptions)
-
-    private struct InFlightEntry {
-        let id: UUID
-        let task: Task<SmartMatte, Error>
-        var waiters: Int
-    }
-
     private let provider: any SmartMatteProvider
     private let samProvider: SAM2MatteProvider
     private let imageIOProvider: ImageIOMatteProvider
     private let cache: AnalysisCache?
     private let scheduler: AnalysisScheduler
     private let memoryCache: NSCache<NSString, SmartMatte>
-    private var inFlight: [String: InFlightEntry] = [:]
+    private let inFlight = SingleFlightGroup<String, SmartMatte>()
 
     package init(
         provider: any SmartMatteProvider = VisionMatteProvider(),
@@ -209,14 +200,6 @@ public actor SmartMaskResolver {
             return (attachingTrack(decoded), true)
         }
 
-        if var existing = inFlight[digest] {
-            existing.waiters += 1
-            inFlight[digest] = existing
-            let matte = try await awaitInFlight(digest: digest, entryID: existing.id, task: existing.task)
-            recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
-            return (attachingTrack(matte), false)
-        }
-
         let provider = self.provider
         let samProvider = self.samProvider
         let imageIOProvider = self.imageIOProvider
@@ -233,7 +216,8 @@ public actor SmartMaskResolver {
         let useCameraAuxiliary = prepared.useCameraAuxiliary
         let fingerprintDesc = prepared.fingerprint.map { String(describing: $0) } ?? source.standardizedFileURL.path
 
-        let task = Task.detached(priority: .userInitiated) { () throws -> SmartMatte in
+        let snapshotGeneration = snapshot?.generation
+        let matte = try await inFlight.run(key: digest, priority: .userInitiated) { [weak self] in
             try Task.checkCancellation()
             let input = try await Self.analysisInput(
                 source: source,
@@ -278,7 +262,7 @@ public actor SmartMaskResolver {
             } else {
                 result = try provider.matte(kind: kind, instances: normalizedInstances, image: input.image)
             }
-            return SmartMatte(
+            let computed = SmartMatte(
                 key: digest,
                 image: result.image,
                 instanceCount: result.instanceCount,
@@ -288,55 +272,13 @@ public actor SmartMaskResolver {
                 modelID: resolvedModelID,
                 origin: result.origin
             )
+            // Persist before releasing coalesced waiters so a following caller never misses
+            // memory/disk cache and late cancellation cannot drop the computed result.
+            await self?.recordComputedMatte(computed, prepared: prepared, source: source, generation: snapshotGeneration)
+            return computed
         }
 
-        let entryID = UUID()
-        inFlight[digest] = InFlightEntry(id: entryID, task: task, waiters: 1)
-
-        let matte = try await awaitInFlight(digest: digest, entryID: entryID, task: task)
-        recordComputedMatte(matte, prepared: prepared, source: source, generation: snapshot?.generation)
         return (attachingTrack(matte), false)
-    }
-
-    private func awaitInFlight(digest: String, entryID: UUID, task: Task<SmartMatte, Error>) async throws -> SmartMatte {
-        let released = OSAllocatedUnfairLock(initialState: false)
-        func claimRelease() -> Bool {
-            released.withLock { already in
-                if already { return false }
-                already = true
-                return true
-            }
-        }
-        do {
-            let matte = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                if claimRelease() {
-                    Task { await self.releaseWaiter(digest: digest, entryID: entryID) }
-                }
-            }
-            if claimRelease() {
-                releaseWaiter(digest: digest, entryID: entryID)
-            }
-            try Task.checkCancellation()
-            return matte
-        } catch {
-            if claimRelease() {
-                releaseWaiter(digest: digest, entryID: entryID)
-            }
-            throw error
-        }
-    }
-
-    private func releaseWaiter(digest: String, entryID: UUID) {
-        guard var entry = inFlight[digest], entry.id == entryID else { return }
-        entry.waiters -= 1
-        if entry.waiters <= 0 {
-            inFlight[digest] = nil
-            entry.task.cancel()
-        } else {
-            inFlight[digest] = entry
-        }
     }
 
     private func recordComputedMatte(_ matte: SmartMatte, prepared: PreparedKey, source: URL, generation: String?) {
@@ -639,7 +581,7 @@ public actor SmartMaskResolver {
         lensCorrection: Bool,
         frameTime: Double?
     ) async throws -> (image: CGImage, frameTime: Double?) {
-        let engine = GradeEngine(context: analysisContext)
+        let engine = GradeEngine(context: SharedCIContexts.working)
         let rawImage: CIImage
         let actualTime: Double?
         if isVideo {
@@ -691,7 +633,7 @@ public actor SmartMaskResolver {
             sized = aligned.cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
         }
 
-        guard let cgImage = analysisContext.createCGImage(
+        guard let cgImage = SharedCIContexts.working.createCGImage(
             sized,
             from: CGRect(x: 0, y: 0, width: width, height: height),
             format: .RGBA8,

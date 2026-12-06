@@ -7,8 +7,10 @@ actor StyleThumbnailRenderer {
     struct Photo: Sendable {
         let revision: Int
         let image: CIImage
-        /// How the photo was developed: a RAW developed as scene light needs the scene rendering.
+        /// How the photo or clip was developed: a RAW developed as scene light or log video needs scene rendering.
         var input: InputProfile = .display
+        var rendering: LogRendering = .standard
+        var technicalLook: Cube? = nil
     }
 
     private lazy var engine = GradeEngine()
@@ -33,7 +35,11 @@ actor StyleThumbnailRenderer {
     func image(for look: Cube?, generation: Int, photo: Photo? = nil) -> CGImage? {
         guard !Task.isCancelled, generation >= cacheGeneration else { return nil }
         reset(to: generation)
-        let sourceKey = photo.map { String($0.revision) } ?? "sample"
+        let sourceKey: String = if let photo {
+            "\(photo.revision)|\(photo.input.rawValue)|\(photo.rendering.rawValue)|\(photo.technicalLook?.id.uuidString ?? "none")"
+        } else {
+            "sample"
+        }
         let key = "\(sourceKey)/\(look?.id.uuidString ?? "original")" as NSString
         if let cached = images.object(forKey: key) { return cached }
         let profile = LuttyProfiler.active
@@ -45,7 +51,11 @@ actor StyleThumbnailRenderer {
         grade.autoMode = .off
         grade.look = look
         grade.strength = 1
-        if let photo { grade.input = photo.input }
+        if let photo {
+            grade.input = photo.input
+            grade.rendering = photo.rendering
+            grade.technicalLook = photo.technicalLook
+        }
         // The card is graded at its own small size, so lens corrections judge detail in the photo's pixels, as an
         // export of the photo shrunk to the card would.
         let graded = engine.render(source.image, with: grade, sourceScale: source.scale)
@@ -55,15 +65,24 @@ actor StyleThumbnailRenderer {
         return image
     }
 
+    /// Returns a cached sample-scene render immediately when available, for use as a loading fallback
+    /// while a current-picture thumbnail is still rendering (`UX-051`, `O-13`).
+    func cachedSampleImage(for look: Cube?) -> CGImage? {
+        let key = "sample/\(look?.id.uuidString ?? "original")" as NSString
+        return images.object(forKey: key)
+    }
+
     private func photoReference(_ photo: Photo) -> (image: CIImage, scale: CGFloat)? {
-        if let currentPhoto, currentPhoto.revision == photo.revision { return (currentPhoto.image, currentPhotoScale) }
+        if let currentPhoto, currentPhoto.revision == photo.revision, currentPhoto.input == photo.input {
+            return (currentPhoto.image, currentPhotoScale)
+        }
         let size = photo.image.extent.size
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
         let resized = PreviewMedia.scaled(photo.image, longEdge: 260)
         guard let bitmap = engine.context.createCGImage(resized, from: resized.extent,
                                                         format: .RGBA8, colorSpace: GradeEngine.sRGB) else { return nil }
         let image = CIImage(cgImage: bitmap)
-        currentPhoto = Photo(revision: photo.revision, image: image)
+        currentPhoto = Photo(revision: photo.revision, image: image, input: photo.input)
         currentPhotoScale = min(1, max(image.extent.width / size.width, image.extent.height / size.height))
         return (image, currentPhotoScale)
     }

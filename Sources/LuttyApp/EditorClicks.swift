@@ -59,6 +59,18 @@ struct EditorClicks: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            if let event = NSApp.currentEvent {
+                if event.type == .rightMouseDown && secondary == nil {
+                    return nil
+                }
+                if event.type == .leftMouseDown && event.modifierFlags.contains(.control) {
+                    return nil
+                }
+            }
+            return super.hitTest(point)
+        }
+
         func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
                                shouldRequireFailureOf otherGestureRecognizer: NSGestureRecognizer) -> Bool {
             gestureRecognizer === singleClick &&

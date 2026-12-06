@@ -279,7 +279,7 @@ struct MomentsLaneLeadingControls: View {
             }
             .disabled(!canAdd)
             Text("Moments")
-                .font(.system(size: 11, weight: .medium))
+                .font(LuttyTheme.captionFont.weight(.medium))
                 .foregroundStyle(LuttyTheme.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -288,7 +288,8 @@ struct MomentsLaneLeadingControls: View {
     }
 }
 
-/// Trailing side controls (count + Previous / Next moment buttons) shared by `MomentsLane` and `WorkspaceTray`.
+/// Trailing side controls (count with noun + Previous / Next moment buttons) shared by `MomentsLane` and `WorkspaceTray`
+/// (`UX-089`).
 struct MomentsLaneTrailingControls: View {
     let entries: [MomentsLaneEntry]
     let playhead: Double
@@ -302,14 +303,15 @@ struct MomentsLaneTrailingControls: View {
         let previous = MomentsLaneNavigation.previous(before: playhead, in: entries)
         let next = MomentsLaneNavigation.next(after: playhead, in: entries)
         let count = visible.count
+        let countText = count == 1 ? "1 moment" : "\(count) moments"
         HStack(spacing: 4) {
             if count > 0 {
-                Text("\(count)")
-                    .font(.system(size: 11))
+                Text(countText)
+                    .font(LuttyTheme.captionFont)
                     .monospacedDigit()
                     .foregroundStyle(LuttyTheme.secondary)
                     .lineLimit(1)
-                    .accessibilityLabel(count == 1 ? "1 moment" : "\(count) moments")
+                    .accessibilityLabel(countText)
             }
             MomentsLaneButton(title: "Previous Moment", systemImage: "chevron.left",
                               detail: "Select the previous moment and jump to its start.",
@@ -392,10 +394,13 @@ struct MomentsLaneTrack: View {
         return ZStack(alignment: .topLeading) {
             laneBackground
             if visible.isEmpty {
-                Text("No moments")
-                    .font(.system(size: 10))
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.8))
-                    .frame(width: width, height: height)
+                Text("Moments mark the parts to keep. Find Moments suggests them; M adds one around the playhead (2 s before, 3 s after).")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 6)
+                    .frame(width: width, height: height, alignment: .leading)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -427,14 +432,14 @@ struct MomentsLaneTrack: View {
     }
 
     private var laneBackground: some View {
-        RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.22))
+        RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).fill(LuttyTheme.canvas.opacity(0.6))
             .contentShape(Rectangle())
             .onTapGesture {
                 if selectedID != nil { actions.select(nil) }
             }
             .contextMenu { laneMenu }
             .help(visible.isEmpty
-                  ? "Moments you mark appear here. Right-click to add one at the playhead."
+                  ? "Moments mark the parts to keep. Find Moments suggests them; M adds one around the playhead (2 s before, 3 s after)."
                   : "Click a moment to jump to it, drag an end to resize it, or right-click for more.")
             .accessibilityHidden(true)
     }
@@ -488,8 +493,9 @@ struct MomentsLaneTrack: View {
                 .accessibilityHidden(true)
             if entry.origin == .user, let span = entry.span, CGFloat(span.upperBound - time) * scale >= 12 {
                 Image(systemName: "flag.fill")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(Color.white.opacity(selected ? 1 : 0.8))
+                    .font(LuttyTheme.captionFont.weight(.bold))
+                    .scaleEffect(0.75)
+                    .foregroundStyle(LuttyTheme.primary.opacity(selected ? 1 : 0.8))
                     .offset(x: x + 2, y: 2)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -545,7 +551,7 @@ struct MomentsLaneTrack: View {
             }
         } label: {
             Text("\(count)")
-                .font(.system(size: 9, weight: .bold))
+                .font(LuttyTheme.captionFont.weight(.bold))
                 .monospacedDigit()
                 .foregroundStyle(LuttyTheme.primary)
                 .frame(width: clusterWidth, height: height)
@@ -792,10 +798,10 @@ private struct MomentFragmentShape: View {
     let clipped: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 2)
+        let shape = RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius)
         ZStack {
             shape.fill(LuttyTheme.accent.opacity(fillOpacity))
-            shape.strokeBorder(selected ? Color.white : LuttyTheme.accent.opacity(0.9),
+            shape.strokeBorder(selected ? LuttyTheme.primary : LuttyTheme.accent.opacity(0.9),
                                style: StrokeStyle(lineWidth: selected ? 1.5 : 1, dash: clipped ? [3, 2] : []))
         }
     }
@@ -813,12 +819,13 @@ private struct MomentPointGlyph: View {
     var body: some View {
         ZStack {
             if selected {
-                RoundedRectangle(cornerRadius: 2).fill(LuttyTheme.accent.opacity(0.4))
-                RoundedRectangle(cornerRadius: 2).strokeBorder(Color.white, lineWidth: 1)
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).fill(LuttyTheme.accent.opacity(0.4))
+                RoundedRectangle(cornerRadius: LuttyTheme.badgeCornerRadius).strokeBorder(LuttyTheme.primary, lineWidth: 1)
             }
             Image(systemName: symbol)
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(selected ? Color.white : LuttyTheme.accent)
+                .font(LuttyTheme.captionFont.weight(.bold))
+                .scaleEffect(0.8)
+                .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.accent)
                 .opacity(entry.time == nil ? 0.6 : 1)
         }
     }
@@ -842,7 +849,7 @@ private struct MomentsLaneButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 10, weight: .semibold))
+                .font(LuttyTheme.captionFont.weight(.semibold))
                 .foregroundStyle(LuttyTheme.primary)
                 .frame(width: 22, height: 20)
                 .background { LuttyTheme.optionSurface(selected: false) }

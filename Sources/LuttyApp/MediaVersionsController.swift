@@ -23,14 +23,16 @@ final class MediaVersionsController: ObservableObject {
 
     private var stackByPath: [String: MediaVersions.Stack] = [:]
     private var memberByPath: [String: MediaVersions.Member] = [:]
+    private let analysisGate: BackgroundAnalysisGate
     private nonisolated(unsafe) var confirmTask: Task<Void, Never>?
-    private nonisolated(unsafe) var jobDelay: Task<Void, Never>?
-    private var jobID: UUID?
+    private var delayedJob: DelayedBackgroundJob?
+    private var isPausedForBusy = false
     private var runID = UUID()
     private var subscriptions: Set<AnyCancellable> = []
 
     init(workspace: Workspace) {
         self.workspace = workspace
+        self.analysisGate = BackgroundAnalysisGate(workspace: workspace, respectScheduler: false)
         workspace.$media
             .sink { [weak self] urls in
                 MainActor.assumeIsolated { self?.mediaChanged(urls) }
@@ -40,7 +42,6 @@ final class MediaVersionsController: ObservableObject {
 
     deinit {
         confirmTask?.cancel()
-        jobDelay?.cancel()
     }
 
     // MARK: - Lookup
@@ -223,33 +224,47 @@ final class MediaVersionsController: ObservableObject {
     }
 
     func cancelConfirmation() {
+        analysisGate.stop()
         confirmTask?.cancel()
         confirmTask = nil
-        jobDelay?.cancel()
-        jobDelay = nil
         runID = UUID()
         confirming = false
-        if let jobID, let workspace {
-            workspace.jobs.finish(jobID, state: .cancelled, detail: "Stopped at \(confirmedCount)/\(totalToConfirm)")
-        }
-        jobID = nil
+        isPausedForBusy = false
+        let job = delayedJob
+        delayedJob = nil
+        job?.finish(state: .cancelled, detail: "Stopped at \(confirmedCount)/\(totalToConfirm)")
     }
 
     private func startConfirmation(for snapshot: [MediaVersions.Stack]) {
         cancelConfirmation()
         let total = snapshot.reduce(0) { $0 + $1.members.count }
-        guard total > 0 else { return }
+        guard total > 0, let workspace else { return }
         let run = UUID()
         runID = run
         confirming = true
+        isPausedForBusy = false
         confirmedCount = 0
         totalToConfirm = total
 
-        jobDelay = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            self?.registerJob(run: run)
+        analysisGate.beginSync { [weak self] state in
+            guard let self, self.runID == run, self.confirming else { return }
+            self.applyBusyPauseState(state)
         }
+
+        delayedJob = workspace.jobs.startDelayed(
+            after: .milliseconds(500),
+            "Confirming Clip Versions",
+            kind: .analysis,
+            detail: "\(confirmedCount) of \(totalToConfirm)",
+            isStillValid: { [weak self] in
+                guard let self else { return false }
+                return self.runID == run && self.confirming
+            },
+            cancellation: { [weak self] in
+                self?.cancelConfirmation()
+            }
+        )
+        updateJob()
 
         confirmTask = Task { [weak self] in
             guard let self else { return }
@@ -328,55 +343,49 @@ final class MediaVersionsController: ObservableObject {
         workspace?.invalidateMediaLists()
     }
 
-    private func waitWhileBusy(run: UUID) async -> Bool {
-        var wasPaused = false
-        while let workspace,
-              workspace.playing || workspace.exporting
-                  || workspace.exportJobs.contains(where: { $0.status == .rendering }) {
-            wasPaused = true
-            if let jobID {
-                workspace.jobs.update(jobID, detail: "Paused while playing or exporting",
-                                      completed: confirmedCount, total: totalToConfirm)
-            }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, runID == run else { return false }
-        }
-        if wasPaused {
+    private func applyBusyPauseState(_ state: BackgroundAnalysisGate.PauseState) {
+        let shouldPause = state.isPaused
+        let wasPaused = isPausedForBusy
+        isPausedForBusy = shouldPause
+        if shouldPause {
+            delayedJob?.update(
+                detail: "Paused while playing or exporting",
+                completed: confirmedCount,
+                total: totalToConfirm
+            )
+        } else if wasPaused {
             updateJob()
         }
-        return true
     }
 
-    private func registerJob(run: UUID) {
-        guard run == runID, confirming, jobID == nil, let workspace else { return }
-        jobID = workspace.jobs.start(
-            "Confirming Clip Versions",
-            kind: .analysis,
-            detail: "\(confirmedCount) of \(totalToConfirm)"
-        ) { [weak self] in
-            self?.cancelConfirmation()
-        }
-        updateJob()
+    private func waitWhileBusy(run: UUID) async -> Bool {
+        await analysisGate.waitWhilePaused(isCurrent: { [weak self] in
+            self?.runID == run
+        })
     }
 
     private func updateJob() {
-        guard let jobID, let workspace else { return }
-        workspace.jobs.update(
-            jobID,
-            detail: "\(confirmedCount) of \(totalToConfirm)",
+        guard let delayedJob else { return }
+        let detail = isPausedForBusy
+            ? "Paused while playing or exporting"
+            : "\(confirmedCount) of \(totalToConfirm)"
+        delayedJob.update(
+            detail: detail,
             completed: confirmedCount,
             total: totalToConfirm
         )
     }
 
     private func finishConfirmation() {
+        analysisGate.stop()
         confirming = false
-        jobDelay?.cancel()
-        jobDelay = nil
+        isPausedForBusy = false
         confirmTask = nil
-        if let jobID, let workspace {
-            workspace.jobs.finish(jobID, state: .completed, detail: "Checked \(totalToConfirm) version\(totalToConfirm == 1 ? "" : "s")")
-        }
-        jobID = nil
+        let job = delayedJob
+        delayedJob = nil
+        job?.finish(
+            state: .completed,
+            detail: "Checked \(totalToConfirm) version\(totalToConfirm == 1 ? "" : "s")"
+        )
     }
 }

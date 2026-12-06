@@ -1426,4 +1426,45 @@ public enum CullActions {
             overwrite: overwrite
         )
     }
+
+    /// Dry-run preview counts for `Auto-Pick Best in Groups` (`UX-094`), derived from the exact
+    /// same `autoPickChanges` logic used by execution and `lutty-cli media cull auto-pick --dry-run`.
+    public struct AutoPickPreview: Equatable, Sendable {
+        public let picks: Int
+        public let rejects: Int
+        public var total: Int { picks + rejects }
+
+        public init(picks: Int, rejects: Int) {
+            self.picks = picks
+            self.rejects = rejects
+        }
+    }
+
+    public static func autoPickPreview(
+        groups: [CullGroup],
+        existingMarks: (URL) -> MediaMark,
+        overwrite: Bool = false
+    ) -> AutoPickPreview {
+        let changes = autoPickChanges(groups: groups, existingMarks: existingMarks, overwrite: overwrite)
+        let picks = changes.values.count { $0 == .pick }
+        return AutoPickPreview(picks: picks, rejects: changes.count - picks)
+    }
+
+    /// Dry-run count for `Reject Blurry & Utility` / `Reject Flagged` (`UX-094`), derived from the
+    /// exact same `rejectFlaggedChanges` logic used by execution and `lutty-cli media cull reject-flagged --dry-run`.
+    public static func rejectFlaggedCount(
+        urls: [URL],
+        analyses: [URL: CullAnalysis],
+        issues: Set<CullIssue> = defaultRejectIssues,
+        existingMarks: (URL) -> MediaMark,
+        overwrite: Bool = false
+    ) -> Int {
+        rejectFlaggedChanges(
+            urls: urls,
+            analyses: analyses,
+            issues: issues,
+            existingMarks: existingMarks,
+            overwrite: overwrite
+        ).count
+    }
 }

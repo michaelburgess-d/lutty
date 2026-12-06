@@ -11,12 +11,74 @@ import SwiftUI
 /// All pointer locations map through `FrameTransformStack.viewportToNormalizedSource(_:topLeftOrigin: true)`
 /// and saved prompts map back through `FrameTransformStack.normalizedSourceToViewport(_:topLeftOrigin: true)`
 /// so pins and box outlines stay pixel-locked across crop, geometry, zoom, pan, and Retina backing scales.
+/// Disambiguates single-click prompt placement from double-click-to-config so click #1 of a double-click
+/// never commits an unwanted mask prompt or undo step (`A-M2`).
+@MainActor
+private final class SmartMaskClickCoordinator: ObservableObject {
+    private static let doubleClickDistanceTolerance: CGFloat = 6
+
+    private var pendingTask: Task<Void, Never>?
+    private var pendingLocation: CGPoint?
+    private var pendingAction: (() -> Void)?
+
+    func handleClick(
+        at location: CGPoint,
+        clickCount: Int,
+        onSingleClick: (() -> Void)?,
+        onDoubleClick: () -> Void
+    ) {
+        let isNearPending = pendingLocation.map {
+            hypot(location.x - $0.x, location.y - $0.y) < Self.doubleClickDistanceTolerance
+        } ?? false
+
+        if clickCount >= 2 || (pendingTask != nil && isNearPending) {
+            cancel()
+            onDoubleClick()
+            return
+        }
+
+        // A fast second click elsewhere commits the first click immediately rather than dropping it.
+        flushPending()
+
+        let delaySeconds = min(0.22, NSEvent.doubleClickInterval * 0.5)
+        let delayNanoseconds = UInt64(max(0.05, delaySeconds) * 1_000_000_000)
+        pendingLocation = location
+        pendingAction = onSingleClick
+        pendingTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard !Task.isCancelled, let self else { return }
+            let action = self.pendingAction
+            self.pendingTask = nil
+            self.pendingLocation = nil
+            self.pendingAction = nil
+            action?()
+        }
+    }
+
+    func flushPending() {
+        pendingTask?.cancel()
+        pendingTask = nil
+        pendingLocation = nil
+        let action = pendingAction
+        pendingAction = nil
+        action?()
+    }
+
+    func cancel() {
+        pendingTask?.cancel()
+        pendingTask = nil
+        pendingLocation = nil
+        pendingAction = nil
+    }
+}
+
 struct SmartMaskOverlay: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject private var session: SmartMaskSession
     @ObservedObject private var models: ModelStoreController
     @Environment(\.displayScale) private var displayScale
     @StateObject private var interaction = Interaction()
+    @StateObject private var clickCoordinator = SmartMaskClickCoordinator()
 
     private static let boxDragThreshold: CGFloat = 8
     private static let pinDiameter: CGFloat = 16
@@ -72,22 +134,36 @@ struct SmartMaskOverlay: View {
                                 let start = interaction.dragStart ?? value.startLocation
                                 let end = value.location
                                 interaction.clearDrag()
-                                guard let mapping else { return }
                                 let dist = hypot(end.x - start.x, end.y - start.y)
                                 if dist >= Self.boxDragThreshold {
-                                    guard !atBoxLimit else { return }
+                                    clickCoordinator.cancel()
+                                    guard !atBoxLimit, let mapping else { return }
                                     if let box = Self.viewportRectToPromptBox(from: start, to: end, mapping: mapping) {
                                         workspace.addSmartMaskPrompt(box, to: layer.id)
                                     }
                                 } else {
-                                    guard !atPointLimit else { return }
-                                    if let pt = Self.viewportToPromptPoint(end, mapping: mapping) {
-                                        let exclude = NSEvent.modifierFlags.contains(.option)
-                                        workspace.addSmartMaskPrompt(
-                                            .point(x: Double(pt.x), y: Double(pt.y), positive: !exclude),
-                                            to: layer.id
-                                        )
-                                    }
+                                    let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                                    let exclude = NSEvent.modifierFlags.contains(.option)
+                                    let layerID = layer.id
+                                    let promptPoint: CGPoint? = atPointLimit
+                                        ? nil
+                                        : mapping.flatMap { Self.viewportToPromptPoint(end, mapping: $0) }
+                                    clickCoordinator.handleClick(
+                                        at: end,
+                                        clickCount: clickCount,
+                                        onSingleClick: promptPoint.map { pt in
+                                            {
+                                                guard workspace.clickMaskOverlayActive else { return }
+                                                workspace.addSmartMaskPrompt(
+                                                    .point(x: Double(pt.x), y: Double(pt.y), positive: !exclude),
+                                                    to: layerID
+                                                )
+                                            }
+                                        },
+                                        onDoubleClick: {
+                                            workspace.openInspectorSection("styles.mask")
+                                        }
+                                    )
                                 }
                             }
                     )
@@ -95,8 +171,8 @@ struct SmartMaskOverlay: View {
                         StyleMaskQuickActionsMenu(workspace: workspace, layer: layer)
                     }
                     .help(atPointLimit
-                          ? "Prompt limit reached (\(SmartMaskPrompt.maximumTokens)/\(SmartMaskPrompt.maximumTokens)). Undo or clear points to add more."
-                          : "Click to add an object, ⌥-click to exclude, or drag a box.")
+                          ? "Prompt limit reached (\(SmartMaskPrompt.maximumTokens)/\(SmartMaskPrompt.maximumTokens)). Undo or clear points to add more. Double-click to open Mask settings."
+                          : "Click to add an object, ⌥-click to exclude, drag a box, or double-click to open Mask settings.")
                     .accessibilityLabel("Click mask selection overlay")
                     .accessibilityValue(promptAccessibilitySummary(config.prompts, atLimit: atPointLimit))
 
@@ -115,6 +191,7 @@ struct SmartMaskOverlay: View {
                 }
             }
             .onDisappear {
+                clickCoordinator.cancel()
                 interaction.clearDrag()
                 workspace.clearClickHoverPreview()
             }

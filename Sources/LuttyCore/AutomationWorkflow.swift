@@ -271,6 +271,18 @@ public struct AutomationWorkflow: Codable, Identifiable, Sendable {
     }
     public var allSteps: [AutomationStep] { graph?.allSteps ?? steps }
 
+    /// Only active, non-skipped steps that will run (excludes disabled graph nodes when `hasGraph`).
+    package var enabledSteps: [AutomationStep] {
+        if let graph {
+            let ordered = (try? graph.topologicalOrder()) ?? graph.nodes
+            return ordered.compactMap { node in
+                guard node.enabled, case .step(let step) = node.kind else { return nil }
+                return step
+            }
+        }
+        return steps
+    }
+
     public var actionableCount: Int {
         if let graph {
             let nonInputCount = graph.nodes.count(where: { !$0.isInput })
@@ -1072,11 +1084,21 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
     public var usesClickSmartMasks: Bool {
         styles?.upserts.contains(where: { $0.mask == .smart && $0.smartMask?.kind == .click }) == true
     }
+    package var appliesClickSmartMasks: Bool {
+        styles?.upserts.contains(where: { $0.enabled && $0.mask == .smart && $0.smartMask?.kind == .click }) == true
+    }
     fileprivate var changesStabilisation: Bool { stabilisation != nil }
     fileprivate var usesDepth: Bool {
         if depth != nil { return true }
         if styles?.upserts.contains(where: { $0.smartMask?.kind == .depth }) == true { return true }
         return false
+    }
+    package var appliesDepthEffects: Bool {
+        guard let value = depth?.value else { return false }
+        return !value.isIdentity
+    }
+    package var appliesDepthSmartMasks: Bool {
+        styles?.upserts.contains(where: { $0.enabled && $0.mask == .smart && $0.smartMask?.kind == .depth }) == true
     }
     public var usesPointFocusDepth: Bool {
         guard let d = depth?.value, !d.blur.isIdentity else { return false }
@@ -1987,10 +2009,6 @@ public struct AutomationStep: Codable, Identifiable, Sendable {
             (overlay.scaleY.map(TextOverlay.canvasScaleRange.contains) ?? true) &&
             (overlay.start.map { $0.isFinite && $0 >= 0 } ?? true) &&
             (overlay.end.map { $0.isFinite && $0 > (overlay.start ?? 0) } ?? true)
-    }
-
-    private static func validLayerAdjustments(_ adjustments: PictureAdjustments) -> Bool {
-        adjustments.hasValidBounds && adjustments.vignette == 0 && !adjustments.hasDepthEffects
     }
 
     private static var pictureFields: [(name: String, keyPath: WritableKeyPath<PictureAdjustments, Double>, range: ClosedRange<Double>)] {

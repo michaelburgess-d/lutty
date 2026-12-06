@@ -11,30 +11,40 @@ private extension TextPreset {
         }
     }
 
+    /// Purpose-first subtitles in British English (`UX-077`, `UX-079`, `O-12`).
     var tileSubtitle: String {
         switch self {
-        case .openingTitle: "Transparent"
-        case .blackCard: "Black frame"
-        case .colorCard: "Violet frame"
-        case .editorialTitle: "Serif title"
-        case .chapterTitle: "Teal frame"
-        case .endCard: "Black frame"
+        case .openingTitle: "Headline"
+        case .blackCard: "On black"
+        case .colorCard: "On violet"
+        case .editorialTitle: "Serif headline"
+        case .chapterTitle: "Section divider"
+        case .endCard: "Closing credit"
         case .lowerThird: "Bottom left"
-        case .centeredCaption, .subtitle: "Bottom center"
-        case .cornerNote: "Top left"
-        case .dateStamp: "Top right"
-        case .signature, .copyright: "Bottom right"
-        case .stamp, .proofMark: "Translucent"
-        case .studioMark: "Bottom left"
+        case .centeredCaption: "Bottom centre"
+        case .subtitle: "Dialogue line"
+        case .cornerNote: "Top left label"
+        case .dateStamp: "{date}, top right"
+        case .signature: "Name, lower right"
+        case .copyright: "© lower right"
+        case .stamp: "Centre mark"
+        case .proofMark: "Proof overlay"
+        case .studioMark: "Brand, lower left"
         }
     }
 }
 
 struct TextPanel: View {
     @ObservedObject var workspace: Workspace
+    @ObservedObject private var focusBus = TextInlineEditFocusBus.shared
+    @ObservedObject private var hoverHost = TextPresetHoverPreviewHost.shared
+    @Environment(\.inspectorPopoverEdge) private var popoverEdge
     @StateObject private var presets = Presets()
+    @FocusState private var focusedPreset: TextPreset?
+
     @MainActor private final class Presets: ObservableObject {
         @Published var adjusting: UUID?
+        @Published var tokenInsertedSerial = 0
         lazy var fontFamilies = Array(Set(NSFontManager.shared.availableFontFamilies)).sorted()
     }
 
@@ -42,38 +52,33 @@ struct TextPanel: View {
 
     var body: some View {
         let selected = workspace.grade.textOverlays.first { $0.id == workspace.selectedTextOverlay }
-        LuttyDisclosure("Text Presets", id: "text.presets", systemImage: "textformat") {
-            fontChoices(selected)
-            if let selected { placementChoices(selected) }
-            VStack(alignment: .leading, spacing: 9) {
+        LuttyDisclosure("Add Text", id: "text.presets", systemImage: "textformat") {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(TextOverlay.Kind.allCases, id: \.self) { kind in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(rowTitle(kind))
-                            .font(LuttyTheme.secondaryFont.weight(.semibold))
-                            .foregroundStyle(LuttyTheme.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 6)], spacing: 6) {
-                            ForEach(TextPreset.allCases.filter { $0.kind == kind }) { preset in
-                                presetTile(preset)
-                            }
+                    LargeIconMenu(rowTitle(kind), columns: 3, spacing: 5) {
+                        ForEach(TextPreset.allCases.filter { $0.kind == kind }) { preset in
+                            presetTile(preset)
                         }
                     }
                 }
             }
             .disabled(workspace.selection == nil)
         }
-        .resetAction(title: "Reset Text Style & Position",
-                     detail: "Restore the selected text layer's default font, alignment and position.",
+        .resetAction(title: "Reset Text Style",
+                     detail: "Resets the selected layer's font, alignment and position to its preset. ⌘Z restores them.",
                      disabled: !workspace.canResetSelectedTextPresetStyle) {
             workspace.resetSelectedTextPresetStyle()
         }
+        .accessibilityHint("Add a title, caption or watermark.")
         .paletteTarget(.textPresets)
-        LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d") {
-            LuttyPicker("Safe-Zone Guide", selection: workspace.safeZoneGuideBinding(),
-                        choices: SafeZoneGuide.allCases.map { .init($0, $0.title) })
+
+        LuttyDisclosure("Text Layers", id: "text.layers", systemImage: "square.3.layers.3d",
+                        detail: textLayersDetail) {
             if workspace.grade.textOverlays.isEmpty {
-                Text("Add a preset to create a text layer.")
-                    .font(LuttyTheme.bodyFont).foregroundStyle(LuttyTheme.secondary)
+                LuttyRowNote(
+                    "Add a title, caption or watermark above. Text can fill in each file's date, place or name: use Insert Token while editing.",
+                    font: LuttyTheme.secondaryFont
+                )
             } else {
                 let tokenContext = workspace.currentTextTokenContext
                 let names = Self.layerNames(workspace.grade.textOverlays, context: tokenContext)
@@ -84,30 +89,212 @@ struct TextPanel: View {
                     )
                 } ?? [:]
                 let safeZoneOverlaps = workspace.safeZoneTextOverlaps(names: names)
-                overlayRows(names: names, issuesByID: issuesByID)
-                tokenIssueCallout(names: names, issuesByID: issuesByID)
-                if !safeZoneOverlaps.isEmpty {
-                    tokenIssueLines(safeZoneOverlaps)
+
+                if let selected {
+                    inlineEditor(selected, tokenContext: tokenContext)
                 }
-                Text("Double-click text in the preview, or right-click it or its layer, to adjust it. Drag text to move it, or drag a corner to resize. Hold Shift to scale each axis independently. Press Delete or use the menu to remove the selected layer.")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+
+                overlayRows(names: names, issuesByID: issuesByID)
+                if !safeZoneOverlaps.isEmpty {
+                    safeZoneOverlapCallout(overlaps: safeZoneOverlaps)
+                }
+                LuttyRowNote("Drag text in the preview to move it; drag a corner to resize. Double-click to adjust; right-click for more.",
+                             font: LuttyTheme.captionFont)
             }
         }
-        .resetAction(title: "Clear Text Layers",
-                     detail: "Remove all text layers from this item.",
+        .resetAction(title: "Remove All Text Layers",
+                     detail: "Removes every text layer from this file. ⌘Z brings them back.",
                      disabled: workspace.selection == nil || workspace.grade.textOverlays.isEmpty) {
             workspace.clearTextOverlays()
         }
+        .accessibilityHint("Edit the selected text layer's words, size, opacity and alignment, or manage all layers.")
         .paletteTarget(.textLayers)
         .onAppear {
+            hoverHost.bind(workspace: workspace)
             if let asset = workspace.selection {
                 workspace.ensureTextTokenMetadata(for: asset)
             }
         }
-        .onChange(of: workspace.selection) { presets.adjusting = nil }
+        .onChange(of: workspace.selection) {
+            presets.adjusting = nil
+            hoverHost.cancel()
+            focusBus.clear()
+        }
+        .onChange(of: focusedPreset) { previous, current in
+            if let previous, previous != current {
+                hoverHost.end(previous)
+            }
+            if let current, workspace.selection != nil {
+                hoverHost.schedule(current, workspace: workspace)
+            }
+        }
+        .onDisappear {
+            hoverHost.cancel()
+            focusBus.clear()
+        }
     }
+
+    private var textLayersDetail: String? {
+        let count = workspace.grade.textOverlays.count
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 layer" : "\(count) layers"
+    }
+
+    // MARK: - Inline Level 1 Text Editor (UX-078, UX-079)
+
+    private func inlineEditor(_ overlay: TextOverlay, tokenContext: TextTokenContext?) -> some View {
+        let defaults = overlay.presetID.flatMap(TextPreset.init(rawValue:))?.overlay() ?? TextOverlay(kind: overlay.kind)
+        let alignmentBinding = Binding<TextOverlay.Alignment>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).alignment },
+            set: { alignment in
+                workspace.adjustTextOverlay(overlay.id, label: "Align Text") { $0.alignment = alignment }
+            }
+        )
+        let sizeBinding = Binding<Double>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).fontScale },
+            set: { value in update(overlay.id) { $0.fontScale = value } }
+        )
+        let opacityBinding = Binding<Double>(
+            get: { (workspace.grade.textOverlays.first { $0.id == overlay.id } ?? overlay).opacity },
+            set: { value in update(overlay.id) { $0.opacity = value } }
+        )
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            TextTokenContentField(
+                workspace: workspace,
+                overlayID: overlay.id,
+                editorHeight: 56,
+                focusRequest: focusBus.request,
+                tokenInsertedSerial: presets.tokenInsertedSerial
+            )
+
+            HStack(spacing: 6) {
+                LuttyTitleMenu(
+                    "Insert Token",
+                    systemImage: "curlybraces",
+                    detail: "Insert a token filled from capture metadata or saved place names."
+                ) {
+                    ForEach(TextTokens.Kind.allCases, id: \.self) { kind in
+                        Button(TextTokenContentField.tokenMenuLabel(kind, context: tokenContext)) {
+                            presets.tokenInsertedSerial += 1
+                            TextTokenContentField.insertToken(kind, into: overlay.id, workspace: workspace)
+                        }
+                    }
+                }
+                .fixedSize()
+
+                Spacer(minLength: 4)
+
+                LuttyIconButton(title: "Adjust Text…", systemImage: "slider.horizontal.3",
+                                detail: "Edit text colour, exact position, canvas scale, background and timing.",
+                                showsTitle: true) {
+                    workspace.selectedTextOverlay = overlay.id
+                    presets.adjusting = overlay.id
+                }
+            }
+
+            fontSection(overlay)
+
+            LuttyInlineSliderRow(
+                title: "Size",
+                value: sizeBinding,
+                range: 0.015...0.25,
+                resetTo: defaults.fontScale,
+                unit: .percent(),
+                readout: { $0.formatted(.percent.precision(.fractionLength(1))) },
+                onEditingChanged: workspace.sliderEditing
+            )
+
+            LuttyInlineSliderRow(
+                title: "Opacity",
+                value: opacityBinding,
+                range: 0...1,
+                resetTo: defaults.opacity,
+                unit: .percent(),
+                readout: { $0.formatted(.percent.precision(.fractionLength(0))) },
+                onEditingChanged: workspace.sliderEditing
+            )
+
+            LuttySegments(
+                title: "Alignment",
+                selection: alignmentBinding,
+                choices: TextOverlay.Alignment.allCases.map { LuttyChoice($0, TextOverlayMenu.alignmentDisplayName($0)) },
+                showsTitle: true,
+                symbol: alignmentIcon,
+                detail: { alignment in
+                    switch alignment {
+                    case .left: "Align text to the left edge."
+                    case .center: "Centre text horizontally."
+                    case .right: "Align text to the right edge."
+                    }
+                }
+            )
+
+            if workspace.isVideo, workspace.duration > 0 {
+                compactTimingRow(overlay)
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private func compactTimingRow(_ overlay: TextOverlay) -> some View {
+        let duration = workspace.duration
+        let hasRange = overlay.start != nil || overlay.end != nil
+        let start = max(0, min(duration, overlay.start ?? 0))
+        let end = max(start, min(duration, overlay.end ?? duration))
+        let summary = hasRange
+            ? "Shows \(Self.formatCompactTime(start))–\(Self.formatCompactTime(end))"
+            : "Shows throughout"
+        return HStack(spacing: 6) {
+            Text(summary)
+                .font(LuttyTheme.captionFont.monospacedDigit())
+                .foregroundStyle(LuttyTheme.secondary)
+            Spacer(minLength: 4)
+            if hasRange {
+                Button("Show throughout") {
+                    workspace.adjustTextOverlay(overlay.id, label: "Text Timing") {
+                        $0.start = nil
+                        $0.end = nil
+                    }
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip("Show Throughout", detail: "Keep this text visible across the whole clip. ⌘Z restores its range.")
+            } else {
+                Button("At playhead") {
+                    let playheadStart = min(workspace.playhead, max(0, duration - 0.05))
+                    let defaultSpan = LuttySettings.shared.titleDefaultDurationSeconds
+                    workspace.adjustTextOverlay(overlay.id, label: "Text Timing") {
+                        $0.start = playheadStart
+                        $0.end = min(duration, playheadStart + defaultSpan)
+                    }
+                }
+                .buttonStyle(LuttyLinkButtonStyle())
+                .optionTooltip("Show at Playhead", detail: "Limit this text to a short window starting at the current playhead. ⌘Z restores it.")
+            }
+        }
+    }
+
+    private static func formatCompactTime(_ seconds: Double) -> String {
+        let clamped = max(0, seconds)
+        let total = Int(clamped.rounded())
+        let mins = total / 60
+        let secs = total % 60
+        return String(format: "%d:%02d", mins, secs)
+    }
+
+    // MARK: - Safe-Zone Overlap Callout (UX-078)
+
+    private func safeZoneOverlapCallout(overlaps: [String]) -> some View {
+        let resolvedGuide = workspace.layout.safeZoneGuide.resolved(forExportPreset: workspace.activeExportBaseTarget.rawValue)
+        let countLabel = overlaps.count == 1 ? "1 layer may be covered" : "\(overlaps.count) layers may be covered"
+        let header = "Guide: \(resolvedGuide.title) — \(countLabel)"
+        return LuttyBanner(
+            severity: .warning,
+            title: header,
+            message: overlaps.joined(separator: "\n")
+        )
+    }
+
+    // MARK: - Layer Rows
 
     /// Topmost layer first, matching what a click in the preview reaches.
     private func overlayRows(names: [UUID: String], issuesByID: [UUID: [TextTokens.Issue]]) -> some View {
@@ -118,39 +305,6 @@ struct TextPanel: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Text Layers")
-    }
-
-    @ViewBuilder
-    private func tokenIssueCallout(names: [UUID: String], issuesByID: [UUID: [TextTokens.Issue]]) -> some View {
-        if workspace.selection != nil {
-            let selectedIssues = workspace.selectedTextOverlay.flatMap { issuesByID[$0] } ?? []
-            if !selectedIssues.isEmpty {
-                tokenIssueLines(selectedIssues.map(\.message))
-            } else {
-                let flagged = workspace.grade.textOverlays.reversed().compactMap { overlay -> (TextOverlay, [TextTokens.Issue])? in
-                    let issues = issuesByID[overlay.id] ?? []
-                    return issues.isEmpty ? nil : (overlay, issues)
-                }
-                if !flagged.isEmpty {
-                    let messages = flagged.flatMap { overlay, issues in
-                        let layerName = names[overlay.id] ?? overlay.kind.title
-                        return issues.map { "\(layerName): \($0.message)" }
-                    }
-                    tokenIssueLines(messages)
-                }
-            }
-        }
-    }
-
-    private func tokenIssueLines(_ messages: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(LuttyTheme.secondaryFont)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 
     private static func tooltipDetail(for issues: [TextTokens.Issue]) -> String {
@@ -183,25 +337,30 @@ struct TextPanel: View {
 
     private func overlayRow(_ overlay: TextOverlay, name: String, issues: [TextTokens.Issue]) -> some View {
         let selected = workspace.selectedTextOverlay == overlay.id
+        let isPlaceholder = overlay.isPlaceholderText
         let menu = TextOverlayMenu(workspace: workspace, overlayID: overlay.id) {
             workspace.selectedTextOverlay = overlay.id
             presets.adjusting = overlay.id
         }
         let choose = { workspace.selectedTextOverlay = overlay.id }
-        let baseValue = overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden"
-        let accessibilityValue = issues.isEmpty
-            ? baseValue
-            : baseValue + ", " + issues.map(\.message).joined(separator: "; ")
+        var valueParts = [overlay.enabled ? overlay.kind.title : overlay.kind.title + ", hidden"]
+        if isPlaceholder { valueParts.append("placeholder") }
+        if !issues.isEmpty { valueParts.append(issues.map(\.message).joined(separator: "; ")) }
+        let accessibilityValue = valueParts.joined(separator: ", ")
+
         let rowButton = HStack(spacing: 6) {
             Image(systemName: overlay.enabled ? overlay.kind.layerSymbol : "eye.slash")
                 .foregroundStyle(LuttyTheme.secondary)
                 .frame(width: 16)
             Text(name).lineLimit(1)
             Spacer(minLength: 4)
+            if isPlaceholder {
+                LuttyStatusPill("Placeholder", tint: LuttyTheme.secondary)
+            }
             if !issues.isEmpty {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.warning)
                     .accessibilityHidden(true)
             }
         }
@@ -213,8 +372,8 @@ struct TextPanel: View {
             StyleTilePointer(single: { _ in choose() }, double: nil)
                 .accessibilityHidden(true)
         }
-        .contextMenu {
-            TextOverlayMenuContent(entries: menu.entries)
+        .luttyContextMenu {
+            menu.nsMenu()
         }
         .focusable()
         .onKeyPress(keys: [.return, .space]) { press in
@@ -230,15 +389,26 @@ struct TextPanel: View {
         .accessibilityAction(named: "Adjust Text") { menu.adjust() }
         .accessibilityAction(named: "Delete Text") { workspace.deleteTextOverlay(overlay.id) }
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 4) {
             // Not a SwiftUI Button: a plain Button under the pointer kept a secondary click from reaching the row
             // menu. The primary click goes through the style tile's AppKit surface, which passes secondary and
             // Control-clicks on to the menu attached here. Keyboard focus, Return and Space, and the VoiceOver
             // button and actions are kept.
             if !issues.isEmpty {
                 rowButton.optionTooltip("Text token issue", detail: Self.tooltipDetail(for: issues))
+            } else if isPlaceholder {
+                rowButton.optionTooltip(name, detail: "Still uses default placeholder text. Edit the words above before exporting.")
             } else {
                 rowButton
+            }
+
+            LuttyIconButton(
+                title: "Delete \(name)",
+                systemImage: "trash",
+                detail: "Removes this text layer. ⌘Z brings it back.",
+                role: .destructive
+            ) {
+                workspace.deleteTextOverlay(overlay.id)
             }
 
             LuttyIconMenu(title: "Text Actions for \(name)", systemImage: "ellipsis.circle",
@@ -247,31 +417,31 @@ struct TextPanel: View {
             }
         }
         .popover(isPresented: Binding(get: { presets.adjusting == overlay.id }, set: { if !$0 { presets.adjusting = nil } }),
-                 arrowEdge: .leading) {
+                 arrowEdge: popoverEdge) {
             TextOverlayEditor(workspace: workspace, overlayID: overlay.id)
         }
     }
 
-    private func fontChoices(_ overlay: TextOverlay?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    // MARK: - Font Section (inside Text Layers inline editor, Plan 100)
+
+    private func fontSection(_ overlay: TextOverlay) -> some View {
+        let readableCurrent = TextOverlayMenu.fontDisplayName(for: overlay.fontName)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Font").font(LuttyTheme.secondaryFont.weight(.semibold)).foregroundStyle(LuttyTheme.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if let overlay {
-                    LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",
-                                  detail: "Current font: " + overlay.fontName) {
-                        ForEach(fonts(overlay.fontName), id: \.self) { name in
-                            Button(name) { update(overlay.id) { $0.fontName = name } }
-                        }
+                LuttyGroupLabel("Font", detail: readableCurrent)
+                LuttyIconMenu(title: "More Fonts", systemImage: "textformat.size",
+                              detail: "Current font: " + readableCurrent) {
+                    ForEach(fonts(overlay.fontName), id: \.self) { name in
+                        Button(name) { update(overlay.id) { $0.fontName = name } }
                     }
-                    .accessibilityValue(overlay.fontName)
                 }
+                .accessibilityValue(readableCurrent)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
                 ForEach(commonFonts, id: \.0) { label, font in
+                    let familyName = TextOverlayMenu.fontDisplayName(for: font)
                     Button {
-                        if let overlay { update(overlay.id) { $0.fontName = font } }
+                        update(overlay.id) { $0.fontName = font }
                     } label: {
                         Text(label)
                             .font(.custom(font, size: 16))
@@ -279,69 +449,52 @@ struct TextPanel: View {
                             .minimumScaleFactor(0.7)
                             .frame(maxWidth: .infinity)
                             .frame(height: 30)
-                            .background { LuttyTheme.optionSurface(selected: overlay?.fontName == font) }
+                            .background { LuttyTheme.optionSurface(selected: overlay.fontName == font) }
                     }
                     .buttonStyle(.plain)
-                    .optionTooltip(label, detail: font)
-                    .accessibilityAddTraits(overlay?.fontName == font ? .isSelected : [])
+                    .optionTooltip(label, detail: familyName)
+                    .accessibilityLabel(familyName)
+                    .accessibilityAddTraits(overlay.fontName == font ? .isSelected : [])
                 }
             }
-            .disabled(overlay == nil)
         }
     }
+
+    // MARK: - Add Text Groups & Tiles (UX-077)
 
     private func rowTitle(_ kind: TextOverlay.Kind) -> String {
         switch kind {
         case .title: "Titles"
-        case .text: "Text"
+        case .text: "Captions & Labels"
         case .watermark: "Watermarks"
         }
     }
 
     private func presetTile(_ preset: TextPreset) -> some View {
-        Button {
+        let isPreviewing = hoverHost.activePreset == preset
+        return LargeIconButton(
+            title: preset.tileTitle,
+            systemImage: preset.icon,
+            isSelected: isPreviewing,
+            size: .compact
+        ) {
+            hoverHost.cancel()
             workspace.addTextOverlay(preset)
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: preset.icon).font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(LuttyTheme.secondary)
-                LuttyOptionLabel(title: preset.tileTitle, subtitle: preset.tileSubtitle)
+            if workspace.selectedTextOverlay != nil {
+                LuttySectionRegistry.open("text.layers")
             }
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity)
-            .frame(height: 78)
-            .background { LuttyTheme.optionSurface(selected: false) }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .focused($focusedPreset, equals: preset)
+        .hoverPreview(hoverHost.scheduler, item: preset) {
+            workspace.page == .text && workspace.selection != nil
+        }
+        .onKeyPress(.escape) {
+            guard hoverHost.hasActivePreview || hoverHost.scheduler.pending != nil else { return .ignored }
+            hoverHost.cancel()
+            return .handled
+        }
         .accessibilityLabel(preset.title)
-        .optionTooltip(preset.title, detail: preset.tileSubtitle)
-    }
-
-    private func placementChoices(_ overlay: TextOverlay) -> some View {
-        HStack {
-            ForEach(TextOverlay.Alignment.allCases, id: \.self) { alignment in
-                LuttyIconButton(title: alignmentTitle(alignment), systemImage: alignmentIcon(alignment),
-                                prominent: overlay.alignment == alignment) {
-                    update(overlay.id) { $0.alignment = alignment }
-                }
-                .accessibilityAddTraits(overlay.alignment == alignment ? .isSelected : [])
-            }
-            Spacer()
-            positionButton("Center Overlay", at: .center) {
-                update(overlay.id) { $0.position = CGPoint(x: 0.5, y: 0.5) }
-            }
-            positionButton("Bottom Right", at: .bottomTrailing) {
-                update(overlay.id) {
-                    $0.position = CGPoint(x: 0.84, y: 0.10)
-                    $0.alignment = .right
-                }
-            }
-        }
-    }
-
-    private func alignmentTitle(_ alignment: TextOverlay.Alignment) -> String {
-        "Align " + alignment.rawValue.capitalized
+        .optionTooltip(preset.title, detail: preset.tileSubtitle + ". Hover to preview; click to add.")
     }
 
     private func alignmentIcon(_ alignment: TextOverlay.Alignment) -> String {
@@ -350,22 +503,6 @@ struct TextPanel: View {
         case .center: "text.aligncenter"
         case .right: "text.alignright"
         }
-    }
-
-    private func positionButton(_ title: String, at position: Alignment, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            RoundedRectangle(cornerRadius: 2)
-                .strokeBorder(lineWidth: 1)
-                .frame(width: 18, height: 13)
-                .overlay(alignment: position) {
-                    Circle().frame(width: 4, height: 4).padding(2)
-                }
-                .padding(3)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .optionTooltip(title, detail: "")
     }
 
     private func fonts(_ current: String) -> [String] {

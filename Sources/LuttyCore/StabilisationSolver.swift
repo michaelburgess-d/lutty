@@ -1166,14 +1166,6 @@ public enum StabilisationSolver {
         return 0.08 + 0.72 * pow(s, 1.3)
     }
 
-    private static func unwrapAngle(_ raw: Double, previous: Double) -> Double {
-        var delta = raw - previous
-        let twoPi = 2.0 * Double.pi
-        while delta > Double.pi { delta -= twoPi }
-        while delta < -Double.pi { delta += twoPi }
-        return previous + delta
-    }
-
     /// 3-pass sliding-window Gaussian approximation in O(N) time regardless of filter radius.
     /// Uses antisymmetric point-reflection for camera trajectories so constant-velocity pans have
     /// ~0% endpoint drift, and flat clamping for clamping weights in `[0, 1]`.

@@ -301,6 +301,44 @@ public struct EditHistoryEntry: Identifiable, Sendable {
     public fileprivate(set) var isApplied: Bool
 }
 
+/// The one Undo/Redo label convention (plan 65 UX-009, UXP-7): every surface that names the next step — the Edit
+/// menu, the preview tray's Undo/Redo buttons and last-command read-out, and the History popover — builds its
+/// title here, so the three can never disagree. Formatting only: it reads the entry's existing label and media and
+/// changes no undo semantics. The target is the file the step acts on, because that is what an entry records;
+/// finer targets (a brush or layer name) already live inside the action label where one applies.
+public enum EditHistoryLabelFormatter {
+    /// "Sony-a7IV.ARW" for one file, "3 files" for several, and empty for a step that recorded no file.
+    public static func targetSummary(for entry: EditHistoryEntry) -> String {
+        switch entry.media.count {
+        case 0: return ""
+        case 1: return entry.media[0].lastPathComponent
+        default: return "\(entry.media.count) files"
+        }
+    }
+
+    /// "Change Crop · Lavender-Rec709.mov".
+    public static func actionTitle(for entry: EditHistoryEntry) -> String {
+        let target = targetSummary(for: entry)
+        return target.isEmpty ? entry.label : "\(entry.label) · \(target)"
+    }
+
+    /// "Undo Change Crop · Lavender-Rec709.mov" / "Redo Paint · Warm.ARW".
+    public static func title(for direction: EditDirection, entry: EditHistoryEntry) -> String {
+        "\(direction.title) \(actionTitle(for: entry))"
+    }
+
+    /// The History popover's header, naming the file and tab the next step acts on even when it is not on screen:
+    /// "Next Undo: Mark Pick · Sony-a7IV.ARW (Media)".
+    public static func nextHeader(for direction: EditDirection, entry: EditHistoryEntry) -> String {
+        "Next \(direction.title): \(actionTitle(for: entry)) (\(entry.scope.title))"
+    }
+
+    /// The preview tray's last-command read-out for the step Undo would reverse next; nil when history is empty.
+    public static func lastCommandReadout(for entry: EditHistoryEntry?) -> String? {
+        entry.map(actionTitle(for:))
+    }
+}
+
 public struct EditHistoryAvailability: Sendable {
     public let entry: EditHistoryEntry?
     public let reason: String?
@@ -433,6 +471,19 @@ public struct EditHistory: Sendable {
     /// Entries in the same order in which the buttons can apply them.
     public func choices(_ direction: EditDirection, scope: EditScope? = nil) -> [EditHistoryEntry] {
         indices(for: direction, scope: scope).map { transactions[$0].entry }
+    }
+
+    /// A History row's second-line value detail, where the recorded payload already provides one in a form that
+    /// needs no interpretation: a mark change's before and after ("Unmarked → Pick"). Grade, moments and note
+    /// patches store whole-substruct before/after snapshots with no scalar values to quote, so they return nil
+    /// rather than an invented summary; a per-field value formatter is a UX-009 follow-up (`FieldDelta` below).
+    public func valueDetail(for entryID: UUID) -> String? {
+        guard let transaction = transactions.first(where: { $0.entry.id == entryID }),
+              transaction.patches.count == 1, let patch = transaction.patches.first,
+              let mark = patch.mark, patch.deltas.isEmpty, patch.moments == nil, patch.notes == nil else {
+            return nil
+        }
+        return "\(mark.before.title) → \(mark.after.title)"
     }
 
     /// Validate the whole operation before advancing the journal.

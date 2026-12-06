@@ -165,7 +165,7 @@ extension ProductionExport {
         guard !CGImageDestinationFinalize(encoder) else { return }
         let failure = errno
         let directory = destination.deletingLastPathComponent()
-        let capacity = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+        let capacity = VolumeSpace.availableBytes(for: directory, includePurgeable: false)
         if failure == ENOSPC || failure == EDQUOT || capacity.map({ $0 < 1_048_576 }) == true {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError,
                           userInfo: [NSFilePathErrorKey: destination.path])

@@ -1756,4 +1756,20 @@ struct DepthEffectsTests {
         )
         #expect(invalidDispSample > 0.90, "Invalid NaN/Inf camera disparity pixels must map to far (~1.0), got \(invalidDispSample)")
     }
+
+    @Test func depthEffectsSummaryNamesActiveEffectsAndIsBlankAtDefault() {
+        let neutral = EditSummaryInput(grade: Grade())
+        #expect(EditSummaryGenerator.sectionSummary(for: .depthEffects, in: neutral) == nil)
+
+        var blurOnly = Grade()
+        blurOnly.picture.depth = DepthAdjustments(
+            blur: LensBlurSettings(amount: 0.35, focusMode: .autoForeground),
+            haze: AtmosphericHazeSettings()
+        )
+        #expect(EditSummaryGenerator.sectionSummary(for: .depthEffects, in: EditSummaryInput(grade: blurOnly)) == "Blur 35%")
+
+        var both = blurOnly
+        both.picture.depth?.haze.amount = 0.40
+        #expect(EditSummaryGenerator.sectionSummary(for: .depthEffects, in: EditSummaryInput(grade: both)) == "Blur 35% · Haze 40%")
+    }
 }

@@ -6,29 +6,19 @@ import UniformTypeIdentifiers
 // MARK: - Stream Stage
 
 /// Main stage for `Record › Stream` (Plan 83):
-/// - Top bar with live status badge, prominent On Air / Off Air toggle, and Safe Area guide toggle.
-/// - Left narrow Sources card (Camera, Screen, Content 1 & 2 with play controls, Background, "Edit in Capture").
-/// - Center aspect-locked Programme monitor showing exact `LiveCompositor` frames plus preview-only safe-area overlay.
-/// - Bottom switching strip (numbered layouts 1–9, Focus [Tab], and Content triggers).
+/// - Flat edge-to-edge `PreviewTopStripBar` with live status, Layout template picker (1–9), Focus (Tab), Safe Area, and On Air toggle.
+/// - Full-width aspect-locked Programme monitor showing exact `LiveCompositor` frames plus preview-only safe-area overlay.
+/// Sources live in `StreamPanel`'s collapsible `Sources` inspector section (`record.stream.sources`).
 struct StreamStage: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var stream: StreamWorkspace
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-            HStack(spacing: 0) {
-                sourcesCard
-                    .frame(width: 204)
-                Rectangle().fill(LuttyTheme.divider).frame(width: 1)
-                programmeArea
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Rectangle().fill(LuttyTheme.divider).frame(height: 1)
-            switchingStrip
+            programmeArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LuttyTheme.canvas)
         .focusable(true)
@@ -46,228 +36,98 @@ struct StreamStage: View {
         .accessibilityIdentifier("lutty.stream.stage")
     }
 
-    // MARK: - Top Bar
+    // MARK: - Top Strip
+
+    private var currentLayoutTitle: String {
+        if let option = RecordWorkspace.layoutOptions.first(where: { $0.id == record.layoutID }) {
+            return "\(option.number) \(option.name)"
+        }
+        return record.layoutName
+    }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(stream.isOnAir ? Color.red : LuttyTheme.secondary.opacity(0.45))
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
+        PreviewTopStripBar {
+            HStack(spacing: 6) {
                 if stream.isOnAir {
-                    Text("ON AIR")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.red)
-                    Text("·")
-                        .foregroundStyle(LuttyTheme.secondary)
-                    Text(stream.statusSummary)
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    LuttyStatusPill("ON AIR", icon: "dot.radiowaves.left.and.right", tint: LuttyTheme.live, style: .capsule)
+                        .fixedSize()
                 } else {
-                    Text(stream.statusSummary)
-                        .font(LuttyTheme.secondaryFont.monospacedDigit())
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Circle()
+                        .fill(LuttyTheme.secondary.opacity(0.45))
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
                 }
+                Text(stream.statusSummary)
+                    .font(LuttyTheme.secondaryFont.monospacedDigit())
+                    .foregroundStyle(stream.isOnAir ? LuttyTheme.primary : LuttyTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(-1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                stream.isOnAir ? Color.red.opacity(0.14) : LuttyTheme.inspector,
-                in: Capsule()
-            )
-            .overlay {
-                Capsule().strokeBorder(stream.isOnAir ? Color.red.opacity(0.45) : LuttyTheme.divider)
-            }
+            .layoutPriority(-1)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(stream.isOnAir ? "On Air, \(stream.statusSummary)" : stream.statusSummary)
 
-            Spacer(minLength: 8)
+            PreviewTopStripDivider()
 
-            Toggle(isOn: $stream.showSafeArea) {
-                Label("Safe Area", systemImage: "viewfinder")
-                    .font(LuttyTheme.secondaryFont)
+            Menu {
+                ForEach(RecordWorkspace.layoutOptions) { option in
+                    Button {
+                        stream.selectLayout(id: option.id)
+                    } label: {
+                        let title = "\(option.number)  \(option.name)"
+                        if record.layoutID == option.id {
+                            Label(title, systemImage: "checkmark")
+                        } else {
+                            Text(title)
+                        }
+                    }
+                }
+            } label: {
+                PreviewTopStripMenuLabel(title: currentLayoutTitle, systemImage: "rectangle.3.group")
             }
-            .toggleStyle(.button)
-            .controlSize(.small)
+            .menuIndicator(.hidden)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Layout")
+            .accessibilityValue(currentLayoutTitle)
+            .help("Switch Stream layout (keys 1–9).")
+
+            PreviewTopStripButton(
+                "Focus",
+                systemImage: "arrow.triangle.2.circlepath",
+                isSelected: stream.focusedRole != .focus,
+                accessibilityLabel: "Cycle Focus (Tab)"
+            ) {
+                stream.cycleFocus()
+            }
+            .fixedSize()
+            .help("Cycle focus source (Tab).")
+        } trailing: {
+            PreviewTopStripButton(
+                "Safe Area",
+                systemImage: "viewfinder",
+                isSelected: stream.showSafeArea
+            ) {
+                stream.showSafeArea.toggle()
+            }
+            .fixedSize()
             .optionTooltip(
                 "Safe Area Guide",
                 detail: "Shows 5% and 10% preview-only margins on Programme so faces and titles stay clear of meeting-app chrome. Never drawn on the output display."
             )
-
-            Button {
-                stream.toggleOnAir()
-            } label: {
-                Label(
-                    stream.isOnAir ? "Off Air" : "On Air",
-                    systemImage: stream.isOnAir ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
-                )
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(stream.isOnAir ? .red : LuttyTheme.accent)
-            .accessibilityIdentifier("lutty.stream.onAirToggle")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
-    // MARK: - Left Sources Card
-
-    private var sourcesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Sources")
-                .font(LuttyTheme.secondaryFont.weight(.semibold))
-                .foregroundStyle(LuttyTheme.primary)
-
-            VStack(alignment: .leading, spacing: 8) {
-                sourceRow(
-                    symbol: "video",
-                    title: "Camera",
-                    detail: record.selectedCamera?.name,
-                    active: record.cameraID != nil
-                )
-                sourceRow(
-                    symbol: "display",
-                    title: "Screen",
-                    detail: record.screen == .none ? nil : record.screenDisplayLabel,
-                    active: record.screen != .none
-                )
-                contentSourceRow(index: 0, title: "Content 1", url: record.content1)
-                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                        handleAttachmentDrop(providers, slot: .content1)
-                    }
-                contentSourceRow(index: 1, title: "Content 2", url: record.content2)
-                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                        handleAttachmentDrop(providers, slot: .content2)
-                    }
-                sourceRow(
-                    symbol: "photo",
-                    title: "Background",
-                    detail: record.background?.lastPathComponent,
-                    active: record.background != nil
-                )
-                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                    handleAttachmentDrop(providers, slot: .background)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            if let feedback = stream.lastCueFeedback {
-                HStack(spacing: 6) {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(LuttyTheme.accent)
-                    Text(feedback)
-                        .font(LuttyTheme.captionFont)
-                        .foregroundStyle(LuttyTheme.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-
-            Button {
-                record.section = .capture
-            } label: {
-                Label("Edit in Capture", systemImage: "slider.horizontal.3")
-                    .font(LuttyTheme.secondaryFont)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(LuttyButtonStyle())
-            .accessibilityIdentifier("lutty.stream.editInCapture")
-        }
-        .padding(12)
-        .background(LuttyTheme.inspector.opacity(0.65))
-    }
-
-    private func sourceRow(symbol: String, title: String, detail: String?, active: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 12))
-                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.secondary)
-                .frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                Text(detail ?? "None")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 4)
-            Image(systemName: active ? "checkmark.circle.fill" : "circle.dashed")
-                .font(.system(size: 11))
-                .foregroundStyle(active ? Color.green : LuttyTheme.secondary.opacity(0.5))
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background { LuttyTheme.optionSurface(selected: false, cornerRadius: 6) }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(detail ?? "None")")
-    }
-
-    private func contentSourceRow(index: Int, title: String, url: URL?) -> some View {
-        let isSelected = stream.activeContentIndex == index
-        let isPlaying = isSelected && stream.isContentPlaying
-        let isVideo = url.map(MediaFormats.isVideo) ?? false
-
-        return HStack(spacing: 8) {
-            Image(systemName: isVideo ? "film" : "photo.on.rectangle")
-                .font(.system(size: 12))
-                .foregroundStyle(url != nil ? LuttyTheme.accent : LuttyTheme.secondary)
-                .frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(LuttyTheme.secondaryFont.weight(.medium))
-                    .foregroundStyle(LuttyTheme.primary)
-                Text(url?.lastPathComponent ?? "None")
-                    .font(LuttyTheme.captionFont)
-                    .foregroundStyle(LuttyTheme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 4)
-            if url != nil {
-                Button {
-                    stream.toggleContentPlayback(index: index)
-                } label: {
-                    Image(systemName: isPlaying ? "stop.fill" : (isSelected && !isVideo ? "checkmark.circle.fill" : "play.fill"))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isPlaying || isSelected ? LuttyTheme.accent : LuttyTheme.primary)
-                        .frame(width: 22, height: 22)
-                        .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 5))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isPlaying ? "Stop \(title)" : "Play \(title)")
-            } else {
-                Image(systemName: "circle.dashed")
-                    .font(.system(size: 11))
-                    .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background { LuttyTheme.optionSurface(selected: isSelected, cornerRadius: 6) }
-    }
-
-    // MARK: - Center Programme Monitor
+    // MARK: - Programme Monitor
 
     private var programmeArea: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             GeometryReader { geometry in
                 let aspect = CGFloat(max(0.1, stream.activeOutputDisplaySize.aspectRatio))
-                let fitted = Self.fitSize(in: geometry.size, aspect: aspect)
+                let rawFit = CGSize.aspectFit(aspectRatio: aspect, in: geometry.size)
+                let fitted = CGSize(width: max(1, rawFit.width), height: max(1, rawFit.height))
 
                 ZStack {
                     LiveCompositorSurfaceView(hub: stream.compositor.programmeHub)
@@ -280,10 +140,12 @@ struct StreamStage: View {
                     }
                 }
                 .frame(width: fitted.width, height: fitted.height)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(stream.isOnAir ? Color.red.opacity(0.6) : LuttyTheme.divider, lineWidth: stream.isOnAir ? 1.5 : 1)
+                    if stream.isOnAir {
+                        Rectangle()
+                            .strokeBorder(LuttyTheme.live.opacity(0.75), lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
@@ -301,136 +163,17 @@ struct StreamStage: View {
                 if let notice = stream.fallbackNotice {
                     Text(notice)
                         .font(LuttyTheme.captionFont)
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(LuttyTheme.warning)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
-        .padding(16)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            handleAttachmentDrop(providers, slot: nil)
+            handleStreamAttachmentDrop(record: record, providers: providers, slot: nil)
         }
-    }
-
-    private func handleAttachmentDrop(_ providers: [NSItemProvider], slot: RecordAttachmentSlot?) -> Bool {
-        guard record.phase == .idle else { return false }
-        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard let provider = matching.first else { return false }
-        let rec = record
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            let url: URL?
-            if let data = item as? Data {
-                url = URL(dataRepresentation: data, relativeTo: nil)
-            } else if let direct = item as? URL {
-                url = direct
-            } else {
-                url = nil
-            }
-            guard let url, url.isFileURL else { return }
-            let standardized = url.standardizedFileURL
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir),
-                  !isDir.boolValue else { return }
-            let isStill = MediaFormats.isStill(standardized)
-            let isVideo = MediaFormats.isVideo(standardized)
-            guard isStill || isVideo else { return }
-            if slot == .overlay && !isStill { return }
-            Task { @MainActor in
-                guard rec.phase == .idle else { return }
-                if let slot {
-                    rec.setAttachment(standardized, for: slot)
-                } else if isStill && rec.background == nil {
-                    rec.setAttachment(standardized, for: .background)
-                } else {
-                    rec.setContentAttachment(standardized)
-                }
-            }
-        }
-        return true
-    }
-
-    private static func fitSize(in available: CGSize, aspect: CGFloat) -> CGSize {
-        guard available.width > 1, available.height > 1 else {
-            return CGSize(width: 1, height: 1)
-        }
-        let widthByHeight = available.height * aspect
-        if widthByHeight <= available.width {
-            return CGSize(width: max(1, widthByHeight), height: max(1, available.height))
-        } else {
-            return CGSize(width: max(1, available.width), height: max(1, available.width / aspect))
-        }
-    }
-
-    // MARK: - Bottom Switching Strip
-
-    private var switchingStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(RecordWorkspace.layoutOptions) { option in
-                    let selected = record.layoutID == option.id
-                    Button {
-                        stream.selectLayout(id: option.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text("\(option.number)")
-                                .font(.system(size: 11, weight: .bold).monospacedDigit())
-                                .foregroundStyle(selected ? LuttyTheme.accent : LuttyTheme.secondary)
-                            Text(option.name)
-                                .font(LuttyTheme.captionFont.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? LuttyTheme.primary : LuttyTheme.secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background { LuttyTheme.optionSurface(selected: selected, cornerRadius: 6) }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Layout \(option.number), \(option.name)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-
-                Divider().frame(height: 18).padding(.horizontal, 4)
-
-                Button {
-                    stream.cycleFocus()
-                } label: {
-                    Label("Focus (Tab)", systemImage: "arrow.triangle.2.circlepath")
-                        .font(LuttyTheme.captionFont.weight(.medium))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background { LuttyTheme.optionSurface(selected: stream.focusedRole != .focus, cornerRadius: 6) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Cycle Focus")
-
-                if record.content1 != nil {
-                    contentStripButton(index: 0, label: "Content 1")
-                }
-                if record.content2 != nil {
-                    contentStripButton(index: 1, label: "Content 2")
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-        }
-        .background(LuttyTheme.inspector.opacity(0.5))
-    }
-
-    private func contentStripButton(index: Int, label: String) -> some View {
-        let active = stream.activeContentIndex == index
-        let playing = active && stream.isContentPlaying
-        return Button {
-            stream.toggleContentPlayback(index: index)
-        } label: {
-            Label(label, systemImage: playing ? "stop.fill" : "play.fill")
-                .font(LuttyTheme.captionFont.weight(.medium))
-                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.primary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background { LuttyTheme.optionSurface(selected: active, cornerRadius: 6) }
-        }
-        .buttonStyle(.plain)
     }
 
     private func handleStageKeyPress(_ press: KeyPress) -> KeyPress.Result {
@@ -448,6 +191,48 @@ struct StreamStage: View {
         }
         return .ignored
     }
+}
+
+@MainActor
+private func handleStreamAttachmentDrop(
+    record: RecordWorkspace,
+    providers: [NSItemProvider],
+    slot: RecordAttachmentSlot?
+) -> Bool {
+    guard record.phase == .idle else { return false }
+    let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+    guard let provider = matching.first else { return false }
+    let rec = record
+    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+        let url: URL?
+        if let data = item as? Data {
+            url = URL(dataRepresentation: data, relativeTo: nil)
+        } else if let direct = item as? URL {
+            url = direct
+        } else {
+            url = nil
+        }
+        guard let url, url.isFileURL else { return }
+        let standardized = url.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDir),
+              !isDir.boolValue else { return }
+        let isStill = MediaFormats.isStill(standardized)
+        let isVideo = MediaFormats.isVideo(standardized)
+        guard isStill || isVideo else { return }
+        if slot == .overlay && !isStill { return }
+        Task { @MainActor in
+            guard rec.phase == .idle else { return }
+            if let slot {
+                rec.setAttachment(standardized, for: slot)
+            } else if isStill && rec.background == nil {
+                rec.setAttachment(standardized, for: .background)
+            } else {
+                rec.setContentAttachment(standardized)
+            }
+        }
+    }
+    return true
 }
 
 /// Preview-only 5% / 10% dashed safe-area guide overlaid strictly in `StreamStage` (never composited to OutputWindow).
@@ -474,7 +259,7 @@ private struct StreamSafeAreaOverlay: View {
                     .padding(.vertical, h * 0.10)
 
                 Text("Safe area (preview only)")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(LuttyTheme.captionFont.weight(.medium))
                     .foregroundStyle(Color.white.opacity(0.85))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -487,24 +272,16 @@ private struct StreamSafeAreaOverlay: View {
 
 // MARK: - Stream Inspector Panel
 
-/// Inspector sections for `Record › Stream` (Plan 83).
-/// Every top-level view in `body` is a `LuttyDisclosure` registered in `LuttySectionRegistry`.
+/// Inspector sections for `Record › Stream` (Plan 83 / Plan 100).
+/// Ordered macro-to-micro: Display → Sources → Connect to… → Stream → Sound.
 struct StreamPanel: View {
-    @ObservedObject var workspace: Workspace
+    let workspace: Workspace
     @ObservedObject var record: RecordWorkspace
     @ObservedObject var stream: StreamWorkspace
 
     var body: some View {
-        LuttyDisclosure(
-            "Stream",
-            id: "record.stream",
-            systemImage: "dot.radiowaves.left.and.right",
-            detail: stream.isOnAir ? "On Air" : "Off Air",
-            revealed: stream.isOnAir
-        ) {
-            streamSection
-        }
-        .paletteTarget(.recordStream)
+        // section-inventory: header
+        streamReadinessHeader
 
         LuttyDisclosure(
             "Display",
@@ -521,11 +298,12 @@ struct StreamPanel: View {
         }
 
         LuttyDisclosure(
-            "Sound",
-            id: "record.stream.sound",
-            systemImage: "speaker.wave.2"
+            "Sources",
+            id: "record.stream.sources",
+            systemImage: "rectangle.stack",
+            detail: sourcesSummaryDetail
         ) {
-            soundSection
+            sourcesSection
         }
 
         LuttyDisclosure(
@@ -536,24 +314,121 @@ struct StreamPanel: View {
         ) {
             connectSection
         }
+
+        LuttyDisclosure(
+            "Stream",
+            id: "record.stream",
+            systemImage: "dot.radiowaves.left.and.right",
+            detail: record.layoutName
+        ) {
+            streamSection
+        }
+        .paletteTarget(.recordStream)
+
+        LuttyDisclosure(
+            "Sound",
+            id: "record.stream.sound",
+            systemImage: "speaker.wave.2",
+            detail: "Shared via meeting app"
+        ) {
+            soundSection
+        }
     }
 
-    // MARK: - 1. Stream
+    // MARK: - Pinned Stream Readiness Header (Plan 100 / A4-01, A4-10, A4-18)
+
+    private var streamReadinessHeader: some View {
+        let consequence = stream.isOnAir
+            ? "ON AIR · \(stream.onAirElapsedText) · \(stream.activeRoute?.summary ?? stream.currentShareTargetName)"
+            : "Off Air · \(stream.currentShareTargetName) · \(stream.displaySize.formatted) · \(stream.frameRate.title)"
+
+        return PrimaryActionHeader(
+            title: stream.isOnAir ? "Off Air" : "On Air",
+            systemImage: stream.isOnAir ? "stop.circle.fill" : "dot.radiowaves.left.and.right",
+            consequence: consequence,
+            identifier: "lutty.stream.inspector.onAir",
+            prominentTint: stream.isOnAir ? LuttyTheme.live : nil,
+            action: stream.toggleOnAir
+        )
+        .banner {
+            if stream.hasPendingDisplayChange {
+                pendingDisplayChangeBanner
+            }
+        }
+        .padding(.bottom, 8)
+        .overlay(alignment: .bottom) {
+            LuttyDivider()
+        }
+        .accessibilityIdentifier("lutty.stream.readinessHeader")
+    }
+
+    private var pendingDisplayChangeBanner: some View {
+        let nextSize = stream.pendingOnAirResize ?? stream.displaySize
+        let nextRate = stream.pendingOnAirFrameRate ?? stream.frameRate
+        let warningDetail: String = switch stream.activeRoute {
+        case .virtualDisplay:
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will recreate the virtual display and briefly interrupt screen sharing."
+        case .realDisplay:
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will update the composition canvas (secondary display stays at its native resolution)."
+        case .outputWindow:
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will resize the Lutty Output window."
+        case nil:
+            "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will recreate the display and briefly interrupt screen sharing."
+        }
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyBanner(
+                severity: .warning,
+                message: warningDetail,
+                dismissAction: { stream.cancelPendingDisplayChange() }
+            )
+            HStack(spacing: LuttyTheme.rowSpacing) {
+                Button("Apply & Recreate") {
+                    stream.confirmPendingDisplayChange()
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: true, compact: true))
+                Button("Cancel") {
+                    stream.cancelPendingDisplayChange()
+                }
+                .buttonStyle(LuttyButtonStyle(compact: true))
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    // MARK: - 1. Stream (Layout & Recording)
 
     private var streamSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let route = stream.activeRoute {
-                LuttyValueRow("Output", value: route.summary)
-                LuttyValueRow("Elapsed", value: stream.onAirElapsedText)
-            } else {
-                LuttyValueRow("Target", value: "\(stream.currentShareTargetName) · \(stream.displaySize.formatted)")
-            }
-
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             if let fallback = stream.fallbackNotice {
-                callout(fallback, symbol: "info.circle", color: .yellow)
+                LuttyBanner(severity: .warning, message: fallback, systemImage: "info.circle")
             }
             if let error = stream.errorMessage {
-                callout(error, symbol: "exclamationmark.octagon", color: .red)
+                LuttyBanner(severity: .error, message: error)
+            }
+
+            LuttyPicker(
+                "Layout",
+                selection: Binding(
+                    get: { record.layoutID },
+                    set: { stream.selectLayout(id: $0) }
+                ),
+                choices: RecordWorkspace.layoutOptions.map { option in
+                    let key = record.cueKeyDisplay(forLayoutNumber: option.number)
+                    return LuttyChoice(option.id, key.map { "\(option.name)  \($0)" } ?? "\(option.number)  \(option.name)")
+                }
+            )
+            .optionTooltip("Layout", detail: "Switch the live Stream layout. Keys 1–9 also switch layouts on stage.")
+
+            LuttyFormRow("Focus") {
+                LuttyIconButton(
+                    title: "Cycle Focus (Tab)",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    detail: "Cycle which source is featured in the focus slot (Tab).",
+                    prominent: stream.focusedRole != .focus,
+                    showsTitle: true
+                ) {
+                    stream.cycleFocus()
+                }
             }
 
             Toggle("Record too", isOn: $stream.recordToo)
@@ -563,29 +438,150 @@ struct StreamPanel: View {
                     detail: "Save raw streams and cues alongside live streaming. Stops recording when you go Off Air."
                 )
 
-            Button {
-                stream.toggleOnAir()
-            } label: {
-                Label(
-                    stream.isOnAir ? "Off Air" : "On Air",
-                    systemImage: stream.isOnAir ? "stop.circle.fill" : "dot.radiowaves.left.and.right"
-                )
-                .font(.system(size: 13, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 3)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(stream.isOnAir ? .red : LuttyTheme.accent)
-            .accessibilityIdentifier("lutty.stream.inspector.onAir")
-
-            note("Nothing leaves your Mac except the display or window you explicitly share inside your meeting app.")
+            LuttyRowNote(
+                "Nothing leaves your Mac except the display or window you explicitly share inside your meeting app.",
+                font: LuttyTheme.captionFont
+            )
         }
+    }
+
+    // MARK: - 1b. Sources
+
+    private var sourcesSummaryDetail: String {
+        var parts: [String] = []
+        if record.cameraID != nil { parts.append("Camera") }
+        if record.screen != .none { parts.append("Screen") }
+        let contentCount = [record.content1, record.content2].compactMap { $0 }.count
+        if contentCount > 0 { parts.append("\(contentCount) content") }
+        return parts.isEmpty ? "None" : parts.joined(separator: " · ")
+    }
+
+    private var sourcesSection: some View {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            streamSourceRow(
+                symbol: "video",
+                title: "Camera",
+                detail: record.selectedCamera?.name,
+                active: record.cameraID != nil
+            )
+            streamSourceRow(
+                symbol: "display",
+                title: "Screen",
+                detail: record.screen == .none ? nil : record.screenDisplayLabel,
+                active: record.screen != .none
+            )
+            streamContentSourceRow(index: 0, title: "Content 1", url: record.content1)
+                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                    handleStreamAttachmentDrop(record: record, providers: providers, slot: .content1)
+                }
+            streamContentSourceRow(index: 1, title: "Content 2", url: record.content2)
+                .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                    handleStreamAttachmentDrop(record: record, providers: providers, slot: .content2)
+                }
+            streamSourceRow(
+                symbol: "photo",
+                title: "Background",
+                detail: record.background?.lastPathComponent,
+                active: record.background != nil
+            )
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                handleStreamAttachmentDrop(record: record, providers: providers, slot: .background)
+            }
+
+            if let feedback = stream.lastCueFeedback {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.fill")
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.accent)
+                    Text(feedback)
+                        .font(LuttyTheme.captionFont)
+                        .foregroundStyle(LuttyTheme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
+            LuttyIconButton(
+                title: "Edit in Capture",
+                systemImage: "slider.horizontal.3",
+                detail: "Switch to Capture to change camera, microphone, screen, or attachments.",
+                showsTitle: true
+            ) {
+                record.section = .capture
+            }
+            .accessibilityIdentifier("lutty.stream.editInCapture")
+        }
+    }
+
+    private func streamSourceRow(symbol: String, title: String, detail: String?, active: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(active ? LuttyTheme.accent : LuttyTheme.secondary)
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+            Spacer(minLength: 6)
+            Text(detail ?? "None")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(active ? LuttyTheme.primary : LuttyTheme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Image(systemName: active ? "checkmark.circle.fill" : "circle.dashed")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(active ? LuttyTheme.success : LuttyTheme.secondary.opacity(0.5))
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title), \(detail ?? "None")")
+    }
+
+    private func streamContentSourceRow(index: Int, title: String, url: URL?) -> some View {
+        let isSelected = stream.activeContentIndex == index
+        let isPlaying = isSelected && stream.isContentPlaying
+        let isVideo = url.map(MediaFormats.isVideo) ?? false
+
+        return HStack(spacing: 8) {
+            Image(systemName: isVideo ? "film" : "photo.on.rectangle")
+                .font(LuttyTheme.captionFont)
+                .foregroundStyle(url != nil ? LuttyTheme.accent : LuttyTheme.secondary)
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(LuttyTheme.secondary)
+            Spacer(minLength: 6)
+            Text(url?.lastPathComponent ?? "None")
+                .font(LuttyTheme.secondaryFont)
+                .foregroundStyle(url != nil ? LuttyTheme.primary : LuttyTheme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if url != nil {
+                Button {
+                    stream.toggleContentPlayback(index: index)
+                } label: {
+                    Image(systemName: isPlaying ? "stop.fill" : (isSelected && !isVideo ? "checkmark.circle.fill" : "play.fill"))
+                        .font(LuttyTheme.captionFont.weight(.semibold))
+                }
+                .buttonStyle(LuttyButtonStyle(prominent: isPlaying || isSelected, compact: true))
+                .accessibilityLabel(isPlaying ? "Stop \(title)" : "Play \(title)")
+            } else {
+                Image(systemName: "circle.dashed")
+                    .font(LuttyTheme.captionFont)
+                    .foregroundStyle(LuttyTheme.secondary.opacity(0.5))
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     // MARK: - 2. Display
 
     private var displaySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyPicker(
                 "Preset",
                 selection: $stream.selectedPreset,
@@ -599,26 +595,25 @@ struct StreamPanel: View {
             )
 
             if stream.selectedPreset == .custom || stream.customSizeError != nil {
-                LuttyFormRow("Custom size", field: true) {
-                    HStack(spacing: 6) {
-                        TextField("Width", text: $stream.customWidthText)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { stream.applyCustomDimensions() }
-                            .accessibilityLabel("Stream width pixels")
-                        Text("×")
-                            .foregroundStyle(LuttyTheme.secondary)
-                        TextField("Height", text: $stream.customHeightText)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { stream.applyCustomDimensions() }
-                            .accessibilityLabel("Stream height pixels")
-                        Button("Apply") {
-                            stream.applyCustomDimensions()
-                        }
-                        .controlSize(.small)
+                LuttyFormRow("Width", field: true) {
+                    TextField("Width (px)", text: $stream.customWidthText)
+                        .onSubmit { stream.applyCustomDimensions() }
+                        .accessibilityLabel("Stream width pixels")
+                }
+                LuttyFormRow("Height", field: true) {
+                    TextField("Height (px)", text: $stream.customHeightText)
+                        .onSubmit { stream.applyCustomDimensions() }
+                        .accessibilityLabel("Stream height pixels")
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Apply Custom Size") {
+                        stream.applyCustomDimensions()
                     }
+                    .buttonStyle(LuttyButtonStyle(compact: true))
                 }
                 if let sizeError = stream.customSizeError {
-                    callout(sizeError, symbol: "exclamationmark.triangle", color: .red)
+                    LuttyBanner(severity: .error, message: sizeError)
                 }
             }
 
@@ -631,41 +626,6 @@ struct StreamPanel: View {
                 choices: StreamFrameRate.allCases.map { LuttyChoice($0, $0.title) }
             )
 
-            if stream.hasPendingDisplayChange {
-                let nextSize = stream.pendingOnAirResize ?? stream.displaySize
-                let nextRate = stream.pendingOnAirFrameRate ?? stream.frameRate
-                let warningDetail: String = switch stream.activeRoute {
-                case .virtualDisplay:
-                    "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will recreate the virtual display and briefly interrupt screen sharing."
-                case .realDisplay:
-                    "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will update the composition canvas (secondary display stays at its native resolution)."
-                case .outputWindow:
-                    "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will resize the Lutty Output window."
-                case nil:
-                    "Changing to \(nextSize.formatted) · \(nextRate.title) while On Air will recreate the display and briefly interrupt screen sharing."
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    callout(
-                        warningDetail,
-                        symbol: "exclamationmark.triangle",
-                        color: .yellow
-                    )
-                    HStack(spacing: 8) {
-                        Button("Apply & Recreate") {
-                            stream.confirmPendingDisplayChange()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        Button("Cancel") {
-                            stream.cancelPendingDisplayChange()
-                        }
-                        .controlSize(.small)
-                    }
-                }
-                .padding(8)
-                .background(LuttyTheme.raised, in: RoundedRectangle(cornerRadius: 7))
-            }
-
             LuttyPicker(
                 "Output mode",
                 selection: $stream.outputModePreference,
@@ -676,10 +636,14 @@ struct StreamPanel: View {
             if stream.outputModePreference == .realDisplay || !stream.secondaryRealDisplays.isEmpty {
                 let secondary = stream.secondaryRealDisplays
                 if secondary.isEmpty {
-                    callout("Connect a secondary monitor to use Secondary Display mode.", symbol: "display.trianglebadge.exclamationmark", color: .yellow)
+                    LuttyBanner(
+                        severity: .warning,
+                        message: "Connect a secondary monitor to use Secondary Display mode.",
+                        systemImage: "display.trianglebadge.exclamationmark"
+                    )
                 } else {
                     LuttyPicker(
-                        "Secondary",
+                        "Monitor",
                         selection: Binding(
                             get: { stream.preferredRealDisplayID ?? secondary.first?.displayID ?? 0 },
                             set: { stream.preferredRealDisplayID = $0 }
@@ -705,10 +669,9 @@ struct StreamPanel: View {
                 )
 
             if !stream.virtualDisplaySupported {
-                callout(
-                    "macOS virtual display runtime is unavailable on this Mac. Automatic mode will use a secondary display or Output Window.",
-                    symbol: "info.circle",
-                    color: LuttyTheme.secondary
+                LuttyBanner(
+                    severity: .info,
+                    message: "macOS virtual display runtime is unavailable on this Mac. Automatic mode will use a secondary display or Output Window."
                 )
             }
         }
@@ -717,9 +680,9 @@ struct StreamPanel: View {
     // MARK: - 3. Sound
 
     private var soundSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            note(StreamConnectGuide.sharedAudioNote)
-            note("Enable \"Share sound\" / \"Include sound\" inside your meeting app when playing Content videos with audio.")
+        VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
+            LuttyRowNote(StreamConnectGuide.sharedAudioNote)
+            LuttyRowNote("Enable \"Share sound\" / \"Include sound\" inside your meeting app when playing Content videos with audio.")
         }
     }
 
@@ -727,7 +690,7 @@ struct StreamPanel: View {
 
     private var connectSection: some View {
         let guide = stream.activeConnectGuide
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: LuttyTheme.rowSpacing) {
             LuttyPicker(
                 "App",
                 selection: $stream.selectedConnectApp,
@@ -750,26 +713,10 @@ struct StreamPanel: View {
             }
 
             ForEach(guide.notes, id: \.self) { tip in
-                callout(tip, symbol: "info.circle", color: LuttyTheme.secondary)
+                LuttyBanner(severity: .info, message: tip)
             }
 
-            callout(guide.cameraTip, symbol: "video.slash", color: LuttyTheme.accent)
+            LuttyBanner(severity: .info, message: guide.cameraTip, systemImage: "video.slash")
         }
-    }
-
-    // MARK: - Helpers
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(LuttyTheme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func callout(_ text: String, symbol: String, color: Color) -> some View {
-        Label(text, systemImage: symbol)
-            .font(LuttyTheme.secondaryFont)
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }

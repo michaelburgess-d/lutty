@@ -5,7 +5,6 @@ import SwiftUI
 
 @MainActor
 final class GenerationWorkspace: ObservableObject {
-    @Published var catalogSearch = ""
     @Published private(set) var focusRequest = 0
     @Published private(set) var cleanupRequest = 0
     @Published private(set) var cleanupSource: CleanupSource?
@@ -46,9 +45,25 @@ final class GenerationWorkspace: ObservableObject {
     private var service: GenerationService?
     private var preparingGopass = false
     private var checkingGopass: GenerationService?
-    private var reviewTask: Task<Void, Never>?
-    private var submission: Task<Void, Never>?
-    private var pending: [UUID: Task<Void, Never>] = [:]
+    private let teardownBag = KeyedTaskBag()
+    private var reviewTask: Task<Void, Never>? {
+        didSet { teardownBag.track("review", task: reviewTask) }
+    }
+    private var submission: Task<Void, Never>? {
+        didSet { teardownBag.track("submission", task: submission) }
+    }
+    private var pending: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            let handles = Array(pending.values)
+            if handles.isEmpty {
+                teardownBag.removeCleanup("pending")
+            } else {
+                teardownBag.storeCleanup("pending") {
+                    for task in handles { task.cancel() }
+                }
+            }
+        }
+    }
     private var lastSelectedJobID: UUID?
     private var lastSelectedJobFileCount = 0
 
@@ -133,6 +148,10 @@ final class GenerationWorkspace: ObservableObject {
                 }
                 .store(in: &settingsObservers)
         }
+    }
+
+    deinit {
+        teardownBag.cancelAll()
     }
 
     func draft(_ kind: GenerationKind) -> GenerationDraft { drafts[Self.composerKind(kind)]! }
@@ -305,7 +324,9 @@ final class GenerationWorkspace: ObservableObject {
             }.value
             guard !Task.isCancelled, service == nil, credentialSource == source else { return }
             installService(newService, hasKey: hasKey)
-            if hasKey { Task { await refreshKeyUsage() } }
+            if hasKey {
+                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            }
         } catch {
             guard service == nil, credentialSource == source else { return }
             if let anonymous = try? await Task.detached(operation: { try GenerationService(apiKey: nil) }).value,
@@ -351,7 +372,7 @@ final class GenerationWorkspace: ObservableObject {
             guard !Task.isCancelled, service === generation else { return false }
             hasCredential = true
             message = nil
-            Task { await refreshKeyUsage() }
+            teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
             return true
         } catch {
             if service === generation { report(error) }
@@ -367,7 +388,7 @@ final class GenerationWorkspace: ObservableObject {
             }.value
             selectCredentialSource(.keychain)
             installService(newService, hasKey: true)
-            Task { await refreshKeyUsage() }
+            teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
             return true
         } catch {
             report(error)
@@ -386,7 +407,9 @@ final class GenerationWorkspace: ObservableObject {
             }.value
             selectCredentialSource(key == nil ? .disconnected : .keychain)
             installService(newService, hasKey: key != nil)
-            if key != nil { Task { await refreshKeyUsage() } }
+            if key != nil {
+                teardownBag.replace("keyUsage", task: Task { [weak self] in await self?.refreshKeyUsage() })
+            }
             return true
         } catch {
             report(error)
@@ -408,6 +431,8 @@ final class GenerationWorkspace: ObservableObject {
     private func installService(_ newService: GenerationService?, hasKey: Bool) {
         reviewTask?.cancel()
         submission?.cancel()
+        teardownBag.cancel("keyUsage")
+        teardownBag.cancel("serviceRefresh")
         for id in pending.keys { stopWaiting(id) }
         pending.removeAll()
         waiting.removeAll()
@@ -420,10 +445,10 @@ final class GenerationWorkspace: ObservableObject {
         guard newService != nil else { return }
         for draft in Array(drafts.values) + [cleanupImage, cleanupVideo] { draft.resetCatalog() }
         catalogRevision += 1
-        Task {
-            await refreshJobs()
-            await refreshBudget()
-        }
+        teardownBag.replace("serviceRefresh", task: Task { [weak self] in
+            await self?.refreshJobs()
+            await self?.refreshBudget()
+        })
     }
 
     func loadModels(for draft: GenerationDraft, refresh: Bool = false) async {
@@ -530,21 +555,26 @@ final class GenerationWorkspace: ObservableObject {
         message = nil
         reviewingDraft = draft
         let background = jobMonitor.start("Get generation estimate", kind: .generation)
-        let task = Task {
+        let monitor = jobMonitor
+        let task = Task { [weak self] in
             defer {
-                working = false
-                reviewTask = nil
+                if let self {
+                    self.working = false
+                    self.reviewTask = nil
+                }
             }
             do {
                 let reviewed = try await service.plan(candidate)
                 try Task.checkCancellation()
-                if self.service === service, candidate == draft.request(outputDirectory: output) { quote = reviewed }
-                jobMonitor.finish(background)
+                if let self, self.service === service, candidate == draft.request(outputDirectory: output) {
+                    self.quote = reviewed
+                }
+                monitor.finish(background)
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                jobMonitor.finish(background, state: cancelled ? .cancelled : .failed,
-                                  detail: cancelled ? nil : error.localizedDescription)
-                if !cancelled { report(error) }
+                monitor.finish(background, state: cancelled ? .cancelled : .failed,
+                               detail: cancelled ? nil : error.localizedDescription)
+                if !cancelled { self?.report(error) }
             }
         }
         reviewTask = task
@@ -558,35 +588,39 @@ final class GenerationWorkspace: ObservableObject {
         message = nil
         let background = jobMonitor.start("Generate \(reviewed.request.kind.rawValue)", kind: .generation,
                                           detail: "Submitting to OpenRouter")
-        let task = Task {
+        let monitor = jobMonitor
+        let task = Task { [weak self] in
             defer {
-                working = false
-                submission = nil
+                if let self {
+                    self.working = false
+                    self.submission = nil
+                }
             }
             do {
                 let job = try await service.submit(reviewed, maxCostUSD: approved)
-                jobMonitor.useID(job.id, inPlaceOf: background)
-                await refreshJobs()
+                monitor.useID(job.id, inPlaceOf: background)
+                await self?.refreshJobs()
+                guard let self else { return }
                 // The preview follows the new job, so its progress and then its output are shown immediately.
-                if jobs.contains(where: { $0.id == job.id }) {
-                    selectJobForPreview(job.id)
+                if self.jobs.contains(where: { $0.id == job.id }) {
+                    self.selectJobForPreview(job.id)
                     LuttySectionRegistry.open("generation.jobs")
                 }
                 guard self.service === service, !Task.isCancelled else {
-                    finishMonitoring(job)
+                    self.finishMonitoring(job)
                     return
                 }
                 switch job.state {
-                case .pending, .running: startWaiting(job.id)
-                case .ready: download(job.id)
-                default: finishMonitoring(job)
+                case .pending, .running: self.startWaiting(job.id)
+                case .ready: self.download(job.id)
+                default: self.finishMonitoring(job)
                 }
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                jobMonitor.finish(background, state: cancelled ? .paused : .failed,
-                                  detail: cancelled ? "Check AI Generation for any submitted job." : error.localizedDescription)
-                if !cancelled { report(error) }
-                await refreshJobs()
+                monitor.finish(background, state: cancelled ? .paused : .failed,
+                               detail: cancelled ? "Check AI Generation for any submitted job." : error.localizedDescription)
+                if !cancelled { self?.report(error) }
+                await self?.refreshJobs()
             }
         }
         submission = task
@@ -611,8 +645,12 @@ final class GenerationWorkspace: ObservableObject {
 
     func refreshBudget() async {
         guard let service else { return }
-        do { budget = try await service.budget() }
-        catch { report(error) }
+        do {
+            let loaded = try await service.budget()
+            if self.service === service { budget = loaded }
+        } catch {
+            if self.service === service { report(error) }
+        }
     }
 
     func updateBudget(_ budget: GenerationBudget) async -> Bool {
@@ -636,12 +674,13 @@ final class GenerationWorkspace: ObservableObject {
     }
 
     func startWaiting(_ id: UUID) {
-        performJobAction(id, detail: "Waiting for OpenRouter", stopLabel: "Stop Monitoring") { service in
+        let monitor = jobMonitor
+        performJobAction(id, detail: "Waiting for OpenRouter", stopLabel: "Stop Monitoring") { [weak self] service in
             let job = try await service.wait(id)
             if job.state == .ready {
-                self.jobMonitor.run(id, detail: "Downloading result")
+                monitor.run(id, detail: "Downloading result")
                 // The monitor keeps this handler, so it holds the workspace weakly.
-                self.jobMonitor.setCancellation(id, label: "Stop Download") { [weak self = self] in
+                monitor.setCancellation(id, label: "Stop Download") { [weak self] in
                     self?.stopWaiting(id)
                 }
                 return try await service.download(id)
@@ -672,30 +711,38 @@ final class GenerationWorkspace: ObservableObject {
                                         cancellationLabel: stopLabel)]) { [weak self] id in
             self?.stopWaiting(id)
         }
-        pending[id] = Task {
+        let monitor = jobMonitor
+        pending[id] = Task { [weak self] in
             defer {
-                if self.service === service {
-                    waiting.remove(id)
-                    pending.removeValue(forKey: id)
+                if let self, self.service === service {
+                    self.waiting.remove(id)
+                    self.pending.removeValue(forKey: id)
                 }
             }
             var completedJobID: UUID?
             do {
                 let job = try await action(service)
-                if self.service === service || pending[id] == nil { finishMonitoring(job) }
+                if let self, self.service === service || self.pending[id] == nil {
+                    self.finishMonitoring(job)
+                }
                 if job.state == .completed { completedJobID = job.id }
             }
             catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                if self.service === service || pending[id] == nil {
-                    jobMonitor.finish(id, state: cancelled ? .paused : .failed,
-                                      detail: cancelled ? "Resume in AI Generation." : error.localizedDescription)
+                if let self {
+                    if self.service === service || self.pending[id] == nil {
+                        monitor.finish(id, state: cancelled ? .paused : .failed,
+                                       detail: cancelled ? "Resume in AI Generation." : error.localizedDescription)
+                    }
+                    if !cancelled, self.service === service { self.report(error) }
+                } else {
+                    monitor.finish(id, state: cancelled ? .paused : .failed,
+                                   detail: cancelled ? "Resume in AI Generation." : error.localizedDescription)
                 }
-                if !cancelled, self.service === service { report(error) }
             }
-            await refreshJobs()
-            if let completedJobID, self.service === service, jobs.contains(where: { $0.id == completedJobID }) {
-                selectJobForPreview(completedJobID)
+            await self?.refreshJobs()
+            if let self, let completedJobID, self.service === service, self.jobs.contains(where: { $0.id == completedJobID }) {
+                self.selectJobForPreview(completedJobID)
             }
         }
     }

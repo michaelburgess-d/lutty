@@ -127,30 +127,40 @@ enum ExportQueue {
         try lock.save(state)
     }
 
-    private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
-                               workspace: String) async -> Result<ExportRunner.Output, Error> {
-        await withTaskGroup(of: Result<ExportRunner.Output, Error>.self) { tasks in
-            tasks.addTask { await ExportRunner.result(for: job, at: staged, in: staging) }
+    private static func withCancelObserver<T: Sendable>(
+        jobID: String,
+        workspace: String,
+        work: @escaping @Sendable () async -> Result<T, Error>
+    ) async -> Result<T, Error> {
+        await withTaskGroup(of: Result<T, Error>.self) { tasks in
+            tasks.addTask { await work() }
             tasks.addTask {
                 var observer = WorkspaceObserver()
                 while !Task.isCancelled {
                     do {
                         if let state = try observer.changedState(workspace),
-                           state.jobs.first(where: { $0.id == job.id })?.status != "rendering" { break }
+                           state.jobs.first(where: { $0.id == jobID })?.status != "rendering" { break }
                         try await Task.sleep(for: .milliseconds(180))
                     } catch is CancellationError { break }
                     catch { return .failure(error) }
                 }
                 return .failure(CancellationError())
             }
-            let result = await tasks.next() ?? .failure(CancellationError())
+            let first = await tasks.next() ?? .failure(CancellationError())
             tasks.cancelAll()
             // Cancellation can wake the observer just before the writer reports a full disk.
-            if case .failure = result,
+            if case .failure = first,
                case let .failure(error)? = await tasks.next(), ExportFailure.isDiskFull(error) {
                 return .failure(error)
             }
-            return result
+            return first
+        }
+    }
+
+    private static func encode(_ job: WorkspaceState.Job, at staged: URL, in staging: ExportStaging,
+                               workspace: String) async -> Result<ExportRunner.Output, Error> {
+        await withCancelObserver(jobID: job.id, workspace: workspace) {
+            await ExportRunner.result(for: job, at: staged, in: staging)
         }
     }
 
@@ -167,27 +177,8 @@ enum ExportQueue {
             return
         }
         defer { staging.finish() }
-        let stagedResult: Result<ExportRunner.StagedSplitOutput, Error> = await withTaskGroup(of: Result<ExportRunner.StagedSplitOutput, Error>.self) { tasks in
-            tasks.addTask { await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging) }
-            tasks.addTask {
-                var observer = WorkspaceObserver()
-                while !Task.isCancelled {
-                    do {
-                        if let state = try observer.changedState(workspace),
-                           state.jobs.first(where: { $0.id == job.id })?.status != "rendering" { break }
-                        try await Task.sleep(for: .milliseconds(180))
-                    } catch is CancellationError { break }
-                    catch { return .failure(error) }
-                }
-                return .failure(CancellationError())
-            }
-            let first = await tasks.next() ?? .failure(CancellationError())
-            tasks.cancelAll()
-            if case .failure = first,
-               case let .failure(error)? = await tasks.next(), ExportFailure.isDiskFull(error) {
-                return .failure(error)
-            }
-            return first
+        let stagedResult = await withCancelObserver(jobID: job.id, workspace: workspace) {
+            await ExportRunner.stageCarouselSplit(for: job, outputs: outputs, in: staging)
         }
         let outputResult = stagedResult.map(\.output)
         let stagedPrimary = (try? stagedResult.get())?.staged.slides.first?.stagedURL ?? staging.url

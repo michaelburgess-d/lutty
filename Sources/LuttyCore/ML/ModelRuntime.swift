@@ -419,10 +419,22 @@ public actor ModelRuntime {
     private let modelLoader: @Sendable (URL, MLModelConfiguration) async throws -> MLModel
     private let leaseRegistry: ModelLeaseRegistry
     private let memoryPressureHandler: (@Sendable (MemoryPressureLevel) async -> Void)?
-    private let memoryPressureSequence = OSAllocatedUnfairLock<UInt64>(initialState: 0)
-    private nonisolated(unsafe) var memoryPressureSource: (any DispatchSourceMemoryPressure)?
+    private final class MemoryPressureSourceHandle: @unchecked Sendable {
+        let source: any DispatchSourceMemoryPressure
 
-    private var defaultComputePreference: ModelComputePreference = .automatic
+        init(_ source: any DispatchSourceMemoryPressure) {
+            self.source = source
+        }
+
+        func cancel() {
+            source.cancel()
+        }
+    }
+
+    private let memoryPressureSequence = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    private let memoryPressureSource: MemoryPressureSourceHandle?
+
+    private var defaultComputePreference: ModelComputePreference?
     private var residents: [ResidentKey: ResidentEntry] = [:]
     private var inFlightLoads: [ResidentKey: InFlightLoad] = [:]
     private var workingComputeUnits: [ComputeCacheKey: MLComputeUnits] = [:]
@@ -459,7 +471,7 @@ public actor ModelRuntime {
                 eventMask: [.normal, .warning, .critical],
                 queue: .global(qos: .utility)
             )
-            self.memoryPressureSource = source
+            self.memoryPressureSource = MemoryPressureSourceHandle(source)
             let sequenceLock = self.memoryPressureSequence
             source.setEventHandler { [weak self, weak source] in
                 guard let self, let source else { return }
@@ -481,6 +493,8 @@ public actor ModelRuntime {
                 }
             }
             source.resume()
+        } else {
+            self.memoryPressureSource = nil
         }
     }
 
@@ -492,6 +506,9 @@ public actor ModelRuntime {
         }
         for load in inFlightLoads.values {
             load.task?.cancel()
+            for waiter in load.waiters.values {
+                waiter.cancel()
+            }
         }
     }
 
@@ -684,7 +701,15 @@ public actor ModelRuntime {
         if let envOverride = ModelComputePreference.environmentOverride(environment: environmentProvider()) {
             return envOverride
         }
-        return defaultComputePreference
+        if let defaultComputePreference {
+            return defaultComputePreference
+        }
+        if let configured = SettingsStore.shared.string(for: "models.computeUnits"),
+           let preference = ModelComputePreference(rawValue: configured)
+               ?? ModelComputePreference.parseEnvironmentValue(configured) {
+            return preference
+        }
+        return .automatic
     }
 
     private func checkoutExistingResident(for key: ResidentKey) -> ModelLease? {

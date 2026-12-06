@@ -827,7 +827,7 @@ public struct PictureFraming: Sendable {
     /// One resample for the whole geometry: inverse homography, radial lens term, then a Catmull-Rom filter.
     /// The input is edge-clamped and the picture's own outline is applied as coverage, so edges are
     /// antialiased without darkening the pixels just inside them.
-    private static let resampleKernel = CIKernel(source: """
+    private static let resampleKernel = CIKernel(source: ResampleKernels.catmullRom16Tap + """
         kernel vec4 resamplePicture(sampler image, vec3 row0, vec3 row1, vec3 row2, vec4 centres, vec2 lens,
                                     vec4 bounds, vec2 post) {
             vec2 d = destCoord() - centres.xy;
@@ -839,31 +839,7 @@ public struct PictureFraming: Sendable {
             float inside = min(min(src.x - bounds.x, bounds.z - src.x), min(src.y - bounds.y, bounds.w - src.y));
             float cover = clamp(inside + 0.5, 0.0, 1.0) * step(0.0001, w) * step(3.0 * bend, 0.999);
             vec2 q = vec2(src.x * post.x + post.y, src.y);
-            vec2 base = floor(q - 0.5) + 0.5;
-            vec2 t = q - base;
-            vec4 wx = vec4(((-0.5 * t.x + 1.0) * t.x - 0.5) * t.x, (1.5 * t.x - 2.5) * t.x * t.x + 1.0,
-                           ((-1.5 * t.x + 2.0) * t.x + 0.5) * t.x, (0.5 * t.x - 0.5) * t.x * t.x);
-            vec4 wy = vec4(((-0.5 * t.y + 1.0) * t.y - 0.5) * t.y, (1.5 * t.y - 2.5) * t.y * t.y + 1.0,
-                           ((-1.5 * t.y + 2.0) * t.y + 0.5) * t.y, (0.5 * t.y - 0.5) * t.y * t.y);
-            vec4 r0 = sample(image, samplerTransform(image, base + vec2(-1.0, -1.0))) * wx.x
-                + sample(image, samplerTransform(image, base + vec2(0.0, -1.0))) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, -1.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, -1.0))) * wx.w;
-            vec4 r1 = sample(image, samplerTransform(image, base + vec2(-1.0, 0.0))) * wx.x
-                + sample(image, samplerTransform(image, base)) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, 0.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, 0.0))) * wx.w;
-            vec4 r2 = sample(image, samplerTransform(image, base + vec2(-1.0, 1.0))) * wx.x
-                + sample(image, samplerTransform(image, base + vec2(0.0, 1.0))) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, 1.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, 1.0))) * wx.w;
-            vec4 r3 = sample(image, samplerTransform(image, base + vec2(-1.0, 2.0))) * wx.x
-                + sample(image, samplerTransform(image, base + vec2(0.0, 2.0))) * wx.y
-                + sample(image, samplerTransform(image, base + vec2(1.0, 2.0))) * wx.z
-                + sample(image, samplerTransform(image, base + vec2(2.0, 2.0))) * wx.w;
-            vec4 value = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
-            value.a = clamp(value.a, 0.0, 1.0);
-            return value * cover;
+            return sampleCatmullRom16Tap(image, q) * cover;
         }
         """)
 
@@ -1128,4 +1104,39 @@ public enum PictureMetadata {
               abs(ratio - 1) > 0.01, PictureGeometry.stretchRange.contains(ratio) else { return nil }
         return ratio
     }
+}
+
+/// Shared resampling CIKL helpers used by geometry and stabilisation kernels.
+internal enum ResampleKernels {
+    /// 16-tap Catmull-Rom bicubic sampler preserving pixel-center coordinates and clamped alpha.
+    static let catmullRom16Tap = """
+        vec4 sampleCatmullRom16Tap(sampler image, vec2 coord) {
+            vec2 base = floor(coord - 0.5) + 0.5;
+            vec2 t = coord - base;
+            vec4 wx = vec4(((-0.5 * t.x + 1.0) * t.x - 0.5) * t.x, (1.5 * t.x - 2.5) * t.x * t.x + 1.0,
+                           ((-1.5 * t.x + 2.0) * t.x + 0.5) * t.x, (0.5 * t.x - 0.5) * t.x * t.x);
+            vec4 wy = vec4(((-0.5 * t.y + 1.0) * t.y - 0.5) * t.y, (1.5 * t.y - 2.5) * t.y * t.y + 1.0,
+                           ((-1.5 * t.y + 2.0) * t.y + 0.5) * t.y, (0.5 * t.y - 0.5) * t.y * t.y);
+            vec4 r0 = sample(image, samplerTransform(image, base + vec2(-1.0, -1.0))) * wx.x
+                + sample(image, samplerTransform(image, base + vec2(0.0, -1.0))) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, -1.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, -1.0))) * wx.w;
+            vec4 r1 = sample(image, samplerTransform(image, base + vec2(-1.0, 0.0))) * wx.x
+                + sample(image, samplerTransform(image, base)) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, 0.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, 0.0))) * wx.w;
+            vec4 r2 = sample(image, samplerTransform(image, base + vec2(-1.0, 1.0))) * wx.x
+                + sample(image, samplerTransform(image, base + vec2(0.0, 1.0))) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, 1.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, 1.0))) * wx.w;
+            vec4 r3 = sample(image, samplerTransform(image, base + vec2(-1.0, 2.0))) * wx.x
+                + sample(image, samplerTransform(image, base + vec2(0.0, 2.0))) * wx.y
+                + sample(image, samplerTransform(image, base + vec2(1.0, 2.0))) * wx.z
+                + sample(image, samplerTransform(image, base + vec2(2.0, 2.0))) * wx.w;
+            vec4 value = r0 * wy.x + r1 * wy.y + r2 * wy.z + r3 * wy.w;
+            value.a = clamp(value.a, 0.0, 1.0);
+            return value;
+        }
+
+        """
 }

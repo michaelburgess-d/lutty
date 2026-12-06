@@ -252,6 +252,7 @@ public struct SettingFlags: OptionSet, Codable, Hashable, Sendable {
     public static let requiresDownload = Self(rawValue: 1 << 2)
     public static let requiresPermission = Self(rawValue: 1 << 3)
     public static let advanced = Self(rawValue: 1 << 4)
+    public static let appliesToNewEdits = Self(rawValue: 1 << 5)
 
     public var names: [String] {
         var result: [String] = []
@@ -260,6 +261,7 @@ public struct SettingFlags: OptionSet, Codable, Hashable, Sendable {
         if contains(.requiresDownload) { result.append("requiresDownload") }
         if contains(.requiresPermission) { result.append("requiresPermission") }
         if contains(.advanced) { result.append("advanced") }
+        if contains(.appliesToNewEdits) { result.append("appliesToNewEdits") }
         return result
     }
 }
@@ -301,8 +303,13 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
     public let flags: SettingFlags
     public let affectsRendering: Bool
     public let legacyStorage: LegacySettingStorage?
+    public let appliesToNote: String?
 
     public var id: String { key }
+
+    public var effectiveAppliesToNote: String? {
+        appliesToNote ?? (flags.contains(.appliesToNewEdits) ? "Applies to new edits — existing edits stay unchanged." : nil)
+    }
 
     public init(
         key: String,
@@ -315,7 +322,8 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
         defaultValue: SettingValue,
         flags: SettingFlags = [],
         affectsRendering: Bool = false,
-        legacyStorage: LegacySettingStorage? = nil
+        legacyStorage: LegacySettingStorage? = nil,
+        appliesToNote: String? = nil
     ) {
         self.key = key
         self.section = section
@@ -328,6 +336,7 @@ public struct SettingDescriptor: Identifiable, Equatable, Sendable {
         self.flags = flags
         self.affectsRendering = affectsRendering
         self.legacyStorage = legacyStorage
+        self.appliesToNote = appliesToNote
     }
 
     /// Validates and normalizes `value` against this descriptor's `kind`.

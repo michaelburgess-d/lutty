@@ -28,8 +28,9 @@ final class StabilisationSession: ObservableObject {
     var cachedFingerprint: UnifyFileFingerprint?
     var cachedIncludesRollingShutter = false
     var task: Task<Void, Never>?
-    var jobDelayTask: Task<Void, Never>?
-    var jobID: UUID?
+    var delayedJob: DelayedBackgroundJob?
+    var schedulerJobID: UUID?
+    var schedulerEventHandlerID: UUID?
     var analysisRequestID: UInt64 = 0
     var solvingSynchronously = false
     var failedRollingShutterLevel: StabilisationSettings.RollingShutterLevel?
@@ -42,15 +43,18 @@ final class StabilisationSession: ObservableObject {
     }
 
     func cancelAnalysis(jobs: BackgroundJobs, finishState: BackgroundJob.State = .cancelled) {
+        _ = jobs
         analysisRequestID &+= 1
         task?.cancel()
         task = nil
-        jobDelayTask?.cancel()
-        jobDelayTask = nil
-        if let id = jobID {
-            jobs.finish(id, state: finishState)
-            jobID = nil
+        let delayedJob = self.delayedJob
+        self.delayedJob = nil
+        if let handlerID = schedulerEventHandlerID {
+            schedulerEventHandlerID = nil
+            Task { await AnalysisScheduler.shared.removeEventHandler(handlerID) }
         }
+        schedulerJobID = nil
+        delayedJob?.finish(state: finishState)
     }
 
     func reset(jobs: BackgroundJobs) {
@@ -243,7 +247,14 @@ extension Workspace {
     /// first and commits a single undoable `"Enable Stabilisation"` transaction on completion.
     func enableStabilisation() {
         guard isVideo, let asset = selection else { return }
-        if cropEditing { finishCrop() }
+        // O-4: never commit a changed crop draft silently when starting stabilisation.
+        leaveCropOrConfirm { [weak self] in
+            self?.performEnableStabilisation(for: asset)
+        }
+    }
+
+    private func performEnableStabilisation(for asset: URL) {
+        guard isVideo, selection == asset else { return }
         if stabilisationSession.source != asset {
             stabilisationSession.reset(jobs: jobs)
             stabilisationSession.source = asset
@@ -280,21 +291,23 @@ extension Workspace {
     /// Toggles video stabilisation on or off (wired to `ShortcutAction.toggleStabilisation` and the UI toggle).
     func toggleStabilisation() {
         guard isVideo, selection != nil else { return }
-        if cropEditing { finishCrop() }
         if grade.stabilisation.enabled {
-            if stabilisationSession.isAnalysing {
-                stabilisationSession.cancelAnalysis(jobs: jobs)
+            leaveCropOrConfirm { [weak self] in
+                guard let self, self.isVideo, self.selection != nil, self.grade.stabilisation.enabled else { return }
+                if self.stabilisationSession.isAnalysing {
+                    self.stabilisationSession.cancelAnalysis(jobs: self.jobs)
+                }
+                var next = self.grade
+                next.stabilisation.enabled = false
+                next.stabilisationSolution = nil
+                self.stabilisationSession.previewSolution = nil
+                self.stabilisationSession.pendingRollingShutterLevel = nil
+                self.stabilisationSession.solutionRevision &+= 1
+                self.stabilisationSession.solvingSynchronously = true
+                self.edit("Disable Stabilisation", scope: .picture, grade: next)
+                self.stabilisationSession.solvingSynchronously = false
+                self.requestViewerRedraw()
             }
-            var next = grade
-            next.stabilisation.enabled = false
-            next.stabilisationSolution = nil
-            stabilisationSession.previewSolution = nil
-            stabilisationSession.pendingRollingShutterLevel = nil
-            stabilisationSession.solutionRevision &+= 1
-            stabilisationSession.solvingSynchronously = true
-            edit("Disable Stabilisation", scope: .picture, grade: next)
-            stabilisationSession.solvingSynchronously = false
-            requestViewerRedraw()
         } else {
             enableStabilisation()
         }
@@ -303,36 +316,40 @@ extension Workspace {
     /// Recomputes Vision motion analysis from scratch for the selected video.
     func reanalyseStabilisation() {
         guard isVideo, let asset = selection else { return }
-        if cropEditing { finishCrop() }
-        if stabilisationSession.source != asset {
-            stabilisationSession.reset(jobs: jobs)
-            stabilisationSession.source = asset
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.isVideo, self.selection == asset else { return }
+            if self.stabilisationSession.source != asset {
+                self.stabilisationSession.reset(jobs: self.jobs)
+                self.stabilisationSession.source = asset
+            }
+            self.stabilisationSession.pendingRollingShutterLevel = nil
+            let needsRollingShutter = self.grade.stabilisation.rollingShutter != .off
+            self.startStabilisationAnalysis(
+                for: asset,
+                includeRollingShutter: needsRollingShutter,
+                force: true,
+                enableOnCompletion: false
+            )
         }
-        stabilisationSession.pendingRollingShutterLevel = nil
-        let needsRollingShutter = grade.stabilisation.rollingShutter != .off
-        startStabilisationAnalysis(
-            for: asset,
-            includeRollingShutter: needsRollingShutter,
-            force: true,
-            enableOnCompletion: false
-        )
     }
 
     /// Retries motion analysis after a failure.
     func retryStabilisationAnalysis() {
         guard isVideo, let asset = selection else { return }
-        if cropEditing { finishCrop() }
-        if stabilisationSession.source != asset {
-            stabilisationSession.reset(jobs: jobs)
-            stabilisationSession.source = asset
+        leaveCropOrConfirm { [weak self] in
+            guard let self, self.isVideo, self.selection == asset else { return }
+            if self.stabilisationSession.source != asset {
+                self.stabilisationSession.reset(jobs: self.jobs)
+                self.stabilisationSession.source = asset
+            }
+            let needsRollingShutter = (self.stabilisationSession.pendingRollingShutterLevel ?? self.grade.stabilisation.rollingShutter) != .off
+            self.startStabilisationAnalysis(
+                for: asset,
+                includeRollingShutter: needsRollingShutter,
+                force: false,
+                enableOnCompletion: !self.grade.stabilisation.enabled
+            )
         }
-        let needsRollingShutter = (stabilisationSession.pendingRollingShutterLevel ?? grade.stabilisation.rollingShutter) != .off
-        startStabilisationAnalysis(
-            for: asset,
-            includeRollingShutter: needsRollingShutter,
-            force: false,
-            enableOnCompletion: !grade.stabilisation.enabled
-        )
     }
 
     /// Disables stabilisation from the failed state and returns to idle/ready cleanly.
@@ -394,7 +411,6 @@ extension Workspace {
 
     func setStabilisationMode(_ mode: StabilisationSettings.Mode) {
         guard isVideo, selection != nil, grade.stabilisation.mode != mode else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.mode = mode
     }
 
@@ -402,7 +418,6 @@ extension Workspace {
         let clamped = min(StabilisationSettings.strengthRange.upperBound,
                           max(StabilisationSettings.strengthRange.lowerBound, value))
         guard isVideo, selection != nil, grade.stabilisation.strength != clamped else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.strength = clamped
     }
 
@@ -410,19 +425,16 @@ extension Workspace {
         let clamped = min(StabilisationSettings.maxZoomRange.upperBound,
                           max(StabilisationSettings.maxZoomRange.lowerBound, value))
         guard isVideo, selection != nil, grade.stabilisation.maxZoom != clamped else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.maxZoom = clamped
     }
 
     func setStabilisationFraming(_ framing: StabilisationSettings.Framing) {
         guard isVideo, selection != nil, grade.stabilisation.framing != framing else { return }
-        if cropEditing { finishCrop() }
         grade.stabilisation.framing = framing
     }
 
     func setStabilisationRollingShutter(_ level: StabilisationSettings.RollingShutterLevel) {
         guard isVideo, let asset = selection, grade.stabilisation.rollingShutter != level else { return }
-        if cropEditing { finishCrop() }
         if level != .off,
            grade.stabilisation.enabled,
            stabilisationSession.source == asset,
@@ -450,7 +462,6 @@ extension Workspace {
               sourceTime.isNumeric else { return }
         let seconds = max(0, sourceTime.seconds)
         guard seconds.isFinite else { return }
-        if cropEditing { finishCrop() }
         var next = grade
         next.stabilisation.tripodReferenceSourceTime = seconds
         grade = next
@@ -680,22 +691,25 @@ extension Workspace {
         return solved
     }
 
-    /// Active stabilisation warp for the currently displayed frame (identity when inactive or bypassed).
+    /// Active stabilisation warp for the currently displayed frame (identity when inactive or comparing).
+    /// Keeps the stabilised warp active during crop editing using the live preview solution (UX-069).
     func currentStabilisationWarp(
         for sourceExtent: CGRect? = nil,
         bypassForCropOrCompare: Bool = true
     ) -> StabilisationFrameWarp {
         guard isVideo, grade.stabilisation.enabled,
-              grade.stabilisationSolution != nil else {
+              let solution = activeStabilisationSolution else {
             return .identity
         }
-        if bypassForCropOrCompare && (compareMode != nil || cropEditing) {
+        if bypassForCropOrCompare && compareMode != nil {
             return .identity
         }
         guard let sourceTime = currentStabilisationSourceTime() else {
             return .identity
         }
-        return grade.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: sourceExtent)
+        var target = grade
+        target.stabilisationSolution = solution
+        return target.stabilisationWarp(atSourceTime: sourceTime, sourceExtent: sourceExtent)
     }
 
     /// Active `FrameTransformStack` for `StyleBrushCanvas` (`showFullCanvas == true`), including Stage 1
@@ -791,25 +805,9 @@ extension Workspace {
 
             self.stabilisationSession.state = .analysing(progress: 0)
 
-            // Register in the Jobs tray only if analysis takes longer than 500 ms.
             let detail = includeRollingShutter ? "Analysing motion & rolling shutter" : "Analysing camera motion"
-            self.stabilisationSession.jobDelayTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .milliseconds(500))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, let self,
-                      self.stabilisationSession.analysisRequestID == requestID,
-                      self.stabilisationSession.isAnalysing else { return }
-                let id = self.jobs.start("Stabilise \(source.lastPathComponent)", kind: .media, detail: detail) { [weak self] in
-                    self?.cancelStabilisationAnalysis()
-                }
-                self.stabilisationSession.jobID = id
-                if case .analysing(let progress) = self.stabilisationSession.state, progress > 0 {
-                    self.jobs.updateFraction(id, fraction: progress)
-                }
-            }
+            let dedupKey = "stabilisation:\(source.standardizedFileURL.path)"
+            var installedHandlerID: UUID?
 
             let outcome: Result<StabilisationAnalyzer.AnalysisResult, Error>
             do {
@@ -828,6 +826,51 @@ extension Workspace {
                     priority: .interactive,
                     showInJobsTrayAfter: .milliseconds(500)
                 )
+                let schedulerJobID = jobRequest.id
+                self.stabilisationSession.schedulerJobID = schedulerJobID
+
+                let handlerID = await AnalysisScheduler.shared.addEventHandler { [weak self] eventJobID, event in
+                    guard eventJobID == schedulerJobID else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.stabilisationSession.analysisRequestID == requestID else { return }
+                        switch event {
+                        case .paused(let rawReason):
+                            self.stabilisationSession.delayedJob?.markPaused(reason: rawReason.pauseReason)
+                        case .resumed:
+                            self.stabilisationSession.delayedJob?.markResumed()
+                        default:
+                            break
+                        }
+                    }
+                }
+                installedHandlerID = handlerID
+                self.stabilisationSession.schedulerEventHandlerID = handlerID
+
+                // Register in the Jobs tray only if analysis takes longer than 500 ms.
+                self.stabilisationSession.delayedJob = self.jobs.startDelayed(
+                    after: .milliseconds(500),
+                    "Stabilise \(source.lastPathComponent)",
+                    kind: .analysis,
+                    detail: detail,
+                    scope: source.lastPathComponent,
+                    resumable: true,
+                    sourceDestination: .picture(file: source, section: "picture.stabilisation"),
+                    deduplicationKey: dedupKey,
+                    pauseControls: BackgroundJob.PauseControls(
+                        onPause: { Task { await AnalysisScheduler.shared.pause(jobID: schedulerJobID) } },
+                        onResume: { Task { await AnalysisScheduler.shared.resume(jobID: schedulerJobID) } },
+                        onRunNow: { Task { await AnalysisScheduler.shared.runNow(jobID: schedulerJobID) } }
+                    ),
+                    isStillValid: { [weak self] in
+                        guard let self else { return false }
+                        return self.stabilisationSession.analysisRequestID == requestID
+                            && self.stabilisationSession.isAnalysing
+                    },
+                    cancellation: { [weak self] in
+                        self?.cancelStabilisationAnalysis()
+                    }
+                )
+
                 let result = try await AnalysisScheduler.shared.submit(jobRequest) { context in
                     try await StabilisationAnalyzer.shared.analyze(
                         source: source,
@@ -844,9 +887,7 @@ extension Workspace {
                                       self.stabilisationSession.isAnalysing else { return }
                                 let clamped = min(1, max(0, fraction))
                                 self.stabilisationSession.state = .analysing(progress: clamped)
-                                if let id = self.stabilisationSession.jobID {
-                                    self.jobs.updateFraction(id, fraction: clamped)
-                                }
+                                self.stabilisationSession.delayedJob?.updateFraction(clamped)
                             }
                         },
                         checkpoint: {
@@ -859,27 +900,31 @@ extension Workspace {
                 outcome = .failure(error)
             }
 
+            if let handlerID = installedHandlerID {
+                if self.stabilisationSession.schedulerEventHandlerID == handlerID {
+                    self.stabilisationSession.schedulerEventHandlerID = nil
+                }
+                await AnalysisScheduler.shared.removeEventHandler(handlerID)
+            }
+            if self.stabilisationSession.analysisRequestID == requestID {
+                self.stabilisationSession.schedulerJobID = nil
+            }
+
             guard !Task.isCancelled,
                   self.stabilisationSession.analysisRequestID == requestID else { return }
 
-            self.stabilisationSession.jobDelayTask?.cancel()
-            self.stabilisationSession.jobDelayTask = nil
+            let delayedJob = self.stabilisationSession.delayedJob
+            self.stabilisationSession.delayedJob = nil
             self.stabilisationSession.task = nil
 
             guard self.selection == source else {
-                if let id = self.stabilisationSession.jobID {
-                    self.jobs.finish(id, state: .cancelled)
-                    self.stabilisationSession.jobID = nil
-                }
+                delayedJob?.finish(state: .cancelled)
                 return
             }
 
             switch outcome {
             case .success(let result):
-                if let id = self.stabilisationSession.jobID {
-                    self.jobs.finish(id, state: .completed)
-                    self.stabilisationSession.jobID = nil
-                }
+                delayedJob?.finish(state: .completed)
                 let finalFingerprint = UnifyFileFingerprint.resolved(source)
                 if let initialFingerprint, let finalFingerprint, initialFingerprint != finalFingerprint {
                     self.stabilisationSession.cachedFingerprint = initialFingerprint
@@ -896,18 +941,12 @@ extension Workspace {
 
             case .failure(let error):
                 if error is CancellationError {
-                    if let id = self.stabilisationSession.jobID {
-                        self.jobs.finish(id, state: .cancelled)
-                        self.stabilisationSession.jobID = nil
-                    }
+                    delayedJob?.finish(state: .cancelled)
                     self.restoreStabilisationStateAfterCancellation()
                     return
                 }
                 let message = Self.stabilisationFailureMessage(for: error)
-                if let id = self.stabilisationSession.jobID {
-                    self.jobs.finish(id, state: .failed, detail: message)
-                    self.stabilisationSession.jobID = nil
-                }
+                delayedJob?.finish(state: .failed, detail: message)
                 self.stabilisationSession.failedRollingShutterLevel = self.grade.stabilisation.rollingShutter
                 self.stabilisationSession.state = .failed(message: message)
                 self.status = message

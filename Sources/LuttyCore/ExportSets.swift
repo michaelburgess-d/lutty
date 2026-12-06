@@ -476,10 +476,12 @@ public final class ExportSetStore: Sendable {
         var userSets: [ExportSet] = []
         var preservedUnknownSets: [PreservedUnknownSet] = []
         var loadError: String? = nil
+        var fileIdentity: FileStatIdentity? = nil
     }
 
     public let directory: URL
     public var fileURL: URL { directory.appending(path: "sets.json") }
+    private var lockFileURL: URL { directory.appending(path: ".\(fileURL.lastPathComponent).lock") }
     private let state: OSAllocatedUnfairLock<State>
     // Permitted lock for serializing blocking disk read/write transactions outside `state`.
     private let writeLock = NSLock()
@@ -491,25 +493,35 @@ public final class ExportSetStore: Sendable {
     }
 
     private static let storeCache = OSAllocatedUnfairLock<[String: ExportSetStore]>(initialState: [:])
+    private static let storeCacheLimit = 64
 
     /// Process-wide export sets store, honoring `LUTTY_EXPORT_SETS_DIR` when set and caching
-    /// one instance per normalized directory path outside the unfair lock.
+    /// one instance per normalized directory path while re-stat'ing `(mtime, inode, size)` to detect cross-process edits.
     public static var shared: ExportSetStore {
         if let override = ProcessInfo.processInfo.environment["LUTTY_EXPORT_SETS_DIR"], !override.isEmpty {
             let url = URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
             let cacheKey = url.path
             if let cached = storeCache.withLock({ $0[cacheKey] }) {
+                cached.refreshIfChangedOnDisk()
                 return cached
             }
             let created = ExportSetStore(directory: url)
-            return storeCache.withLock { cache in
+            let store = storeCache.withLock { cache -> ExportSetStore in
                 if let existing = cache[cacheKey] {
                     return existing
+                }
+                if cache.count >= storeCacheLimit {
+                    cache.removeAll(keepingCapacity: true)
                 }
                 cache[cacheKey] = created
                 return created
             }
+            if store !== created {
+                store.refreshIfChangedOnDisk()
+            }
+            return store
         }
+        sharedDefault.refreshIfChangedOnDisk()
         return sharedDefault
     }
 
@@ -533,15 +545,23 @@ public final class ExportSetStore: Sendable {
     public func reload() throws {
         try writeLock.withLock {
             do {
-                let loaded = try Self.readDiskState(from: fileURL)
+                let loaded = try readDiskStateWithOptionalLock()
                 state.withLock { $0 = loaded }
             } catch {
                 let message = (error as? LuttyError)?.localizedDescription
                     ?? "Could not read export sets file at \(fileURL.path): \(error.localizedDescription)"
-                state.withLock { $0 = State(loadError: message) }
+                let identity = FileStatIdentity.stat(at: fileURL)
+                state.withLock { $0 = State(loadError: message, fileIdentity: identity) }
                 throw error
             }
         }
+    }
+
+    private func refreshIfChangedOnDisk() {
+        let cachedIdentity = state.withLock(\.fileIdentity)
+        let diskIdentity = FileStatIdentity.stat(at: fileURL)
+        guard diskIdentity != cachedIdentity else { return }
+        try? reload()
     }
 
     /// Returns built-in sets followed by deterministically sorted user sets.
@@ -582,11 +602,7 @@ public final class ExportSetStore: Sendable {
         if let builtIn = ExportSet.builtIn.first(where: { $0.id == candidate.id || Self.normalizedName($0.name) == key }) {
             throw LuttyError.message("'\(builtIn.name)' is a built-in export set. Save it under a custom name instead.")
         }
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             if let conflict = snapshot.preservedUnknownSets.first(where: { $0.id == candidate.id || $0.normalizedName == key }) {
                 throw LuttyError.message("Export set '\(conflict.name)' requires a newer version of Lutty and cannot be overwritten.")
             }
@@ -604,10 +620,9 @@ public final class ExportSetStore: Sendable {
             }
             let sorted = Self.sortUserSets(next)
             try writeDocument(sets: sorted, preservedUnknownSets: snapshot.preservedUnknownSets)
-            state.withLock { current in
-                current.userSets = sorted
-            }
-            return candidate
+            var updated = snapshot
+            updated.userSets = sorted
+            return (candidate, updated)
         }
     }
 
@@ -617,22 +632,16 @@ public final class ExportSetStore: Sendable {
         if let builtIn = ExportSet.builtIn.first(where: { $0.id == id }) {
             throw LuttyError.message("'\(builtIn.name)' is a built-in export set and cannot be removed.")
         }
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             guard let index = snapshot.userSets.firstIndex(where: { $0.id == id }) else {
-                return nil
+                return (nil, nil)
             }
             var next = snapshot.userSets
             let removed = next.remove(at: index)
-            let committed = next
-            try writeDocument(sets: committed, preservedUnknownSets: snapshot.preservedUnknownSets)
-            state.withLock { current in
-                current.userSets = committed
-            }
-            return removed
+            try writeDocument(sets: next, preservedUnknownSets: snapshot.preservedUnknownSets)
+            var updated = snapshot
+            updated.userSets = next
+            return (removed, updated)
         }
     }
 
@@ -644,26 +653,90 @@ public final class ExportSetStore: Sendable {
         if let builtIn = ExportSet.builtIn.first(where: { Self.normalizedName($0.name) == key }) {
             throw LuttyError.message("'\(builtIn.name)' is a built-in export set and cannot be removed.")
         }
-        return try writeLock.withLock {
-            let snapshot = state.withLock { $0 }
-            if let loadError = snapshot.loadError {
-                throw LuttyError.message(loadError)
-            }
+        return try withLockedTransaction { snapshot in
             guard !key.isEmpty, let index = snapshot.userSets.firstIndex(where: { Self.normalizedName($0.name) == key }) else {
                 throw LuttyError.message("Unknown export set '\(trimmed)'.")
             }
             var next = snapshot.userSets
             let removed = next.remove(at: index)
-            let committed = next
-            try writeDocument(sets: committed, preservedUnknownSets: snapshot.preservedUnknownSets)
-            state.withLock { current in
-                current.userSets = committed
-            }
-            return removed
+            try writeDocument(sets: next, preservedUnknownSets: snapshot.preservedUnknownSets)
+            var updated = snapshot
+            updated.userSets = next
+            return (removed, updated)
         }
     }
 
     // MARK: - Disk I/O (always called under `writeLock` and outside `state` lock)
+
+    private func withLockedTransaction<T>(_ body: (State) throws -> (T, State?)) throws -> T {
+        try writeLock.withLock {
+            let preSnapshot = state.withLock { $0 }
+            if let loadError = preSnapshot.loadError,
+               FileStatIdentity.stat(at: fileURL) == preSnapshot.fileIdentity {
+                throw LuttyError.message(loadError)
+            }
+            let lockResult: Result<T, Error>
+            do {
+                lockResult = try POSIXFileLock.withExclusiveLock(at: lockFileURL, timeout: .seconds(5)) {
+                    Result {
+                        let current = try refreshStateLocked()
+                        if let loadError = current.loadError {
+                            throw LuttyError.message(loadError)
+                        }
+                        let (result, nextState) = try body(current)
+                        if var committed = nextState {
+                            committed.fileIdentity = FileStatIdentity.stat(at: fileURL)
+                            let finalState = committed
+                            state.withLock { $0 = finalState }
+                        }
+                        return result
+                    }
+                }
+            } catch let error as POSIXError {
+                throw LuttyError.message("Could not lock export sets store at \(directory.path): \(error.localizedDescription)")
+            }
+            return try lockResult.get()
+        }
+    }
+
+    private func refreshStateLocked() throws -> State {
+        let cached = state.withLock { $0 }
+        let diskIdentity = FileStatIdentity.stat(at: fileURL)
+        if diskIdentity == cached.fileIdentity {
+            return cached
+        }
+        do {
+            let reloaded = try Self.readDiskState(from: fileURL)
+            state.withLock { $0 = reloaded }
+            return reloaded
+        } catch {
+            let message = (error as? LuttyError)?.localizedDescription
+                ?? "Could not read export sets file at \(fileURL.path): \(error.localizedDescription)"
+            state.withLock { $0 = State(loadError: message, fileIdentity: diskIdentity) }
+            throw error
+        }
+    }
+
+    private func readDiskStateWithOptionalLock() throws -> State {
+        guard let dirStat = FileStatIdentity.stat(at: directory),
+              (dirStat.mode & S_IFMT) == S_IFDIR,
+              FileStatIdentity.stat(at: fileURL) != nil || FileStatIdentity.stat(at: lockFileURL) != nil else {
+            return try Self.readDiskState(from: fileURL)
+        }
+        let readResult: Result<State, Error>
+        do {
+            readResult = try POSIXFileLock.withExclusiveLock(
+                at: lockFileURL,
+                createParentDirectory: false,
+                timeout: .seconds(5)
+            ) {
+                Result { try Self.readDiskState(from: fileURL) }
+            }
+        } catch is POSIXError {
+            return try Self.readDiskState(from: fileURL)
+        }
+        return try readResult.get()
+    }
 
     private func writeDocument(sets: [ExportSet], preservedUnknownSets: [PreservedUnknownSet]) throws {
         try FileManager.default.createDirectory(
@@ -696,16 +769,21 @@ public final class ExportSetStore: Sendable {
     }
 
     private static func loadInitialState(from url: URL) -> State {
+        let identity = FileStatIdentity.stat(at: url)
         do {
             return try readDiskState(from: url)
         } catch let error as LuttyError {
-            return State(loadError: error.localizedDescription)
+            return State(loadError: error.localizedDescription, fileIdentity: identity)
         } catch {
-            return State(loadError: "Could not read export sets file at \(url.path): \(error.localizedDescription)")
+            return State(
+                loadError: "Could not read export sets file at \(url.path): \(error.localizedDescription)",
+                fileIdentity: identity
+            )
         }
     }
 
     private static func readDiskState(from url: URL) throws -> State {
+        let identity = FileStatIdentity.stat(at: url)
         let data: Data
         do {
             data = try BoundedInput.readRegularFile(
@@ -714,9 +792,9 @@ public final class ExportSetStore: Sendable {
                 limitMessage: "The export sets file exceeds the 1 MiB limit."
             )
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-            return State()
+            return State(fileIdentity: nil)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
-            return State()
+            return State(fileIdentity: nil)
         } catch let error as BoundedInput.Invalid {
             throw LuttyError.message(error.message)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain {
@@ -774,6 +852,11 @@ public final class ExportSetStore: Sendable {
                 loaded.append(valid)
             }
         }
-        return State(userSets: sortUserSets(loaded), preservedUnknownSets: preservedUnknown, loadError: nil)
+        return State(
+            userSets: sortUserSets(loaded),
+            preservedUnknownSets: preservedUnknown,
+            loadError: nil,
+            fileIdentity: identity
+        )
     }
 }
